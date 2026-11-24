@@ -101,7 +101,9 @@ the pipeline imports.
   table, every dataset the existing runs name registered in it, then the
   foreign key from `runs.dataset`), then `2026-11-24-psfs-psf-set.sql`
   (`psfs.psf_set`, the reference PSF's set in its key and in
-  `psfs_official`'s key match).
+  `psfs_official`'s key match), then `2026-11-24-xsources-position-errors.sql`
+  (six nullable columns on `xsources` and, by inheritance, every child,
+  which the difference stage writes).
 
   Applying one is one command, run by whoever merges the pull request that
   adds it, from their own workstation under its instance role, with no
