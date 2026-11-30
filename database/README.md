@@ -4,7 +4,7 @@ The `rapid` PostgreSQL database schema and the sky-tessellation helpers
 the pipeline imports.
 
 - [`schema.sql`](schema.sql): the foundation schema (foundation plan v5,
-  Part 1): the scientific tables with a job on every row, `runs`, `jobs`,
+  Part 1): the scientific tables with a job on every row, `datasets`, `runs`, `jobs`,
   `job_inputs`, `official` and the `<table>_official` views. It is applied
   to an empty PostgreSQL 18 database in one run, by CI
   (`foundation.yml`) and by hand:
@@ -97,8 +97,11 @@ the pipeline imports.
   nothing, where it cannot), then `2026-11-20-run-stopped.sql` (three
   nullable columns on `runs`, which `rapidpipe run stop` writes), then
   `2026-11-23-pixel-area-map.sql` (one nullable column on `l2files`,
-  which intake writes), then `2026-11-24-psfs-psf-set.sql` (`psfs.psf_set`,
-  the reference PSF's set in its key and in `psfs_official`'s key match).
+  which intake writes), then `2026-11-24-datasets.sql` (the `datasets`
+  table, every dataset the existing runs name registered in it, then the
+  foreign key from `runs.dataset`), then `2026-11-24-psfs-psf-set.sql`
+  (`psfs.psf_set`, the reference PSF's set in its key and in
+  `psfs_official`'s key match).
 
   Applying one is one command, run by whoever merges the pull request that
   adds it, from their own workstation under its instance role, with no

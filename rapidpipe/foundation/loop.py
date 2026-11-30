@@ -953,6 +953,104 @@ def select_by_coverage(reference: dict, pool: list[tuple[tuple, dict]],
     return held
 
 
+def psf_input(snap: Snapshot, fid: int, sca: int, kind: str = "science",
+              psf_set: str | None = None) -> dict:
+    """The official PSF of a filter and SCA as a job's input row, with the binding it was read through.
+
+    Parameters
+    ----------
+    snap : Snapshot
+        The pass's read of the tables.
+    fid, sca : int
+        The filter and SCA.
+    kind : str
+        The ``psfs`` key's kind, ``science`` by default.
+    psf_set : str or None
+        The reference PSF set the row belongs to; ``None`` for a science PSF.
+
+    Returns
+    -------
+    dict
+        ``{"product", "key", "source_job", "binding"}``; ``NotFound`` when the dataset has no
+        official row of that key.
+    """
+    if (fid, sca, kind, psf_set) not in snap.psfs:
+        named = f" of set {psf_set!r}" if psf_set else ""
+        raise NotFound(f"no official {kind} psfs row{named} for fid {fid} sca {sca} in {snap.dataset}")
+    job, binding = snap.psfs[fid, sca, kind, psf_set]
+    key = {"dataset": snap.dataset, "fid": fid, "sca": sca, "kind": kind}
+    if psf_set:
+        key["psf_set"] = psf_set
+    return {"product": "psfs", "key": key, "source_job": job, "binding": binding}
+
+
+def reference_psf_mode(snap: Snapshot) -> tuple[str, str, bool]:
+    """The run's ``[difference] reference_psf`` mode, its ``reference_psf_set``, and whether a job
+    that may read the set names its row.
+
+    Parameters
+    ----------
+    snap : Snapshot
+        The pass's read of the tables.
+
+    Returns
+    -------
+    tuple of (str, str, bool)
+        The mode (``measured`` when the body has none), the set's name (empty when none), and
+        True under ``"precomputed"``, and under ``"measured"`` with a set named (its fallback).
+    """
+    settings = snap.settings.get("difference", {})
+    reference_set = settings.get("reference_psf_set", "")
+    mode = settings.get("reference_psf", "measured")
+    return mode, reference_set, mode == "precomputed" or (mode == "measured" and bool(reference_set))
+
+
+def reference_psf_inputs(snap: Snapshot, fid: int, sca: int) -> list[dict]:
+    """The reference PSF set's row a difference job names, when the run's settings bind one.
+
+    Parameters
+    ----------
+    snap : Snapshot
+        The pass's read of the tables.
+    fid, sca : int
+        The filter and SCA.
+
+    Returns
+    -------
+    list of dict
+        One :func:`psf_input` row of ``[difference] reference_psf_set`` under ``reference_psf =
+        "precomputed"``, and under ``"measured"`` with a set named (its fallback); else empty.
+        ``NotFound`` when the set has no official row of the filter and SCA.
+    """
+    _, reference_set, bind_reference = reference_psf_mode(snap)
+    return [psf_input(snap, fid, sca, "reference", reference_set)] if bind_reference else []
+
+
+def packet_catalogs(snap: Snapshot) -> list[str]:
+    """The catalogs a packet job names: each of ``gaia``, ``ned``, ``lvs`` and ``ss`` whose
+    ``[packet] <name>_match`` is on.
+
+    Parameters
+    ----------
+    snap : Snapshot
+        The pass's read of the tables.
+
+    Returns
+    -------
+    list of str
+        The names, in that order; ``NotFound`` names any the dataset has no official
+        ``catalogs`` binding for.
+    """
+    # A switch the run's body lacks is off: the body was resolved before that catalog
+    # existed and the run never named it (ss joined on 2026-11-12).
+    wanted = [n for n in ("gaia", "ned", "lvs", "ss") if snap.settings["packet"].get(f"{n}_match", False)]
+    missing = [n for n in wanted if n not in snap.catalogs]
+    if missing:
+        raise NotFound(f"the run has no official catalogs binding named {', '.join(missing)} for the"
+                       f" packet stage, and [packet] {', '.join(f'{n}_match' for n in missing)} is on")
+    return wanted
+
+
 def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
          max_intake: int = 100, max_submissions: int | None = None,
          ids: Mapping[str, int | None] | None = None) -> tuple[list[dict], dict]:
@@ -994,20 +1092,9 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
         return int(job["scope"]["expid"]), int(job["scope"]["sca"]), int(job["scope"]["fid"])
 
     def psf(fid, sca, kind, psf_set=None):
-        if (fid, sca, kind, psf_set) not in snap.psfs:
-            named = f" of set {psf_set!r}" if psf_set else ""
-            raise NotFound(f"no official {kind} psfs row{named} for fid {fid} sca {sca} in {d}")
-        job, binding = snap.psfs[fid, sca, kind, psf_set]
-        key = {"dataset": d, "fid": fid, "sca": sca, "kind": kind}
-        if psf_set:
-            key["psf_set"] = psf_set
-        return {"product": "psfs", "key": key, "source_job": job, "binding": binding}
+        return psf_input(snap, fid, sca, kind, psf_set)
 
-    # A reference set's row is bound under "precomputed", and under "measured" with a set named.
-    diff_settings = snap.settings.get("difference", {})
-    reference_set = diff_settings.get("reference_psf_set", "")
-    psf_mode = diff_settings.get("reference_psf", "measured")
-    bind_reference = psf_mode == "precomputed" or (psf_mode == "measured" and bool(reference_set))
+    psf_mode, reference_set, bind_reference = reference_psf_mode(snap)
 
     out: list[dict] = []
     stems = list(stems)
@@ -1144,7 +1231,7 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
         ref = snap.refs.get((row["field"], fid))
         if ref is None or k in snap.diffs or k in held_diffs:
             continue
-        reference_psf = [psf(fid, sca, "reference", reference_set)] if bind_reference else []
+        reference_psf = reference_psf_inputs(snap, fid, sca)
         out.append({"stage": "difference", "scope": {"expid": expid, "sca": sca, "fid": fid},
                     "inputs": [{"product": "l2files", "key": key(*k), "source_job": row["job"]},
                                psf(fid, sca, "science"), *reference_psf,
@@ -1158,13 +1245,7 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
     for k, row in sorted(after.items()):
         if k not in snap.sources or k in snap.packets or k in packet_keys:
             continue
-        # A switch the run's body lacks is off: the body was resolved before that catalog
-        # existed and the run never named it (ss joined on 2026-11-12).
-        wanted = [n for n in ("gaia", "ned", "lvs", "ss") if snap.settings["packet"].get(f"{n}_match", False)]
-        missing = [n for n in wanted if n not in snap.catalogs]
-        if missing:
-            raise NotFound(f"the run has no official catalogs binding named {', '.join(missing)} for the"
-                           f" packet stage, and [packet] {', '.join(f'{n}_match' for n in missing)} is on")
+        wanted = packet_catalogs(snap)
         expid, sca, fid = k
         out.append({"stage": "packet", "scope": {"expid": expid, "sca": sca, "fid": fid},
                     "inputs": [{"product": "refimages", "key": {"dataset": d, "field": row["field"],

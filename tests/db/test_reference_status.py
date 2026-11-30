@@ -20,7 +20,7 @@ import json
 from rapidpipe.cli import main as cli
 from rapidpipe.foundation import change, create_job, create_run, loop, publish
 from rapidpipe.stages import reference
-from tests.db.foundation_helpers import write_attempt
+from tests.db.foundation_helpers import register_datasets, write_attempt
 from tests.db.test_reference_job import l2_row, query
 from tests.support import fakereftools
 from tests.support.fakereftools import FRAMES, RTID, write_frames
@@ -32,6 +32,7 @@ REFERENCE_SET = "S1"
 
 
 def live_run(conn, body: dict) -> int:
+    register_datasets(conn, DATASET)
     run = create_run(conn, "tester", "reference status", "abc123", body, SURVEY, DATASET)
     change(conn, [{"open": {"survey": SURVEY, "dataset": DATASET, "run": run}}], "tester", "live")
     return run
