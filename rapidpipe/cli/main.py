@@ -98,6 +98,18 @@ The foundation verbs (foundation plan v5, milestone 0, and those added since) wr
   sets not yet stamped to the Kafka topic the ``[kafka]`` table's SSM
   parameters name (``rapidpipe.foundation.publish_kafka``), printing the
   counts; a producer error exits non-zero with the set unstamped;
+- ``reprocess --run N --stem STEM [--skip-intake] (--job-definition D
+  [--job-queue Q] | --local | --dry-run) [--timeout S] [--interval S]``
+  processes one L2 file of the run's dataset again
+  (``rapidpipe.foundation.reprocess``): an intake, a difference and a packet
+  job, or the last two with ``--skip-intake``, each recorded once the one
+  before it is published and expecting the binding open on its key then, on
+  Batch (waiting for each, as ``job wait`` does) or here; it prints the jobs
+  as JSON, exit 0 when every one published (and bound, under the live run),
+  1 when one failed or was refused its binding under the live run, or a job
+  of the run is already pending on the file or its key, 2 when a Batch job
+  has not ended within ``--timeout``, and 64 when the file has no official
+  ``l2files`` row of the dataset;
 - ``exposure id --dataset D --name N`` prints the ``expid`` the database
   holds for the exposure name ``N`` in dataset ``D``, assigning one when it
   has none (``rapidpipe.foundation.loop.exposure_ids``, the loop's own
@@ -141,7 +153,7 @@ from rapidpipe import __version__
 from rapidpipe import foundation, launch
 from rapidpipe import log as rapidpipe_log
 from rapidpipe.db.connection import ConnectionConfigError, ConnectionUnavailable, connect
-from rapidpipe.foundation import gate, layers, loop, publish_kafka
+from rapidpipe.foundation import gate, layers, loop, publish_kafka, reprocess
 from rapidpipe.foundation import stop as run_stop
 from rapidpipe.foundation.bookkeeping import stopped_message
 from rapidpipe.foundation.local import failure_reason
@@ -374,6 +386,38 @@ def _build_parser() -> argparse.ArgumentParser:
                              help="Run one pass and exit: 0, or 1 when a job of the run failed or was "
                                   "refused its binding; 64 when the first pass admits nothing.")
 
+    reprocess_parser = subparsers.add_parser(
+        "reprocess", help="Process one L2 file of the run's dataset again: intake, difference, packet.",
+        description="Process one L2 file of the run's dataset again, one job per stage in order, each "
+                    "recorded once the one before it is published and expecting the binding open on its "
+                    "key then: intake, difference and packet, or difference and packet with --skip-intake. "
+                    "The file must have an official l2files row read from --stem (exit 64 otherwise). "
+                    "Under the live run each job replaces its predecessor's binding; under a run that is "
+                    "not live each is an unbound candidate for a change group. Prints the jobs as JSON; "
+                    "exit 1 when a job fails or is refused its binding under the live run, or a job of "
+                    "the run is already pending on the file or its key, and 2 when a Batch job has not "
+                    "ended within --timeout.")
+    reprocess_parser.add_argument("--run", required=True, type=int)
+    reprocess_parser.add_argument("--stem", required=True,
+                                  help="The L2 file's stem, as its intake job read it (without _cal.asdf).")
+    reprocess_parser.add_argument("--skip-intake", action="store_true",
+                                  help="Start at the difference, which reads the file's official l2files row.")
+    mode = reprocess_parser.add_mutually_exclusive_group()
+    mode.add_argument("--local", action="store_true",
+                      help="Run each job here under RAPIDPIPE_OUTPUTS_ROOT instead of on Batch.")
+    mode.add_argument("--dry-run", action="store_true",
+                      help="Print the jobs as JSON and record none; a job naming one the chain would "
+                           "record has source_job null.")
+    reprocess_parser.add_argument("--job-definition",
+                                  help="The Batch job definition, by a numbered revision (required without "
+                                       "--local or --dry-run).")
+    reprocess_parser.add_argument("--job-queue",
+                                  help="The Batch job queue (default RAPIDPIPE_BATCH_JOB_QUEUE).")
+    reprocess_parser.add_argument("--timeout", type=float, default=7000.0,
+                                  help="Seconds to wait for each Batch job before exit 2 (default 7000).")
+    reprocess_parser.add_argument("--interval", type=float, default=30.0,
+                                  help="Seconds between checks on a Batch job (default 30).")
+
     exposure_parser = subparsers.add_parser("exposure", help="Resolve an exposure's id.",
                                             description="Resolve an exposure's id within its dataset.")
     exposure_parser.set_defaults(group_parser=exposure_parser)
@@ -563,6 +607,123 @@ def _send_own_set(connect_job, job_id: int) -> dict:
         return {"error": str(error)}
 
 
+def _submit_item(connect_fn, run: int, settings: dict, item: dict, job_definition: str,
+                 job_queue: str | None) -> int:
+    """Record a planned job and submit it to Batch as ``job run``, not waiting for it.
+
+    Parameters
+    ----------
+    connect_fn : callable
+        Returns a context manager yielding a connection.
+    run : int
+        The run the job is recorded under.
+    settings : dict
+        The run's settings body: the stage's memory, vCPUs and environment.
+    item : dict
+        ``{"stage", "scope", "inputs", "expects"}``, with ``queue`` when the loop sent it to Spot.
+    job_definition : str
+        The Batch job definition.
+    job_queue : str or None
+        The prompt queue, ``RAPIDPIPE_BATCH_JOB_QUEUE`` when ``None``.
+
+    Returns
+    -------
+    int
+        The job's id.
+    """
+    with connect_fn() as conn:
+        job_id = foundation.create_job(conn, run, item["stage"], item["scope"], item["inputs"], item["expects"])
+        launch.submit(job_id, item["stage"], job_definition=job_definition, conn=conn,
+                      memory_mib=launch.memory_mib(settings, item["stage"]),
+                      vcpus=launch.vcpus(settings, item["stage"]),
+                      environment_extra=launch.job_environment(settings),
+                      queue=item.get("queue") or job_queue, one_attempt="queue" in item)
+    return job_id
+
+
+def _run_item_here(connect_fn, run: int, root: str, item: dict) -> int:
+    """Record a planned job and run it in this process, as ``job local`` does; a failure is logged, not raised.
+
+    Parameters
+    ----------
+    connect_fn : callable
+        Returns a context manager yielding a connection.
+    run : int
+        The run the job is recorded under.
+    root : str
+        ``RAPIDPIPE_OUTPUTS_ROOT``.
+    item : dict
+        ``{"stage", "scope", "inputs", "expects"}``.
+
+    Returns
+    -------
+    int
+        The job's id; its row says whether it published (a packet job, published and bound,
+        has sent its own set) or failed.
+    """
+    logger = logging.getLogger("rapidpipe.cli")
+    stage, stage_run = item["stage"], _stage_run(item["stage"])
+    with connect_fn() as conn:
+        job_id = foundation.create_job(conn, run, stage, item["scope"], item["inputs"], item["expects"])
+    logger.info("job %d (%s %s): running here", job_id, stage, json.dumps(item["scope"], sort_keys=True))
+    try:
+        result = foundation.run_job(connect_fn, job_id, root, stage_run, exit_code=exit_code)
+    except Exception as exc:  # noqa: BLE001 - the row is failed (run_job); the caller reads it
+        logger.error("job %d (%s) failed, exit %d: %s; its key is held", job_id, stage, exit_code(exc),
+                     failure_reason(exc))
+        return job_id
+    if stage == "packet" and result["published"] and result["group"] is not None:
+        result["kafka"] = _send_own_set(connect_fn, job_id)
+    if result["published"] and result["refusal"]:
+        logger.error("job %d (%s) published, binding refused: %s", job_id, stage, result["refusal"])
+    else:
+        logger.info("job %d (%s) published, group %s", job_id, stage, result["group"])
+    return job_id
+
+
+def _reprocess(args: argparse.Namespace) -> int:
+    def connect_reprocess():
+        return connect(application_name="rapidpipe-reprocess")
+
+    here = args.local or args.dry_run
+    if not here and not args.job_definition:
+        raise CommandExit(int(ExitCode.USAGE), "--job-definition is required without --local or --dry-run")
+    if here and args.job_queue:
+        raise CommandExit(int(ExitCode.USAGE), "--job-queue names a Batch queue: not with --local or --dry-run")
+    root = os.environ.get("RAPIDPIPE_OUTPUTS_ROOT")
+    if args.local and not root:
+        raise CommandExit(int(ExitCode.USAGE), "RAPIDPIPE_OUTPUTS_ROOT is not set")
+    logger = logging.getLogger("rapidpipe.cli")
+    execute = None                      # a dry run records nothing
+    if args.local:
+        def execute(item: dict) -> int:
+            return _run_item_here(connect_reprocess, args.run, root, item)
+    elif not args.dry_run:
+        with connect_reprocess() as conn:
+            settings = foundation.run_show(conn, args.run)["settings"]
+        batch = launch.batch_client()
+
+        def execute(item: dict) -> int:
+            job_id = _submit_item(connect_reprocess, args.run, settings, item, args.job_definition, args.job_queue)
+            logger.info("job %d (%s): submitted; waiting for it to end", job_id, item["stage"])
+            loop.wait(connect_reprocess, [job_id], batch, args.timeout, args.interval)
+            return job_id
+    result = reprocess.reprocess(connect_reprocess, args.run, args.stem, execute,
+                                 skip_intake=args.skip_intake, dry_run=args.dry_run)
+    _print_json(result)
+    if args.dry_run or result["complete"]:
+        return int(ExitCode.SUCCESS)
+    last = result["jobs"][-1]
+    if result["incomplete"]:
+        sys.stderr.write(f"rapidpipe reprocess: {last['stage']} job {last['job']} had not ended after "
+                         f"{args.timeout:g} s; it is left {last['state']} and nothing after it was recorded\n")
+        return int(ExitCode.INCOMPLETE)
+    why = f"binding refused: {last['refusal']}" if last["state"] == "published" else last["state"]
+    sys.stderr.write(f"rapidpipe reprocess: {last['stage']} job {last['job']} {why}; "
+                     "nothing after it was recorded\n")
+    return int(ExitCode.FAILURE)
+
+
 def _print_json(value: Any) -> None:
     print(json.dumps(value, indent=2, sort_keys=True, default=str))
 
@@ -623,34 +784,10 @@ def _loop(args: argparse.Namespace) -> int:
     logger = logging.getLogger("rapidpipe.cli")
 
     def submit(item: dict) -> int:
-        with connect_loop() as conn:
-            job_id = foundation.create_job(conn, args.run, item["stage"], item["scope"],
-                                           item["inputs"], item["expects"])
-            launch.submit(job_id, item["stage"], job_definition=args.job_definition, conn=conn,
-                          memory_mib=launch.memory_mib(settings, item["stage"]),
-                          vcpus=launch.vcpus(settings, item["stage"]),
-                          environment_extra=launch.job_environment(settings),
-                          queue=item.get("queue") or args.job_queue, one_attempt="queue" in item)
-        return job_id
+        return _submit_item(connect_loop, args.run, settings, item, args.job_definition, args.job_queue)
 
     def submit_local(item: dict) -> int:      # job local's path: record, run here, publish
-        stage, stage_run = item["stage"], _stage_run(item["stage"])
-        with connect_loop() as conn:
-            job_id = foundation.create_job(conn, args.run, stage, item["scope"], item["inputs"], item["expects"])
-        logger.info("job %d (%s %s): running here", job_id, stage, json.dumps(item["scope"], sort_keys=True))
-        try:
-            result = foundation.run_job(connect_loop, job_id, root, stage_run, exit_code=exit_code)
-        except Exception as exc:  # noqa: BLE001 - the row is failed (run_job); the pass goes on around it
-            logger.error("job %d (%s) failed, exit %d: %s; its key is held", job_id, stage, exit_code(exc),
-                         failure_reason(exc))
-            return job_id
-        if stage == "packet" and result["published"] and result["group"] is not None:
-            result["kafka"] = _send_own_set(connect_loop, job_id)
-        if result["published"] and result["refusal"]:
-            logger.error("job %d (%s) published, binding refused: %s", job_id, stage, result["refusal"])
-        else:
-            logger.info("job %d (%s) published, group %s", job_id, stage, result["group"])
-        return job_id
+        return _run_item_here(connect_loop, args.run, root, item)
 
     def rerun(job_id: int, stage: str) -> None:          # always the prompt queue
         with connect_loop() as conn:
@@ -791,6 +928,8 @@ def _foundation_command(args: argparse.Namespace) -> int:
         return _publish(args)
     elif args.command == "loop":
         return _loop(args)
+    elif args.command == "reprocess":
+        return _reprocess(args)
     elif command == ("exposure", "id"):
         with connect(application_name="rapidpipe-exposure-id") as conn:
             print(loop.exposure_ids(conn, args.dataset, [args.name])[args.name])
@@ -853,7 +992,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     # traceback and exits 75 or 70. SystemExit and KeyboardInterrupt are not
     # Exception subclasses and pass through.
     try:
-        if args.command in ("run", "job", "official", "publish", "loop", "exposure"):
+        if args.command in ("run", "job", "official", "publish", "loop", "reprocess", "exposure"):
             return _foundation_command(args)
     except Exception as exc:  # noqa: BLE001 - the classified-error boundary
         code = exit_code(exc)
