@@ -26,6 +26,7 @@ from astropy.io import fits
 
 from rapidpipe.cli import main as cli
 from rapidpipe.foundation import change, create_run, loop, undo
+from tests.db.foundation_helpers import register_datasets
 from tests.db.test_difference_job import published, query
 from tests.support.fakedifftools import (
     CRVAL,
@@ -61,6 +62,7 @@ def set_dir(root: Path, files: dict[str, float], size: int = 9) -> Path:
 
 
 def live_run(conn, body: dict | None = None) -> int:
+    register_datasets(conn, DATASET)
     run = create_run(conn, "tester", "psf set", "abc123",
                      body or {"import": THIN["import"]}, SURVEY, DATASET)
     change(conn, [{"open": {"survey": SURVEY, "dataset": DATASET, "run": run}}], "tester", "live")
