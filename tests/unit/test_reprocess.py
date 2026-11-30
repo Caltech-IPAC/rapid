@@ -19,12 +19,13 @@ STEM = "r0034201001001004001_0001_wfi03_f184"
 KEY = (5, 3, 1)
 
 
-def snapshot(jobs=(), catalogs=None) -> loop.Snapshot:
+def snapshot(jobs=(), catalogs=None, difference=None) -> loop.Snapshot:
     row = {"field": 7, "overlapfields": [7], "mjdobs": 61005.0, "job": 11, "stem": STEM, "program": -4}
     other = {**row, "job": 12, "stem": STEM.replace("wfi03", "wfi04")}
     return loop.Snapshot(
-        dataset="D", survey="S", settings={"packet": {"gaia_match": True}}, fids={"F184": 1},
-        published_stems={STEM}, jobs=list(jobs), psfs={(1, 3, "science"): (2, 20)}, exposures={5},
+        dataset="D", survey="S", settings={"packet": {"gaia_match": True}, "difference": difference or {}},
+        fids={"F184": 1}, published_stems={STEM}, jobs=list(jobs),
+        psfs={(1, 3, "science", None): (2, 20), (1, 3, "reference", "set-a"): (4, 21)}, exposures={5},
         l2={KEY: row, (5, 4, 1): other}, refs={(7, 1): 30}, diffs={KEY: 40}, sources={KEY: 40},
         packets={KEY: 50}, catalogs=catalogs if catalogs is not None else {"gaia": {"key": {"name": "gaia"}, "job": 3}})
 
@@ -65,3 +66,17 @@ def test_the_jobs_expect_the_given_bindings_and_name_the_given_predecessors():
         reprocess.difference_item(snap, KEY, 77, 8, bindings)
     with pytest.raises(NotFound, match="gaia"):
         reprocess.packet_item(snapshot(catalogs={}), KEY, 7, 88, {})
+
+
+@pytest.mark.parametrize("difference, named", [
+    ({"reference_psf": "precomputed", "reference_psf_set": "set-a"}, True),
+    ({"reference_psf": "measured", "reference_psf_set": "set-a"}, True),
+    ({"reference_psf": "measured", "reference_psf_set": ""}, False),
+    ({"reference_psf": "science", "reference_psf_set": "set-a"}, False)])
+def test_the_difference_names_the_runs_reference_set_row_as_the_loops_does(difference, named):
+    diff = reprocess.difference_item(snapshot(difference=difference), KEY, 77, 7, {})
+    sets = [i["key"]["psf_set"] for i in diff["inputs"] if i["key"].get("kind") == "reference"]
+    assert sets == (["set-a"] if named else [])
+    with pytest.raises(NotFound, match="of set 'set-b'"):
+        reprocess.difference_item(snapshot(difference={"reference_psf": "precomputed",
+                                                       "reference_psf_set": "set-b"}), KEY, 77, 7, {})

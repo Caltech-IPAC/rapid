@@ -183,7 +183,7 @@ def difference_item(snap: loop.Snapshot, key: tuple[int, int, int], l2_job: int 
     k = _key(snap.dataset, key)
     return {"stage": "difference", "scope": {"expid": expid, "sca": sca, "fid": fid},
             "inputs": [{"product": "l2files", "key": k, "source_job": l2_job},
-                       loop.psf_input(snap, fid, sca),
+                       loop.psf_input(snap, fid, sca), *loop.reference_psf_inputs(snap, fid, sca),
                        {"product": "refimages", "key": {"dataset": snap.dataset, "field": field, "fid": fid},
                         "source_job": ref}],
             "expects": [{"product": p, "key": k, "binding": bindings.get(p)} for p in PRODUCTS["difference"]]}

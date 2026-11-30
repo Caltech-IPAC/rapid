@@ -17,8 +17,8 @@
 </g>
 <g id="clust2" class="cluster">
 <title>cluster_static</title>
-<path fill="none" stroke="#9aa8b8" d="M20,-1048C20,-1048 192,-1048 192,-1048 198,-1048 204,-1054 204,-1060 204,-1060 204,-1600 204,-1600 204,-1606 198,-1612 192,-1612 192,-1612 20,-1612 20,-1612 14,-1612 8,-1606 8,-1600 8,-1600 8,-1060 8,-1060 8,-1054 14,-1048 20,-1048"/>
-<text text-anchor="middle" x="32.12" y="-1596.6" font-family="Helvetica,sans-Serif" font-size="12.00">static</text>
+<path fill="none" stroke="#9aa8b8" d="M20,-1066C20,-1066 192,-1066 192,-1066 198,-1066 204,-1072 204,-1078 204,-1078 204,-1618 204,-1618 204,-1624 198,-1630 192,-1630 192,-1630 20,-1630 20,-1630 14,-1630 8,-1624 8,-1618 8,-1618 8,-1078 8,-1078 8,-1072 14,-1066 20,-1066"/>
+<text text-anchor="middle" x="32.12" y="-1614.6" font-family="Helvetica,sans-Serif" font-size="12.00">static</text>
 </g>
 <g id="clust3" class="cluster">
 <title>cluster_refimages</title>
@@ -247,14 +247,14 @@
 <!-- filters -->
 <g id="node7" class="node">
 <title>filters</title>
-<polygon fill="#e4e7eb" stroke="none" points="49,-1559 49,-1577 163,-1577 163,-1559 49,-1559"/>
-<text text-anchor="start" x="52" y="-1565.5" font-family="Menlo" font-weight="bold" font-size="10.00">filters</text>
-<text text-anchor="start" x="52" y="-1547.5" font-family="Menlo" font-weight="bold" font-size="10.00">fid</text>
-<text text-anchor="start" x="70" y="-1547.5" font-family="Menlo" font-size="10.00" fill="#c2410c"> PK</text>
-<text text-anchor="start" x="94" y="-1546.5" font-family="Menlo" font-size="10.00" fill="#6b7785">smallint</text>
-<text text-anchor="start" x="52" y="-1528.5" font-family="Menlo" font-size="10.00">filter</text>
-<text text-anchor="start" x="94" y="-1528.5" font-family="Menlo" font-size="10.00" fill="#6b7785">varchar(16)</text>
-<polygon fill="none" stroke="#9aa8b8" points="48,-1522 48,-1578 164,-1578 164,-1522 48,-1522"/>
+<polygon fill="#e4e7eb" stroke="none" points="49,-1577 49,-1595 163,-1595 163,-1577 49,-1577"/>
+<text text-anchor="start" x="52" y="-1583.5" font-family="Menlo" font-weight="bold" font-size="10.00">filters</text>
+<text text-anchor="start" x="52" y="-1565.5" font-family="Menlo" font-weight="bold" font-size="10.00">fid</text>
+<text text-anchor="start" x="70" y="-1565.5" font-family="Menlo" font-size="10.00" fill="#c2410c"> PK</text>
+<text text-anchor="start" x="94" y="-1564.5" font-family="Menlo" font-size="10.00" fill="#6b7785">smallint</text>
+<text text-anchor="start" x="52" y="-1546.5" font-family="Menlo" font-size="10.00">filter</text>
+<text text-anchor="start" x="94" y="-1546.5" font-family="Menlo" font-size="10.00" fill="#6b7785">varchar(16)</text>
+<polygon fill="none" stroke="#9aa8b8" points="48,-1540 48,-1596 164,-1596 164,-1540 48,-1540"/>
 </g>
 <!-- refimages -->
 <g id="node11" class="node">
@@ -291,8 +291,8 @@
 <!-- filters&#45;&gt;refimages -->
 <g id="edge10" class="edge">
 <title>filters:e&#45;&gt;refimages:w</title>
-<path fill="none" stroke="#b4bcc6" d="M171.3,-1550.59C196.12,-1554.95 194.93,-1582.66 204,-1611 236.02,-1711.03 172.98,-3500 278,-3500"/>
-<polygon fill="#b4bcc6" stroke="#b4bcc6" points="171.66,-1548.51 165.51,-1550.12 171.32,-1552.7 171.66,-1548.51"/>
+<path fill="none" stroke="#b4bcc6" d="M171.3,-1568.59C196.12,-1572.95 194.92,-1600.66 204,-1629 235.73,-1728.07 173.97,-3500 278,-3500"/>
+<polygon fill="#b4bcc6" stroke="#b4bcc6" points="171.66,-1566.51 165.51,-1568.12 171.32,-1570.7 171.66,-1566.51"/>
 </g>
 <!-- refimmeta -->
 <g id="node14" class="node">
@@ -355,8 +355,8 @@
 <!-- filters&#45;&gt;refimmeta -->
 <g id="edge12" class="edge">
 <title>filters:e&#45;&gt;refimmeta:w</title>
-<path fill="none" stroke="#b4bcc6" d="M171.31,-1550.59C196.15,-1554.94 195.08,-1582.61 204,-1611 337.41,-2035.6 106.51,-3195.6 261,-3613 331.86,-3804.45 345.86,-3970 550,-3970"/>
-<polygon fill="#b4bcc6" stroke="#b4bcc6" points="171.66,-1548.51 165.51,-1550.12 171.32,-1552.7 171.66,-1548.51"/>
+<path fill="none" stroke="#b4bcc6" d="M171.31,-1568.59C196.15,-1572.94 195.08,-1600.61 204,-1629 336.27,-2049.77 107.84,-3199.37 261,-3613 331.88,-3804.44 345.86,-3970 550,-3970"/>
+<polygon fill="#b4bcc6" stroke="#b4bcc6" points="171.66,-1566.51 165.51,-1568.12 171.32,-1570.7 171.66,-1566.51"/>
 </g>
 <!-- l2files -->
 <g id="node26" class="node">
@@ -451,8 +451,8 @@
 <!-- filters&#45;&gt;l2files -->
 <g id="edge9" class="edge">
 <title>filters:e&#45;&gt;l2files:w</title>
-<path fill="none" stroke="#b4bcc6" d="M171.41,-1549.73C312.07,-1539.07 116.81,-1218 269,-1218"/>
-<polygon fill="#b4bcc6" stroke="#b4bcc6" points="171.43,-1547.63 165.51,-1549.94 171.59,-1551.82 171.43,-1547.63"/>
+<path fill="none" stroke="#b4bcc6" d="M171.34,-1567.75C319.63,-1557.15 109.13,-1218 269,-1218"/>
+<polygon fill="#b4bcc6" stroke="#b4bcc6" points="171.44,-1565.64 165.51,-1567.95 171.58,-1569.84 171.44,-1565.64"/>
 </g>
 <!-- diffimages -->
 <g id="node27" class="node">
@@ -517,26 +517,28 @@
 <!-- filters&#45;&gt;diffimages -->
 <g id="edge14" class="edge">
 <title>filters:e&#45;&gt;diffimages:w</title>
-<path fill="none" stroke="#b4bcc6" d="M171.42,-1550.36C215.17,-1554.83 214.21,-1599.14 261,-1613 340.26,-1636.48 379.61,-1660.88 447,-1613 557.11,-1534.76 411.92,-1326 547,-1326"/>
-<polygon fill="#b4bcc6" stroke="#b4bcc6" points="171.61,-1548.27 165.51,-1550.07 171.4,-1552.47 171.61,-1548.27"/>
+<path fill="none" stroke="#b4bcc6" d="M171.42,-1568.36C215.17,-1572.83 214.21,-1617.14 261,-1631 340.26,-1654.48 380.26,-1679.79 447,-1631 562.16,-1546.81 404.34,-1326 547,-1326"/>
+<polygon fill="#b4bcc6" stroke="#b4bcc6" points="171.61,-1566.27 165.51,-1568.07 171.4,-1570.47 171.61,-1566.27"/>
 </g>
 <!-- psfs -->
 <g id="node28" class="node">
 <title>psfs</title>
-<polygon fill="#dfe6ee" stroke="none" points="288,-1581 288,-1599 420,-1599 420,-1581 288,-1581"/>
-<text text-anchor="start" x="291" y="-1587.5" font-family="Menlo" font-weight="bold" font-size="10.00">psfs</text>
-<text text-anchor="start" x="291" y="-1569.5" font-family="Menlo" font-weight="bold" font-size="10.00">psfid</text>
-<text text-anchor="start" x="321" y="-1569.5" font-family="Menlo" font-size="10.00" fill="#c2410c"> PK</text>
-<text text-anchor="start" x="345" y="-1568.5" font-family="Menlo" font-size="10.00" fill="#6b7785">int</text>
-<text text-anchor="start" x="291" y="-1550.5" font-family="Menlo" font-size="10.00">job</text>
-<text text-anchor="start" x="345" y="-1550.5" font-family="Menlo" font-size="10.00" fill="#6b7785">bigint</text>
-<text text-anchor="start" x="291" y="-1532.5" font-family="Menlo" font-size="10.00">dataset</text>
-<text text-anchor="start" x="345" y="-1532.5" font-family="Menlo" font-size="10.00" fill="#6b7785">text</text>
-<text text-anchor="start" x="291" y="-1514.5" font-family="Menlo" font-size="10.00">fid</text>
+<polygon fill="#dfe6ee" stroke="none" points="288,-1599 288,-1617 420,-1617 420,-1599 288,-1599"/>
+<text text-anchor="start" x="291" y="-1605.5" font-family="Menlo" font-weight="bold" font-size="10.00">psfs</text>
+<text text-anchor="start" x="291" y="-1587.5" font-family="Menlo" font-weight="bold" font-size="10.00">psfid</text>
+<text text-anchor="start" x="321" y="-1587.5" font-family="Menlo" font-size="10.00" fill="#c2410c"> PK</text>
+<text text-anchor="start" x="345" y="-1586.5" font-family="Menlo" font-size="10.00" fill="#6b7785">int</text>
+<text text-anchor="start" x="291" y="-1568.5" font-family="Menlo" font-size="10.00">job</text>
+<text text-anchor="start" x="345" y="-1568.5" font-family="Menlo" font-size="10.00" fill="#6b7785">bigint</text>
+<text text-anchor="start" x="291" y="-1550.5" font-family="Menlo" font-size="10.00">dataset</text>
+<text text-anchor="start" x="345" y="-1550.5" font-family="Menlo" font-size="10.00" fill="#6b7785">text</text>
+<text text-anchor="start" x="291" y="-1532.5" font-family="Menlo" font-size="10.00">fid</text>
+<text text-anchor="start" x="345" y="-1532.5" font-family="Menlo" font-size="10.00" fill="#6b7785">smallint</text>
+<text text-anchor="start" x="291" y="-1514.5" font-family="Menlo" font-size="10.00">sca</text>
 <text text-anchor="start" x="345" y="-1514.5" font-family="Menlo" font-size="10.00" fill="#6b7785">smallint</text>
-<text text-anchor="start" x="291" y="-1496.5" font-family="Menlo" font-size="10.00">sca</text>
-<text text-anchor="start" x="345" y="-1496.5" font-family="Menlo" font-size="10.00" fill="#6b7785">smallint</text>
-<text text-anchor="start" x="291" y="-1478.5" font-family="Menlo" font-size="10.00">kind</text>
+<text text-anchor="start" x="291" y="-1496.5" font-family="Menlo" font-size="10.00">kind</text>
+<text text-anchor="start" x="345" y="-1496.5" font-family="Menlo" font-size="10.00" fill="#6b7785">text</text>
+<text text-anchor="start" x="291" y="-1478.5" font-family="Menlo" font-size="10.00">psf_set</text>
 <text text-anchor="start" x="345" y="-1478.5" font-family="Menlo" font-size="10.00" fill="#6b7785">text</text>
 <text text-anchor="start" x="291" y="-1460.5" font-family="Menlo" font-size="10.00">filename</text>
 <text text-anchor="start" x="345" y="-1460.5" font-family="Menlo" font-size="10.00" fill="#6b7785">varchar(255)</text>
@@ -546,91 +548,91 @@
 <text text-anchor="start" x="345" y="-1424.5" font-family="Menlo" font-size="10.00" fill="#6b7785">smallint</text>
 <text text-anchor="start" x="291" y="-1406.5" font-family="Menlo" font-size="10.00">created</text>
 <text text-anchor="start" x="345" y="-1406.5" font-family="Menlo" font-size="10.00" fill="#6b7785">timestamp</text>
-<polygon fill="none" stroke="#9aa8b8" points="287,-1400 287,-1600 421,-1600 421,-1400 287,-1400"/>
+<polygon fill="none" stroke="#9aa8b8" points="287,-1400 287,-1618 421,-1618 421,-1400 287,-1400"/>
 </g>
 <!-- filters&#45;&gt;psfs -->
 <g id="edge15" class="edge">
 <title>filters:e&#45;&gt;psfs:w</title>
-<path fill="none" stroke="#b4bcc6" d="M171.34,-1549.81C221.48,-1547.19 233.05,-1518 287,-1518"/>
-<polygon fill="#b4bcc6" stroke="#b4bcc6" points="171.46,-1547.71 165.51,-1549.96 171.56,-1551.91 171.46,-1547.71"/>
+<path fill="none" stroke="#b4bcc6" d="M171.34,-1567.81C221.48,-1565.19 233.05,-1536 287,-1536"/>
+<polygon fill="#b4bcc6" stroke="#b4bcc6" points="171.46,-1565.71 165.51,-1567.96 171.56,-1569.91 171.46,-1565.71"/>
 </g>
 <!-- scas -->
 <g id="node8" class="node">
 <title>scas</title>
-<polygon fill="#e4e7eb" stroke="none" points="58,-1477 58,-1495 154,-1495 154,-1477 58,-1477"/>
-<text text-anchor="start" x="61" y="-1483.5" font-family="Menlo" font-weight="bold" font-size="10.00">scas</text>
-<text text-anchor="start" x="61" y="-1465.5" font-family="Menlo" font-weight="bold" font-size="10.00">sca</text>
-<text text-anchor="start" x="79" y="-1465.5" font-family="Menlo" font-size="10.00" fill="#c2410c"> PK</text>
-<text text-anchor="start" x="103" y="-1464.5" font-family="Menlo" font-size="10.00" fill="#6b7785">smallint</text>
-<polygon fill="none" stroke="#9aa8b8" points="57,-1458 57,-1496 155,-1496 155,-1458 57,-1458"/>
+<polygon fill="#e4e7eb" stroke="none" points="58,-1495 58,-1513 154,-1513 154,-1495 58,-1495"/>
+<text text-anchor="start" x="61" y="-1501.5" font-family="Menlo" font-weight="bold" font-size="10.00">scas</text>
+<text text-anchor="start" x="61" y="-1483.5" font-family="Menlo" font-weight="bold" font-size="10.00">sca</text>
+<text text-anchor="start" x="79" y="-1483.5" font-family="Menlo" font-size="10.00" fill="#c2410c"> PK</text>
+<text text-anchor="start" x="103" y="-1482.5" font-family="Menlo" font-size="10.00" fill="#6b7785">smallint</text>
+<polygon fill="none" stroke="#9aa8b8" points="57,-1476 57,-1514 155,-1514 155,-1476 57,-1476"/>
 </g>
 <!-- scas&#45;&gt;l2files -->
 <g id="edge8" class="edge">
 <title>scas:e&#45;&gt;l2files:w</title>
-<path fill="none" stroke="#b4bcc6" d="M162.39,-1467.81C181.14,-1466.78 189.92,-1461.15 204,-1445 267.9,-1371.66 171.72,-1236 269,-1236"/>
-<polygon fill="#b4bcc6" stroke="#b4bcc6" points="162.46,-1465.71 156.51,-1467.96 162.56,-1469.91 162.46,-1465.71"/>
+<path fill="none" stroke="#b4bcc6" d="M162.39,-1485.82C181.18,-1484.81 190.11,-1479.31 204,-1463 272.04,-1383.1 164.06,-1236 269,-1236"/>
+<polygon fill="#b4bcc6" stroke="#b4bcc6" points="162.46,-1483.72 156.51,-1485.96 162.56,-1487.92 162.46,-1483.72"/>
 </g>
 <!-- scas&#45;&gt;diffimages -->
 <g id="edge13" class="edge">
 <title>scas:e&#45;&gt;diffimages:w</title>
-<path fill="none" stroke="#b4bcc6" d="M162.29,-1467.71C213.88,-1463.4 210.45,-1412.78 261,-1387 318.25,-1357.8 482.73,-1344 547,-1344"/>
-<polygon fill="#b4bcc6" stroke="#b4bcc6" points="162.42,-1465.6 156.51,-1467.94 162.59,-1469.8 162.42,-1465.6"/>
+<path fill="none" stroke="#b4bcc6" d="M162.3,-1485.72C180.58,-1484.2 187.38,-1476.52 204,-1463 236.75,-1436.35 224.75,-1408.65 261,-1387 288.59,-1370.53 514.87,-1344 547,-1344"/>
+<polygon fill="#b4bcc6" stroke="#b4bcc6" points="162.43,-1483.61 156.51,-1485.94 162.59,-1487.81 162.43,-1483.61"/>
 </g>
 <!-- scas&#45;&gt;psfs -->
 <g id="edge16" class="edge">
 <title>scas:e&#45;&gt;psfs:w</title>
-<path fill="none" stroke="#b4bcc6" d="M162.19,-1468.16C216.37,-1470.57 229.11,-1500 287,-1500"/>
-<polygon fill="#b4bcc6" stroke="#b4bcc6" points="162.56,-1466.06 156.51,-1468.03 162.47,-1470.26 162.56,-1466.06"/>
+<path fill="none" stroke="#b4bcc6" d="M162.19,-1486.16C216.37,-1488.57 229.11,-1518 287,-1518"/>
+<polygon fill="#b4bcc6" stroke="#b4bcc6" points="162.56,-1484.06 156.51,-1486.03 162.47,-1488.26 162.56,-1484.06"/>
 </g>
 <!-- surveys -->
 <g id="node9" class="node">
 <title>surveys</title>
-<polygon fill="#e4e7eb" stroke="none" points="25,-1413 25,-1431 187,-1431 187,-1413 25,-1413"/>
-<text text-anchor="start" x="28" y="-1419.5" font-family="Menlo" font-weight="bold" font-size="10.00">surveys</text>
-<text text-anchor="start" x="28" y="-1401.5" font-family="Menlo" font-weight="bold" font-size="10.00">program_id</text>
-<text text-anchor="start" x="88" y="-1401.5" font-family="Menlo" font-size="10.00" fill="#c2410c"> PK</text>
-<text text-anchor="start" x="112" y="-1400.5" font-family="Menlo" font-size="10.00" fill="#6b7785">int</text>
-<text text-anchor="start" x="28" y="-1382.5" font-family="Menlo" font-size="10.00">program_title</text>
-<text text-anchor="start" x="112" y="-1382.5" font-family="Menlo" font-size="10.00" fill="#6b7785">varchar(255)</text>
-<text text-anchor="start" x="28" y="-1364.5" font-family="Menlo" font-size="10.00">category</text>
-<text text-anchor="start" x="112" y="-1364.5" font-family="Menlo" font-size="10.00" fill="#6b7785">varchar(6)</text>
-<text text-anchor="start" x="28" y="-1346.5" font-family="Menlo" font-size="10.00">created</text>
-<text text-anchor="start" x="112" y="-1346.5" font-family="Menlo" font-size="10.00" fill="#6b7785">timestamp</text>
-<polygon fill="none" stroke="#9aa8b8" points="24,-1340 24,-1432 188,-1432 188,-1340 24,-1340"/>
+<polygon fill="#e4e7eb" stroke="none" points="25,-1431 25,-1449 187,-1449 187,-1431 25,-1431"/>
+<text text-anchor="start" x="28" y="-1437.5" font-family="Menlo" font-weight="bold" font-size="10.00">surveys</text>
+<text text-anchor="start" x="28" y="-1419.5" font-family="Menlo" font-weight="bold" font-size="10.00">program_id</text>
+<text text-anchor="start" x="88" y="-1419.5" font-family="Menlo" font-size="10.00" fill="#c2410c"> PK</text>
+<text text-anchor="start" x="112" y="-1418.5" font-family="Menlo" font-size="10.00" fill="#6b7785">int</text>
+<text text-anchor="start" x="28" y="-1400.5" font-family="Menlo" font-size="10.00">program_title</text>
+<text text-anchor="start" x="112" y="-1400.5" font-family="Menlo" font-size="10.00" fill="#6b7785">varchar(255)</text>
+<text text-anchor="start" x="28" y="-1382.5" font-family="Menlo" font-size="10.00">category</text>
+<text text-anchor="start" x="112" y="-1382.5" font-family="Menlo" font-size="10.00" fill="#6b7785">varchar(6)</text>
+<text text-anchor="start" x="28" y="-1364.5" font-family="Menlo" font-size="10.00">created</text>
+<text text-anchor="start" x="112" y="-1364.5" font-family="Menlo" font-size="10.00" fill="#6b7785">timestamp</text>
+<polygon fill="none" stroke="#9aa8b8" points="24,-1358 24,-1450 188,-1450 188,-1358 24,-1358"/>
 </g>
 <!-- fields -->
 <g id="node10" class="node">
 <title>fields</title>
-<polygon fill="#e4e7eb" stroke="none" points="58,-1295 58,-1313 154,-1313 154,-1295 58,-1295"/>
-<text text-anchor="start" x="61" y="-1301.5" font-family="Menlo" font-weight="bold" font-size="10.00">fields</text>
-<text text-anchor="start" x="61" y="-1283.5" font-family="Menlo" font-weight="bold" font-size="10.00">field</text>
-<text text-anchor="start" x="91" y="-1283.5" font-family="Menlo" font-size="10.00" fill="#c2410c"> PK</text>
+<polygon fill="#e4e7eb" stroke="none" points="58,-1313 58,-1331 154,-1331 154,-1313 58,-1313"/>
+<text text-anchor="start" x="61" y="-1319.5" font-family="Menlo" font-weight="bold" font-size="10.00">fields</text>
+<text text-anchor="start" x="61" y="-1301.5" font-family="Menlo" font-weight="bold" font-size="10.00">field</text>
+<text text-anchor="start" x="91" y="-1301.5" font-family="Menlo" font-size="10.00" fill="#c2410c"> PK</text>
+<text text-anchor="start" x="115" y="-1300.5" font-family="Menlo" font-size="10.00" fill="#6b7785">int</text>
+<text text-anchor="start" x="61" y="-1282.5" font-family="Menlo" font-size="10.00">hp6</text>
 <text text-anchor="start" x="115" y="-1282.5" font-family="Menlo" font-size="10.00" fill="#6b7785">int</text>
-<text text-anchor="start" x="61" y="-1264.5" font-family="Menlo" font-size="10.00">hp6</text>
+<text text-anchor="start" x="61" y="-1264.5" font-family="Menlo" font-size="10.00">hp9</text>
 <text text-anchor="start" x="115" y="-1264.5" font-family="Menlo" font-size="10.00" fill="#6b7785">int</text>
-<text text-anchor="start" x="61" y="-1246.5" font-family="Menlo" font-size="10.00">hp9</text>
-<text text-anchor="start" x="115" y="-1246.5" font-family="Menlo" font-size="10.00" fill="#6b7785">int</text>
-<text text-anchor="start" x="61" y="-1228.5" font-family="Menlo" font-size="10.00">ra1</text>
+<text text-anchor="start" x="61" y="-1246.5" font-family="Menlo" font-size="10.00">ra1</text>
+<text text-anchor="start" x="115" y="-1246.5" font-family="Menlo" font-size="10.00" fill="#6b7785">float8</text>
+<text text-anchor="start" x="61" y="-1228.5" font-family="Menlo" font-size="10.00">dec1</text>
 <text text-anchor="start" x="115" y="-1228.5" font-family="Menlo" font-size="10.00" fill="#6b7785">float8</text>
-<text text-anchor="start" x="61" y="-1210.5" font-family="Menlo" font-size="10.00">dec1</text>
+<text text-anchor="start" x="61" y="-1210.5" font-family="Menlo" font-size="10.00">ra2</text>
 <text text-anchor="start" x="115" y="-1210.5" font-family="Menlo" font-size="10.00" fill="#6b7785">float8</text>
-<text text-anchor="start" x="61" y="-1192.5" font-family="Menlo" font-size="10.00">ra2</text>
+<text text-anchor="start" x="61" y="-1192.5" font-family="Menlo" font-size="10.00">dec2</text>
 <text text-anchor="start" x="115" y="-1192.5" font-family="Menlo" font-size="10.00" fill="#6b7785">float8</text>
-<text text-anchor="start" x="61" y="-1174.5" font-family="Menlo" font-size="10.00">dec2</text>
+<text text-anchor="start" x="61" y="-1174.5" font-family="Menlo" font-size="10.00">ra3</text>
 <text text-anchor="start" x="115" y="-1174.5" font-family="Menlo" font-size="10.00" fill="#6b7785">float8</text>
-<text text-anchor="start" x="61" y="-1156.5" font-family="Menlo" font-size="10.00">ra3</text>
+<text text-anchor="start" x="61" y="-1156.5" font-family="Menlo" font-size="10.00">dec3</text>
 <text text-anchor="start" x="115" y="-1156.5" font-family="Menlo" font-size="10.00" fill="#6b7785">float8</text>
-<text text-anchor="start" x="61" y="-1138.5" font-family="Menlo" font-size="10.00">dec3</text>
+<text text-anchor="start" x="61" y="-1138.5" font-family="Menlo" font-size="10.00">ra4</text>
 <text text-anchor="start" x="115" y="-1138.5" font-family="Menlo" font-size="10.00" fill="#6b7785">float8</text>
-<text text-anchor="start" x="61" y="-1120.5" font-family="Menlo" font-size="10.00">ra4</text>
+<text text-anchor="start" x="61" y="-1120.5" font-family="Menlo" font-size="10.00">dec4</text>
 <text text-anchor="start" x="115" y="-1120.5" font-family="Menlo" font-size="10.00" fill="#6b7785">float8</text>
-<text text-anchor="start" x="61" y="-1102.5" font-family="Menlo" font-size="10.00">dec4</text>
+<text text-anchor="start" x="61" y="-1102.5" font-family="Menlo" font-size="10.00">ra0</text>
 <text text-anchor="start" x="115" y="-1102.5" font-family="Menlo" font-size="10.00" fill="#6b7785">float8</text>
-<text text-anchor="start" x="61" y="-1084.5" font-family="Menlo" font-size="10.00">ra0</text>
+<text text-anchor="start" x="61" y="-1084.5" font-family="Menlo" font-size="10.00">dec0</text>
 <text text-anchor="start" x="115" y="-1084.5" font-family="Menlo" font-size="10.00" fill="#6b7785">float8</text>
-<text text-anchor="start" x="61" y="-1066.5" font-family="Menlo" font-size="10.00">dec0</text>
-<text text-anchor="start" x="115" y="-1066.5" font-family="Menlo" font-size="10.00" fill="#6b7785">float8</text>
-<polygon fill="none" stroke="#9aa8b8" points="57,-1060 57,-1314 155,-1314 155,-1060 57,-1060"/>
+<polygon fill="none" stroke="#9aa8b8" points="57,-1078 57,-1332 155,-1332 155,-1078 57,-1078"/>
 </g>
 <!-- refimimages -->
 <g id="node12" class="node">
@@ -1155,37 +1157,37 @@
 <!-- exposures -->
 <g id="node25" class="node">
 <title>exposures</title>
-<polygon fill="#dfe6ee" stroke="none" points="25,-1877 25,-1895 187,-1895 187,-1877 25,-1877"/>
-<text text-anchor="start" x="28" y="-1883.5" font-family="Menlo" font-weight="bold" font-size="10.00">exposures</text>
-<text text-anchor="start" x="28" y="-1864.5" font-family="Menlo" font-size="10.00">job</text>
-<text text-anchor="start" x="118" y="-1864.5" font-family="Menlo" font-size="10.00" fill="#6b7785">bigint</text>
-<text text-anchor="start" x="28" y="-1846.5" font-family="Menlo" font-size="10.00">dataset</text>
-<text text-anchor="start" x="118" y="-1846.5" font-family="Menlo" font-size="10.00" fill="#6b7785">text</text>
-<text text-anchor="start" x="28" y="-1828.5" font-family="Menlo" font-size="10.00">expid</text>
-<text text-anchor="start" x="118" y="-1828.5" font-family="Menlo" font-size="10.00" fill="#6b7785">int</text>
-<text text-anchor="start" x="28" y="-1810.5" font-family="Menlo" font-size="10.00">dateobs</text>
-<text text-anchor="start" x="118" y="-1810.5" font-family="Menlo" font-size="10.00" fill="#6b7785">timestamp</text>
-<text text-anchor="start" x="28" y="-1792.5" font-family="Menlo" font-size="10.00">exptime</text>
-<text text-anchor="start" x="118" y="-1792.5" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
-<text text-anchor="start" x="28" y="-1774.5" font-family="Menlo" font-size="10.00">program_id</text>
-<text text-anchor="start" x="118" y="-1774.5" font-family="Menlo" font-size="10.00" fill="#6b7785">int</text>
-<text text-anchor="start" x="28" y="-1756.5" font-family="Menlo" font-size="10.00">execution_plan</text>
+<polygon fill="#dfe6ee" stroke="none" points="25,-1895 25,-1913 187,-1913 187,-1895 25,-1895"/>
+<text text-anchor="start" x="28" y="-1901.5" font-family="Menlo" font-weight="bold" font-size="10.00">exposures</text>
+<text text-anchor="start" x="28" y="-1882.5" font-family="Menlo" font-size="10.00">job</text>
+<text text-anchor="start" x="118" y="-1882.5" font-family="Menlo" font-size="10.00" fill="#6b7785">bigint</text>
+<text text-anchor="start" x="28" y="-1864.5" font-family="Menlo" font-size="10.00">dataset</text>
+<text text-anchor="start" x="118" y="-1864.5" font-family="Menlo" font-size="10.00" fill="#6b7785">text</text>
+<text text-anchor="start" x="28" y="-1846.5" font-family="Menlo" font-size="10.00">expid</text>
+<text text-anchor="start" x="118" y="-1846.5" font-family="Menlo" font-size="10.00" fill="#6b7785">int</text>
+<text text-anchor="start" x="28" y="-1828.5" font-family="Menlo" font-size="10.00">dateobs</text>
+<text text-anchor="start" x="118" y="-1828.5" font-family="Menlo" font-size="10.00" fill="#6b7785">timestamp</text>
+<text text-anchor="start" x="28" y="-1810.5" font-family="Menlo" font-size="10.00">exptime</text>
+<text text-anchor="start" x="118" y="-1810.5" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
+<text text-anchor="start" x="28" y="-1792.5" font-family="Menlo" font-size="10.00">program_id</text>
+<text text-anchor="start" x="118" y="-1792.5" font-family="Menlo" font-size="10.00" fill="#6b7785">int</text>
+<text text-anchor="start" x="28" y="-1774.5" font-family="Menlo" font-size="10.00">execution_plan</text>
+<text text-anchor="start" x="118" y="-1774.5" font-family="Menlo" font-size="10.00" fill="#6b7785">smallint</text>
+<text text-anchor="start" x="28" y="-1756.5" font-family="Menlo" font-size="10.00">pass</text>
 <text text-anchor="start" x="118" y="-1756.5" font-family="Menlo" font-size="10.00" fill="#6b7785">smallint</text>
-<text text-anchor="start" x="28" y="-1738.5" font-family="Menlo" font-size="10.00">pass</text>
+<text text-anchor="start" x="28" y="-1738.5" font-family="Menlo" font-size="10.00">segment</text>
 <text text-anchor="start" x="118" y="-1738.5" font-family="Menlo" font-size="10.00" fill="#6b7785">smallint</text>
-<text text-anchor="start" x="28" y="-1720.5" font-family="Menlo" font-size="10.00">segment</text>
+<text text-anchor="start" x="28" y="-1720.5" font-family="Menlo" font-size="10.00">observation</text>
 <text text-anchor="start" x="118" y="-1720.5" font-family="Menlo" font-size="10.00" fill="#6b7785">smallint</text>
-<text text-anchor="start" x="28" y="-1702.5" font-family="Menlo" font-size="10.00">observation</text>
+<text text-anchor="start" x="28" y="-1702.5" font-family="Menlo" font-size="10.00">visit</text>
 <text text-anchor="start" x="118" y="-1702.5" font-family="Menlo" font-size="10.00" fill="#6b7785">smallint</text>
-<text text-anchor="start" x="28" y="-1684.5" font-family="Menlo" font-size="10.00">visit</text>
+<text text-anchor="start" x="28" y="-1684.5" font-family="Menlo" font-size="10.00">exposure</text>
 <text text-anchor="start" x="118" y="-1684.5" font-family="Menlo" font-size="10.00" fill="#6b7785">smallint</text>
-<text text-anchor="start" x="28" y="-1666.5" font-family="Menlo" font-size="10.00">exposure</text>
-<text text-anchor="start" x="118" y="-1666.5" font-family="Menlo" font-size="10.00" fill="#6b7785">smallint</text>
-<text text-anchor="start" x="28" y="-1648.5" font-family="Menlo" font-size="10.00">visit_id</text>
-<text text-anchor="start" x="118" y="-1648.5" font-family="Menlo" font-size="10.00" fill="#6b7785">varchar(19)</text>
-<text text-anchor="start" x="28" y="-1630.5" font-family="Menlo" font-size="10.00">observation_id</text>
-<text text-anchor="start" x="118" y="-1630.5" font-family="Menlo" font-size="10.00" fill="#6b7785">varchar(28)</text>
-<polygon fill="none" stroke="#9aa8b8" points="24,-1624 24,-1896 188,-1896 188,-1624 24,-1624"/>
+<text text-anchor="start" x="28" y="-1666.5" font-family="Menlo" font-size="10.00">visit_id</text>
+<text text-anchor="start" x="118" y="-1666.5" font-family="Menlo" font-size="10.00" fill="#6b7785">varchar(19)</text>
+<text text-anchor="start" x="28" y="-1648.5" font-family="Menlo" font-size="10.00">observation_id</text>
+<text text-anchor="start" x="118" y="-1648.5" font-family="Menlo" font-size="10.00" fill="#6b7785">varchar(28)</text>
+<polygon fill="none" stroke="#9aa8b8" points="24,-1642 24,-1914 188,-1914 188,-1642 24,-1642"/>
 </g>
 <!-- l2files&#45;&gt;refimimages -->
 <g id="edge19" class="edge">

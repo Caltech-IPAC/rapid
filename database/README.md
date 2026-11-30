@@ -99,7 +99,9 @@ the pipeline imports.
   `2026-11-23-pixel-area-map.sql` (one nullable column on `l2files`,
   which intake writes), then `2026-11-24-datasets.sql` (the `datasets`
   table, every dataset the existing runs name registered in it, then the
-  foreign key from `runs.dataset`).
+  foreign key from `runs.dataset`), then `2026-11-24-psfs-psf-set.sql`
+  (`psfs.psf_set`, the reference PSF's set in its key and in
+  `psfs_official`'s key match).
 
   Applying one is one command, run by whoever merges the pull request that
   adds it, from their own workstation under its instance role, with no
