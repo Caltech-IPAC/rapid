@@ -593,7 +593,8 @@ def _xsource_row(**columns) -> dict:
     return {"source_job": 11, "sid": 3, "x": 50.0, "y": 40.0, "fluxap1": 380.0, "fluxerrap1": 12.0,
             "fluxfit": 400.0, "snrfit": 40.0, "flagsfit": 4, "redchi": 1.25,
             "awinimage": 1.5, "bwinimage": 1.2, "errx2win": 4.0e-4, "erry2win": 9.0e-4,
-            "errawinworld": 4.0e-7, "errbwinworld": 3.0e-7, "errthetawinworld": 0.0, **columns}
+            "errawinworld": 4.0e-7, "errbwinworld": 3.0e-7, "errthetawinworld": 0.0,
+            "x2win": 0.61, "y2win": 0.58, "xywin": -0.047, **columns}
 
 
 def test_the_pixel_uncertainties_are_the_roots_of_sextractors_variances():
@@ -621,6 +622,20 @@ def test_an_xsource_stored_before_the_columns_has_null_uncertainties():
     fields = xsource_fields(_xsource_row(errx2win=None, erry2win=None, errawinworld=None,
                                          errbwinworld=None, errthetawinworld=None))
     assert (fields["xerr"], fields["yerr"], fields["raerr"], fields["decerr"]) == (None,) * 4
+
+
+def test_the_second_moments_are_sextractors_as_stored():
+    """``ixx``, ``iyy``, ``ixy`` are the windowed moments unchanged, in pixel^2; the cross term may be negative."""
+    fields = xsource_fields(_xsource_row())
+    assert (fields["ixx"], fields["iyy"], fields["ixy"]) == pytest.approx((0.61, 0.58, -0.047))
+    assert not {"x2win", "y2win", "xywin"} & set(fields)
+
+
+@pytest.mark.parametrize("missing", [None, float("nan"), float("inf")])
+def test_a_second_moment_not_stored_or_not_finite_is_null(missing):
+    fields = xsource_fields(_xsource_row(x2win=missing, xywin=missing))
+    assert (fields["ixx"], fields["ixy"]) == (None, None)
+    assert fields["iyy"] == pytest.approx(0.58)
 
 
 @pytest.mark.parametrize("bad", [{"errx2win": -1.0e-4}, {"errx2win": float("nan")}])

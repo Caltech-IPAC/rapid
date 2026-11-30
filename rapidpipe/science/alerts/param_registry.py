@@ -391,21 +391,26 @@ DIA_SOURCE_PARAMS = (
     Param("dipoleAngle",   ["null", "float"],  "Dipole orientation (stub) [deg]",
                     NOT_USED, "dipole analysis (not run)"),
 
-    # --- Shape moments (all stubs) --------------------------------------------
-    Param("ixx",           ["null", "float"],  "Adaptive second moment Ixx (stub) [arcsec^2]",
-                    STUB, "shape measurement (not in DB flow; SExtractor moments in file flow)"),
-    Param("iyy",           ["null", "float"],  "Adaptive second moment Iyy (stub) [arcsec^2]",
-                    STUB, "shape measurement"),
-    Param("ixy",           ["null", "float"],  "Adaptive second moment Ixy (stub) [arcsec^2]",
-                    STUB, "shape measurement"),
-    Param("ixxErr",        ["null", "float"],  "Uncertainty in ixx (stub) [arcsec^2]",
-                    STUB, "shape measurement"),
-    Param("iyyErr",        ["null", "float"],  "Uncertainty in iyy (stub) [arcsec^2]",
-                    STUB, "shape measurement"),
-    Param("ixyErr",        ["null", "float"],  "Uncertainty in ixy (stub) [arcsec^2]",
-                    STUB, "shape measurement"),
-    Param("elong",         ["null", "float"],  "Elongation of source: ratio of major to minor axis (stub)",
-                    STUB, "shape measurement (SExtractor ELONGATION in file flow)"),
+    # --- Shape moments ---------------------------------------------------------
+    # SExtractor's windowed second moments on the difference image, as stored (rapid_docs
+    # decision-second-moments); null for a detection stored before xsources kept them.
+    # TODO: evaluate arcsec^2 on the sky's axes instead of pixel^2 on the detector's.
+    Param("ixx",           ["null", "float"],  "Windowed second moment of the source along the "
+                    "detector's x axis (X2WIN_IMAGE); null if not stored [pixel^2]",
+                    IMPLEMENTED, "xsources.x2win", attr="ixx"),
+    Param("iyy",           ["null", "float"],  "Windowed second moment of the source along the "
+                    "detector's y axis (Y2WIN_IMAGE); null if not stored [pixel^2]",
+                    IMPLEMENTED, "xsources.y2win", attr="iyy"),
+    Param("ixy",           ["null", "float"],  "Windowed cross moment of the source in the "
+                    "detector's x and y (XYWIN_IMAGE); null if not stored [pixel^2]",
+                    IMPLEMENTED, "xsources.xywin", attr="ixy"),
+    # stubs: SExtractor measures no uncertainty on the moments
+    Param("ixxErr",        ["null", "float"],  "Uncertainty in ixx (stub) [pixel^2]",
+                    STUB, "not measured"),
+    Param("iyyErr",        ["null", "float"],  "Uncertainty in iyy (stub) [pixel^2]",
+                    STUB, "not measured"),
+    Param("ixyErr",        ["null", "float"],  "Uncertainty in ixy (stub) [pixel^2]",
+                    STUB, "not measured"),
 
     # --- Flags -----------------------------------------------------------------
     Param("psfFitFlags",   "long",             "Bitmask of PhotUtils PSFPhotometry fit-condition flags; "

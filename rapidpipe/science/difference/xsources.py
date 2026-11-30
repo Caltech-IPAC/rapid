@@ -92,6 +92,9 @@ POSITION_ERROR_COLUMNS = (
     ("ERRTHETAWIN_WORLD", "errthetawinworld"),
 )
 
+#: SExtractor's windowed second moments [pixel^2] (not in `dev`'s table), null as above.
+MOMENT_COLUMNS = (("X2WIN_IMAGE", "x2win"), ("Y2WIN_IMAGE", "y2win"), ("XYWIN_IMAGE", "xywin"))
+
 #: The extra columns of ``xsources``: computed name, column, integer-valued
 #: (`dev`'s loader's ``extra_cols``, in its order).
 EXTRA_COLUMNS = (
@@ -654,8 +657,8 @@ def xsource_rows(catalog, extra: dict[str, np.ndarray], *, isdiffpos: bool, key:
     Returns
     -------
     tuple
-        The columns of :data:`SEXTRACTOR_COLUMNS`, :data:`POSITION_ERROR_COLUMNS`
-        and :data:`EXTRA_COLUMNS` and the set's own (``xsid`` not among them), for the kept rows; and
+        The columns of :data:`SEXTRACTOR_COLUMNS`, :data:`POSITION_ERROR_COLUMNS`,
+        :data:`MOMENT_COLUMNS` and :data:`EXTRA_COLUMNS` and the set's own (``xsid`` not among them), for the kept rows; and
         the number of rows read.
     """
     n = len(catalog)
@@ -666,7 +669,7 @@ def xsource_rows(catalog, extra: dict[str, np.ndarray], *, isdiffpos: bool, key:
     rows = np.flatnonzero(keep)
     m = len(rows)
     out: dict[str, Any] = {name: np.asarray(catalog[source])[rows] for source, name in SEXTRACTOR_COLUMNS}
-    for source, name in POSITION_ERROR_COLUMNS:           # null when the catalog lacks the column
+    for source, name in POSITION_ERROR_COLUMNS + MOMENT_COLUMNS:   # null when the catalog lacks the column
         values = (np.asarray(catalog[source], dtype=np.float64)[rows] if source in catalog.colnames
                   else np.full(m, np.nan))
         out[name] = np.where(np.isfinite(values), values, np.nan)
@@ -721,7 +724,7 @@ def xsources_table(parts: Sequence[dict[str, np.ndarray]]):
             table[name] = pa.array(np.round(np.where(finite, values, 0)).astype(np.int16), mask=~finite)
         else:
             table[name] = pa.array(np.where(finite, values, 0.0), mask=~finite)
-    for _, name in POSITION_ERROR_COLUMNS:
+    for _, name in POSITION_ERROR_COLUMNS + MOMENT_COLUMNS:
         values = joined(name).astype(np.float64)
         finite = np.isfinite(values)
         table[name] = pa.array(np.where(finite, values, 0.0), mask=~finite)
@@ -729,7 +732,7 @@ def xsources_table(parts: Sequence[dict[str, np.ndarray]]):
 
 
 __all__: Sequence[str] = (
-    "CATALOG_FILL_VALUE", "EDGE_MARGIN", "EXTRA_COLUMNS", "PHOTUTILS_COLUMNS", "POSITION_ERROR_COLUMNS",
+    "CATALOG_FILL_VALUE", "EDGE_MARGIN", "EXTRA_COLUMNS", "MOMENT_COLUMNS", "PHOTUTILS_COLUMNS", "POSITION_ERROR_COLUMNS",
     "SEXTRACTOR_COLUMNS", "aperture_snr",
     "catalog_extra_columns", "daofind_columns", "extra_columns", "fit_selection", "photutils_columns",
     "positions_within_image", "prefilter", "prefilter_table", "rb_input", "read_catalog", "snap_to_daofind_peak", "threshold",

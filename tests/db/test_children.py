@@ -243,6 +243,27 @@ def test_a_sets_position_errors_load_and_a_set_written_without_them_reads_null(c
     assert _one(conn, "SELECT count(*) FROM ONLY xsources") == [(0,)]
 
 
+def test_a_sets_second_moments_load_and_a_set_written_without_them_reads_null(connect, tmp_path):
+    """The three SExtractor second-moment columns are nullable, as the position errors are."""
+    conn = connect()
+    run = new_run(conn, live=True)
+    with_moments = [{**row, "x2win": 0.61, "y2win": 0.58, "xywin": -0.047}
+                    for row in xsource_rows(NOV4 + 0.7, 8, n=1)]
+    jobs = []
+    for expid, rows in ((1, with_moments), (2, xsource_rows(NOV4 + 0.7, 8, n=1))):
+        key = {"dataset": DATASET, "expid": expid, "sca": 8, "fid": 1}
+        rows = [{**row, "expid": expid} for row in rows]
+        job = new_job(conn, run, expects=[{"product": "sources", "key": key, "binding": None}])
+        publish(conn, job, 1, write_attempt(tmp_path / f"attempt{expid}", {
+            "sources": source_rows(NOV4 + 0.7, 8, expid=expid), "xsources": rows}))
+        jobs.append(job)
+
+    stored, older = (_one(conn, "SELECT x2win, y2win, xywin FROM xsources_20261104_8 WHERE job = %s", (job,))
+                     for job in jobs)
+    assert stored == [pytest.approx((0.61, 0.58, -0.047))]
+    assert older == [(None,) * 3]
+
+
 def test_a_set_with_its_sources_skipped_still_binds_and_its_xsources_are_official(connect, tmp_path):
     """[difference] skip_loading_sources_records: the set declares sources with no rows (empty_ok)."""
     conn = connect()

@@ -72,6 +72,10 @@ class Source:
     yerr: float | None = None
     raerr: float | None = None
     decerr: float | None = None
+    # SExtractor's windowed second moments, pixel^2 on the detector's axes (decision-second-moments)
+    ixx: float | None = None
+    iyy: float | None = None
+    ixy: float | None = None
     fluxfit: float | None = None
     fluxerr: float | None = None
     flags: int = 0

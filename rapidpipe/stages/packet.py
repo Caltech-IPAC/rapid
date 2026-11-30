@@ -321,7 +321,8 @@ XSOURCE_COLUMNS = (
     " s.fluxap1, s.fluxerrap1, s.fluxfit, s.snrfit, s.flagsfit, s.redchi, s.npixfit, s.cfit,"
     " s.sharpness, s.roundness1, s.roundness2, s.awinimage, s.bwinimage, s.field, s.hp6, s.hp9,"
     " s.pid, s.isdiffpos, s.rb, s.rblabel,"
-    " s.errx2win, s.erry2win, s.errawinworld, s.errbwinworld, s.errthetawinworld" + EXPOSURE_COLUMNS)
+    " s.errx2win, s.erry2win, s.errawinworld, s.errbwinworld, s.errthetawinworld,"
+    " s.x2win, s.y2win, s.xywin" + EXPOSURE_COLUMNS)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -438,7 +439,9 @@ def xsource_fields(row: dict) -> dict:
     without both widths. ``xerr``, ``yerr`` are the square roots of
     ``ERRX2WIN_IMAGE``, ``ERRY2WIN_IMAGE`` and ``raerr``, ``decerr`` are
     :func:`sky_errors` of the position's error ellipse (new, not `dev`'s),
-    null for a row stored before the columns were.
+    null for a row stored before the columns were. ``ixx``, ``iyy``,
+    ``ixy`` are ``X2WIN_IMAGE``, ``Y2WIN_IMAGE``, ``XYWIN_IMAGE`` as stored,
+    in pixel^2 (new, not `dev`'s), null likewise.
 
     Parameters
     ----------
@@ -461,6 +464,8 @@ def xsource_fields(row: dict) -> dict:
     raerr, decerr = sky_errors(out.pop("errawinworld"), out.pop("errbwinworld"),
                                out.pop("errthetawinworld"))
     out.update(xerr=xerr, yerr=yerr, raerr=raerr, decerr=decerr)
+    # TODO: evaluate arcsec^2 on the sky's axes (rapid_docs decision-second-moments)
+    out.update(ixx=_finite(out.pop("x2win")), iyy=_finite(out.pop("y2win")), ixy=_finite(out.pop("xywin")))
     out.update(xfit=float(x) - 1.0, yfit=float(y) - 1.0, apflux=fluxap, apfluxerr=fluxerrap,
                fluxfit=fluxfit if fitted else fluxap,
                fluxerr=fluxfit / snrfit if fitted else fluxerrap,

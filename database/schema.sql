@@ -601,6 +601,9 @@ CREATE TABLE xsources (
     errawinworld real,                               -- ERRAWIN_WORLD, deg
     errbwinworld real,                               -- ERRBWIN_WORLD, deg
     errthetawinworld real,                           -- ERRTHETAWIN_WORLD, deg from the RA axis
+    x2win real,                                      -- X2WIN_IMAGE, pixel^2; null: published before the column
+    y2win real,                                      -- Y2WIN_IMAGE
+    xywin real,                                      -- XYWIN_IMAGE
     UNIQUE (job, xsid)
 );
 

@@ -178,6 +178,24 @@ def test_the_rows_carry_sextractors_position_errors_and_one_not_finite_is_null()
     assert first["errx2win"] == pytest.approx(float(catalog["ERRX2WIN_IMAGE"][0]))
 
 
+def test_the_rows_carry_sextractors_second_moments_and_one_not_finite_is_null():
+    catalog = xsources.read_catalog(CATALOG)[3:5]
+    assert float(catalog["XYWIN_IMAGE"][1]) < 0          # the cross term keeps its sign
+    catalog["X2WIN_IMAGE"][1] = np.nan
+    rows, _ = xsources.xsource_rows(catalog, {}, isdiffpos=True, key=KEY, pid=1, mjdobs=1.0,
+                                    naxis1=120, naxis2=120, thresholds=thresholds({}))
+    first, second = xsources.xsources_table([rows]).to_pylist()
+    for source, name in xsources.MOMENT_COLUMNS:
+        assert first[name] == pytest.approx(float(catalog[source][0]))
+    assert second["x2win"] is None
+    assert second["xywin"] == pytest.approx(float(catalog["XYWIN_IMAGE"][1]))
+    catalog.remove_column("Y2WIN_IMAGE")             # a catalog made without one of the columns
+    rows, _ = xsources.xsource_rows(catalog, {}, isdiffpos=True, key=KEY, pid=1, mjdobs=1.0,
+                                    naxis1=120, naxis2=120, thresholds=thresholds({}))
+    first, second = xsources.xsources_table([rows]).to_pylist()
+    assert first["y2win"] is None and second["y2win"] is None
+
+
 def test_a_missing_extra_value_is_null_and_rblabel_minus_one_stays():
     catalog = xsources.read_catalog(CATALOG)[3:4]
     extra = {"sumrat": np.array([np.nan]), "rb_score": np.array([np.nan]),

@@ -350,7 +350,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Adaptive second moment Ixx (stub) [arcsec^2]"
+            "doc": "Windowed second moment of the source along the detector's x axis (X2WIN_IMAGE); null if not stored [pixel^2]"
         },
         {
             "name": "iyy",
@@ -359,7 +359,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Adaptive second moment Iyy (stub) [arcsec^2]"
+            "doc": "Windowed second moment of the source along the detector's y axis (Y2WIN_IMAGE); null if not stored [pixel^2]"
         },
         {
             "name": "ixy",
@@ -368,7 +368,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Adaptive second moment Ixy (stub) [arcsec^2]"
+            "doc": "Windowed cross moment of the source in the detector's x and y (XYWIN_IMAGE); null if not stored [pixel^2]"
         },
         {
             "name": "ixxErr",
@@ -377,7 +377,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Uncertainty in ixx (stub) [arcsec^2]"
+            "doc": "Uncertainty in ixx (stub) [pixel^2]"
         },
         {
             "name": "iyyErr",
@@ -386,7 +386,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Uncertainty in iyy (stub) [arcsec^2]"
+            "doc": "Uncertainty in iyy (stub) [pixel^2]"
         },
         {
             "name": "ixyErr",
@@ -395,16 +395,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Uncertainty in ixy (stub) [arcsec^2]"
-        },
-        {
-            "name": "elong",
-            "type": [
-                "null",
-                "float"
-            ],
-            "default": null,
-            "doc": "Elongation of source: ratio of major to minor axis (stub)"
+            "doc": "Uncertainty in ixy (stub) [pixel^2]"
         },
         {
             "name": "psfFitFlags",
