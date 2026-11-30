@@ -498,3 +498,57 @@ def test_run_cleanup_lists_without_removing_and_removes_with_delete(capsys, conn
     code, out, err = _run(capsys, "run", "cleanup", "--run", str(run), "--delete")
     assert (code, err, json.loads(out)["deleted"]) == (ExitCode.SUCCESS, "", 1)
     assert not left.exists() and not (tmp_path / str(run)).exists()
+
+
+def _fake_stage(job) -> None:
+    """A stand-in for intake, difference and packet: its stage's minimal rows and manifest."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from tests.db.test_reprocess import stage_outputs
+
+    tables, empty = stage_outputs(job.stage)
+    for table, rows in tables.items():
+        pq.write_table(pa.Table.from_pylist(rows), job.path / f"{table}.parquet")
+    job.write_manifest([(table, f"{table}.parquet") for table in tables], empty_ok=empty)
+
+
+def test_reprocess_dry_run_prints_the_chain_and_records_nothing_and_an_unknown_stem_exits_64(
+        capsys, connect, tmp_path, monkeypatch):
+    from rapidpipe.cli import main as cli
+    from tests.db.test_reprocess import STEM, world
+
+    w, run, _ = world(connect, tmp_path)
+    monkeypatch.setattr(cli.launch, "batch_client", _never_batch)
+    code, out, err = _run(capsys, "reprocess", "--run", str(run), "--stem", STEM, "--dry-run")
+    assert (code, err) == (ExitCode.SUCCESS, "")
+    assert [s["stage"] for s in json.loads(out)["submissions"]] == ["intake", "difference", "packet"]
+    code, out, err = _run(capsys, "reprocess", "--run", str(run), "--stem", STEM, "--skip-intake", "--dry-run")
+    assert [s["stage"] for s in json.loads(out)["submissions"]] == ["difference", "packet"]
+    assert w.rows("SELECT count(*) FROM jobs WHERE run = %s", (run,)) == [(5,)]
+
+    code, out, err = _run(capsys, "reprocess", "--run", str(run), "--stem", "r0034201001001004001_0001_wfi09_f184",
+                          "--dry-run")
+    assert (code, out) == (ExitCode.USAGE, "")
+    assert "no official l2files row" in err
+    code, out, err = _run(capsys, "reprocess", "--run", str(run), "--stem", STEM)
+    assert code == ExitCode.USAGE and "--job-definition is required" in err
+
+
+def test_reprocess_local_runs_the_chain_here_and_binds_each_job_under_the_live_run(
+        capsys, connect, tmp_path, monkeypatch):
+    from rapidpipe.cli import main as cli
+    from tests.db.test_reprocess import KEY, STEM, world
+
+    w, run, _ = world(connect, tmp_path)
+    monkeypatch.setenv("RAPIDPIPE_OUTPUTS_ROOT", (tmp_path / "outputs").as_uri())
+    monkeypatch.setattr(cli, "_stage_run", lambda stage: _fake_stage)
+    monkeypatch.setattr(cli, "_send_own_set", lambda connect_job, job_id: {"held": True})   # no Kafka here
+    code, out, err = _run(capsys, "reprocess", "--run", str(run), "--stem", STEM, "--local")
+    assert code == ExitCode.SUCCESS, err
+    result = json.loads(out)
+    assert result["complete"] and [j["stage"] for j in result["jobs"]] == ["intake", "difference", "packet"]
+    jobs = [j["job"] for j in result["jobs"]]
+    assert w.rows("SELECT product, job FROM official WHERE closed_at IS NULL AND key = %s::jsonb"
+                  " ORDER BY product", (json.dumps(KEY),)) == [
+        ("diffimages", jobs[1]), ("l2files", jobs[0]), ("packets", jobs[2]), ("sources", jobs[1])]

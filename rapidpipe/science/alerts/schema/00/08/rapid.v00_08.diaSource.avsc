@@ -164,6 +164,24 @@
             "doc": "Uncertainty in apFlux (stub) [nJy]"
         },
         {
+            "name": "zeroPoint",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "AB zero point of the image the fluxes were measured on: the magnitude of 1 DN/s [mag]"
+        },
+        {
+            "name": "pixelAreaFactor",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Pixel area map value at the source position, a factor in the fluxes; null when the image has no map"
+        },
+        {
             "name": "scienceFlux",
             "type": [
                 "null",
@@ -251,7 +269,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "PSF-fit sharpness parameter"
+            "doc": "DAOFIND sharpness: the central pixel's excess over its neighbors, over the smoothed peak; high for a cosmic ray, low for an extended source"
         },
         {
             "name": "roundness1",
@@ -260,7 +278,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "PSF-fit roundness parameter 1"
+            "doc": "DAOFIND roundness from the source's symmetry about its center (SROUND); 0 is round"
         },
         {
             "name": "roundness2",
@@ -269,7 +287,16 @@
                 "float"
             ],
             "default": null,
-            "doc": "PSF-fit roundness parameter 2"
+            "doc": "DAOFIND roundness: the difference of the Gaussian fit heights along x and y over their mean (GROUND); 0 is round"
+        },
+        {
+            "name": "elongation",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Ratio of the source's windowed long to short width (AWIN_IMAGE / BWIN_IMAGE); 1 is round"
         },
         {
             "name": "peak",
@@ -481,7 +508,7 @@
                 "double"
             ],
             "default": null,
-            "doc": "MJD of the earliest exposure coadded into the reference image this detection was made against (UTC scale) [MJD] (stub)"
+            "doc": "Start MJD of the earliest exposure, among those coadded into the reference image this detection was made against, whose footprint holds this position; null if none does (UTC scale) [MJD]"
         },
         {
             "name": "lastRefMjd",
@@ -490,7 +517,7 @@
                 "double"
             ],
             "default": null,
-            "doc": "MJD of the latest exposure coadded into the reference image this detection was made against (UTC scale) [MJD] (stub)"
+            "doc": "Start MJD of the latest exposure, among those coadded into the reference image this detection was made against, whose footprint holds this position; null if none does (UTC scale) [MJD]"
         },
         {
             "name": "refMayContainObject",

@@ -80,12 +80,25 @@ class Source:
     sharpness: float | None = None
     roundness1: float | None = None
     roundness2: float | None = None
+    # the ratio of the windowed long to short width (new, not dev's: an xsource's AWIN_IMAGE
+    # over BWIN_IMAGE); 1 is round. None for a source without them
+    elongation: float | None = None
     peak: float | None = None
     # aperture flux and its error (new, not dev's: an xsource's FLUX_APER_1
     # and FLUXERR_APER_1, rapid_docs decision-packets-from-xsources; None for a source)
     apflux: float | None = None
     apfluxerr: float | None = None
     exptime: float | None = None
+    # the nJy calibration (new, not dev's; rapid_docs decision-fluxes-in-njy): the image's AB
+    # zero point and its pixel area map's CRDS name, read from its l2files row, and the map's
+    # value at (xfit, yfit), set when the fluxes are calibrated; None where there is none
+    zptmag: float | None = None
+    pixel_area_map: str | None = None
+    pixel_area_factor: float | None = None
+    # the reference's dates at this position (new, not dev's; rapid_docs
+    # decision-reference-dates), set by the packet stage; None where no frame holds it
+    first_ref_mjd: float | None = None
+    last_ref_mjd: float | None = None
     # Roman observation identifiers, from the exposures row (migration
     # 20261015; null for exposures ingested before it). `pass` is a Python
     # keyword, hence obs_pass; the wire name is still "pass".
@@ -112,9 +125,10 @@ class Source:
     rb_version: str | None = None
 
     # fields filled after construction (association, assembly stamping,
-    # KONA); never storage columns
+    # KONA, the nJy calibration, the reference's dates); never storage columns
     FILLED_LATER = frozenset({"aid", "time_proc", "is_ss_candidate",
-                              "rb_threshold", "rb_version"})
+                              "rb_threshold", "rb_version", "pixel_area_factor",
+                              "first_ref_mjd", "last_ref_mjd"})
 
     @property
     def snr(self) -> float | None:
@@ -237,8 +251,10 @@ class ForcedPhot:
 
     Filled by AlertDataProvider from the per-chip forced-photometry run
     (alerts.forced_phot), cached per chip as a table and expanded per
-    object. Fluxes are instrumental (image units), like diaSource.psfFlux;
-    the nJy calibration is pending for both. ``flags`` ORs the difference-
+    object. Fluxes are in nJy, like diaSource.psfFlux, calibrated by the
+    measured image's zero point and pixel area map when the record is made
+    (rapid_docs decision-fluxes-in-njy); the ``forced`` table keeps them
+    instrumental. ``flags`` ORs the difference-
     and science-image fit flags (photutils bits plus forced_phot.FLAG_*).
     """
     forced_id: int
@@ -259,6 +275,10 @@ class ForcedPhot:
     # stage passes it from the window image's l2files row. TODO (Emily, 2026-11-16): the forced
     # row should store it, so a record read back from the table carries its own.
     exptime: float | None = None
+    # the measured image's AB zero point and its pixel area map's value at the measurement's
+    # position, with which the fluxes above were calibrated; None where there is none
+    zptmag: float | None = None
+    pixel_area_factor: float | None = None
 
 
 @dataclass

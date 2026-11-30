@@ -935,6 +935,56 @@ def select_by_coverage(reference: dict, pool: list[tuple[tuple, dict]],
     return held
 
 
+def psf_input(snap: Snapshot, fid: int, sca: int, kind: str = "science") -> dict:
+    """The official PSF of a filter and SCA as a job's input row, with the binding it was read through.
+
+    Parameters
+    ----------
+    snap : Snapshot
+        The pass's read of the tables.
+    fid, sca : int
+        The filter and SCA.
+    kind : str
+        The ``psfs`` key's kind, ``science`` by default.
+
+    Returns
+    -------
+    dict
+        ``{"product", "key", "source_job", "binding"}``; ``NotFound`` when the dataset has no
+        official row of that key.
+    """
+    if (fid, sca, kind) not in snap.psfs:
+        raise NotFound(f"no official {kind} psfs row for fid {fid} sca {sca} in {snap.dataset}")
+    job, binding = snap.psfs[fid, sca, kind]
+    return {"product": "psfs", "key": {"dataset": snap.dataset, "fid": fid, "sca": sca, "kind": kind},
+            "source_job": job, "binding": binding}
+
+
+def packet_catalogs(snap: Snapshot) -> list[str]:
+    """The catalogs a packet job names: each of ``gaia``, ``ned``, ``lvs`` and ``ss`` whose
+    ``[packet] <name>_match`` is on.
+
+    Parameters
+    ----------
+    snap : Snapshot
+        The pass's read of the tables.
+
+    Returns
+    -------
+    list of str
+        The names, in that order; ``NotFound`` names any the dataset has no official
+        ``catalogs`` binding for.
+    """
+    # A switch the run's body lacks is off: the body was resolved before that catalog
+    # existed and the run never named it (ss joined on 2026-11-12).
+    wanted = [n for n in ("gaia", "ned", "lvs", "ss") if snap.settings["packet"].get(f"{n}_match", False)]
+    missing = [n for n in wanted if n not in snap.catalogs]
+    if missing:
+        raise NotFound(f"the run has no official catalogs binding named {', '.join(missing)} for the"
+                       f" packet stage, and [packet] {', '.join(f'{n}_match' for n in missing)} is on")
+    return wanted
+
+
 def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
          max_intake: int = 100, max_submissions: int | None = None,
          ids: Mapping[str, int | None] | None = None) -> tuple[list[dict], dict]:
@@ -976,11 +1026,7 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
         return int(job["scope"]["expid"]), int(job["scope"]["sca"]), int(job["scope"]["fid"])
 
     def psf(fid, sca, kind):
-        if (fid, sca, kind) not in snap.psfs:
-            raise NotFound(f"no official {kind} psfs row for fid {fid} sca {sca} in {d}")
-        job, binding = snap.psfs[fid, sca, kind]
-        return {"product": "psfs", "key": {"dataset": d, "fid": fid, "sca": sca, "kind": kind},
-                "source_job": job, "binding": binding}
+        return psf_input(snap, fid, sca, kind)
 
     out: list[dict] = []
     stems = list(stems)
@@ -1095,13 +1141,7 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
     for k, row in sorted(after.items()):
         if k not in snap.sources or k in snap.packets or k in packet_keys:
             continue
-        # A switch the run's body lacks is off: the body was resolved before that catalog
-        # existed and the run never named it (ss joined on 2026-11-12).
-        wanted = [n for n in ("gaia", "ned", "lvs", "ss") if snap.settings["packet"].get(f"{n}_match", False)]
-        missing = [n for n in wanted if n not in snap.catalogs]
-        if missing:
-            raise NotFound(f"the run has no official catalogs binding named {', '.join(missing)} for the"
-                           f" packet stage, and [packet] {', '.join(f'{n}_match' for n in missing)} is on")
+        wanted = packet_catalogs(snap)
         expid, sca, fid = k
         out.append({"stage": "packet", "scope": {"expid": expid, "sca": sca, "fid": fid},
                     "inputs": [{"product": "refimages", "key": {"dataset": d, "field": row["field"],
