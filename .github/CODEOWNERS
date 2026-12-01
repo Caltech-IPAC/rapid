@@ -1,0 +1,7 @@
+# One approval from another team member is needed on these paths (CONTRIBUTING.md,
+# "Review and Acceptance"): what the pipeline publishes or stores. Everything
+# else merges on green checks. Any one owner other than the author can approve.
+
+/rapidpipe/science/alerts/schema/  @rusholme @abostroem @RussLaher @jjencson91 @eramey16
+/database/schema.sql               @rusholme @abostroem @RussLaher @jjencson91 @eramey16
+/rapidpipe/settings/               @rusholme @abostroem @RussLaher @jjencson91 @eramey16
