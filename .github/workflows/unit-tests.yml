@@ -1,4 +1,4 @@
-# Runs the rapidpipe unit test suite on every pull request and on push to rebuild.
+# Runs the rapidpipe unit test suite on every pull request and on push to main.
 #
 # pip install -e . --no-deps installs only the rapidpipe package under
 # test; the runtime dependencies come from requirements.txt in the next
@@ -14,7 +14,7 @@ name: unit-tests
 
 on:
   push:
-    branches: [rebuild]
+    branches: [main]
   pull_request:
 
 permissions:

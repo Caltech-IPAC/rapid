@@ -6,7 +6,7 @@ name: foundation
 
 on:
   push:
-    branches: [rebuild]
+    branches: [main]
   pull_request:
 
 permissions:
