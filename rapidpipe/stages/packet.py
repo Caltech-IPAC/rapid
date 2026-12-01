@@ -480,7 +480,8 @@ REUSE_SQL = ("SELECT f.*, o.key ->> 'dataset' AS p_dataset, (o.key ->> 'expid'):
              " (o.key ->> 'sca')::smallint AS p_sca, (o.key ->> 'fid')::smallint AS p_fid"
              " FROM {child} f JOIN official o"
              " ON o.closed_at IS NULL AND o.product = 'packets' AND o.job = f.job"
-             " WHERE f.aid = ANY(%(aids)s::bigint[]) AND f.pid = ANY(%(pids)s::integer[])")
+             " WHERE f.aid = ANY(%(aids)s::bigint[]) AND f.pid = ANY(%(pids)s::integer[])"
+             " ORDER BY f.ctid")
 
 #: The official packet sets holding any forced row on the window's images in one field's child,
 #: with their keys: the ``packets`` reads the manifest records, one row per set.
@@ -834,9 +835,12 @@ def reuse_rows(cur, fields: list[int], aids: list[int],
     The rows are the official packet sets' rows of the objects ``aids`` on the images ``pids``
     (:data:`REUSE_SQL`), each held once, as a plain dict without its set's job. The sets, by job
     with their keys, are every official set holding a row on those images in the objects'
-    fields (:data:`REUSE_SETS_SQL`), the ``packets`` reads the stage has always recorded. Each
-    existing child of ``forced`` among the fields is read in the order of its name, so a
-    ``forced_id`` two sets hold takes the last one's row, as the whole-field read did.
+    fields (:data:`REUSE_SETS_SQL`), the ``packets`` reads the stage has always recorded.
+    A ``forced_id`` several sets hold (sets that measured the pair at once) takes the row
+    last in its child's storage order: the copies differ only in their own ``time_proc``, and
+    the whole-field read this replaces took whichever its scan met last, which varied from run
+    to run (two reads of run 277's job 160585 on one cutoff chose differently for 66 of its
+    19,650 reused pairs; packet-window-lean).
 
     Parameters
     ----------
