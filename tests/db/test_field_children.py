@@ -300,7 +300,9 @@ def test_the_packet_readers_give_the_rows_the_shipped_reads_keep(connect, tmp_pa
     and forced rows of an open, a closed and an unbound packet set. Each reader returns what the
     read it replaces returned, for every own set and every pair and image chosen, other runs'
     rows included."""
-    from rapidpipe.stages.packet import ALERT_CATALOG, MEMBERSHIPS_SQL, ORIGINS_SQL, REUSE_SQL
+    from psycopg2.extras import RealDictCursor
+
+    from rapidpipe.stages.packet import ALERT_CATALOG, MEMBERSHIPS_SQL, ORIGINS_SQL, reuse_rows
 
     conn = connect()
     run_a, run_b = new_run(conn), new_run(conn)
@@ -340,11 +342,47 @@ def test_the_packet_readers_give_the_rows_the_shipped_reads_keep(connect, tmp_pa
         everything = {"fields": [7, 9], "jobs": [a, a, a], "aids": [1, 3, 4], "own": b}
         shipped = _sorted_rows(conn, catalog.sql(_SHIPPED_MEMBERSHIPS), everything)
         assert len(shipped) == 3, name                                 # the case is not empty
+    # The reuse read: the shipped read's rows of the objects asked for, and the sets of all its rows.
     for fields in ([7, 9], [9], [8], []):
         for pids in ([1], [1, 2], [2, 5], [3], []):
-            assert _sorted_rows(conn, REUSE_SQL, (fields, pids)) == _sorted_rows(
-                conn, _SHIPPED_REUSE, (fields, pids)), (fields, pids)
-    assert len(_sorted_rows(conn, REUSE_SQL, ([7, 9], [1, 2]))) == 2       # the open set's two
+            for aids in ([1], [3], [1, 3], [4], []):
+                with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                    cur.execute(_SHIPPED_REUSE, (fields, pids))
+                    shipped = [dict(r) for r in cur.fetchall()]
+                    reuse, sets = reuse_rows(cur, fields, aids, pids)
+                conn.commit()
+                want = {r["forced_id"]: {k: v for k, v in r.items()
+                                         if k not in ("job", "p_dataset", "p_expid", "p_sca", "p_fid")}
+                        for r in shipped if r["aid"] in aids}
+                assert repr(sorted(reuse.items())) == repr(sorted(want.items())), (fields, pids, aids)
+                assert sets == ({r["job"]: {"dataset": r["p_dataset"], "expid": r["p_expid"],
+                                            "sca": r["p_sca"], "fid": r["p_fid"]} for r in shipped}
+                                if aids else {}), (fields, pids, aids)
+    with conn.cursor(cursor_factory=RealDictCursor) as cur:
+        reuse, sets = reuse_rows(cur, [7, 9], [1, 3], [1, 2])
+    conn.commit()
+    assert len(reuse) == 2 and list(sets) == [packets[0]]          # the open set's two
+
+
+def test_the_reuse_read_returns_a_trigger_object_s_row_and_not_another_object_s(connect, tmp_path):
+    """An official packet set holds two rows on one image, one of the job's object and one of an
+    object the job does not alert on: the reuse read returns the first and not the second, and
+    records the set as read."""
+    from psycopg2.extras import RealDictCursor
+
+    from rapidpipe.stages.packet import reuse_rows
+
+    conn = connect()
+    run = new_run(conn)
+    pkt = new_job(conn, run)
+    publish(conn, pkt, 1, write_attempt(tmp_path / f"job-{pkt}", {
+        "forced": [{**_forced(1, 7, 11), "pid": 4}, {**_forced(2, 7, 12), "pid": 4}]}))
+    _bind(conn, "packets", pkt, 1)
+    with conn.cursor(cursor_factory=RealDictCursor) as cur:
+        reuse, sets = reuse_rows(cur, [7], [1], [4])
+    conn.commit()
+    assert list(reuse) == [11] and reuse[11]["aid"] == 1 and "job" not in reuse[11]
+    assert sets == {pkt: {"dataset": DATASET, "expid": 1, "sca": 8, "fid": 1}}
 
 
 def test_a_child_carries_the_parents_indexes(connect, tmp_path):

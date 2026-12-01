@@ -137,13 +137,16 @@ Per trigger, the packet (`dev`'s ``assemble_alert_for_source``):
 A difference image's neighbours (its PSF, uncertainty, science image and
 template) are read under the difference image's own suffix
 (:func:`neighbour`): ``.fits.gz`` from a difference job that gzips its
-files, ``.fits`` from one before it (run 12's). A gzipped file is
-decompressed once per job when it is first read (:func:`_plain`), to a
-plain file beside its staged copy, or in the download cache for a
-``file://`` product, which is never changed; forced photometry and the cutouts then
-read the plain file, so the trigger's difference and science images, read
-by both, and a science PSF shared by several window images, are not
-decompressed again.
+files, ``.fits`` from one before it (run 12's). A window image's files are
+fetched when forced photometry reaches it, :data:`LOOKAHEAD` images ahead
+of the one measured, and removed once the last image measured on them is
+done (:func:`measure_forced`); the trigger's three cutout images are
+fetched by the read and kept. A gzipped file is decompressed once when it
+is staged (:func:`_plain`), to a plain file beside its staged copy, or in
+the download cache for a ``file://`` product, which is never changed;
+forced photometry and the cutouts then read the plain file, so the
+trigger's difference and science images, read by both, and a science PSF
+shared by several window images, are not decompressed again.
 
 Outputs under the prefix: ``packets/<expid>-<sca>-<fid>.avro`` (one Avro
 object container, deflate level 1, one record per block), declared tables
@@ -158,8 +161,9 @@ The manifest's ``metrics``: ``n_packets``, the set's packets, and
 above 20 (``n_packets_bright_footprint`` was retired with the sources
 path: an xsource's flags are the fit's, never that bit); and the job's seconds by
 step, wall clock: ``packet_read_s``, the reads (:func:`_read`: the one
-transaction and the window's difference images and PSFs fetched);
-``packet_forced_s``, the forced photometry measured on the window;
+transaction and the trigger's cutout images fetched);
+``packet_forced_s``, the window's files fetched and the forced photometry
+measured on them;
 ``packet_matching_s``, the catalog and reference-catalog matches;
 ``packet_cutouts_s``, the trigger's three images read and every stamp cut;
 ``packet_calibration_s``, the fluxes converted to nJy and the pixel area
@@ -188,8 +192,11 @@ import shutil
 import tempfile
 import time
 import urllib.request
+from collections import Counter
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from urllib.parse import urlparse
 
 import fastavro
 import numpy as np
@@ -199,10 +206,12 @@ from astropy.time import Time
 from psycopg2 import sql
 from psycopg2.extras import RealDictCursor
 
-from rapidpipe.foundation.children import set_children
+from rapidpipe.foundation.children import field_child_name, set_children
 from rapidpipe.foundation.local import JobContext
-from rapidpipe.foundation.prefix import cache_dir, get, is_staged
+from rapidpipe.foundation.prefix import cache_dir, get, is_staged, local_path
+from rapidpipe.foundation.steps import add as add_count
 from rapidpipe.foundation.steps import step
+from rapidpipe.products import storage
 from rapidpipe.exitcodes import CommandExit, ExitCode
 from rapidpipe.science import psfmodel
 from rapidpipe.science.alerts import calibration
@@ -462,19 +471,38 @@ REFERENCE_FRAMES_SQL = (
     " JOIN l2files l ON l.rid = m.rid"
     " WHERE (m.job, m.rfid) IN (SELECT * FROM unnest(%s::bigint[], %s::integer[]))")
 
-#: Official packet sets' forced rows on the window's images, from the triggers' objects' fields'
-#: children of ``forced`` (a forced row is filed under its object's field), each with its set's key,
-#: the key of its open binding. The images and the binding are filtered inside each child's query
-#: (``packet_reuse_rows``); the join supplies the key.
+#: Official packet sets' forced rows of the triggers' objects on the window's images, from one
+#: field's child of ``forced`` (a forced row is filed under its object's field), each with its set's
+#: key, the key of its open binding; the child's ``aid`` index serves it. Only these rows can be
+#: reused: a pair's ``forced_id`` hashes its object. Run 277's job 160585 read every object's rows
+#: on its images, 3.8 M of which 19,650 were reused, and died at 5,120 MiB (packet-window-lean).
 REUSE_SQL = ("SELECT f.*, o.key ->> 'dataset' AS p_dataset, (o.key ->> 'expid')::integer AS p_expid,"
              " (o.key ->> 'sca')::smallint AS p_sca, (o.key ->> 'fid')::smallint AS p_fid"
-             " FROM packet_reuse_rows(%s::integer[], %s::integer[]) f JOIN official o"
-             " ON o.closed_at IS NULL AND o.product = 'packets' AND o.job = f.job")
+             " FROM {child} f JOIN official o"
+             " ON o.closed_at IS NULL AND o.product = 'packets' AND o.job = f.job"
+             " WHERE f.aid = ANY(%(aids)s::bigint[]) AND f.pid = ANY(%(pids)s::integer[])")
+
+#: The official packet sets holding any forced row on the window's images in one field's child,
+#: with their keys: the ``packets`` reads the manifest records, one row per set.
+REUSE_SETS_SQL = ("SELECT DISTINCT o.job, o.key ->> 'dataset' AS p_dataset,"
+                  " (o.key ->> 'expid')::integer AS p_expid,"
+                  " (o.key ->> 'sca')::smallint AS p_sca, (o.key ->> 'fid')::smallint AS p_fid"
+                  " FROM {child} f JOIN official o"
+                  " ON o.closed_at IS NULL AND o.product = 'packets' AND o.job = f.job"
+                  " WHERE f.pid = ANY(%(pids)s::integer[])")
+
+#: Window images whose files are fetched ahead of the one being measured (``measure_forced``):
+#: measured on run 277's job 160585 (83 window images) at 0, 1, 2 and 4, the smallest within 5 % of
+#: the fastest's wall time (packet-window-lean). Each image staged is about 191 MiB decompressed.
+LOOKAHEAD = 1
 
 
 @dataclasses.dataclass
 class WindowImage:
-    """One named difference image of the window, with the files measured on it."""
+    """One named difference image of the window, with the URLs of the files measured on it.
+
+    The files are fetched when the image is measured (:func:`measure_forced`), not when it is read.
+    """
 
     pid: int
     rid: int
@@ -484,11 +512,11 @@ class WindowImage:
     band: str
     mjdobs: float
     corners: tuple[float, ...]
-    diff: Path
-    diff_psf: Path
-    diff_uncert: Path | None
-    sci: Path
-    sci_psf: Path | None                          # None: no psfs row for the image; science not measured
+    diff: str
+    diff_psf: str
+    diff_uncert: str | None
+    sci: str
+    sci_psf: str | None                           # None: no psfs row for the image; science not measured
     l2: str | None = None                         # the L2 file's URL: the trigger's header holds the ephemeris
     exptime: float | None = None                  # the L2 row's EXPTIME: the forced record's mid-time
     zptmag: float | None = None                   # the L2 row's AB zero point: its forced fluxes in nJy
@@ -724,7 +752,7 @@ def _read(job: JobContext) -> Read:
         chosen = covering(cur.fetchall(), [objects[a][:2] for a in aids], source_job)
         psf_rows, psf_reads = science_psfs(cur, chosen, key["dataset"], named_psf)
         reads += psf_reads
-        fetched_psfs: dict[str, Path] = {}
+        fetched_psfs: dict[str, str] = {}
         oversampled = psfmodel.fit_model(job.settings) == "oversampled"
         for d in chosen:
             image_key = {"dataset": d["dataset"], "expid": d["expid"], "sca": d["sca"], "fid": d["fid"]}
@@ -736,16 +764,18 @@ def _read(job: JobContext) -> Read:
                                " psfs row; measured on its difference image only",
                                job.job, d["pid"], d["expid"], d["sca"], d["fid"])
                 sci_psf = None
-            elif oversampled:
-                sci_psf = fetched_psfs.setdefault(psf_row["filename"], _fit_psf(job, psf_row["filename"]))
+            elif oversampled:                    # fetched now: a missing stamp rejects the job
+                if psf_row["filename"] not in fetched_psfs:
+                    fetched_psfs[psf_row["filename"]] = _fit_psf(job, psf_row["filename"]).as_uri()
+                sci_psf = fetched_psfs[psf_row["filename"]]
             else:
-                sci_psf = fetched_psfs.setdefault(psf_row["filename"], get(psf_row["filename"]))
-            diff = get(d["filename"])
-            plain = diff.name.removesuffix(".gz")
+                sci_psf = psf_row["filename"]
+            diff = d["filename"]
+            plain = diff.rsplit("/", 1)[-1].removesuffix(".gz")
             uncert = fp.DIFF_UNCERT_BASENAMES.get(plain)
             if (d["expid"], d["sca"], d["fid"]) == (key["expid"], key["sca"], key["fid"]):
-                for name in CUTOUT_FILES.values():  # write_set finds them beside the trigger
-                    _beside(d["filename"], name)
+                for url in cutout_files(diff):   # the cutouts' three images, fetched now and kept
+                    get(url)
             images.append(WindowImage(
                 pid=d["pid"], rid=d["rid"], expid=d["expid"], sca=d["sca"], fid=d["fid"],
                 band=d["filter"], mjdobs=d["mjdobs"],
@@ -755,19 +785,12 @@ def _read(job: JobContext) -> Read:
                 # PSF's oversampled stamp too: without cross-convolution, which the setting
                 # requires, SFFT's difference PSF is the science PSF.
                 diff=diff, diff_psf=(sci_psf if oversampled and sci_psf is not None
-                                     else _beside(d["filename"], fp.DIFF_PSF_BASENAMES[plain])),
-                diff_uncert=_beside(d["filename"], uncert) if uncert else None,
-                sci=_beside(d["filename"], fp.SCI_BASENAME), sci_psf=sci_psf, l2=d["l2file"],
+                                     else _beside_url(diff, fp.DIFF_PSF_BASENAMES[plain])),
+                diff_uncert=_beside_url(diff, uncert) if uncert else None,
+                sci=_beside_url(diff, fp.SCI_BASENAME), sci_psf=sci_psf, l2=d["l2file"],
                 exptime=d["exptime"], zptmag=d["zptmag"], pixel_area_map=d["pixel_area_map"]))
 
-        reuse: dict[int, dict] = {}
-        reused_sets = {}
-        cur.execute(REUSE_SQL, (fields, [i.pid for i in images]))
-        for row in cur.fetchall():
-            reused_sets[row["job"]] = {"dataset": row.pop("p_dataset"), "expid": row.pop("p_expid"),
-                                       "sca": row.pop("p_sca"), "fid": row.pop("p_fid")}
-            row.pop("job")
-            reuse[row["forced_id"]] = dict(row)
+        reuse, reused_sets = reuse_rows(cur, fields, aids, [i.pid for i in images])
         reads += [{"product": "packets", "key": k, "source_job": j}
                   for j, k in sorted(reused_sets.items())]
 
@@ -802,6 +825,48 @@ def _read(job: JobContext) -> Read:
                 catalogs={name: _open_catalog(name, catalog_job, location)
                           for name, (catalog_job, location) in locations.items()},
                 refcat_path=get(ref["filename"]), reads=reads)
+
+
+def reuse_rows(cur, fields: list[int], aids: list[int],
+               pids: list[int]) -> tuple[dict[int, dict], dict[int, dict]]:
+    """The forced rows the job can reuse, by ``forced_id``, and the packet sets to record as read.
+
+    The rows are the official packet sets' rows of the objects ``aids`` on the images ``pids``
+    (:data:`REUSE_SQL`), each held once, as a plain dict without its set's job. The sets, by job
+    with their keys, are every official set holding a row on those images in the objects'
+    fields (:data:`REUSE_SETS_SQL`), the ``packets`` reads the stage has always recorded. Each
+    existing child of ``forced`` among the fields is read in the order of its name, so a
+    ``forced_id`` two sets hold takes the last one's row, as the whole-field read did.
+
+    Parameters
+    ----------
+    cur : psycopg2 cursor
+        The reading transaction's ``RealDictCursor``.
+    fields : list of int
+        The objects' fields.
+    aids, pids : list of int
+        The triggers' objects and the window's difference images.
+    """
+    reuse: dict[int, dict] = {}
+    sets: dict[int, dict] = {}
+    if not fields or not aids or not pids:
+        return reuse, sets
+    children = sorted(field_child_name("forced", f) for f in set(fields))
+    cur.execute("SELECT c FROM unnest(%s::text[]) c WHERE to_regclass('public.' || quote_ident(c))"
+                " IS NOT NULL", (children,))
+    present = {r["c"] for r in cur.fetchall()}
+    for child in (c for c in children if c in present):
+        params = {"aids": aids, "pids": pids}
+        cur.execute(sql.SQL(REUSE_SETS_SQL).format(child=sql.Identifier(child)), params)
+        for row in cur.fetchall():
+            sets[row["job"]] = {"dataset": row["p_dataset"], "expid": row["p_expid"],
+                                "sca": row["p_sca"], "fid": row["p_fid"]}
+        cur.execute(sql.SQL(REUSE_SQL).format(child=sql.Identifier(child)), params)
+        for row in cur:                          # one row object at a time, never a list of them
+            for name in ("job", "p_dataset", "p_expid", "p_sca", "p_fid"):
+                del row[name]
+            reuse[row["forced_id"]] = dict(row)
+    return reuse, sets
 
 
 #: The science ``psfs`` rows the window images' difference jobs named as inputs, by image job.
@@ -986,9 +1051,45 @@ def _fit_psf(job: JobContext, science_psf_url: str) -> Path:
                           f"science PSF {science_psf_url}") from None
 
 
+def _beside_url(url: str, name: str) -> str:
+    """The URL of the neighbour ``name`` of the difference image ``url``, in its directory."""
+    return url.rsplit("/", 1)[0] + "/" + neighbour(name, url)
+
+
 def _beside(url: str, name: str) -> Path:
     """The neighbour ``name`` of the difference image ``url``, in its directory, fetched like it."""
-    return get(url.rsplit("/", 1)[0] + "/" + neighbour(name, url))
+    return get(_beside_url(url, name))
+
+
+def _local(url: str) -> Path:
+    """Where :func:`~rapidpipe.foundation.prefix.get` puts ``url``'s file, fetched or not."""
+    parsed = urlparse(url)
+    if parsed.scheme == "file":
+        return local_path(url)
+    return cache_dir() / parsed.netloc / parsed.path.lstrip("/")
+
+
+def _stage(url: str, client) -> tuple[Path, int]:
+    """``url``'s file staged and readable (:func:`_plain`), and the bytes downloaded for it.
+
+    ``get`` without its step: this runs in a fetch thread, which must not enter a step
+    (:mod:`rapidpipe.foundation.steps`); the measuring thread charges its wait to ``s3_read``.
+    A file already staged, or already decompressed beside its download, is not fetched again.
+    """
+    path = _local(url)
+    fetched = 0
+    parsed = urlparse(url)
+    if parsed.scheme != "file" and not path.is_file() and not (
+            path.suffix == ".gz" and path.with_suffix("").is_file()):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            client.download_file(parsed.netloc, parsed.path.lstrip("/"), str(path))
+        except Exception as exc:  # noqa: BLE001 - ClientError-shaped, as get
+            if storage.is_not_found(exc):
+                raise FileNotFoundError(url) from exc
+            raise
+        fetched = path.stat().st_size
+    return _plain(path), fetched
 
 
 def _plain(path: Path) -> Path:
@@ -1008,8 +1109,23 @@ def _plain(path: Path) -> Path:
     return plain
 
 
+def cutout_files(diff: str) -> list[str]:
+    """The URLs of the cutouts' difference, science and reference images beside the trigger's
+    difference image ``diff``: fetched by :func:`_read` and kept for the cutouts."""
+    return [diff, *(_beside_url(diff, CUTOUT_FILES[k]) for k in ("sci", "ref"))]
+
+
+def _files(image: WindowImage) -> list[str]:
+    """The URLs of the files ``image`` is measured on, each once."""
+    urls = [image.diff, image.diff_psf, image.diff_uncert]
+    if image.sci_psf is not None:
+        urls += [image.sci, image.sci_psf]
+    return list(dict.fromkeys(u for u in urls if u is not None))
+
+
 def measure_forced(images: list[WindowImage], positions: list[fp.Position],
-                   reuse: dict[int, dict], time_proc: float) -> tuple[list[dict], int]:
+                   reuse: dict[int, dict], time_proc: float, keep: frozenset[str] = frozenset(),
+                   lookahead: int = LOOKAHEAD) -> tuple[list[dict], int]:
     """One forced row per (object, image) whose footprint holds the object.
 
     A pair whose ``forced_id`` is in ``reuse`` is that row, unchanged; the
@@ -1018,53 +1134,101 @@ def measure_forced(images: list[WindowImage], positions: list[fp.Position],
     ``flags`` the OR of both fits'). A position the footprint test admits
     but the pixel margin rejects gets no row, as in `dev`. Returns the rows
     and how many were measured.
+
+    An image with a pair to measure has its files fetched while the
+    ``lookahead`` images before it are measured, in fetch threads, and each
+    staged file is removed once the last image measured on it is done, so
+    the job holds about ``lookahead + 1`` images' files whatever its window
+    (run 277: 813 jobs filled the node's disk holding the whole window). A
+    file shared by several images (a science PSF) is fetched once and
+    removed after the last of them; the files in ``keep`` (the trigger's
+    cutout images) and a ``file://`` product's own file are never removed.
+    An image whose pairs are all reused is not fetched.
     """
     if not positions or not images:
         return [], 0
     holds = fp.contains_positions(np.array([i.corners for i in images]),
                                   [p.ra for p in positions], [p.dec for p in positions])
-    rows: list[dict] = []
-    measured = 0
+    plan = []                                    # (image, reused rows, positions to measure)
     for image, row_mask in zip(images, holds):
-        todo = []
+        reused, todo = [], []
         for p in (positions[j] for j in np.flatnonzero(row_mask)):
             forced_id = fp.forced_measurement_id(image.rid, p.pos_id, p.ra, p.dec)
             if forced_id in reuse:
-                rows.append(dict(reuse[forced_id]))
+                reused.append(dict(reuse[forced_id]))
             else:
                 todo.append(p)
-        if not todo:
-            continue
-        merged: dict[int, dict] = {}
-        for product, path, psf, uncert in (("diff", image.diff, image.diff_psf, image.diff_uncert),
-                                           ("science", image.sci, image.sci_psf, None)):
-            if psf is None:                      # no science PSF: the difference alone, as dev
+        plan.append((image, reused, todo))
+    queue = [_files(image) for image, _, todo in plan if todo]
+    users = Counter(url for urls in queue for url in urls)
+    client = (storage.s3_client() if any(urlparse(u).scheme == "s3" for u in users) else None)
+    pool = ThreadPoolExecutor(max_workers=max(1, lookahead), thread_name_prefix="packet-fetch")
+    staged = {}                                  # url -> the future of its (path, bytes fetched)
+    counted: set[str] = set()                    # urls whose bytes are in s3_read_bytes
+    submitted = done = 0
+    rows: list[dict] = []
+    measured = 0
+    try:
+        for image, reused, todo in plan:
+            rows.extend(reused)
+            if not todo:
                 continue
-            for m in fp.forced_photometry(str(_plain(path)), str(_plain(psf)), todo, rid=image.rid,
-                                          product=product,
-                                          uncert_path=str(_plain(uncert)) if uncert else None):
-                rec = merged.setdefault(m.pos_id, {
-                    "aid": m.pos_id, "rid": image.rid, "pid": image.pid, "expid": image.expid,
-                    "sca": image.sca, "fid": image.fid, "band": image.band,
-                    "mjdobs": image.mjdobs, "x": m.x, "y": m.y,
-                    "psf_flux": math.nan, "psf_fluxerr": math.nan,
-                    "science_flux": math.nan, "science_fluxerr": math.nan, "flags": 0})
-                if product == "diff":
-                    rec["psf_flux"], rec["psf_fluxerr"], rec["x"], rec["y"] = m.flux, m.fluxerr, m.x, m.y
-                else:
-                    rec["science_flux"], rec["science_fluxerr"] = m.flux, m.fluxerr
-                rec["flags"] |= int(m.flags)
-        by_aid = {p.pos_id: p for p in todo}
-        for rec in merged.values():
-            p = by_aid[rec["aid"]]
-            rec.update(ra=p.ra, dec=p.dec, time_proc=time_proc,
-                       forced_id=fp.forced_measurement_id(image.rid, p.pos_id, p.ra, p.dec))
-            for name in ("psf_flux", "psf_fluxerr", "science_flux", "science_fluxerr"):
-                if not math.isfinite(rec[name]):
-                    rec[name] = None
-            rows.append(rec)
-            measured += 1
+            while submitted < len(queue) and submitted <= done + lookahead:
+                for url in queue[submitted]:
+                    if url not in staged:
+                        staged[url] = pool.submit(_stage, url, client)
+                submitted += 1
+            local = {}
+            with step("s3_read"):                # the wait for the fetch threads
+                for url in queue[done]:
+                    local[url], fetched = staged[url].result()
+                    if url not in counted:
+                        counted.add(url)
+                        add_count("s3_read_bytes", fetched)
+            new_rows = _measure_image(image, todo, local, time_proc)
+            rows.extend(new_rows)
+            measured += len(new_rows)
+            for url in queue[done]:
+                users[url] -= 1
+                if not users[url] and url not in keep and is_staged(local[url]):
+                    local[url].unlink(missing_ok=True)
+            done += 1
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
     return rows, measured
+
+
+def _measure_image(image: WindowImage, todo: list[fp.Position], local: dict[str, Path],
+                   time_proc: float) -> list[dict]:
+    """The rows of ``todo`` measured on ``image``, its files staged at ``local`` (URL to path)."""
+    merged: dict[int, dict] = {}
+    for product, path, psf, uncert in (("diff", image.diff, image.diff_psf, image.diff_uncert),
+                                       ("science", image.sci, image.sci_psf, None)):
+        if psf is None:                          # no science PSF: the difference alone, as dev
+            continue
+        for m in fp.forced_photometry(str(local[path]), str(local[psf]), todo, rid=image.rid,
+                                      product=product,
+                                      uncert_path=str(local[uncert]) if uncert else None):
+            rec = merged.setdefault(m.pos_id, {
+                "aid": m.pos_id, "rid": image.rid, "pid": image.pid, "expid": image.expid,
+                "sca": image.sca, "fid": image.fid, "band": image.band,
+                "mjdobs": image.mjdobs, "x": m.x, "y": m.y,
+                "psf_flux": math.nan, "psf_fluxerr": math.nan,
+                "science_flux": math.nan, "science_fluxerr": math.nan, "flags": 0})
+            if product == "diff":
+                rec["psf_flux"], rec["psf_fluxerr"], rec["x"], rec["y"] = m.flux, m.fluxerr, m.x, m.y
+            else:
+                rec["science_flux"], rec["science_fluxerr"] = m.flux, m.fluxerr
+            rec["flags"] |= int(m.flags)
+    by_aid = {p.pos_id: p for p in todo}
+    for rec in merged.values():
+        p = by_aid[rec["aid"]]
+        rec.update(ra=p.ra, dec=p.dec, time_proc=time_proc,
+                   forced_id=fp.forced_measurement_id(image.rid, p.pos_id, p.ra, p.dec))
+        for name in ("psf_flux", "psf_fluxerr", "science_flux", "science_fluxerr"):
+            if not math.isfinite(rec[name]):
+                rec[name] = None
+    return list(merged.values())
 
 
 def _forced_phot(row: dict, exptime: float | None, zptmag: float | None = None,
@@ -1389,7 +1553,8 @@ def write_set(read: Read, settings: dict, path: Path, prefix: str, dataset: str,
                   <= trigger_mjd + TRIGGER_EPSILON_DAYS]
         aids = sorted({read.aid_of[s.sid] for s in read.triggers})
         positions = [fp.Position(aid, *read.objects[aid][:2]) for aid in aids]
-        forced_rows, measured = measure_forced(window, positions, read.reuse, time_proc)
+        forced_rows, measured = measure_forced(window, positions, read.reuse, time_proc,
+                                               keep=frozenset(cutout_files(read.trigger_image.diff)))
         for row in forced_rows:                      # filed under its object's field, as reused rows are
             row["field"] = read.field_of[row["aid"]]
         forced_rows.sort(key=lambda r: (r["aid"], r["mjdobs"], r["rid"]))
@@ -1418,12 +1583,9 @@ def write_set(read: Read, settings: dict, path: Path, prefix: str, dataset: str,
     with step("cutouts"):
         half = int(settings["stamp_half_width"])
         stamps = {}
-        for kind, stamp_path in (
-                ("difference", read.trigger_image.diff),
-                ("science", read.trigger_image.diff.with_name(
-                    neighbour(CUTOUT_FILES["sci"], read.trigger_image.diff.name))),
-                ("template", read.trigger_image.diff.with_name(
-                    neighbour(CUTOUT_FILES["ref"], read.trigger_image.diff.name)))):
+        for kind, stamp_url in zip(("difference", "science", "template"),
+                                   cutout_files(read.trigger_image.diff)):
+            stamp_path = _local(stamp_url)
             stamps[kind] = load_fits_image(_plain(stamp_path))
             if stamps[kind][0] is None:  # the trigger's own images are required, not optional
                 raise ValueError(f"the trigger's {kind} image {stamp_path} could not be read")
