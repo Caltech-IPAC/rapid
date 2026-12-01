@@ -43,10 +43,14 @@ summary and README.md has the detail.
   before handing back; CI green is the merge gate, never merge a red PR.
   Use rebase merge (squash only when the branch carries a merge commit).
   Agents merge their own PRs on `rebuild` once CI is green (Ben,
-  2026-09-23).
+  2026-09-23), except a PR that touches the alert schema files,
+  `database/schema.sql` or the shipped settings: that one waits for one
+  approval from a person other than whoever launched the agent
+  (CONTRIBUTING.md, Review and Acceptance). An agent never merges another
+  person's PR.
 - People open a PR to `rebuild` and merge it on green CI under the same
-  doc-first rule; one review by a named maintainer is required once the
-  team names one (CONTRIBUTING.md, Review and Acceptance).
+  doc-first rule; a PR on those three paths needs one approval from
+  another member of the team (CONTRIBUTING.md, Review and Acceptance).
 
 ## Repository layout
 
