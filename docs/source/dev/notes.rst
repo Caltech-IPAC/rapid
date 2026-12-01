@@ -8,7 +8,7 @@ Submit a ticket to the IPAC Support Group (ISG) requesting an AWS increase
 in the relevant limit for the RAPID project
 (this involves Wendy submitting a ticket to AWS).
 
-`ISG Request URL <https://jira.ipac.caltech.edu/servicedesk/customer/portal/4/>`_
+File the request through the ISG service desk.
 
 Login with your IPAC credentials (not sure whether VPN must be running).
 
@@ -355,7 +355,7 @@ Here is how to stop your EC2 instance later:
 
 .. code-block::
 
-   ssh -i ~/.ssh/my_ec2.pem ubuntu@ec2-54-212-213-65.us-west-2.compute.amazonaws.com
+   ssh -i ~/.ssh/my_ec2.pem ubuntu@<instance hostname>
 
 
 Build Docker Image for RAPID Science Pipeline
@@ -468,8 +468,8 @@ Since this Docker image contains the ENTRYPOINT instruction, you must override i
 
    export DBPORT=5432
    export DBNAME=rapidopsdb
-   export DBUSER=rapidporuss
-   export DBSERVER=35.165.53.98
+   export DBUSER=<database user>
+   export DBSERVER=<database host>
    export DBPASS="????"
    export AWS_DEFAULT_REGION=us-west-2
    export AWS_SECRET_ACCESS_KEY=????

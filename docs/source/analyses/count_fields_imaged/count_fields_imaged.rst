@@ -60,14 +60,14 @@ Code Output
 
 .. code-block::
 
-    % export PYTHONPATH=/Users/laher/git/rapid
-    % export ROMANTESSELLATIONDBNAME=/Users/laher/Folks/rapid/roman_tessellation_nside512.db
-    % python -u /Users/laher/git/rapid/soc/apt/count_fields_imaged.py
+    % export PYTHONPATH=/path/to/rapid
+    % export ROMANTESSELLATIONDBNAME=/path/to/roman_tessellation_nside512.db
+    % python -u /path/to/rapid/soc/apt/count_fields_imaged.py
     swname = count_fields_imaged.py
     swvers = 1.0
     proc_utc_datetime = 2026-04-10T18:12:59Z
     proc_pt_datetime_started = 2026-04-10T11:12:59 PT
-    dbname = /Users/laher/Folks/rapid/roman_tessellation_nside512.db
+    dbname = /path/to/roman_tessellation_nside512.db
     q1 = select count(*) from decbins;
     Number of records in decbins table = (2049,)
 

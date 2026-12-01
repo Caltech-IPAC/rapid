@@ -89,7 +89,7 @@ To run a binary executable, the run-time environment must be set up with the lib
 
 .. code-block::
 
-   export DYLD_LIBRARY_PATH=/Users/laher/git/rapid/c/lib
+   export DYLD_LIBRARY_PATH=/path/to/rapid/c/lib
 
 .. warning::
 
@@ -179,7 +179,7 @@ RAPID project's Docker image has been pre-installed.
 
 .. code-block::
 
-   ssh -i ~/.ssh/MyKey.pem ubuntu@ubuntu@ec2-34-219-130-182.us-west-2.compute.amazonaws.com
+   ssh -i ~/.ssh/MyKey.pem ubuntu@<instance hostname>
    sudo docker run -it -v /source-code/location/rapid:/code rapid:1.0 bash
 
 In this case, the rapid:1.0 Docker image is run.

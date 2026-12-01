@@ -8,8 +8,8 @@ The python script ``pipeline/forcedPhotometryForField.py``
 is the RAPID forced-photometry backend.
 For a given set of sky positions in the same sky tile (a.k.a. field),
 separate forced-photometry lightcurve files will be generated, one per sky position.
-Access to a RAPID operations PostgreSQL database is required, and the read-only
-``DBUSER=apollo`` can be used.
+Access to a RAPID operations PostgreSQL database is required, and a read-only
+account can be used.
 
 For Open Univ sims, use::
 
@@ -53,8 +53,8 @@ Here is how to execute the forced-photometry backend inside a a RAPID-pipeline c
     export DBPORT=5432
     #export DBNAME=fakesourcesdb
     export DBNAME=rimtimsims2db
-    export DBUSER=apollo
-    export DBSERVER=35.165.53.98
+    export DBUSER=<database user>
+    export DBSERVER=<database host>
     export DBPASS="???"
     export AWS_DEFAULT_REGION=us-west-2
     export AWS_ACCESS_KEY_ID=???

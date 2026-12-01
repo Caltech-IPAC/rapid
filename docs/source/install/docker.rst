@@ -9,7 +9,7 @@ Install Docker on Ubuntu EC2 instance
 
 .. code-block::
 
-   ssh -i ~/.ssh/MyKey.pem ubuntu@ubuntu@ec2-34-219-130-182.us-west-2.compute.amazonaws.com
+   ssh -i ~/.ssh/MyKey.pem ubuntu@<instance hostname>
 
 
 2. Update package instance:
