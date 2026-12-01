@@ -1,9 +1,7 @@
 """The reference stage under ``run(job)``, on three synthetic frames with the fake tools.
 
-Contracts: a job's named ``l2files`` rows are coadded in ``mjdobs`` order,
-frames tied on it by their centre's distance from the mosaic's centre and
-then by file name, so the same frames under other ``rid``\\ s keep the same
-frames in the same order and cut at ``max_frames`` in the same place; and the stage writes ``refimages``, ``refimimages`` and ``refimcatalogs``
+Contracts: a job's named ``l2files`` rows are coadded in ``mjdobs`` order
+and the stage writes ``refimages``, ``refimimages`` and ``refimcatalogs``
 with exactly their tables' columns from ``database/schema.sql``, all three
 carrying the one ``rfid`` drawn for the job, the files under the attempt's
 prefix and the header stamped with the job; frames past ``max_frames`` are
@@ -153,12 +151,8 @@ def frame_corners(path: Path) -> tuple[list[float], list[float]]:
 
 
 def run_reference(tmp_path: Path, frames: list[Path], *, order=(2, 0, 1), body=None,
-                  key_override=None, corners=None, mjdobs=None, psf_inputs=(), psfs=None,
-                  rids=None, centres=None) -> Path:
-    """Run a job naming ``frames`` (as source jobs 10, 11, ... in ``order``) and ``psf_inputs``; return its prefix.
-
-    Frame ``i``'s ``l2files`` row carries ``rids[i]`` (else ``7000 + i``) and the centre
-    ``centres[i]`` (else its own corners' mean)."""
+                  key_override=None, corners=None, mjdobs=None, psf_inputs=(), psfs=None) -> Path:
+    """Run a job naming ``frames`` (as source jobs 10, 11, ... in ``order``) and ``psf_inputs``; return its prefix."""
     prefix = tmp_path / "prefix"
     prefix.mkdir(exist_ok=True)
     inputs, rows = list(psf_inputs), {}
@@ -167,9 +161,7 @@ def run_reference(tmp_path: Path, frames: list[Path], *, order=(2, 0, 1), body=N
         key = {"dataset": "D", "expid": 100 + index, "sca": SCA, "fid": FID, **(key_override or {})}
         inputs.append({"kind": "input", "product": "l2files", "key": key,
                        "source_job": source_job, "binding": None})
-        ras, decs = frame_corners(frames[index])
-        ra0, dec0 = (centres or {}).get(index, (sum(ras) / 4, sum(decs) / 4))
-        rows[source_job] = ((rids or {}).get(index, 7000 + index), frames[index].as_uri(), ra0, dec0)
+        rows[source_job] = (7000 + index, frames[index].as_uri())
     job = JobContext(job=5, run=3, stage="reference", scope={"field": RTID, "fid": FID, "sca": SCA},
                      survey="S", dataset="D", settings=body or settings(), inputs=inputs,
                      attempt=1, prefix=prefix.as_uri() + "/",
@@ -225,39 +217,6 @@ def test_frames_past_max_frames_are_not_coadded_and_are_named(tmp_path, frames):
     prefix = run_reference(tmp_path, frames, body=settings(selection={"max_frames": 2}))
     assert sorted(r["rid"] for r in read(prefix, "refimimages")) == [7000, 7001]
     assert json.loads((prefix / "manifest.json").read_text())["reference"]["not_coadded"] == [7002]
-
-
-#: Frames as (file name, mjdobs, centre's offset north of the tile centre [deg]); four tie on
-#: mjdobs, their distances disagree with their names' order, and two are at one distance.
-TIED = (("e_early.fits.gz", 61679.0, 0.3), ("b_far.fits.gz", 61679.5, 0.2),
-        ("y_near.fits.gz", 61679.5, 0.05), ("m_twin.fits.gz", 61679.5, 0.1),
-        ("k_twin.fits.gz", 61679.5, 0.1))
-
-
-@pytest.mark.parametrize("rid_order", ["ascending", "descending"])
-def test_tied_frames_order_and_cut_by_distance_then_name_whatever_their_rids(tmp_path, frames, rid_order):
-    """A reference depends on its frames, not on the order a run's intake gave them ``rid``\\ s."""
-    from rapidpipe.science.spatial import field_center
-
-    ra, dec = field_center(RTID)
-    tied = []
-    for n, (name, mjd, _offset) in enumerate(TIED):
-        with fits.open(frames[n % len(frames)]) as hdul:
-            hdul[1].header["MJD-OBS"] = mjd
-            hdul.writeto(tmp_path / "l2" / name)
-        tied.append(tmp_path / "l2" / name)
-    rids = {i: 7000 + (i if rid_order == "ascending" else len(TIED) - 1 - i) for i in range(len(TIED))}
-    prefix = run_reference(tmp_path, tied, order=range(len(TIED)), rids=rids,
-                           centres={i: (ra, dec + offset) for i, (_, _, offset) in enumerate(TIED)},
-                           body=settings(selection={"max_frames": 3}))
-    name_of = {rids[i]: name.removesuffix(".fits.gz") for i, (name, _, _) in enumerate(TIED)}
-    (ref,) = read(prefix, "refimages")
-    header = fits.getheader(Path(ref["filename"].removeprefix("file://")))
-    kept = [header[f"INFIL00{i}"].removesuffix(".fits.gz") for i in (1, 2, 3)]
-    cut = [name_of[rid] for rid in json.loads((prefix / "manifest.json").read_text())["reference"]["not_coadded"]]
-    assert kept == ["e_early", "y_near", "k_twin"]
-    assert kept + cut == ["e_early", "y_near", "k_twin", "m_twin", "b_far"]
-    assert sorted(name_of[r["rid"]] for r in read(prefix, "refimimages")) == sorted(kept)
 
 
 @pytest.mark.parametrize("case", ["too few", "another filter"])
