@@ -103,7 +103,9 @@ the pipeline imports.
   (`psfs.psf_set`, the reference PSF's set in its key and in
   `psfs_official`'s key match), then `2026-11-24-xsources-position-errors.sql`
   (nine nullable columns on `xsources` and, by inheritance, every child,
-  which the difference stage writes).
+  which the difference stage writes, and `mjdmid`, the exposure's
+  mid-time, on `l2files`, which intake writes, and on `forced` and every
+  child, which the packet stage writes).
 
   Applying one is one command, run by whoever merges the pull request that
   adds it, from their own workstation under its instance role, with no

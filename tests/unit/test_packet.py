@@ -376,6 +376,27 @@ def test_forced_rows_a_predecessor_holds_are_reused_not_measured(tmp_path):
     carried = {round(f["midpointMjd"] - 30.0 / 86400.0, 6): f["psfFlux"] for f in records[1]["prvDiaForcedSources"]}
     # the record's psfFlux is an Avro float; its midpointMjd the start plus half the 60 s
     assert carried == {MJD[1]: 12345.0, MJD[2]: pytest.approx(forced[(7, 202)]["psf_flux"], rel=1e-6)}
+    # every row carries its image's mid-time: the measured ones, and the reused one, which was
+    # measured before the column and is given its image's
+    assert {k: r["mjdmid"] for k, r in forced.items()} == {
+        k: pytest.approx(MJD[k[1] - 200] + 30.0 / 86400.0, abs=1e-9) for k in forced}
+
+
+def test_a_stored_mid_time_is_the_midpoint_and_the_sum_stands_in_without_one(tmp_path):
+    from rapidpipe.science.alerts.param_registry import midpoint_mjd
+    assert midpoint_mjd(61000.0, 60.0, 61000.25) == 61000.25
+    assert midpoint_mjd(61000.0, 60.0) == pytest.approx(61000.0 + 30.0 / 86400.0, abs=1e-10)
+    assert midpoint_mjd(61000.0, None) == 61000.0
+    image = WindowImage(pid=1, rid=1, expid=1, sca=8, fid=8, band="W146", mjdobs=61000.0, corners=(),
+                        diff=tmp_path, diff_psf=tmp_path, diff_uncert=None, sci=tmp_path, sci_psf=None,
+                        exptime=60.0)
+    assert image.midpoint == pytest.approx(61000.0 + 30.0 / 86400.0, abs=1e-10)
+    image.mjdmid = 61000.25
+    assert image.midpoint == 61000.25
+    trigger = source(2, 1, 50, 50, aid=7)
+    assert build_dia_source(trigger)["midpointMjd"] == pytest.approx(MJD[2] + 30.0 / 86400.0, abs=1e-10)
+    trigger.mjdmid = MJD[2] + 0.25
+    assert build_dia_source(trigger)["midpointMjd"] == MJD[2] + 0.25
 
 
 def test_the_cap_keeps_the_highest_absolute_snr_triggers_in_sid_order():

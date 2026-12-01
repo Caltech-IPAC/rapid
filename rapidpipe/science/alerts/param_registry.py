@@ -186,11 +186,14 @@ _PSFFLUX_FAIL_BITS = (_PSF_FLAG_NONPOS_FLUX | _PSF_FLAG_NO_CONVERGENCE
 # diaSource -- built from providers.Source
 # ---------------------------------------------------------------------------
 
-def midpoint_mjd(mjdobs: float, exptime: float | None) -> float:
-    """The exposure's mid-time: ``mjdobs`` (MJD-OBS, the start) plus half ``exptime``, in days;
-    the start alone when the exposure time is unknown. The one definition of ``midpointMjd``:
-    the same arithmetic as intake's Gaia propagation epoch, and what the check scripts expect.
-    The ASDF ``meta.exposure.mid_time`` is not carried in the database (2026-11-16)."""
+def midpoint_mjd(mjdobs: float, exptime: float | None, mjdmid: float | None = None) -> float:
+    """The exposure's mid-time: the stored ``mjdmid`` (``l2files.mjdmid``, ``forced.mjdmid``)
+    when there is one; else ``mjdobs`` (MJD-OBS, the start) plus half ``exptime``, in days, the
+    start alone when the exposure time is unknown. The one definition of ``midpointMjd``, which
+    the packet stage and the check scripts share (rapid_docs decision-exposure-midpoint); the
+    sum is what a row stored before the columns reads as."""
+    if mjdmid is not None:
+        return float(mjdmid)
     return float(mjdobs) + (float(exptime) if exptime is not None else 0.0) / 2.0 / 86400.0
 
 
@@ -230,7 +233,7 @@ _DIA_SOURCE_ID_DECODING = ("the source set's job and the source's id within the 
 
 
 def _midpoint(record) -> float:
-    return midpoint_mjd(record.mjdobs, getattr(record, "exptime", None))
+    return midpoint_mjd(record.mjdobs, getattr(record, "exptime", None), getattr(record, "mjdmid", None))
 
 
 DIA_SOURCE_PARAMS = (
@@ -251,8 +254,9 @@ DIA_SOURCE_PARAMS = (
 
     # --- Time ------------------------------------------------------------
     #TODO - make sure final Roman decision is UTC, propagate to other times
-    Param("midpointMjd", "double",          "Effective mid-observation time: the exposure start plus half the exposure time (UTC scale) [MJD]",
-                    IMPLEMENTED, "sources.mjdobs (MJD-OBS) + exposures.exptime / 2", getter=_midpoint),
+    Param("midpointMjd", "double",          "Mid-observation time of the exposure, as its L2 file gives it (UTC scale) [MJD]",
+                    IMPLEMENTED, "l2files.mjdmid (MJD-AVG); a row without one: mjdobs + exptime / 2",
+                    getter=_midpoint),
     Param("timeProcessedMjd",  ["null", "double"],  "Time alert was processed (UTC scale) [MJD]",
                     IMPLEMENTED, "set at assembly time", attr="time_proc"),
     Param("exposureTime",  ["null", "float"],  "Exposure time [s]",
@@ -558,8 +562,9 @@ DIA_FORCED_SOURCE_PARAMS = (
     # forced-photometry position, not the detection position.
 
     # --- Time ---
-    Param("midpointMjd",    "double",          "Effective mid-observation time: the exposure start plus half the exposure time (UTC scale) [MJD]",
-                        IMPLEMENTED, "l2files.mjdobs (MJD-OBS) + l2files.exptime / 2 of the measured epoch", getter=_midpoint),
+    Param("midpointMjd",    "double",          "Mid-observation time of the measured exposure, as its L2 file gives it (UTC scale) [MJD]",
+                        IMPLEMENTED, "forced.mjdmid, the measured image's l2files.mjdmid; a row without "
+                        "one: mjdobs + exptime / 2", getter=_midpoint),
     Param("timeProcessedMjd", "double",        "Time measurement was processed (UTC scale) [MJD]",
                         IMPLEMENTED, "time the chip's forced-photometry run started", attr="time_proc"),
     Param("timeWithdrawnMjd", ["null", "double"], "Time measurement was withdrawn (UTC scale) [MJD]",

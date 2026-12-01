@@ -28,7 +28,7 @@
         {
             "name": "midpointMjd",
             "type": "double",
-            "doc": "Effective mid-observation time: the exposure start plus half the exposure time (UTC scale) [MJD]"
+            "doc": "Mid-observation time of the exposure, as its L2 file gives it (UTC scale) [MJD]"
         },
         {
             "name": "timeProcessedMjd",

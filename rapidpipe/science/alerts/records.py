@@ -100,6 +100,8 @@ class Source:
     apflux: float | None = None
     apfluxerr: float | None = None
     exptime: float | None = None
+    # its image's stored mid-time, l2files.mjdmid (decision-exposure-midpoint); None: not stored
+    mjdmid: float | None = None
     # the nJy calibration (new, not dev's; rapid_docs decision-fluxes-in-njy): the image's AB
     # zero point and its pixel area map's CRDS name, read from its l2files row, and the map's
     # value at (xfit, yfit), set when the fluxes are calibrated; None where there is none
@@ -283,10 +285,11 @@ class ForcedPhot:
     science_flux: float | None = None
     science_fluxerr: float | None = None
     flags: int = 0
-    # the measured image's exposure time, for midpointMjd (mjdobs + exptime / 2); the packet
-    # stage passes it from the window image's l2files row. TODO (Emily, 2026-11-16): the forced
-    # row should store it, so a record read back from the table carries its own.
+    # midpointMjd is the row's own mjdmid, its image's stored mid-time (decision-exposure-midpoint);
+    # a row measured before the column has none, and mjdobs + exptime / 2 stands in, the exposure
+    # time passed by the packet stage from the window image's l2files row
     exptime: float | None = None
+    mjdmid: float | None = None
     # the measured image's AB zero point and its pixel area map's value at the measurement's
     # position, with which the fluxes above were calibrated; None where there is none
     zptmag: float | None = None
