@@ -2,7 +2,8 @@
 # scripts/dev.sh: work on a branch in a container of the team's pipeline image,
 # on a RAPID workstation (or any host with podman or docker and AWS access).
 #
-#   scripts/dev.sh image latest            The newest rebuild-* tag in the registry.
+#   scripts/dev.sh image latest            The newest pipeline tag (<commit40>-<base8>) in the
+#                                          registry.
 #   scripts/dev.sh image pull [TAG]        Log in to the registry, pull TAG (default: the
 #                                          newest), remember it as this checkout's image.
 #   scripts/dev.sh image rev [IMAGE]       The commit the image was built from (what a Batch
@@ -41,7 +42,7 @@
 # writes products under the work folder's out/ and points a packet job's
 # Kafka send at a closed local port, so nothing reaches the team's topic; the
 # deployed target sets
-# RAPID_PARAMETER_PATH to the rebuild tree, so the container reaches the
+# RAPID_PARAMETER_PATH to the pipeline's tree, /rapid/pipeline, so the container reaches the
 # deployed database under the host's instance role (rapid_systems
 # docs/workstation-submission.md), and takes RAPIDPIPE_OUTPUTS_ROOT from the
 # caller's environment. A run against the deployed database is a real run:
@@ -58,7 +59,11 @@
 # AWS identity, as the README's Getting started does. The pulled image's
 # reference is kept in .rapid-dev/image (git-ignored). RAPID_DEV_WORK,
 # RAPID_DEV_REPOSITORY, RAPID_DEV_TAG_PREFIX and RAPID_DEV_POD override the
-# work folder, the registry repository, the tag prefix and the pod name.
+# work folder, the registry repository, the tag prefix and the pod name. The
+# prefix is empty: a pipeline image is tagged <commit40>-<base8>, beside the
+# base images (base-*) and the images built before the adoption (rebuild-*) in
+# the same repository, so `image latest` takes the newest tag of exactly that
+# form after the prefix (RAPID_DEV_TAG_PREFIX=rebuild- for an old one).
 set -euo pipefail
 
 # Inside a container dev.sh started (it sets RAPID_DEV_TARGET there), none of
@@ -73,7 +78,7 @@ STATE="$ROOT/.rapid-dev"
 WORK="${RAPID_DEV_WORK:-$(dirname "$ROOT")/rapid-work}"
 REGION="${AWS_DEFAULT_REGION:-us-east-1}"
 REPO="${RAPID_DEV_REPOSITORY:-rapid-pipeline}"
-TAG_PREFIX="${RAPID_DEV_TAG_PREFIX:-rebuild-}"
+TAG_PREFIX="${RAPID_DEV_TAG_PREFIX:-}"
 POD="${RAPID_DEV_POD:-rapid-dev}"
 DB_CONTAINER="$POD-db"
 DB_PASSWORD="${RAPID_DEV_DB_PASSWORD:-local}"
@@ -100,12 +105,15 @@ registry() {
 # ---------------------------------------------------------------------------
 
 image_latest() {
-  local tag
-  tag=$(aws ecr describe-images --region "$REGION" --repository-name "$REPO" --filter tagStatus=TAGGED \
-    --query "reverse(sort_by(imageDetails[?imageTags[?starts_with(@, '$TAG_PREFIX')]], &imagePushedAt))[0].imageTags[?starts_with(@, '$TAG_PREFIX')] | [0]" \
-    --output text)
-  case "$tag" in ""|None) die "no $REPO:$TAG_PREFIX* image in the registry" ;; esac
-  echo "$tag"
+  local tags matches
+  # Every tag, newest image first; the first of the pipeline's form wins.
+  tags=$(aws ecr describe-images --region "$REGION" --repository-name "$REPO" --filter tagStatus=TAGGED \
+    --query "reverse(sort_by(imageDetails, &imagePushedAt))[].imageTags[]" --output text) \
+    || die "cannot list $REPO's images"
+  # shellcheck disable=SC2086  # split on whitespace: one tag per line
+  matches=$(printf '%s\n' $tags | grep -E "^${TAG_PREFIX}[0-9a-f]{40}-[0-9a-f]{8}\$") \
+    || die "no $REPO:${TAG_PREFIX}<commit40>-<base8> image in the registry"
+  echo "${matches%%$'\n'*}"
 }
 
 image_pull() {
@@ -289,7 +297,7 @@ container_args() {  # target -> the engine's run arguments, one per line
       ;;
     deployed)
       [ -n "${RAPIDPIPE_OUTPUTS_ROOT:-}" ] || die "the deployed target: export RAPIDPIPE_OUTPUTS_ROOT (an s3:// scratch prefix) first"
-      printf '%s\n' -e RAPID_PARAMETER_PATH="${RAPID_PARAMETER_PATH:-/rapid/rebuild}" \
+      printf '%s\n' -e RAPID_PARAMETER_PATH="${RAPID_PARAMETER_PATH:-/rapid/pipeline}" \
         -e RAPIDPIPE_OUTPUTS_ROOT="$RAPIDPIPE_OUTPUTS_ROOT" -e AWS_DEFAULT_REGION="$REGION"
       if [ -n "${RAPIDPIPE_BATCH_JOB_QUEUE:-}" ]; then
         printf '%s\n' -e "RAPIDPIPE_BATCH_JOB_QUEUE=$RAPIDPIPE_BATCH_JOB_QUEUE"

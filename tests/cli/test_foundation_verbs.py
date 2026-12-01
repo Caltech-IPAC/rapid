@@ -230,7 +230,7 @@ def test_job_submit_records_the_job_and_submits_job_run_for_it(capsys, conn, mon
     monkeypatch.setenv("RAPIDPIPE_OUTPUTS_ROOT", "s3://products/foundation")
     run = new_run(conn, live=True)
     code, out, err = _run(capsys, "job", "submit", "--run", str(run), "--stage", "difference",
-                          "--scope", "{}", "--job-definition", "rapid-rebuild:30")
+                          "--scope", "{}", "--job-definition", "rapid-pipeline:30")
     assert (code, err) == (ExitCode.SUCCESS, "")
     printed = json.loads(out)
     assert printed["batch_job"] == "batch-1"
@@ -323,7 +323,7 @@ def test_job_submit_refuses_without_a_queue_naming_the_recorded_job(capsys, conn
     monkeypatch.setenv("RAPIDPIPE_OUTPUTS_ROOT", "s3://products/foundation")
     run = new_run(conn, live=True)
     code, out, err = _run(capsys, "job", "submit", "--run", str(run), "--stage", "difference",
-                          "--scope", "{}", "--job-definition", "rapid-rebuild")
+                          "--scope", "{}", "--job-definition", "rapid-pipeline")
     assert code == ExitCode.USAGE and out == ""
     assert "recorded, not submitted" in err and "RAPIDPIPE_BATCH_JOB_QUEUE" in err
 
@@ -336,7 +336,7 @@ def test_job_submit_with_job_submits_a_new_attempt_of_the_existing_job(capsys, c
     monkeypatch.setenv("RAPIDPIPE_BATCH_JOB_QUEUE", "queue")
     monkeypatch.setenv("RAPIDPIPE_OUTPUTS_ROOT", "s3://products/foundation")
     job = new_job(conn, new_run(conn, live=True))
-    code, out, err = _run(capsys, "job", "submit", "--job", str(job), "--job-definition", "rapid-rebuild:37")
+    code, out, err = _run(capsys, "job", "submit", "--job", str(job), "--job-definition", "rapid-pipeline:37")
     assert (code, err) == (ExitCode.SUCCESS, "")
     assert json.loads(out) == {"job": job, "batch_job": "batch-1"}
     assert batch.submitted[0]["jobName"].endswith(f"-difference-{job}")

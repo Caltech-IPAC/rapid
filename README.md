@@ -22,7 +22,7 @@ One epoch of the HLWAS simulation (pointing `001_0001`, SCA 8, F146, pass 4) aga
 scripts/dev.sh image pull
 ```
 
-Logs in to the team's registry, pulls the newest `rebuild-` image and remembers it for the commands below; it prints the image's name.
+Logs in to the team's registry, pulls the newest pipeline image (tagged `<commit40>-<base8>`) and remembers it for the commands below; it prints the image's name.
 
 ```sh
 scripts/dev.sh db start
@@ -150,14 +150,14 @@ scripts/dev.sh run --target deployed -- rapidpipe loop --run N --programs 1049 -
 Prints the first pass's plan as JSON and does nothing: it submits nothing, records nothing and assigns no exposure id. On a fresh run the plan is one `psf` submission and `"new"`, the count of files the selection admits that no intake has taken in (4 here); the intakes are planned the pass after the PSF is published, so a dry run then lists them, and a new exposure under `unassigned`. Read it before spending Batch time; a selection that admits no file is refused, naming the term that admits none.
 
 ```sh
-aws batch describe-job-definitions --job-definition-name rapid-rebuild --status ACTIVE \
+aws batch describe-job-definitions --job-definition-name rapid-pipeline --status ACTIVE \
   --query 'sort_by(jobDefinitions, &revision)[-1].[revision, containerProperties.image]' --output text
 ```
 
-Prints the newest revision of the scratch job definition, called `R` below, and the image it runs, `…/rapid-pipeline@sha256:<digest>`. Name the job definition by that number, `rapid-rebuild:R`: a bare `rapid-rebuild` is whatever revision is newest when Batch reads it, so a release registered while the run goes would change the build under it. `scripts/dev.sh image rev` and the `revision` that `rapidpipe run show N` prints should name the commit of that image.
+Prints the newest revision of the scratch job definition, called `R` below, and the image it runs, `…/rapid-pipeline@sha256:<digest>`. Name the job definition by that number, `rapid-pipeline:R`: a bare `rapid-pipeline` is whatever revision is newest when Batch reads it, so a release registered while the run goes would change the build under it. `scripts/dev.sh image rev` and the `revision` that `rapidpipe run show N` prints should name the commit of that image.
 
 ```sh
-scripts/dev.sh run --target deployed -- rapidpipe loop --run N --programs 1049 --job-definition rapid-rebuild:R
+scripts/dev.sh run --target deployed -- rapidpipe loop --run N --programs 1049 --job-definition rapid-pipeline:R
 ```
 
 Submits the selection one stage forward per pass on Batch and prints one JSON line a pass, every two minutes, until a pass finds it drained: exit 0, or 1 when a job failed, named on stderr (`rapidpipe job show <id>` gives its `refusal`).
@@ -197,19 +197,19 @@ export RAPIDPIPE_OUTPUTS_ROOT=s3://<the products bucket>/rapidpipe
 The outputs root, set before `run create`. The production job role writes under this root and nowhere else, so a production run left on a scratch root fails at its first job's upload. The products bucket's name is on [the command line page](https://roman-rapid.readthedocs.io/en/latest/system/tool.html#where-it-runs).
 
 ```sh
-aws batch describe-job-definitions --job-definition-name rapid-rebuild-production --status ACTIVE \
+aws batch describe-job-definitions --job-definition-name rapid-pipeline-production --status ACTIVE \
   --query 'sort_by(jobDefinitions, &revision)[-1].[revision, containerProperties.image]' --output text
 ```
 
 Prints production's revision, called `P` below, and the image it runs. Its digest should be the one a scratch run of yours has checked; the checkout `scripts/dev.sh image rev` placed is then at production's commit too.
 
 ```sh
-scripts/dev.sh run --target deployed -- rapidpipe loop --run N --programs 1049 --job-definition rapid-rebuild-production:P
+scripts/dev.sh run --target deployed -- rapidpipe loop --run N --programs 1049 --job-definition rapid-pipeline-production:P
 ```
 
-The loop names the production job definition by its number, as it names the scratch one. No model override is needed: from the build that reads the real-bogus model's bucket from the rebuild's own parameter tree on, a production run sets no `difference.rubrat.model_prefix`.
+The loop names the production job definition by its number, as it names the scratch one. No model override is needed: from the build that reads the real-bogus model's bucket from the pipeline's own parameter tree on, a production run sets no `difference.rubrat.model_prefix`.
 
-Production moves only by a promotion: `promote <sha256:digest>` of a build a scratch run has checked, the digest the scratch job definition's command printed for that run, so the build promoted is the build tested; promoting by the newest revision or tag at the time can be another build. Any Operator runs it from their `rapid-power` session (`rapid_systems`' `cloudformation/release-hooks/README.md`).
+Production moves only by a promotion: `rapidctl pipeline promote <sha256:digest>` of a build a scratch run has checked, the digest the scratch job definition's command printed for that run, so the build promoted is the build tested; promoting by the newest revision or tag at the time can be another build. An Operator runs it (`rapid_systems`' `rapidctl`).
 
 ### Taking a run's products out of official
 
@@ -221,16 +221,16 @@ What it leaves in place: every row the run's jobs wrote (the `*_official` views 
 
 ### Working on a branch in a container
 
-The team's images are in the SMDC account's private registry, repository `rapid-pipeline`, tagged `rebuild-<sha>-<base8>` for each commit of `main` built for Batch (the full sha, then the first eight hex of the base image's digest, so one commit built on two bases has two tags); the image's commit is its `org.opencontainers.image.revision` label, which `scripts/dev.sh image rev` prints. You can build one yourself ([`containers/README.md`](containers/README.md)). The same workstation carries the rapid Python environment at `/opt/rapid/conda/envs/rapid` (`rapid_systems`' README, Python environments).
+The team's images are in the SMDC account's private registry, repository `rapid-pipeline`, tagged `<sha>-<base8>` for each commit of `main` built for Batch (`rapidctl pipeline build <sha>`; the full sha, then the first eight hex of the base image's digest, so one commit built on two bases has two tags); the image's commit is its `org.opencontainers.image.revision` label, which `scripts/dev.sh image rev` prints. You can build one yourself ([`containers/README.md`](containers/README.md)). The same workstation carries the rapid Python environment at `/opt/rapid/conda/envs/rapid` (`rapid_systems`' README, Python environments).
 
 To run a branch of this checkout, its tests included, in a container of the team's image on your workstation, without building an image: `rapid dev <command>` from your laptop (`rapid_systems`' `bin/rapid`), which syncs the workstation's checkout to the commit your laptop's checkout is on and runs `scripts/dev.sh <command>` there. The commands are dev.sh's (`scripts/dev.sh --help`, or `rapid dev --help`). The container mounts the checkout at `/code` ahead of the `rapidpipe` installed in the image (`PYTHONPATH`), so `rapidpipe`, `python -m pytest` and the stages run the checkout's code on the image's dependencies and tools, and `work/` at `/work`. A branch that changes `requirements.txt` needs a rebuilt image, since the image's libraries are the ones that run. The target is what the container runs against:
 
 - **`--target local`** (the default): a throwaway PostgreSQL 18 beside the container with `database/schema.sql` applied, `PG*` set to it, products under the work folder's `out/`. For the test suites and scratch runs. The work folder is yours, mounted at `/work`: inputs you hand the container and what you take out, with `out/` inside it as the pipeline's outputs root. It is `RAPID_DEV_WORK`, by default `rapid-work/` beside the checkout; set it once in your shell profile to put it elsewhere (`work/` inside the checkout is git-ignored).
-- **`--target deployed`**: `RAPID_PARAMETER_PATH=/rapid/rebuild`, so the container reaches the deployed database under the workstation's instance role (`rapid_systems`' `docs/workstation-submission.md`), with `RAPIDPIPE_OUTPUTS_ROOT` from your environment. A run there is a real run: use a dataset of your own.
+- **`--target deployed`**: `RAPID_PARAMETER_PATH=/rapid/pipeline`, so the container reaches the deployed database under the workstation's instance role (`rapid_systems`' `docs/workstation-submission.md`), with `RAPIDPIPE_OUTPUTS_ROOT` from your environment. A run there is a real run: use a dataset of your own.
 
 ```sh
 git push                                           # the workstation is synced to this commit
-rapid dev image pull                               # the newest rebuild image; `image pull TAG` for another
+rapid dev image pull                               # the newest pipeline image; `image pull TAG` for another
 rapid dev db start                                 # the throwaway database (stop, reset, status)
 rapid dev shell                                    # bash in a container, this checkout at /code
 rapid dev run -- python -m pytest tests/unit -q    # one command instead of a shell
@@ -239,7 +239,7 @@ rapid dev run --target deployed -- rapidpipe run show 7
 rapid dev --ref main shell                         # the main branch instead of your commit
 ```
 
-On the workstation itself the same commands are `scripts/dev.sh image pull`, `scripts/dev.sh db start` and so on, with `scripts/dev.sh sync REF` as the sync `rapid dev` does first. The image carries no git: commit from the workstation, not the container. For a VS Code session in the same container, open the checkout over Remote-SSH (`rapid vscode`), export `RAPID_DEV_IMAGE=$(scripts/dev.sh image pull)` in your login shell, and "Reopen in Container" with `.devcontainer/rebuild-local` (starts the throwaway database itself) or `.devcontainer/rebuild-deployed`.
+On the workstation itself the same commands are `scripts/dev.sh image pull`, `scripts/dev.sh db start` and so on, with `scripts/dev.sh sync REF` as the sync `rapid dev` does first. The image carries no git: commit from the workstation, not the container. For a VS Code session in the same container, open the checkout over Remote-SSH (`rapid vscode`), export `RAPID_DEV_IMAGE=$(scripts/dev.sh image pull)` in your login shell, and "Reopen in Container" with `.devcontainer/local` (starts the throwaway database itself) or `.devcontainer/deployed`.
 
 ## Repository rules
 

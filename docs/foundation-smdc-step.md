@@ -365,7 +365,7 @@ unset AWS_PROFILE            # the workstation's own instance role
 export AWS_REGION=us-east-1
 export PY=...                # the rapid environment's python3
 export PYTHONPATH=$PWD       # a checkout of main
-export RAPID_PARAMETER_PATH=/rapid/rebuild   # the job definition's parameter tree
+export RAPID_PARAMETER_PATH=/rapid/pipeline   # the job definition's parameter tree
 unset PGHOST PGPORT PGDATABASE PGUSER PGPASSWORD
 export RAPIDPIPE_OUTPUTS_ROOT=s3://<the scratch bucket>/rapidpipe/foundation
 export RAPIDPIPE_BATCH_JOB_QUEUE=rapid-queue-prompt
@@ -379,24 +379,24 @@ Then, as `postgres`, in one transaction, `DROP SCHEMA public CASCADE`,
 `CREATE SCHEMA public` and `database/schema.sql`, then the grants:
 
 ```sql
-GRANT USAGE ON SCHEMA public TO rapid_rebuild_pipeline;
-GRANT SELECT, INSERT, UPDATE, DELETE, MAINTAIN ON ALL TABLES IN SCHEMA public TO rapid_rebuild_pipeline;
-GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO rapid_rebuild_pipeline;
+GRANT USAGE ON SCHEMA public TO rapid_pipeline;
+GRANT SELECT, INSERT, UPDATE, DELETE, MAINTAIN ON ALL TABLES IN SCHEMA public TO rapid_pipeline;
+GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO rapid_pipeline;
 ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
-  GRANT SELECT, INSERT, UPDATE, DELETE, MAINTAIN ON TABLES TO rapid_rebuild_pipeline;
+  GRANT SELECT, INSERT, UPDATE, DELETE, MAINTAIN ON TABLES TO rapid_pipeline;
 ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
-  GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO rapid_rebuild_pipeline;
+  GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO rapid_pipeline;
 GRANT USAGE ON SCHEMA public TO rapid_read;
 GRANT SELECT ON ALL TABLES IN SCHEMA public TO rapid_read;
 ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT SELECT ON TABLES TO rapid_read;
-GRANT EXECUTE ON FUNCTION create_catalog_child(text, double precision, integer) TO rapid_rebuild_pipeline;
-GRANT EXECUTE ON FUNCTION create_field_child(text, integer) TO rapid_rebuild_pipeline;
+GRANT EXECUTE ON FUNCTION create_catalog_child(text, double precision, integer) TO rapid_pipeline;
+GRANT EXECUTE ON FUNCTION create_field_child(text, integer) TO rapid_pipeline;
 ```
 
 Check: no table (`relkind` `r`, `p`) of `public` fails
-`has_table_privilege('rapid_rebuild_pipeline', oid,
+`has_table_privilege('rapid_pipeline', oid,
 'SELECT,INSERT,UPDATE,DELETE,MAINTAIN')` and no sequence fails
-`has_sequence_privilege(..., 'USAGE,SELECT,UPDATE')`; `rapid_rebuild_pipeline`
+`has_sequence_privilege(..., 'USAGE,SELECT,UPDATE')`; `rapid_pipeline`
 passes `has_function_privilege(..., 'create_catalog_child(text,double
 precision,integer)', 'EXECUTE')` and `has_function_privilege(...,
 'create_field_child(text,integer)', 'EXECUTE')`, the functions that make
@@ -420,18 +420,18 @@ one dated file, one granted statement as `postgres` on the database host
 (`podman exec -i rapid-postgres psql -U postgres -d rapid -X -v
 ON_ERROR_STOP=1`), applied once and recorded in its step.
 
-**The image.** rapid_systems' `containers/rapid-pipeline/build-rebuild.sh
-<sha>`, the full 40-character sha (a short one fails the deploy hook
-after the push), which tags the image `rebuild-<sha>-<base8>` after the
-first eight hex of its base image's digest, then its
-`cloudformation/release-hooks/deploy` with `RELEASE_TAG` and
-`RELEASE_IMAGE_DIGEST`, which registers the next `rapid-rebuild` revision
-and never moves `rapid-rebuild-production`'s: only `release-hooks/promote`
-repins production, from a retained release (rapid_docs
-`decision-production-retained-releases`). One deploy at a time
-(one stack). A proof submits the revision its own deploy printed, or,
-when two deploys meet one tag, the revision whose image digest the job
-definition shows. Never prove on `rapid-rebuild:85` or `:86`: both carry
+**The image.** rapid_systems' `rapidctl pipeline build <sha>`, the full
+40-character sha, which builds the image on the newest base, tags it
+`<sha>-<base8>` after the first eight hex of its base image's digest
+(its `RAPID_RELEASE_IDENTITY` is `<sha>`), and registers the next
+`rapid-pipeline` revision; it never moves `rapid-pipeline-production`:
+only `rapidctl pipeline promote <sha256:digest>` repins production, from
+an image already built and checked (rapid_docs
+`decision-production-retained-releases`). One build at a time
+(one stack). A proof submits the revision its own build printed, or,
+when two builds meet one tag, the revision whose image digest the job
+definition shows. The revisions and tags below are the names before the
+adoption window (`rapid-rebuild`, `rebuild-<sha>-<base8>`). Never prove on `rapid-rebuild:85` or `:86`: both carry
 PR 465's `ring_count` regression. Nor on `rapid-rebuild:91`
 (`rapid-rebuild-production:82`, PR 485 before its revert by PR 486) or
 `rapid-rebuild:92` (`rapid-rebuild-production:83`, ZOGY by default):
@@ -470,7 +470,7 @@ sha, `--overlay` the dataset's `rapidpipe/settings/datasets/*.toml`, and
 
 ```sh
 timeout 5400 $PY -m rapidpipe.cli.main loop --run $RUN --filters F146 --scas 8 \
-  --pointings 001_0001 --passes 1,2,3,4 --job-definition rapid-rebuild:<n> --interval 60
+  --pointings 001_0001 --passes 1,2,3,4 --job-definition rapid-pipeline:<n> --interval 60
 ```
 
 The bounds: HLWAS's are part 9 step 2's table; GBTDS gb1 61679.1449,
@@ -529,7 +529,7 @@ the difference job scores every candidate with dev's RuBR-AT model
 (`[difference.rubrat]`), its ONNX export run on onnxruntime in the job's
 own process, loaded once per job for all four catalogs, fetched from the
 bucket the SSM parameter `model_bucket_parameter`
-(`/rapid/rebuild/s3/inputs-bucket`, which the production job role reads too) names under
+(`/rapid/pipeline/s3/inputs-bucket`, which the production job role reads too) names under
 `model_key`, `rubrat-onnx/2026-10-06_canonical9_seed42` (the `[kafka]`
 venue, no per-run `--set`; a run's `difference.rubrat.model_prefix`
 wins) and checked against its `SHA256SUMS`; `sources.rb` and `rblabel` hold it,

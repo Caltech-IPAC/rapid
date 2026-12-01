@@ -10,7 +10,7 @@
   // VS Code's server reads RAPID_DEV_IMAGE from the login shell on the host.
   // With podman on the fleet, set "dev.containers.dockerPath": "podman" in
   // your VS Code settings.
-  "name": "rapid (rebuild image, local database)",
+  "name": "rapid (pipeline image, local database)",
   "image": "${localEnv:RAPID_DEV_IMAGE}",
 
   // Start (or keep) the throwaway database in the pod the container joins.
