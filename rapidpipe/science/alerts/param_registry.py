@@ -46,6 +46,7 @@ Usage:
 Gives a summary of fields and statuses in this file.
 """
 
+import operator
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Callable, TypeAlias
@@ -193,14 +194,51 @@ def midpoint_mjd(mjdobs: float, exptime: float | None) -> float:
     return float(mjdobs) + (float(exptime) if exptime is not None else 0.0) / 2.0 / 86400.0
 
 
+#: The low bits of a ``diaSourceId`` hold the xsource's ``xsid``, the bits above them its source
+#: set's job: 24 bits for 2,094 times the largest set on SMDC (8,012 xsources, 2026-12-01), 39 for
+#: 3.4 million times its largest job id then (161,137), the sign bit clear.
+DIA_SOURCE_XSID_BITS = 24
+DIA_SOURCE_JOB_BITS = 63 - DIA_SOURCE_XSID_BITS
+
+
+def dia_source_id(job: int, xsid: int) -> int:
+    """The ``diaSourceId`` of the xsource ``(job, xsid)``: ``job << 24 | xsid``.
+
+    The database keys an xsource by its source set's job and its ``xsid``,
+    numbered from 1 within the set, so ``xsid`` alone repeats between sets;
+    the packed pair does not, and stays a positive Avro ``long``. A job or
+    ``xsid`` outside its width (or negative) is refused, never wrapped into
+    another pair's id. :func:`dia_source_pair` is the inverse.
+    """
+    job, xsid = operator.index(job), operator.index(xsid)
+    if not 0 <= job < 1 << DIA_SOURCE_JOB_BITS:
+        raise ValueError(f"diaSourceId: job {job} outside 0 to 2^{DIA_SOURCE_JOB_BITS} - 1")
+    if not 0 <= xsid < 1 << DIA_SOURCE_XSID_BITS:
+        raise ValueError(f"diaSourceId: xsid {xsid} outside 0 to 2^{DIA_SOURCE_XSID_BITS} - 1")
+    return job << DIA_SOURCE_XSID_BITS | xsid
+
+
+def dia_source_pair(dia_source_id: int) -> tuple[int, int]:
+    """The ``(job, xsid)`` a ``diaSourceId`` packs: ``(id >> 24, id & (2^24 - 1))``."""
+    return (dia_source_id >> DIA_SOURCE_XSID_BITS,
+            dia_source_id & ((1 << DIA_SOURCE_XSID_BITS) - 1))
+
+
+#: The field's description, decoding included, for the alert's and every diaSource's id.
+_DIA_SOURCE_ID_DECODING = ("the source set's job and the source's id within the set packed as "
+                           "job * 2^24 + xsid; decode with job = id >> 24, xsid = id & (2^24 - 1)")
+
+
 def _midpoint(record) -> float:
     return midpoint_mjd(record.mjdobs, getattr(record, "exptime", None))
 
 
 DIA_SOURCE_PARAMS = (
     # --- Identifiers & associations -------------------------------------
-    Param("diaSourceId",   "long",             "Unique identifier for this source detection",
-                    IMPLEMENTED, "sources.sid",    attr="sid"),
+    Param("diaSourceId",   "long",             "Unique identifier for this source detection: "
+                                                + _DIA_SOURCE_ID_DECODING,
+                    IMPLEMENTED, "xsources (job, xsid), packed by dia_source_id()",
+                    getter=lambda d: dia_source_id(d.source_job, d.sid)),
     Param("expId",         "long",             "RAPID-assigned exposure identifier (pipeline database serial, "
                                                 "not a Roman SOC identifier; see observation_id)",
                     IMPLEMENTED, "sources.expid",  attr="expid"),
@@ -912,8 +950,9 @@ ALERT_PARAMS = (
                         STUB, "pipeline build/release identifier (not plumbed through)"),
 
     # --- Triggering source detection --------------------------------------------
-    Param("diaSourceId",    "long",           "Identifier for the triggering diaSource",
-                        IMPLEMENTED, "produce.assemble_alert()"),
+    Param("diaSourceId",    "long",           "Identifier for the triggering diaSource: "
+                                              + _DIA_SOURCE_ID_DECODING,
+                        IMPLEMENTED, "produce.assemble_alert(), by dia_source_id()"),
     Param("diaSource",      "@diaSource",     "Triggering source detection",
                         IMPLEMENTED, "produce.assemble_alert()"),
 

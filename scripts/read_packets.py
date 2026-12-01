@@ -56,6 +56,7 @@ from rapidpipe.db.connection import connect
 from rapidpipe.foundation.prefix import get
 from rapidpipe.science.alerts import calibration
 from rapidpipe.science.alerts.assemble import load_schema
+from rapidpipe.science.alerts.param_registry import dia_source_id
 from rapidpipe.science.alerts.cutouts import STAMP_FILL_VALUE
 
 CUTOUTS = ("cutoutDifference", "cutoutScience", "cutoutReference")
@@ -214,7 +215,7 @@ def read_set(conn, job: int) -> tuple[dict, list[str]]:
         record = decoded[0]
         source = record["diaSource"]
         if (record["diaSourceId"], record["diaObject"]["diaObjectId"], source["midpointMjd"]) != (
-                row["sid"], row["aid"], row["trigger_mjd"]):
+                dia_source_id(row["source_job"], row["sid"]), row["aid"], row["trigger_mjd"]):
             failures.append(f"{where}: locator decodes to source {record['diaSourceId']} object"
                             f" {record['diaObject']['diaObjectId']} at {source['midpointMjd']}")
         if ("sources", row["source_job"]) not in inputs:

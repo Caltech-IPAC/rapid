@@ -64,7 +64,10 @@ each xsource read as a :class:`Source` by :func:`xsource_fields`. The
 ``"sources"`` value of ``[packet] alert_catalog`` was retired with them
 (Emily, 2026-11-11), and a run body that still names it is refused
 (:func:`alert_catalog`). The index's ``aid`` and ``sid`` are the ``xaid``
-and ``xsid``.
+and ``xsid``; a packet's ``diaSourceId``, the trigger's and every previous
+detection's, is its xsource's set job and ``xsid`` packed into one ``long``
+(:func:`~rapidpipe.science.alerts.param_registry.dia_source_id`), since the
+``xsid`` alone repeats between sets.
 
 The job's ``expects`` row names the previous packet binding for its key,
 or none.

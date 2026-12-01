@@ -38,6 +38,7 @@ import pyarrow.parquet as pq
 from rapidpipe.foundation import change, create_job, create_run, publish, run_job
 from rapidpipe.foundation.local import local_path
 from rapidpipe.science.alerts import kona
+from rapidpipe.science.alerts.param_registry import dia_source_pair
 from rapidpipe.science.catalogs.store import gaia_from_table
 from rapidpipe.stages import packet
 from tests.db.foundation_helpers import register_datasets, write_attempt
@@ -451,10 +452,10 @@ def xsource(xsid: int, column: float, line: float, **columns) -> dict:
 
 
 def _records(conn, job) -> dict[int, dict]:
-    """The packet set's records, by diaSourceId."""
+    """The packet set's records, by the xsid their diaSourceId packs."""
     ((filename,),) = query(conn, "SELECT DISTINCT filename FROM packets WHERE job = %s", (job,))
     with local_path(filename).open("rb") as stream:
-        return {r["diaSourceId"]: r for r in fastavro.reader(stream)}
+        return {dia_source_pair(r["diaSourceId"])[1]: r for r in fastavro.reader(stream)}
 
 
 def test_an_xsources_packet_set_is_made_from_the_xsources_their_xobjects_and_xmemberships(
