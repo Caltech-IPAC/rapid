@@ -8,7 +8,10 @@ a forced row a predecessor set holds is carried, not measured again,
 while a pair it lacks is measured; a difference image's neighbours are
 read under its own suffix, so a gzipped epoch gives the packets a plain
 one gives, and each gzipped file is decompressed at most once per set,
-whichever reader asks and however often. An unreadable stamp image of the trigger's epoch fails the
+whichever reader asks and however often. A window image's files are fetched when it is
+measured and leave the download cache once it is, the trigger's cutout images and a file a
+later image still reads excepted; an image whose pairs are all reused is never fetched. An
+unreadable stamp image of the trigger's epoch fails the
 set, naming the file; the stamps are the trigger's alone, so a window
 epoch's unreadable reference image does not. The forced window is the images covering the triggers'
 objects, whichever field each image is centred on (the field rule,
@@ -163,14 +166,14 @@ def build(tmp_path, reuse_first_epoch: bool, gzipped: bool = False, unreadable: 
     diff = "zogy_diffimage_masked.fits" + (".gz" if gzipped else "")
 
     def beside(e, name):
-        return tmp_path / f"e{e}" / neighbour(name, diff)
+        return (tmp_path / f"e{e}" / neighbour(name, diff)).as_uri()
 
     sci_psf = beside(1, "diffpsf.fits")
     (tmp_path / "l2").mkdir()                      # the L2 files, as the intake publishes them
     for e in (1, 2):
         write_l2(tmp_path / "l2" / f"e{e}.fits", MJD[e])
     images = [WindowImage(pid=100 + e, rid=200 + e, expid=e, sca=8, fid=8, band="W146",
-                          mjdobs=MJD[e], corners=corners(), diff=tmp_path / f"e{e}" / diff,
+                          mjdobs=MJD[e], corners=corners(), diff=(tmp_path / f"e{e}" / diff).as_uri(),
                           diff_psf=beside(e, "diffpsf.fits"),
                           diff_uncert=beside(e, "zogy_diffimage_uncert_masked.fits"),
                           sci=beside(e, "bkg_subbed_science_image.fits"),
@@ -401,10 +404,10 @@ def test_an_image_without_a_science_psf_is_measured_on_its_difference_only(tmp_p
     write_epoch(tmp_path / "e1", [(50, 50, 400.0)])
     ra, dec = (float(v[0]) for v in wcs().all_pix2world([50.0], [50.0], 1))
     image = WindowImage(pid=101, rid=201, expid=1, sca=8, fid=8, band="W146", mjdobs=MJD[1],
-                        corners=corners(), diff=tmp_path / "e1" / "zogy_diffimage_masked.fits",
-                        diff_psf=tmp_path / "e1" / "diffpsf.fits",
-                        diff_uncert=tmp_path / "e1" / "zogy_diffimage_uncert_masked.fits",
-                        sci=tmp_path / "e1" / "bkg_subbed_science_image.fits", sci_psf=None)
+                        corners=corners(), diff=(tmp_path / "e1" / "zogy_diffimage_masked.fits").as_uri(),
+                        diff_psf=(tmp_path / "e1" / "diffpsf.fits").as_uri(),
+                        diff_uncert=(tmp_path / "e1" / "zogy_diffimage_uncert_masked.fits").as_uri(),
+                        sci=(tmp_path / "e1" / "bkg_subbed_science_image.fits").as_uri(), sci_psf=None)
     rows, measured = measure_forced([image], [fp.Position(7, ra, dec)], {}, 61000.0)
     (row,) = rows
     assert measured == 1 and row["rid"] == 201 and abs(row["psf_flux"] - 400.0) < 50.0
@@ -764,3 +767,75 @@ def test_the_loader_gives_none_with_a_warning_when_no_source_has_the_map(setting
     with caplog.at_level("WARNING"):
         assert packet.area_map_loader(settings)("one.asdf") is None
     assert "calibrated by their zero points alone" in caplog.text
+
+
+@pytest.mark.parametrize("lookahead", [0, 1, 2])
+def test_a_window_image_s_files_leave_the_cache_once_it_is_measured(tmp_path, monkeypatch, lookahead):
+    """Fetched as measurement reaches them: between measurements, an image already measured has
+    no file left in the download cache, except the trigger's cutout images (kept for the cutouts)
+    and a file a later image still reads (epoch 1's PSF, every epoch's science PSF here)."""
+    from tests.unit.fakes3 import FakeS3
+    from rapidpipe.products import storage
+    from rapidpipe.stages.packet import _beside_url, cutout_files
+
+    s3 = FakeS3()
+    for e in (1, 2, 3):
+        write_epoch(tmp_path / f"e{e}", [(50, 50, 400.0)], gzipped=True)
+        for path in (tmp_path / f"e{e}").iterdir():
+            s3.seed("b", f"e{e}/{path.name}", path.read_bytes())
+    monkeypatch.setattr(storage, "s3_client", lambda unsigned=False: s3)
+    cache = tmp_path / "cache"
+    monkeypatch.setattr(prefix, "_cache", cache)
+    diff = {e: f"s3://b/e{e}/zogy_diffimage_masked.fits.gz" for e in (1, 2, 3)}
+    shared_psf = _beside_url(diff[1], "diffpsf.fits")
+    images = [WindowImage(pid=100 + e, rid=200 + e, expid=e, sca=8, fid=8, band="W146",
+                          mjdobs=MJD[1] + e, corners=corners(), diff=diff[e],
+                          diff_psf=_beside_url(diff[e], "diffpsf.fits"),
+                          diff_uncert=_beside_url(diff[e], "zogy_diffimage_uncert_masked.fits"),
+                          sci=_beside_url(diff[e], "bkg_subbed_science_image.fits"),
+                          sci_psf=shared_psf) for e in (1, 2, 3)]
+    keep = cutout_files(diff[2])                 # epoch 2 is the trigger's: _read fetched these
+    for url in keep:
+        prefix.get(url)
+
+    def held(epoch):
+        """The epoch's files in the cache, by plain name, gzipped or not."""
+        folder = cache / "b" / f"e{epoch}"
+        return {p.name.removesuffix(".gz") for p in folder.iterdir()} if folder.exists() else set()
+
+    seen = {}
+    measure = fp.forced_photometry
+
+    def observing(path, psf, positions, rid, product, **kw):
+        seen.setdefault(rid, {e: held(e) for e in (1, 2, 3)})
+        return measure(path, psf, positions, rid=rid, product=product, **kw)
+
+    monkeypatch.setattr(fp, "forced_photometry", observing)
+    ra, dec = (float(v[0]) for v in wcs().all_pix2world([50.0], [50.0], 1))
+    rows, measured = measure_forced(images, [fp.Position(7, ra, dec)], {}, 61000.0,
+                                    keep=frozenset(keep), lookahead=lookahead)
+    assert measured == 3 and sorted(r["rid"] for r in rows) == [201, 202, 203]
+    cutouts = {"zogy_diffimage_masked.fits", "bkg_subbed_science_image.fits",
+               "awaicgen_output_mosaic_image_resampled_gainmatched.fits"}
+    assert seen[202][1] == {"diffpsf.fits"}                      # measured; its PSF still read
+    assert seen[203][1] == {"diffpsf.fits"}
+    assert seen[203][2] == cutouts                               # measured; the cutouts' kept
+    assert held(1) == set() and held(2) == cutouts and held(3) == set()   # before the job's cleanup
+
+
+def test_an_image_whose_pairs_are_all_reused_is_never_fetched(tmp_path, monkeypatch):
+    from tests.unit.fakes3 import FakeS3
+    from rapidpipe.products import storage
+
+    s3 = FakeS3()
+    monkeypatch.setattr(storage, "s3_client", lambda unsigned=False: s3)
+    monkeypatch.setattr(prefix, "_cache", tmp_path / "cache")
+    url = "s3://b/e1/zogy_diffimage_masked.fits.gz"   # absent: a fetch would fail
+    image = WindowImage(pid=101, rid=201, expid=1, sca=8, fid=8, band="W146", mjdobs=MJD[1],
+                        corners=corners(), diff=url, diff_psf=url, diff_uncert=None, sci=url,
+                        sci_psf=None)
+    ra, dec = (float(v[0]) for v in wcs().all_pix2world([50.0], [50.0], 1))
+    forced_id = fp.forced_measurement_id(201, 7, ra, dec)
+    rows, measured = measure_forced([image], [fp.Position(7, ra, dec)],
+                                    {forced_id: {"forced_id": forced_id, "aid": 7}}, 61000.0)
+    assert (rows, measured) == ([{"forced_id": forced_id, "aid": 7}], 0) and s3.calls == []
