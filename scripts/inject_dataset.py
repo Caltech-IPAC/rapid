@@ -4,7 +4,7 @@ One-time, outside the pipeline (plan Part 6 rows 13 and 14, Ben 2026-10-22:
 injection outside the pipeline as a dataset): the pipeline never sees this
 script, only a source root whose files carry sources a truth table names.
 For a selection of an L2 source root (``--filter``, ``--scas``,
-``--pointings``, the loop's grammar; the SOC's public ``l2/`` or a flat
+``--pointings``, ``--programs``, the loop's grammar; the SOC's public ``l2/`` or a flat
 private prefix such as flight program 1049's, read with the caller's
 credentials either way), every file whose exposure starts after
 ``--bound-mjd`` (``meta.exposure.start_time``, read from the file's own
@@ -62,7 +62,7 @@ injected, copied and skipped and writes nothing. Prints one line per file
 (stem, injected|copied|skipped, seconds) and a summary.
 
     python scripts/inject_dataset.py --source-root s3://.../l2/ --filter F146 --scas 8 \\
-        --pointings 001_0001 --bound-mjd 61591.4056 --dest s3://bucket/prefix/r00342-inj0/ \\
+        --pointings 001_0001 [--programs 342] --bound-mjd 61591.4056 --dest s3://bucket/prefix/r00342-inj0/ \\
         --dataset r00342-inj0 --truth DIR/truth-sca8.parquet [--seed 20261024] [--per-image 200] \\
         [--mag-range 21 27] [--workers 8] [--epsf-library TEMPLATE] [--catalog SOURCES.parquet] [--dry-run]
 
@@ -429,6 +429,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--filter", required=True)
     p.add_argument("--scas", required=True, help="comma-separated")
     p.add_argument("--pointings", required=True, help="VVV_EEEE,... or all")
+    p.add_argument("--programs", default="all",
+                   help="program numbers, comma-separated, or all; a root holding several programs' files "
+                        "(flight's) otherwise copies the others' files into the dataset")
     p.add_argument("--bound-mjd", type=float, required=True)
     p.add_argument("--dest", required=True, help="the dataset's prefix, s3://bucket/prefix/; l2/ and catalog/ under it")
     p.add_argument("--dataset", required=True)
@@ -455,7 +458,7 @@ def main(argv: list[str] | None = None) -> int:
     catalog, extras, catalog_schema = read_catalog(a.catalog) if a.catalog else (None, (), None)
     t_start = time.perf_counter()
     signed = boto3.client("s3")
-    selection = Selection.parse(a.filter, a.scas, a.pointings)
+    selection = Selection.parse(a.filter, a.scas, a.pointings, programs=a.programs)
     stems = sorted(s for s in list_stems(signed, source, selection) if selection.admits_stem(s))
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(16) as pool:
