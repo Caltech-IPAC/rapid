@@ -19,7 +19,7 @@ Use the GitHub Issues tracker to report bugs or request features. Search existin
 
 Keep each pull request (PR) focused on one feature or fix.
 
-1. Fork the repository and create a feature branch from `rebuild`; pull requests target `rebuild`.
+1. Fork the repository and create a feature branch from `main`; pull requests target `main`.
 2. Make your changes in the feature branch.
    - Follow the project's existing style and conventions, including PEP 8 for Python code.
    - Include docstrings for public functions, classes, and modules.
@@ -31,9 +31,9 @@ Keep each pull request (PR) focused on one feature or fix.
 
 ## Review and Acceptance
 
-- A person opens a pull request to `rebuild` and merges it once every CI check is green. The pull request names the [rapid_docs](https://roman-rapid.readthedocs.io/en/latest/) page it implements or corrects, and a page that disagrees with the code is corrected first ([AGENTS.md](AGENTS.md), Design authority).
+- A person opens a pull request to `main` and merges it once every CI check is green. The pull request names the [rapid_docs](https://roman-rapid.readthedocs.io/en/latest/) page it implements or corrects, and a page that disagrees with the code is corrected first ([AGENTS.md](AGENTS.md), Design authority).
 - One review by a named maintainer is required once the team names one. Until then, green CI and the doc-first rule are the gate.
-- Coding agents merge their own pull requests on `rebuild` once CI is green ([AGENTS.md](AGENTS.md), Branches and pull requests).
+- Coding agents merge their own pull requests on `main` once CI is green ([AGENTS.md](AGENTS.md), Branches and pull requests).
 
 Project maintainers may accept or reject any contribution at their discretion.
 

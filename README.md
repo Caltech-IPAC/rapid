@@ -100,7 +100,7 @@ scripts/dev.sh image rev
 scripts/dev.sh sync <the commit image rev printed>
 ```
 
-Pulls the newest image, prints the commit and branches it was built from, and puts this checkout at that commit. A Batch job runs the image's commit, so with the checkout there too the run records that commit as its revision by itself; at any other commit `run create` refuses until you name `--revision`. This example needs an image built from `rebuild` after the serial exposure id and this command-line pass landed: at an older commit `--exposures`, `loop --dry-run`, `run stop` and `run cleanup` do not exist, so if `image rev` names no such commit, stop here until one is registered.
+Pulls the newest image, prints the commit and branches it was built from, and puts this checkout at that commit. A Batch job runs the image's commit, so with the checkout there too the run records that commit as its revision by itself; at any other commit `run create` refuses until you name `--revision`. This example needs an image built after the serial exposure id and this command-line pass landed: at an older commit `--exposures`, `loop --dry-run`, `run stop` and `run cleanup` do not exist, so if `image rev` names no such commit, stop here until one is registered.
 
 ```sh
 export RAPIDPIPE_OUTPUTS_ROOT=s3://<the scratch bucket>/rapidpipe/<your login>
@@ -221,7 +221,7 @@ What it leaves in place: every row the run's jobs wrote (the `*_official` views 
 
 ### Working on a branch in a container
 
-The team's images are in the SMDC account's private registry, repository `rapid-pipeline`, tagged `rebuild-<sha>-<base8>` for each commit of `rebuild` built for Batch (the full sha, then the first eight hex of the base image's digest, so one commit built on two bases has two tags); the image's commit is its `org.opencontainers.image.revision` label, which `scripts/dev.sh image rev` prints. You can build one yourself ([`containers/README.md`](containers/README.md)). The same workstation carries the rapid Python environment at `/opt/rapid/conda/envs/rapid` (`rapid_systems`' README, Python environments).
+The team's images are in the SMDC account's private registry, repository `rapid-pipeline`, tagged `rebuild-<sha>-<base8>` for each commit of `main` built for Batch (the full sha, then the first eight hex of the base image's digest, so one commit built on two bases has two tags); the image's commit is its `org.opencontainers.image.revision` label, which `scripts/dev.sh image rev` prints. You can build one yourself ([`containers/README.md`](containers/README.md)). The same workstation carries the rapid Python environment at `/opt/rapid/conda/envs/rapid` (`rapid_systems`' README, Python environments).
 
 To run a branch of this checkout, its tests included, in a container of the team's image on your workstation, without building an image: `rapid dev <command>` from your laptop (`rapid_systems`' `bin/rapid`), which syncs the workstation's checkout to the commit your laptop's checkout is on and runs `scripts/dev.sh <command>` there. The commands are dev.sh's (`scripts/dev.sh --help`, or `rapid dev --help`). The container mounts the checkout at `/code` ahead of the `rapidpipe` installed in the image (`PYTHONPATH`), so `rapidpipe`, `python -m pytest` and the stages run the checkout's code on the image's dependencies and tools, and `work/` at `/work`. A branch that changes `requirements.txt` needs a rebuilt image, since the image's libraries are the ones that run. The target is what the container runs against:
 
@@ -236,7 +236,7 @@ rapid dev shell                                    # bash in a container, this c
 rapid dev run -- python -m pytest tests/unit -q    # one command instead of a shell
 rapid dev run -- python -m pytest tests/db tests/cli -q
 rapid dev run --target deployed -- rapidpipe run show 7
-rapid dev --ref rebuild shell                      # the integration branch instead of your commit
+rapid dev --ref main shell                         # the main branch instead of your commit
 ```
 
 On the workstation itself the same commands are `scripts/dev.sh image pull`, `scripts/dev.sh db start` and so on, with `scripts/dev.sh sync REF` as the sync `rapid dev` does first. The image carries no git: commit from the workstation, not the container. For a VS Code session in the same container, open the checkout over Remote-SSH (`rapid vscode`), export `RAPID_DEV_IMAGE=$(scripts/dev.sh image pull)` in your login shell, and "Reopen in Container" with `.devcontainer/rebuild-local` (starts the throwaway database itself) or `.devcontainer/rebuild-deployed`.
