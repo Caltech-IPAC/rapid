@@ -354,8 +354,11 @@ work_subdirectory = "ref"
 
 [reference.selection]
 # [REF_IMAGE] min_n_images_to_coadd, max_n_images_to_coadd. Fewer input
-# frames than min_frames fails the job; frames past max_frames in mjdobs
-# order are not coadded (`dev` breaks its loop) and the manifest names them.
+# frames than min_frames fails the job. The frames are ordered by mjdobs,
+# then by their centre's distance from the mosaic's centre, then by L2 file
+# name (`dev`'s launcher's mjdobs, distance; the name settles an exact tie),
+# never by the l2files row id; frames past max_frames in that order are not
+# coadded (`dev` breaks its loop) and the manifest names them.
 min_frames = 2
 max_frames = 25
 # before_mjd (a float, absent by default): the loop builds a field's
