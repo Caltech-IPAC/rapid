@@ -34,21 +34,21 @@ summary and README.md has the detail.
 
 ## Branches and pull requests
 
-- `rebuild` is the rebuild's integration branch. All rebuild work lands
-  on it by pull request; nobody pushes to it directly.
-- `main` and `dev` belong to the team's existing (pre-rebuild) pipeline.
-  Do not touch them from rebuild work.
-- Pull requests target `rebuild`. Describe what changed, why, and which
+- `main` is the one long-lived branch. All work lands on it by pull
+  request; nobody pushes to it directly.
+- `dev` and `commissioning` hold the team's earlier (pre-rebuild)
+  pipeline and are frozen: read them, never write to them.
+- Pull requests target `main`. Describe what changed, why, and which
   `rapid_docs` page(s) the PR implements or corrects. Watch CI to green
   before handing back; CI green is the merge gate, never merge a red PR.
   Use rebase merge (squash only when the branch carries a merge commit).
-  Agents merge their own PRs on `rebuild` once CI is green (Ben,
+  Agents merge their own PRs on `main` once CI is green (Ben,
   2026-09-23), except a PR that touches the alert schema files,
   `database/schema.sql` or the shipped settings: that one waits for one
   approval from a person other than whoever launched the agent
   (CONTRIBUTING.md, Review and Acceptance). An agent never merges another
   person's PR.
-- People open a PR to `rebuild` and merge it on green CI under the same
+- People open a PR to `main` and merge it on green CI under the same
   doc-first rule; a PR on those three paths needs one approval from
   another member of the team (CONTRIBUTING.md, Review and Acceptance).
 
@@ -68,7 +68,7 @@ summary and README.md has the detail.
 
 `dev`'s `pipeline/`, `alerts/`, `aws/`, `soc/`, `sims/`, `docker/`,
 `modules/{coadd,fake_src,solarsystem,utils}` and most of `database/` and
-`scripts/` are not carried on `rebuild`; `dev` keeps them, and
+`scripts/` are not carried on `main`; `dev` keeps them, and
 `scripts/science-drift.sh` watches the paths the rebuild ported from.
 
 ## The `rapidpipe` package map
@@ -198,6 +198,6 @@ commit>`, or `# ported-from: none` for rebuild-only code.
 `scripts/science-drift.sh` reads these headers from the tree, never a
 separate table. It reports unported `origin/dev` commits per pin, watched
 paths (`scripts/science-drift-watch.txt`) and settings-.ini drift.
-`.github/workflows/science-drift.yml` runs it on push/PR to `rebuild` but
+`.github/workflows/science-drift.yml` runs it on push/PR to `main` but
 never fails the build. Port listed dev commits by hand or record them as
 declined; never auto-apply them.

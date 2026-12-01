@@ -331,7 +331,7 @@ regression), run 158 (FAIL on the consumer only: the gate holds all but one of i
 
 ## Current procedure
 
-What an operator runs at the tip of `rebuild`. rapid_docs' loop page,
+What an operator runs at the tip of `main`. rapid_docs' loop page,
 Starting a night, is the verbatim recipe for a night and its exit-code
 table; the README's Getting started is two worked examples, a local test
 (one HLWAS epoch by `scripts/dev.sh` and `loop --local`) and a flight
@@ -364,7 +364,7 @@ in the Thursday maintenance window. The first job on 3.14 is run 170 on
 unset AWS_PROFILE            # the workstation's own instance role
 export AWS_REGION=us-east-1
 export PY=...                # the rapid environment's python3
-export PYTHONPATH=$PWD       # a checkout of rebuild
+export PYTHONPATH=$PWD       # a checkout of main
 export RAPID_PARAMETER_PATH=/rapid/rebuild   # the job definition's parameter tree
 unset PGHOST PGPORT PGDATABASE PGUSER PGPASSWORD
 export RAPIDPIPE_OUTPUTS_ROOT=s3://<the scratch bucket>/rapidpipe/foundation
@@ -607,7 +607,7 @@ run 71's source root.
   `rp job run --job <id>` here. A wrong binding is undone with `rp
   official undo <group>`. `rp job local` with `[difference.paths]` at a
   checkout reproduces a difference failure in about two minutes. A fault
-  in the code is fixed by a pull request on `rebuild`, the image rebuilt
+  in the code is fixed by a pull request on `main`, the image rebuilt
   for the new commit, and a new run naming that commit, so the run and
   job records name the code that ran.
 
