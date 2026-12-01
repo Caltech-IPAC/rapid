@@ -66,8 +66,16 @@ class Source:
     # alert-assembly timestamp (timeProcessedMjd), stamped by
     # produce.assemble_alert_for_source(); never a storage column
     time_proc: float | None = None
+    # the position's uncertainties (rapid_docs decision-position-uncertainties): xerr, yerr in
+    # pixels; raerr, decerr in degrees on the sky. None for a source stored without them
     xerr: float | None = None
     yerr: float | None = None
+    raerr: float | None = None
+    decerr: float | None = None
+    # SExtractor's windowed second moments, pixel^2 on the detector's axes (decision-second-moments)
+    ixx: float | None = None
+    iyy: float | None = None
+    ixy: float | None = None
     fluxfit: float | None = None
     fluxerr: float | None = None
     flags: int = 0
@@ -92,6 +100,8 @@ class Source:
     apflux: float | None = None
     apfluxerr: float | None = None
     exptime: float | None = None
+    # its image's stored mid-time, l2files.mjdmid (decision-exposure-midpoint); None: not stored
+    mjdmid: float | None = None
     # the nJy calibration (new, not dev's; rapid_docs decision-fluxes-in-njy): the image's AB
     # zero point and its pixel area map's CRDS name, read from its l2files row, and the map's
     # value at (xfit, yfit), set when the fluxes are calibrated; None where there is none
@@ -275,10 +285,11 @@ class ForcedPhot:
     science_flux: float | None = None
     science_fluxerr: float | None = None
     flags: int = 0
-    # the measured image's exposure time, for midpointMjd (mjdobs + exptime / 2); the packet
-    # stage passes it from the window image's l2files row. TODO (Emily, 2026-11-16): the forced
-    # row should store it, so a record read back from the table carries its own.
+    # midpointMjd is the row's own mjdmid, its image's stored mid-time (decision-exposure-midpoint);
+    # a row measured before the column has none, and mjdobs + exptime / 2 stands in, the exposure
+    # time passed by the packet stage from the window image's l2files row
     exptime: float | None = None
+    mjdmid: float | None = None
     # the measured image's AB zero point and its pixel area map's value at the measurement's
     # position, with which the fluxes above were calibrated; None where there is none
     zptmag: float | None = None

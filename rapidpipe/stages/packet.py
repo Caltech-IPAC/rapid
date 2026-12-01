@@ -259,7 +259,7 @@ FORCED_SCHEMA = pa.schema([
     ("x", pa.float32()), ("y", pa.float32()),
     ("psf_flux", pa.float64()), ("psf_fluxerr", pa.float64()),
     ("science_flux", pa.float64()), ("science_fluxerr", pa.float64()),
-    ("flags", pa.int32()), ("time_proc", pa.float64()),
+    ("flags", pa.int32()), ("time_proc", pa.float64()), ("mjdmid", pa.float64()),
 ])
 EXTERNAL_SCHEMA = pa.schema([
     ("catid", pa.string()), ("ra", pa.float64()), ("dec", pa.float64()),
@@ -273,7 +273,7 @@ EXPOSURE_COLUMNS = (
     ", f.filter AS band, e.job AS exposure_job, e.exptime,"
     " e.program_id, e.execution_plan, e.pass AS obs_pass, e.segment, e.observation, e.visit,"
     " e.exposure, e.observation_id, sv.program_title AS survey,"
-    " lf.zptmag, lf.pixel_area_map")
+    " lf.zptmag, lf.pixel_area_map, lf.mjdmid")
 #: The exposure is the official ``exposures`` row of the source's (dataset, expid), the one intake
 #: wrote; the survey is a LEFT JOIN, as `dev`'s, so a program not in ``surveys`` drops nothing.
 #: The zero point and the pixel area map's name are those of the L2 row the source's difference
@@ -320,7 +320,9 @@ XSOURCE_COLUMNS = (
     "s.job AS source_job, s.dataset, s.xsid AS sid, s.expid, s.sca, s.mjdobs, s.ra, s.dec, s.x, s.y,"
     " s.fluxap1, s.fluxerrap1, s.fluxfit, s.snrfit, s.flagsfit, s.redchi, s.npixfit, s.cfit,"
     " s.sharpness, s.roundness1, s.roundness2, s.awinimage, s.bwinimage, s.field, s.hp6, s.hp9,"
-    " s.pid, s.isdiffpos, s.rb, s.rblabel" + EXPOSURE_COLUMNS)
+    " s.pid, s.isdiffpos, s.rb, s.rblabel,"
+    " s.errx2win, s.erry2win, s.errawinworld, s.errbwinworld, s.errthetawinworld,"
+    " s.x2win, s.y2win, s.xywin" + EXPOSURE_COLUMNS)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -393,6 +395,37 @@ def _finite(value) -> float | None:
     return value if math.isfinite(value) else None
 
 
+def _root(variance) -> float | None:
+    """The square root of ``variance``, or None when it is null, not finite or negative."""
+    variance = _finite(variance)
+    return math.sqrt(variance) if variance is not None and variance >= 0 else None
+
+
+def sky_errors(a, b, theta) -> tuple[float | None, float | None]:
+    """A position's 1-sigma uncertainties along right ascension and declination.
+
+    Parameters
+    ----------
+    a, b : float or None
+        The error ellipse's axes, ``ERRAWIN_WORLD`` and ``ERRBWIN_WORLD`` [deg].
+    theta : float or None
+        Its angle from the right ascension axis, ``ERRTHETAWIN_WORLD`` [deg].
+
+    Returns
+    -------
+    tuple
+        ``sqrt(a² cos²θ + b² sin²θ)`` and ``sqrt(a² sin²θ + b² cos²θ)`` [deg],
+        each an angle on the sky (the first is the uncertainty in
+        ``ra × cos(dec)``, rapid_docs decision-position-uncertainties);
+        both None when a value is null or not finite or an axis is negative.
+    """
+    a, b, theta = _finite(a), _finite(b), _finite(theta)
+    if a is None or b is None or theta is None or a < 0 or b < 0:
+        return None, None
+    cos, sin = math.cos(math.radians(theta)), math.sin(math.radians(theta))
+    return math.hypot(a * cos, b * sin), math.hypot(a * sin, b * cos)
+
+
 def xsource_fields(row: dict) -> dict:
     """An xsource row (:data:`XSOURCE_COLUMNS`) as :class:`Source` fields, the ruling's mapping.
 
@@ -403,7 +436,12 @@ def xsource_fields(row: dict) -> dict:
     and flags 0. ``apflux``, ``apfluxerr`` are always the 3 px aperture;
     ``xfit``, ``yfit`` are ``XWIN_IMAGE``, ``YWIN_IMAGE`` made zero-based.
     ``elongation`` is ``AWIN_IMAGE / BWIN_IMAGE`` (new, not `dev`'s), null
-    without both widths.
+    without both widths. ``xerr``, ``yerr`` are the square roots of
+    ``ERRX2WIN_IMAGE``, ``ERRY2WIN_IMAGE`` and ``raerr``, ``decerr`` are
+    :func:`sky_errors` of the position's error ellipse (new, not `dev`'s),
+    null for a row stored before the columns were. ``ixx``, ``iyy``,
+    ``ixy`` are ``X2WIN_IMAGE``, ``Y2WIN_IMAGE``, ``XYWIN_IMAGE`` as stored,
+    in pixel^2 (new, not `dev`'s), null likewise.
 
     Parameters
     ----------
@@ -422,6 +460,12 @@ def xsource_fields(row: dict) -> dict:
     flagsfit = out.pop("flagsfit")
     awin, bwin = _finite(out.pop("awinimage")), _finite(out.pop("bwinimage"))
     fitted = fluxfit is not None and snrfit                # snrfit neither null nor 0
+    xerr, yerr = _root(out.pop("errx2win")), _root(out.pop("erry2win"))
+    raerr, decerr = sky_errors(out.pop("errawinworld"), out.pop("errbwinworld"),
+                               out.pop("errthetawinworld"))
+    out.update(xerr=xerr, yerr=yerr, raerr=raerr, decerr=decerr)
+    # TODO: evaluate arcsec^2 on the sky's axes (rapid_docs decision-second-moments)
+    out.update(ixx=_finite(out.pop("x2win")), iyy=_finite(out.pop("y2win")), ixy=_finite(out.pop("xywin")))
     out.update(xfit=float(x) - 1.0, yfit=float(y) - 1.0, apflux=fluxap, apfluxerr=fluxerrap,
                fluxfit=fluxfit if fitted else fluxap,
                fluxerr=fluxfit / snrfit if fitted else fluxerrap,
@@ -436,7 +480,7 @@ def xsource_fields(row: dict) -> dict:
 WINDOW_SQL = (
     "SELECT d.job, d.pid, d.rid, d.dataset, d.expid, d.sca, d.fid, d.filename,"
     " d.ra1, d.dec1, d.ra2, d.dec2, d.ra3, d.dec3, d.ra4, d.dec4, f.filter,"
-    " l.mjdobs, l.exptime, l.job AS l2_job, l.filename AS l2file, l.zptmag, l.pixel_area_map"
+    " l.mjdobs, l.exptime, l.mjdmid, l.job AS l2_job, l.filename AS l2file, l.zptmag, l.pixel_area_map"
     " FROM diffimages d JOIN filters f ON f.fid = d.fid JOIN l2files l ON l.rid = d.rid"
     " WHERE d.dataset = %(dataset)s"
     " AND 2 * asin(sqrt(power(sin(radians(d.dec0 - %(dec0)s) / 2), 2) + cos(radians(d.dec0))"
@@ -522,7 +566,13 @@ class WindowImage:
     sci: str
     sci_psf: str | None                           # None: no psfs row for the image; science not measured
     l2: str | None = None                         # the L2 file's URL: the trigger's header holds the ephemeris
-    exptime: float | None = None                  # the L2 row's EXPTIME: the forced record's mid-time
+    exptime: float | None = None                  # the L2 row's EXPTIME
+    mjdmid: float | None = None                   # the L2 row's mid-time; None: stored before the column
+
+    @property
+    def midpoint(self) -> float:
+        """The image's mid-time: stored, else the start plus half the exposure time."""
+        return midpoint_mjd(self.mjdobs, self.exptime, self.mjdmid)
     zptmag: float | None = None                   # the L2 row's AB zero point: its forced fluxes in nJy
     pixel_area_map: str | None = None             # the L2 row's pixel area map, by its CRDS name
 
@@ -792,7 +842,8 @@ def _read(job: JobContext) -> Read:
                                      else _beside_url(diff, fp.DIFF_PSF_BASENAMES[plain])),
                 diff_uncert=_beside_url(diff, uncert) if uncert else None,
                 sci=_beside_url(diff, fp.SCI_BASENAME), sci_psf=sci_psf, l2=d["l2file"],
-                exptime=d["exptime"], zptmag=d["zptmag"], pixel_area_map=d["pixel_area_map"]))
+                exptime=d["exptime"], mjdmid=d["mjdmid"], zptmag=d["zptmag"],
+                pixel_area_map=d["pixel_area_map"]))
 
         reuse, reused_sets = reuse_rows(cur, fields, aids, [i.pid for i in images])
         reads += [{"product": "packets", "key": k, "source_job": j}
@@ -1162,7 +1213,10 @@ def measure_forced(images: list[WindowImage], positions: list[fp.Position],
         for p in (positions[j] for j in np.flatnonzero(row_mask)):
             forced_id = fp.forced_measurement_id(image.rid, p.pos_id, p.ra, p.dec)
             if forced_id in reuse:
-                reused.append(dict(reuse[forced_id]))
+                row = dict(reuse[forced_id])
+                if row.get("mjdmid") is None:    # measured before the column: its image's
+                    row["mjdmid"] = image.midpoint
+                reused.append(row)
             else:
                 todo.append(p)
         plan.append((image, reused, todo))
@@ -1219,7 +1273,7 @@ def _measure_image(image: WindowImage, todo: list[fp.Position], local: dict[str,
             rec = merged.setdefault(m.pos_id, {
                 "aid": m.pos_id, "rid": image.rid, "pid": image.pid, "expid": image.expid,
                 "sca": image.sca, "fid": image.fid, "band": image.band,
-                "mjdobs": image.mjdobs, "x": m.x, "y": m.y,
+                "mjdobs": image.mjdobs, "mjdmid": image.midpoint, "x": m.x, "y": m.y,
                 "psf_flux": math.nan, "psf_fluxerr": math.nan,
                 "science_flux": math.nan, "science_fluxerr": math.nan, "flags": 0})
             if product == "diff":
@@ -1245,10 +1299,9 @@ def _forced_phot(row: dict, exptime: float | None, zptmag: float | None = None,
     The row's fluxes are instrumental and stay so; the record's are
     calibrated by the measured image's zero point ``zptmag`` and its pixel
     area map's ``factor`` at the row's position (:func:`calibrate_fluxes`),
-    null without a zero point.
-
-    TODO (Emily, 2026-11-16): the ``forced`` row should store the exposure
-    time; until it does the window image's ``l2files`` row supplies it.
+    null without a zero point. Its mid-time is the row's own ``mjdmid``
+    (rapid_docs ``decision-exposure-midpoint``); ``exptime`` serves only a
+    row that has none.
     """
     scale = calibration.njy_per_dn_s(zptmag)
     fluxes = {name: calibration.calibrate(row[column], scale, factor)
@@ -1257,7 +1310,7 @@ def _forced_phot(row: dict, exptime: float | None, zptmag: float | None = None,
                                    ("science_fluxerr", "science_fluxerr"))}
     return ForcedPhot(forced_id=row["forced_id"], aid=row["aid"], expid=row["expid"],
                       sca=row["sca"], ra=row["ra"], dec=row["dec"], mjdobs=row["mjdobs"],
-                      exptime=exptime,
+                      exptime=exptime, mjdmid=row.get("mjdmid"),
                       time_proc=row["time_proc"], band=row["band"] or None,
                       flags=row["flags"], zptmag=zptmag, pixel_area_factor=factor, **fluxes)
 
@@ -1679,7 +1732,8 @@ def write_set(read: Read, settings: dict, path: Path, prefix: str, dataset: str,
                   "fid": read.key["fid"], "object_job": read.object_job[aid], "aid": aid,
                   "field": read.field_of[aid],
                   "source_job": read.source_job, "sid": source.sid,
-                  "trigger_mjd": midpoint_mjd(source.mjdobs, source.exptime),  # the packet's midpointMjd
+                  # the packet's midpointMjd
+                  "trigger_mjd": midpoint_mjd(source.mjdobs, source.exptime, source.mjdmid),
                   "band": source.band, "schema_version": VERSION, "filename": url,
                   "byte_offset": offset, "byte_length": size}
                  for (source, aid), (offset, size, _) in zip(order, blocks)]

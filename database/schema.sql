@@ -348,6 +348,7 @@ CREATE TABLE l2files (
     dec4 double precision NOT NULL,
     created timestamp without time zone DEFAULT now() NOT NULL,
     pixel_area_map text,                             -- PAMREF, the map's CRDS name; null when none
+    mjdmid double precision,                         -- MJD-AVG, the exposure's mid-time; null: stored before the column
     UNIQUE (dataset, expid, sca, fid, job)
 );
 
@@ -595,6 +596,15 @@ CREATE TABLE xsources (
     flagsfit smallint,
     cfit real,
     rblabel smallint,
+    errx2win real,                                   -- ERRX2WIN_IMAGE, pixel^2; null: published before the column
+    erry2win real,                                   -- ERRY2WIN_IMAGE
+    errxywin real,                                   -- ERRXYWIN_IMAGE
+    errawinworld real,                               -- ERRAWIN_WORLD, deg
+    errbwinworld real,                               -- ERRBWIN_WORLD, deg
+    errthetawinworld real,                           -- ERRTHETAWIN_WORLD, deg from the RA axis
+    x2win real,                                      -- X2WIN_IMAGE, pixel^2; null: published before the column
+    y2win real,                                      -- Y2WIN_IMAGE
+    xywin real,                                      -- XYWIN_IMAGE
     UNIQUE (job, xsid)
 );
 
@@ -744,6 +754,7 @@ CREATE TABLE forced (
     science_fluxerr double precision,
     flags integer NOT NULL,
     time_proc double precision NOT NULL,
+    mjdmid double precision,                         -- its image's l2files.mjdmid; null: measured before the column
     UNIQUE (job, forced_id)
 );
 

@@ -347,6 +347,8 @@ def _epoch(job: JobContext, settings: dict, source: Path, epoch: dict) -> tuple[
             *wcs_columns.values(), header["NAXIS1"], header["NAXIS2"], field=field),
         **footprint,
         "pixel_area_map": None,  # dev's converted files name no pixel area map
+        # dev's converted files carry no MJD-AVG: the start plus half the exposure time
+        "mjdmid": float(header["MJD-AVG"]) if "MJD-AVG" in header else mjdobs + exptime / 2.0 / 86400.0,
     }
 
     copies = {name: _copy(job, difference / name) for name in DIFFERENCE_FILES}

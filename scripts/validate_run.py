@@ -505,8 +505,8 @@ def packet_set_failures(job: int) -> tuple[list[str], Counter]:
                 bad.append(f"{where}: forced {entry['diaForcedSourceId']} is not in its forced.parquet")
                 continue
             differ = [f for f, c in rpk.FORCED_FIELDS.items() if not rpk._same(entry[f], stored[c])]
-            expected_mid = stored["mjdobs"] + (exptime.get(stored["rid"]) or 0.0) / 2.0 / 86400.0
-            if abs(entry["midpointMjd"] - expected_mid) > 1.0e-8:   # the row's start plus half its exposure
+            expected_mid = rpk.midpoint_mjd(stored["mjdobs"], exptime.get(stored["rid"]), stored.get("mjdmid"))
+            if abs(entry["midpointMjd"] - expected_mid) > 1.0e-8:   # the row's mid-time
                 differ.append("midpointMjd")
             differ += rpk.forced_flux_differences(entry, stored, zptmag.get(stored["rid"]))
             if differ:

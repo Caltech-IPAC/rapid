@@ -48,8 +48,8 @@ from rapidpipe.science.catalogs.readers import catalog_reader
 from rapidpipe.science.statistics.sums import Sums
 from rapidpipe.stages.packet import (
     CatalogInput, Read, WindowImage, _plain, _separation, alert_catalog, cap_triggers, covering,
-    measure_forced, neighbour, reference_dates, reliability, set_reference_dates, window_reach,
-    write_set, xsource_fields)
+    measure_forced, neighbour, reference_dates, reliability, set_reference_dates, sky_errors,
+    window_reach, write_set, xsource_fields)
 from tests.support import fakekete
 from tests.support.catalogs import (
     ra_offset, write_gaia_store, write_hp6_store, write_lvs_store, write_ss_store)
@@ -376,6 +376,27 @@ def test_forced_rows_a_predecessor_holds_are_reused_not_measured(tmp_path):
     carried = {round(f["midpointMjd"] - 30.0 / 86400.0, 6): f["psfFlux"] for f in records[1]["prvDiaForcedSources"]}
     # the record's psfFlux is an Avro float; its midpointMjd the start plus half the 60 s
     assert carried == {MJD[1]: 12345.0, MJD[2]: pytest.approx(forced[(7, 202)]["psf_flux"], rel=1e-6)}
+    # every row carries its image's mid-time: the measured ones, and the reused one, which was
+    # measured before the column and is given its image's
+    assert {k: r["mjdmid"] for k, r in forced.items()} == {
+        k: pytest.approx(MJD[k[1] - 200] + 30.0 / 86400.0, abs=1e-9) for k in forced}
+
+
+def test_a_stored_mid_time_is_the_midpoint_and_the_sum_stands_in_without_one(tmp_path):
+    from rapidpipe.science.alerts.param_registry import midpoint_mjd
+    assert midpoint_mjd(61000.0, 60.0, 61000.25) == 61000.25
+    assert midpoint_mjd(61000.0, 60.0) == pytest.approx(61000.0 + 30.0 / 86400.0, abs=1e-10)
+    assert midpoint_mjd(61000.0, None) == 61000.0
+    image = WindowImage(pid=1, rid=1, expid=1, sca=8, fid=8, band="W146", mjdobs=61000.0, corners=(),
+                        diff=tmp_path, diff_psf=tmp_path, diff_uncert=None, sci=tmp_path, sci_psf=None,
+                        exptime=60.0)
+    assert image.midpoint == pytest.approx(61000.0 + 30.0 / 86400.0, abs=1e-10)
+    image.mjdmid = 61000.25
+    assert image.midpoint == 61000.25
+    trigger = source(2, 1, 50, 50, aid=7)
+    assert build_dia_source(trigger)["midpointMjd"] == pytest.approx(MJD[2] + 30.0 / 86400.0, abs=1e-10)
+    trigger.mjdmid = MJD[2] + 0.25
+    assert build_dia_source(trigger)["midpointMjd"] == MJD[2] + 0.25
 
 
 def test_the_cap_keeps_the_highest_absolute_snr_triggers_in_sid_order():
@@ -592,7 +613,64 @@ def _xsource_row(**columns) -> dict:
     """An xsource row as the packet stage reads it, fitted unless ``columns`` say otherwise."""
     return {"source_job": 11, "sid": 3, "x": 50.0, "y": 40.0, "fluxap1": 380.0, "fluxerrap1": 12.0,
             "fluxfit": 400.0, "snrfit": 40.0, "flagsfit": 4, "redchi": 1.25,
-            "awinimage": 1.5, "bwinimage": 1.2, **columns}
+            "awinimage": 1.5, "bwinimage": 1.2, "errx2win": 4.0e-4, "erry2win": 9.0e-4,
+            "errawinworld": 4.0e-7, "errbwinworld": 3.0e-7, "errthetawinworld": 0.0,
+            "x2win": 0.61, "y2win": 0.58, "xywin": -0.047, **columns}
+
+
+def test_the_pixel_uncertainties_are_the_roots_of_sextractors_variances():
+    fields = xsource_fields(_xsource_row())
+    assert (fields["xerr"], fields["yerr"]) == (pytest.approx(0.02), pytest.approx(0.03))
+    assert not {"errx2win", "erry2win", "errawinworld", "errbwinworld", "errthetawinworld"} & set(fields)
+
+
+@pytest.mark.parametrize("theta, expected", [
+    (0.0, (4.0e-7, 3.0e-7)),                       # the long axis along right ascension
+    (90.0, (3.0e-7, 4.0e-7)),                      # and along declination
+    (-90.0, (3.0e-7, 4.0e-7)),
+    (30.0, (14.25 ** 0.5 * 1e-7, 10.75 ** 0.5 * 1e-7))])
+def test_the_sky_uncertainties_are_the_error_ellipses_extent_along_each_axis(theta, expected):
+    fields = xsource_fields(_xsource_row(errthetawinworld=theta))
+    assert (fields["raerr"], fields["decerr"]) == pytest.approx(expected)
+
+
+def test_a_round_error_ellipse_gives_its_radius_at_any_angle():
+    assert sky_errors(2.0e-7, 2.0e-7, 37.0) == pytest.approx((2.0e-7, 2.0e-7))
+
+
+def test_an_xsource_stored_before_the_columns_has_null_uncertainties():
+    """A row published before xsources kept the position errors reads them as null."""
+    fields = xsource_fields(_xsource_row(errx2win=None, erry2win=None, errawinworld=None,
+                                         errbwinworld=None, errthetawinworld=None))
+    assert (fields["xerr"], fields["yerr"], fields["raerr"], fields["decerr"]) == (None,) * 4
+
+
+def test_the_second_moments_are_sextractors_as_stored():
+    """``ixx``, ``iyy``, ``ixy`` are the windowed moments unchanged, in pixel^2; the cross term may be negative."""
+    fields = xsource_fields(_xsource_row())
+    assert (fields["ixx"], fields["iyy"], fields["ixy"]) == pytest.approx((0.61, 0.58, -0.047))
+    assert not {"x2win", "y2win", "xywin"} & set(fields)
+
+
+@pytest.mark.parametrize("missing", [None, float("nan"), float("inf")])
+def test_a_second_moment_not_stored_or_not_finite_is_null(missing):
+    fields = xsource_fields(_xsource_row(x2win=missing, xywin=missing))
+    assert (fields["ixx"], fields["ixy"]) == (None, None)
+    assert fields["iyy"] == pytest.approx(0.58)
+
+
+@pytest.mark.parametrize("bad", [{"errx2win": -1.0e-4}, {"errx2win": float("nan")}])
+def test_a_variance_that_is_negative_or_not_finite_gives_a_null_uncertainty(bad):
+    fields = xsource_fields(_xsource_row(**bad))
+    assert fields["xerr"] is None and fields["yerr"] == pytest.approx(0.03)
+
+
+@pytest.mark.parametrize("bad", [{"errawinworld": None}, {"errbwinworld": float("inf")},
+                                 {"errthetawinworld": None}, {"errawinworld": -1.0e-7}])
+def test_an_incomplete_error_ellipse_gives_null_sky_uncertainties(bad):
+    fields = xsource_fields(_xsource_row(**bad))
+    assert (fields["raerr"], fields["decerr"]) == (None, None)
+    assert fields["xerr"] == pytest.approx(0.02)   # the pixel uncertainties stand on their own
 
 
 def test_elongation_is_the_long_width_over_the_short():
@@ -838,4 +916,5 @@ def test_an_image_whose_pairs_are_all_reused_is_never_fetched(tmp_path, monkeypa
     forced_id = fp.forced_measurement_id(201, 7, ra, dec)
     rows, measured = measure_forced([image], [fp.Position(7, ra, dec)],
                                     {forced_id: {"forced_id": forced_id, "aid": 7}}, 61000.0)
-    assert (rows, measured) == ([{"forced_id": forced_id, "aid": 7}], 0) and s3.calls == []
+    # the reused row had no mid-time (measured before the column) and is given its image's
+    assert (rows, measured) == ([{"forced_id": forced_id, "aid": 7, "mjdmid": MJD[1]}], 0) and s3.calls == []
