@@ -32,10 +32,13 @@ Inputs, every one an ``input`` row of product ``l2files`` whose key has the
 scope's ``fid``, of any SCA (`dev`'s launcher takes every L2 file whose
 ``overlapfields`` list the field; the scope's ``sca`` is the first SCA the
 reference serves): the frames, read through
-:func:`rapidpipe.foundation.prefix.get` by the row's ``filename``, coadded
-in ``mjdobs`` order (`dev`'s launcher orders by mjdobs, then distance). At
-least ``[selection] min_frames``; frames past ``max_frames`` are not
-coadded and are named in the manifest. Every frame's HDU 1 ``FILTER``,
+:func:`rapidpipe.foundation.prefix.get` by the row's ``filename``, ordered
+by ``mjdobs``, then by the distance of the row's centre (``ra0``, ``dec0``)
+from the mosaic's centre, then by the L2 file name (`dev`'s launcher orders
+by mjdobs, then distance, and leaves an exact tie to the database), never by
+``rid``, which follows the run's intake order. At least ``[selection]
+min_frames``; frames past ``max_frames`` in that order are not coadded and
+are named in the manifest. Every frame's HDU 1 ``FILTER``,
 normalised to the RAPID spelling, must be the scope's filter.
 
 Under ``[selection] selection_type = "coverage"``
@@ -449,8 +452,8 @@ class PsfInputs:
 
 
 def _read(job: JobContext, kinds: list[str], psf_set: str,
-          measured: bool) -> tuple[str, list[tuple[int, str]], int, PsfInputs]:
-    """The scope's filter name, each named L2 row's ``(rid, filename)``, a new ``rfid`` and the PSF rows.
+          measured: bool) -> tuple[str, list[tuple[int, str, float, float]], int, PsfInputs]:
+    """The scope's filter name, each named L2 row's ``(rid, filename, ra0, dec0)``, a new ``rfid`` and the PSF rows.
 
     Parameters
     ----------
@@ -500,13 +503,13 @@ def _read(job: JobContext, kinds: list[str], psf_set: str,
             key = item["key"]
             if int(key["fid"]) != fid:
                 raise _rejected(f"job {job.job}: l2files input {key} is not the scope's fid {fid}")
-            cur.execute("SELECT rid, filename FROM l2files WHERE job = %s AND dataset = %s"
+            cur.execute("SELECT rid, filename, ra0, dec0 FROM l2files WHERE job = %s AND dataset = %s"
                         " AND expid = %s AND sca = %s AND fid = %s",
                         (item["source_job"], key["dataset"], key["expid"], int(key["sca"]), fid))
             row = cur.fetchone()
             if row is None:
                 raise _rejected(f"job {job.job}: no l2files row {key} in job {item['source_job']}")
-            rows.append((int(row[0]), row[1]))
+            rows.append((int(row[0]), row[1], float(row[2]), float(row[3])))
         for item in psf_inputs:
             key = item["key"]
             if (int(key["fid"]), int(key["sca"])) != (fid, sca):
@@ -537,16 +540,22 @@ def _read(job: JobContext, kinds: list[str], psf_set: str,
     return found[0], rows, rfid, psfs
 
 
-def read_frames(rows: list[tuple[int, str]], unit_filter: str,
-                checked: _Checked) -> tuple[list[Frame], list[int]]:
-    """The frames to coadd in ``mjdobs`` order, and the ``rid``\\ s past ``max_frames``."""
+def read_frames(rows: list[tuple[int, str, float, float]], unit_filter: str, checked: _Checked,
+                centre: tuple[float, float]) -> tuple[list[Frame], list[int]]:
+    """The frames to coadd, and the ``rid``\\ s past ``max_frames``.
+
+    The order is ``mjdobs``, then the distance of each row's ``(ra0, dec0)`` from ``centre``
+    (the mosaic's), then the file name: `dev`'s launcher's key with the name settling an exact
+    tie, so the kept frames and their order do not follow the ``rid`` the run's intake assigned.
+    """
     least = checked.min_frames if checked.selection_type == "nframes" else 1
     if len(rows) < least:
         raise ValueError(f"{len(rows)} l2files inputs; [reference.selection] min_frames is "
                          f"{checked.min_frames}" if checked.selection_type == "nframes"
                          else "no l2files inputs")
     frames: list[Frame] = []
-    for rid, filename in rows:
+    distance: dict[int, float] = {}
+    for rid, filename, ra0, dec0 in rows:
         path = get(filename)
         try:
             frame_header = prep.read_frame_header(path)
@@ -561,7 +570,8 @@ def read_frames(rows: list[tuple[int, str]], unit_filter: str,
             raise ValueError(f"l2files rid {rid}: EXPTIME {frame_header.exptime} is not positive")
         frames.append(Frame(rid=rid, path=path, name=filename.rsplit("/", 1)[-1],
                             header=frame_header))
-    frames.sort(key=lambda f: (f.header.mjdobs, f.rid))
+        distance[rid] = coverage.angular_distance(ra0, dec0, *centre)
+    frames.sort(key=lambda f: (f.header.mjdobs, distance[f.rid], f.name))
     if len({f.name for f in frames}) != len(frames):
         raise ValueError("two l2files inputs share a file name")
     return frames[:checked.max_frames], [f.rid for f in frames[checked.max_frames:]]
@@ -868,17 +878,17 @@ def run(job: JobContext) -> None:
     checked = check_settings(settings)
     mode, psf_set = reference_psf_mode(job.settings.get("difference", {})) if checked.psfcat else ("", "")
     measures = checked.psfcat and mode == "measured"
-    with step("read_inputs"):
-        unit_filter, rows, rfid, psf_inputs = _read(job, psf_kinds(checked.psfcat, mode, psf_set),
-                                                    psf_set, measures)
-        coadded, not_coadded = read_frames(rows, unit_filter, checked)
-    kit = toolkit()
-    paths = settings["paths"]
-
     if checked.ra_center is None:
         ra_center, dec_center = field_center(rtid)
     else:
         ra_center, dec_center = checked.ra_center, checked.dec_center
+    with step("read_inputs"):
+        unit_filter, rows, rfid, psf_inputs = _read(job, psf_kinds(checked.psfcat, mode, psf_set),
+                                                    psf_set, measures)
+        coadded, not_coadded = read_frames(rows, unit_filter, checked, (ra_center, dec_center))
+    kit = toolkit()
+    paths = settings["paths"]
+
     # Commissioning's use_nominal_zptmag (8a4a172d): the one table intake falls back to.
     nominal_zptmag = job.settings["intake"]["nominal_zptmag"] if checked.use_nominal_zptmag else None
     covered = None
