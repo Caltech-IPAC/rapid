@@ -559,7 +559,7 @@ def _gaia_metrics(job: JobContext, image, wcs, header) -> dict | None:
     propagate = bool(job.settings["intake"]["gaia_proper_motion"])
     dt = 0.0
     if propagate:
-        mjd = float(header["MJD-OBS"]) + float(header["EXPTIME"]) / 2 / 86400.0
+        mjd = float(header["MJD-AVG"])                 # the exposure's mid-time
         ref_epoch = reader.ref_epoch if reader.ref_epoch is not None else GAIA_DEFAULT_REF_EPOCH
         dt = epoch_offset_years(mjd, ref_epoch)
         radius += GAIA_PM_MAX_ARCSEC_PER_YEAR * abs(dt)
@@ -605,7 +605,8 @@ def _l2file(job: JobContext, header, key: dict, fits_name: str, limmag: float) -
     return {
         **key, "field": field, "hp6": hp6, "hp9": hp9,
         "dateobs": datetime.fromisoformat(header["DATE-OBS"]), "mjdobs": float(header["MJD-OBS"]),
-        "exptime": float(header["EXPTIME"]), "infobits": 0, "filename": job.prefix + fits_name,
+        "exptime": float(header["EXPTIME"]), "mjdmid": float(header["MJD-AVG"]),
+        "infobits": 0, "filename": job.prefix + fits_name,
         "checksum": digest.hexdigest(), "status": STATUS_GOOD, **wcs_columns,
         "ra": header["TARGRA"], "dec": header["TARGDEC"], "zptmag": header["ZPTMAG"], "limmag": limmag,
         "overlapfields": overlapping_fields(*wcs_columns.values(), naxis1, naxis2, field=field),

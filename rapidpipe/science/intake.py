@@ -98,7 +98,7 @@ def exposure_identifiers(header) -> dict:
 
 
 #: The primary keywords copied into the science-image header (BUNIT deliberately not).
-SCIENCE_IMAGE_KEYWORDS = ["FILTER", "EXPTIME", "DATE-OBS", "DATE-END", "MJD-OBS", "TSTART", "TEND",
+SCIENCE_IMAGE_KEYWORDS = ["FILTER", "EXPTIME", "DATE-OBS", "DATE-END", "MJD-OBS", "MJD-AVG", "TSTART", "TEND",
                           "DETECTOR", "SCA_NUM", "TARGAPER", "TARGRA", "TARGDEC",
                           *[keyword for keyword, _ in OBSERVATION_ID_KEYWORDS],
                           "ZPTMAG", "ORIGFILE", "SWNAME", "SWVERS", "CREATED"]
@@ -240,6 +240,20 @@ def fill_missing_sip_keywords(hdr, degree: int) -> None:
                     hdr[f"{prefix}_{i}_{j}"] = 0.0
 
 
+def exposure_mid_mjd(mid_time, time_start: Time, time_end: Time | None, exptime: float) -> float:
+    """The exposure's mid-time as an MJD (rapid_docs decision-exposure-midpoint; not `dev`'s).
+
+    The file's own ``meta.exposure.mid_time`` when it has one; else the
+    middle of its start and end; else the start plus half ``exptime`` [s].
+    """
+    time_mid = coerce_to_astropy_time(mid_time)
+    if time_mid is not None:
+        return float(time_mid.mjd)
+    if time_end is not None:
+        return (float(time_start.mjd) + float(time_end.mjd)) / 2.0
+    return float(time_start.mjd) + exptime / 2.0 / 86400.0
+
+
 def coerce_to_astropy_time(value):
     """``value`` as an astropy Time, or None."""
     if value is None:
@@ -314,6 +328,8 @@ def build_primary_header(dm, asdf_tree, input_asdf_file, nominal_zptmag: Mapping
     hdr["DATE-END"] = (str(time_end.isot) if time_end is not None else dateobs,
                        "observation end in UTC calendar date")
     hdr["MJD-OBS"] = (float(time_start.mjd), "[d] observation start as MJD")  # the same instant as DATE-OBS
+    hdr["MJD-AVG"] = (exposure_mid_mjd(getattr(dm.meta.exposure, "mid_time", None), time_start, time_end, exptime),
+                      "[d] exposure mid-time as MJD")
 
     pointing = getattr(dm.meta, "pointing", None)
     targ_aper = getattr(pointing, "target_aperture", None)

@@ -245,6 +245,25 @@ def test_the_fits_file_has_devs_layout_and_the_keywords_the_difference_stage_rea
     assert np.isclose(np.nanmedian(data), EXPTIME, rtol=0.01)  # DN/s of about 1 times EXPTIME
 
 
+def test_the_mid_time_is_the_files_own_then_the_middle_of_start_and_end_then_half_the_exposure():
+    from astropy.time import Time
+    from rapidpipe.science.intake import exposure_mid_mjd
+    start, end = Time("2027-07-01T00:00:00.000"), Time("2027-07-01T00:04:54.110")
+    own = Time("2027-07-01T00:02:30.000")                  # not halfway: the file's own wins
+    assert exposure_mid_mjd(own, start, end, 294.11) == pytest.approx(own.mjd, abs=1e-10)
+    assert exposure_mid_mjd("2027-07-01T00:02:30.000", start, end, 294.11) == pytest.approx(own.mjd, abs=1e-10)
+    assert exposure_mid_mjd(None, start, end, 200.0) == pytest.approx(start.mjd + 147.055 / 86400.0, abs=1e-10)
+    assert exposure_mid_mjd(None, start, None, 200.0) == pytest.approx(start.mjd + 100.0 / 86400.0, abs=1e-10)
+
+
+def test_the_converted_file_carries_the_mid_time_as_mjd_avg_between_its_start_and_end(tmp_path, source):
+    from astropy.time import Time
+    header, _, _ = science_header(run_intake(tmp_path, source))
+    start, end = Time("2027-07-01T15:28:47.000").mjd, Time("2027-07-01T15:33:41.110").mjd
+    assert header["MJD-OBS"] == pytest.approx(start, abs=1e-9)
+    assert start < header["MJD-AVG"] < end
+
+
 def test_the_zptmag_is_the_files_own_and_the_nominal_table_only_without_photometry():
     """The ingest fallback is unchanged by the reference stage's use of the same table."""
     from rapidpipe.science.intake import compute_zptmag
@@ -640,7 +659,7 @@ def gaia_frame(tmp_path: Path, proper_motion: bool):
                  "key": {"dataset": "flight", "name": "gaia", "version": 1}}],
         connect=lambda: contextlib.nullcontext(Connection()))
     mid = 51544.5 + 26.0 * 365.25                                 # 2026.0
-    header = fits.Header({"MJD-OBS": mid - 30.0 / 86400.0, "EXPTIME": 60.0})
+    header = fits.Header({"MJD-OBS": mid - 30.0 / 86400.0, "EXPTIME": 60.0, "MJD-AVG": mid})
     return job, frame(stars), w, header, (ra16, dec16)
 
 

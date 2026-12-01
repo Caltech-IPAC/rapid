@@ -186,11 +186,14 @@ _PSFFLUX_FAIL_BITS = (_PSF_FLAG_NONPOS_FLUX | _PSF_FLAG_NO_CONVERGENCE
 # diaSource -- built from providers.Source
 # ---------------------------------------------------------------------------
 
-def midpoint_mjd(mjdobs: float, exptime: float | None) -> float:
-    """The exposure's mid-time: ``mjdobs`` (MJD-OBS, the start) plus half ``exptime``, in days;
-    the start alone when the exposure time is unknown. The one definition of ``midpointMjd``:
-    the same arithmetic as intake's Gaia propagation epoch, and what the check scripts expect.
-    The ASDF ``meta.exposure.mid_time`` is not carried in the database (2026-11-16)."""
+def midpoint_mjd(mjdobs: float, exptime: float | None, mjdmid: float | None = None) -> float:
+    """The exposure's mid-time: the stored ``mjdmid`` (``l2files.mjdmid``, ``forced.mjdmid``)
+    when there is one; else ``mjdobs`` (MJD-OBS, the start) plus half ``exptime``, in days, the
+    start alone when the exposure time is unknown. The one definition of ``midpointMjd``, which
+    the packet stage and the check scripts share (rapid_docs decision-exposure-midpoint); the
+    sum is what a row stored before the columns reads as."""
+    if mjdmid is not None:
+        return float(mjdmid)
     return float(mjdobs) + (float(exptime) if exptime is not None else 0.0) / 2.0 / 86400.0
 
 
@@ -230,7 +233,7 @@ _DIA_SOURCE_ID_DECODING = ("the source set's job and the source's id within the 
 
 
 def _midpoint(record) -> float:
-    return midpoint_mjd(record.mjdobs, getattr(record, "exptime", None))
+    return midpoint_mjd(record.mjdobs, getattr(record, "exptime", None), getattr(record, "mjdmid", None))
 
 
 DIA_SOURCE_PARAMS = (
@@ -251,8 +254,9 @@ DIA_SOURCE_PARAMS = (
 
     # --- Time ------------------------------------------------------------
     #TODO - make sure final Roman decision is UTC, propagate to other times
-    Param("midpointMjd", "double",          "Effective mid-observation time: the exposure start plus half the exposure time (UTC scale) [MJD]",
-                    IMPLEMENTED, "sources.mjdobs (MJD-OBS) + exposures.exptime / 2", getter=_midpoint),
+    Param("midpointMjd", "double",          "Mid-observation time of the exposure, as its L2 file gives it (UTC scale) [MJD]",
+                    IMPLEMENTED, "l2files.mjdmid (MJD-AVG); a row without one: mjdobs + exptime / 2",
+                    getter=_midpoint),
     Param("timeProcessedMjd",  ["null", "double"],  "Time alert was processed (UTC scale) [MJD]",
                     IMPLEMENTED, "set at assembly time", attr="time_proc"),
     Param("exposureTime",  ["null", "float"],  "Exposure time [s]",
@@ -269,20 +273,21 @@ DIA_SOURCE_PARAMS = (
                     IMPLEMENTED, "sources.xfit",   attr="xfit"),
     Param("y",             "float",            "y-pixel position on detector [pixels]",
                     IMPLEMENTED, "sources.yfit",   attr="yfit"),
-    # TODO (Emily, 2026-11-20): the four position uncertainties are stubs. SExtractor measures
-    # them on the difference image (ERRX2WIN_IMAGE, ERRY2WIN_IMAGE, ERRXYWIN_IMAGE and
-    # ERRAWIN_WORLD, ERRBWIN_WORLD, ERRTHETAWIN_WORLD in cdf/rapidSexParamsDiffImage.inp), but
-    # rapidpipe.science.difference.xsources does not carry them into xsources, so the database
-    # holds none. Filling them needs new xsources columns (a database migration), the difference
-    # stage storing them and the packet stage reading them.
-    Param("xErr",          ["null", "float"],  "Uncertainty in x [pixels]",
-                    STUB, "not stored: xsources has no position uncertainty"),
-    Param("yErr",          ["null", "float"],  "Uncertainty in y [pixels]",
-                    STUB, "not stored: see xErr"),
-    Param("raErr",         ["null", "float"],  "Uncertainty in ra [deg]",
-                    STUB, "not stored: see xErr"),
-    Param("decErr",        ["null", "float"],  "Uncertainty in dec [deg]",
-                    STUB, "not stored: see xErr"),
+    # SExtractor's windowed position uncertainties on the difference image, converted by the
+    # packet stage (rapid_docs decision-position-uncertainties); null for a detection stored
+    # before xsources kept them
+    Param("xErr",          ["null", "float"],  "1-sigma uncertainty in x; null if not stored [pixels]",
+                    IMPLEMENTED, "sqrt(xsources.errx2win)", attr="xerr"),
+    Param("yErr",          ["null", "float"],  "1-sigma uncertainty in y; null if not stored [pixels]",
+                    IMPLEMENTED, "sqrt(xsources.erry2win)", attr="yerr"),
+    Param("raErr",         ["null", "float"],  "1-sigma angular uncertainty in right ascension "
+                    "(dRA*cos(Dec)); null if not stored [deg]",
+                    IMPLEMENTED, "xsources.errawinworld, errbwinworld, errthetawinworld",
+                    attr="raerr"),
+    Param("decErr",        ["null", "float"],  "1-sigma angular uncertainty in dec; null if not "
+                    "stored [deg]",
+                    IMPLEMENTED, "xsources.errawinworld, errbwinworld, errthetawinworld",
+                    attr="decerr"),
 
     # --- Photometry --------------------------------------------------------
     Param("band",          ["null", "string"], "Filter band name (F062, F087, F106, F129, F146, F158, F184, F213)",
@@ -390,21 +395,26 @@ DIA_SOURCE_PARAMS = (
     Param("dipoleAngle",   ["null", "float"],  "Dipole orientation (stub) [deg]",
                     NOT_USED, "dipole analysis (not run)"),
 
-    # --- Shape moments (all stubs) --------------------------------------------
-    Param("ixx",           ["null", "float"],  "Adaptive second moment Ixx (stub) [arcsec^2]",
-                    STUB, "shape measurement (not in DB flow; SExtractor moments in file flow)"),
-    Param("iyy",           ["null", "float"],  "Adaptive second moment Iyy (stub) [arcsec^2]",
-                    STUB, "shape measurement"),
-    Param("ixy",           ["null", "float"],  "Adaptive second moment Ixy (stub) [arcsec^2]",
-                    STUB, "shape measurement"),
-    Param("ixxErr",        ["null", "float"],  "Uncertainty in ixx (stub) [arcsec^2]",
-                    STUB, "shape measurement"),
-    Param("iyyErr",        ["null", "float"],  "Uncertainty in iyy (stub) [arcsec^2]",
-                    STUB, "shape measurement"),
-    Param("ixyErr",        ["null", "float"],  "Uncertainty in ixy (stub) [arcsec^2]",
-                    STUB, "shape measurement"),
-    Param("elong",         ["null", "float"],  "Elongation of source: ratio of major to minor axis (stub)",
-                    STUB, "shape measurement (SExtractor ELONGATION in file flow)"),
+    # --- Shape moments ---------------------------------------------------------
+    # SExtractor's windowed second moments on the difference image, as stored (rapid_docs
+    # decision-second-moments); null for a detection stored before xsources kept them.
+    # TODO: evaluate arcsec^2 on the sky's axes instead of pixel^2 on the detector's.
+    Param("ixx",           ["null", "float"],  "Windowed second moment of the source along the "
+                    "detector's x axis (X2WIN_IMAGE); null if not stored [pixel^2]",
+                    IMPLEMENTED, "xsources.x2win", attr="ixx"),
+    Param("iyy",           ["null", "float"],  "Windowed second moment of the source along the "
+                    "detector's y axis (Y2WIN_IMAGE); null if not stored [pixel^2]",
+                    IMPLEMENTED, "xsources.y2win", attr="iyy"),
+    Param("ixy",           ["null", "float"],  "Windowed cross moment of the source in the "
+                    "detector's x and y (XYWIN_IMAGE); null if not stored [pixel^2]",
+                    IMPLEMENTED, "xsources.xywin", attr="ixy"),
+    # stubs: SExtractor measures no uncertainty on the moments
+    Param("ixxErr",        ["null", "float"],  "Uncertainty in ixx (stub) [pixel^2]",
+                    STUB, "not measured"),
+    Param("iyyErr",        ["null", "float"],  "Uncertainty in iyy (stub) [pixel^2]",
+                    STUB, "not measured"),
+    Param("ixyErr",        ["null", "float"],  "Uncertainty in ixy (stub) [pixel^2]",
+                    STUB, "not measured"),
 
     # --- Flags -----------------------------------------------------------------
     Param("psfFitFlags",   "long",             "Bitmask of PhotUtils PSFPhotometry fit-condition flags; "
@@ -552,8 +562,9 @@ DIA_FORCED_SOURCE_PARAMS = (
     # forced-photometry position, not the detection position.
 
     # --- Time ---
-    Param("midpointMjd",    "double",          "Effective mid-observation time: the exposure start plus half the exposure time (UTC scale) [MJD]",
-                        IMPLEMENTED, "l2files.mjdobs (MJD-OBS) + l2files.exptime / 2 of the measured epoch", getter=_midpoint),
+    Param("midpointMjd",    "double",          "Mid-observation time of the measured exposure, as its L2 file gives it (UTC scale) [MJD]",
+                        IMPLEMENTED, "forced.mjdmid, the measured image's l2files.mjdmid; a row without "
+                        "one: mjdobs + exptime / 2", getter=_midpoint),
     Param("timeProcessedMjd", "double",        "Time measurement was processed (UTC scale) [MJD]",
                         IMPLEMENTED, "time the chip's forced-photometry run started", attr="time_proc"),
     Param("timeWithdrawnMjd", ["null", "double"], "Time measurement was withdrawn (UTC scale) [MJD]",

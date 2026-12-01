@@ -58,6 +58,7 @@ from rapidpipe.science.alerts import calibration
 from rapidpipe.science.alerts.assemble import load_schema
 from rapidpipe.science.alerts.param_registry import dia_source_id
 from rapidpipe.science.alerts.cutouts import STAMP_FILL_VALUE
+from rapidpipe.science.alerts.param_registry import midpoint_mjd
 
 CUTOUTS = ("cutoutDifference", "cutoutScience", "cutoutReference")
 #: prvDiaForcedSources field -> forced column; the float32 fields compare at float32.
@@ -250,7 +251,8 @@ def read_set(conn, job: int) -> tuple[dict, list[str]]:
                 continue
             differ = [field for field, column in FORCED_FIELDS.items()
                       if not _same(entry[field], stored[column])]
-            expected_mid = stored["mjdobs"] + (exptime.get(stored["rid"]) or 0.0) / 2.0 / 86400.0
+            # the row's own mid-time; a row measured before the column: the one shared definition
+            expected_mid = midpoint_mjd(stored["mjdobs"], exptime.get(stored["rid"]), stored.get("mjdmid"))
             if abs(entry["midpointMjd"] - expected_mid) > 1.0e-8:   # a millisecond
                 differ.append("midpointMjd")
             differ += forced_flux_differences(entry, stored, zptmag.get(stored["rid"]))
