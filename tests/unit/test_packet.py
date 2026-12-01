@@ -40,6 +40,7 @@ from astropy.time import Time
 from rapidpipe.science.alerts import forced as fp
 from rapidpipe.science.alerts import kona
 from rapidpipe.science.alerts.assemble import build_dia_source, load_schema
+from rapidpipe.science.alerts.param_registry import dia_source_id, dia_source_pair
 from rapidpipe.science.alerts.crossmatch import REFCAT_COLUMNS
 from rapidpipe.science.alerts.records import Source
 from rapidpipe.foundation import prefix
@@ -137,9 +138,9 @@ NJY_ZPTMAG = 31.4
 
 
 def source(epoch: int, sid: int, x: float, y: float, aid: int, zptmag: float | None = NJY_ZPTMAG,
-           area_map: str | None = None) -> Source:
+           area_map: str | None = None, job: int | None = None) -> Source:
     ra, dec = wcs().all_pix2world([x], [y], 1)
-    return Source(sid=sid, aid=aid, expid=epoch, sca=8, mjdobs=MJD[epoch], ra=float(ra[0]),
+    return Source(sid=sid, source_job=SOURCE_JOB[epoch] if job is None else job, aid=aid, expid=epoch, sca=8, mjdobs=MJD[epoch], ra=float(ra[0]),
                   dec=float(dec[0]), xfit=x - 1, yfit=y - 1, band="W146", xerr=0.1, yerr=0.1,
                   fluxfit=500.0, fluxerr=10.0, flags=0, field=1, pid=100 + epoch, exptime=60.0,
                   zptmag=zptmag, pixel_area_map=area_map)
@@ -147,14 +148,15 @@ def source(epoch: int, sid: int, x: float, y: float, aid: int, zptmag: float | N
 
 def build(tmp_path, reuse_first_epoch: bool, gzipped: bool = False, unreadable: str | None = None,
           broken_catalog: str | None = None, zptmags: dict | None = None, area_maps: dict | None = None,
-          load_map=None):
+          load_map=None, earlier: Source | None = None):
     """Two objects: A with members in epochs 1, 2 and 3; B (near the edge) only in epoch 2.
 
     The packet set is epoch 2's; epoch 3's detection of A is after the trigger.
     ``zptmags`` and ``area_maps`` give an epoch's image its zero point (else 31.4, at which 1 DN/s
     is 1 nJy) and its pixel area map's name (else none); ``load_map`` loads a map by name.
     ``unreadable`` names a file under the job directories (``e1/...``) overwritten with bytes
-    that are not FITS. ``broken_catalog`` names a catalog whose copy could not be opened.
+    that are not FITS. ``broken_catalog`` names a catalog whose copy could not be opened. ``earlier`` is one more
+    member of A, before epoch 1. The records are keyed by the ``xsid`` their ``diaSourceId`` packs.
     """
     zptmags, area_maps = zptmags or {}, area_maps or {}
     write_epoch(tmp_path / "e1", [(50, 50, 400.0)], gzipped)
@@ -188,6 +190,8 @@ def build(tmp_path, reuse_first_epoch: bool, gzipped: bool = False, unreadable: 
     objects = {7: (a1.ra, a1.dec, sums_a), 9: (b2.ra, b2.dec, sums_b)}
     members = {7: [(SOURCE_JOB[1], a1), (SOURCE_JOB[2], a2), (SOURCE_JOB[3], a3)],
                9: [(SOURCE_JOB[2], b2)]}
+    if earlier is not None:
+        members[7].insert(0, (earlier.source_job, earlier))
     reuse = {}
     if reuse_first_epoch:
         forced_id = fp.forced_measurement_id(201, 7, a1.ra, a1.dec)
@@ -239,7 +243,7 @@ def build(tmp_path, reuse_first_epoch: bool, gzipped: bool = False, unreadable: 
                         **({"load_map": load_map} if load_map else {}))
     with (out / summary["avro"]).open("rb") as stream:
         records = list(fastavro.reader(stream))
-    return out, summary, {r["diaSourceId"]: r for r in records}
+    return out, summary, {dia_source_pair(r["diaSourceId"])[1]: r for r in records}
 
 
 def test_records_are_valid_and_history_is_bounded_by_the_trigger(tmp_path):
@@ -302,6 +306,22 @@ def test_records_are_valid_and_history_is_bounded_by_the_trigger(tmp_path):
     assert 7.0 + 10.0 < ned["cone"]["radius_arcsec"] < 20.0 and 7.0 + 30.0 < lvs["cone"]["radius_arcsec"] < 40.0
 
 
+def test_each_detection_s_id_packs_its_own_set_s_job_with_its_xsid(tmp_path):
+    """A's trigger and its two previous detections share xsid 1, each in a set of its own: the
+    packet's ids are distinct, and each decodes to its own detection's (job, xsid)."""
+    earlier = source(1, 1, 50, 50, aid=7, job=10)
+    earlier.mjdobs = MJD[1] - 1.0
+    _, _, records = build(tmp_path, reuse_first_epoch=False, earlier=earlier)
+    a = records[1]
+    job_of = {MJD[1] - 1.0: 10, MJD[1]: SOURCE_JOB[1], MJD[2]: SOURCE_JOB[2]}  # by each detection's start
+    detections = [a["diaSource"], *a["prvDiaSources"]]
+    ids = [d["diaSourceId"] for d in detections]
+    assert len(set(ids)) == 3 and a["diaSourceId"] == a["diaSource"]["diaSourceId"]
+    for d in detections:
+        start = round(d["midpointMjd"] - 30.0 / 86400.0, 6)
+        assert dia_source_pair(d["diaSourceId"]) == (job_of[start], 1)
+
+
 def test_a_catalog_that_cannot_be_opened_ships_its_field_null_and_is_recorded(tmp_path):
     out, summary, records = build(tmp_path, reuse_first_epoch=False, broken_catalog="ned")
     schema = load_schema()
@@ -326,7 +346,7 @@ def test_index_rows_locate_their_records(tmp_path):
     for row in index:
         chunk = data[:header_end] + data[row["byte_offset"]:row["byte_offset"] + row["byte_length"]]
         (record,) = list(fastavro.reader(io.BytesIO(chunk)))
-        assert record["diaSourceId"] == row["sid"]
+        assert record["diaSourceId"] == dia_source_id(row["source_job"], row["sid"])
         assert record["diaObject"]["diaObjectId"] == row["aid"]
         assert row["filename"] == out.as_uri() + "/" + summary["avro"]
 

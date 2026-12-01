@@ -296,6 +296,31 @@ def test_cleanup_refuses_an_outputs_root_the_runs_published_jobs_did_not_write_t
     elsewhere = tmp_path / "elsewhere" / str(ids["run"]) / "trivial" / str(ids["failed"]) / "1"
     elsewhere.mkdir(parents=True)
     (elsewhere / "x.parquet").write_text("not this run's")
-    with pytest.raises(Refused, match="is not the root the run wrote to"):
+    with pytest.raises(Refused, match="is not a root the run wrote to"):
         run_stop.cleanup(factory, ids["run"], (tmp_path / "elsewhere").as_uri(), no_batch, delete=True)
     assert (elsewhere / "x.parquet").is_file()
+
+
+def test_cleanup_of_a_run_that_wrote_under_two_roots_takes_one_root_and_names_the_other(connect, factory,
+                                                                                        tmp_path):
+    """Issue 654: a production run's intakes write under the products root and its imports under a
+    scratch root; each root is listed by its own call, and neither call touches the other's files."""
+    conn = connect()
+    products, scratch = (tmp_path / "products").as_uri(), (tmp_path / "scratch").as_uri()
+    run = new_run(conn, live=True)
+    run_job(factory, create_job(conn, run, "trivial", {}), products, trivial_stage)
+    run_job(factory, create_job(conn, run, "trivial", {}), scratch, trivial_stage)
+    failed = create_job(conn, run, "trivial", {})
+    with pytest.raises(RuntimeError):
+        run_job(factory, failed, products, failing_stage)
+    run_stop.stop(conn, run, "tester", "enough", no_batch)
+    before = sorted(p for p in (tmp_path / "scratch").rglob("*") if p.is_file())
+
+    result = run_stop.cleanup(factory, run, products, no_batch, delete=True)
+
+    assert [(a["job"], a["files"]) for a in result["attempts"]] == [(failed, 2)] and result["deleted"] == 2
+    assert result["protected"] == {"attempts": 1, "files": 2}
+    assert result["elsewhere"] == {"jobs": 1, "roots": [scratch]}
+    assert sorted(p for p in (tmp_path / "scratch").rglob("*") if p.is_file()) == before
+    other = run_stop.cleanup(factory, run, scratch, no_batch)
+    assert other["files"] == 0 and other["elsewhere"] == {"jobs": 1, "roots": [products]}

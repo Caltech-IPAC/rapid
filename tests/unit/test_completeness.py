@@ -120,7 +120,7 @@ def test_history_missing_against_late():
          "aid": 7, "expid": 2},
         {"src_id": 0, "mjd": 3.0, "detected": True, "alerted": True, "job": 52, "sid": 3, "packet_job": 62,
          "aid": 7, "expid": 3}])
-    records = {(61, 2): set(), (62, 3): {1}}
+    records = {(61, 2): set(), (62, 3): {(50, 1), (40, 2)}}   # (40, 2): sid 2 of another set
     read = {61: {50}, 62: {50}}            # 62 never read set 51: published after its read
     h = completeness.history(rows, records, read).set_index("packet_job")
     assert h.loc[61, ["expected", "present", "missing", "late"]].tolist() == [1, 0, 1, 0]
