@@ -38,6 +38,7 @@ import pyarrow.parquet as pq
 from rapidpipe.foundation import change, create_job, create_run, publish, run_job
 from rapidpipe.foundation.local import local_path
 from rapidpipe.science.alerts import kona
+from rapidpipe.science.alerts.param_registry import dia_source_pair
 from rapidpipe.science.catalogs.store import gaia_from_table
 from rapidpipe.stages import packet
 from tests.db.foundation_helpers import register_datasets, write_attempt
@@ -357,9 +358,9 @@ def test_a_packet_job_reads_its_sources_from_child_tables_never_the_parent(conne
     result = run_job(recording, job, tmp_path.as_uri(), packet.run)
 
     assert result["published"]
-    for function in ("xmemberships_of(", "packet_membership_rows(", "packet_origin_rows(",
-                     "packet_reuse_rows("):
+    for function in ("xmemberships_of(", "packet_membership_rows(", "packet_origin_rows("):
         assert any(f"FROM {function}" in s for s in statements), function  # the stage's reads were seen
+    assert any("quote_ident(c)" in s for s in statements)        # the reuse read's children probed
     assert [s for s in statements if PARENT_READ.search(s)] == []
     children = [s for s in statements if re.search(r'FROM "xsources_\d{8}_8" s', s)]
     assert len(children) == 2                                     # the set's own, its members'
@@ -451,10 +452,10 @@ def xsource(xsid: int, column: float, line: float, **columns) -> dict:
 
 
 def _records(conn, job) -> dict[int, dict]:
-    """The packet set's records, by diaSourceId."""
+    """The packet set's records, by the xsid their diaSourceId packs."""
     ((filename,),) = query(conn, "SELECT DISTINCT filename FROM packets WHERE job = %s", (job,))
     with local_path(filename).open("rb") as stream:
-        return {r["diaSourceId"]: r for r in fastavro.reader(stream)}
+        return {dia_source_pair(r["diaSourceId"])[1]: r for r in fastavro.reader(stream)}
 
 
 def test_an_xsources_packet_set_is_made_from_the_xsources_their_xobjects_and_xmemberships(

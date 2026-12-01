@@ -60,6 +60,9 @@ class Source:
     yfit: float
     band: str
     aid: int | None = None        # associated object; set once known
+    # the source set's job (an xsource row's ``job``, read as ``source_job``): with ``sid`` the
+    # pair the packet's diaSourceId packs (param_registry.dia_source_id)
+    source_job: int | None = None
     # alert-assembly timestamp (timeProcessedMjd), stamped by
     # produce.assemble_alert_for_source(); never a storage column
     time_proc: float | None = None
@@ -125,8 +128,9 @@ class Source:
     rb_version: str | None = None
 
     # fields filled after construction (association, assembly stamping,
-    # KONA, the nJy calibration, the reference's dates); never storage columns
-    FILLED_LATER = frozenset({"aid", "time_proc", "is_ss_candidate",
+    # KONA, the nJy calibration, the reference's dates) or, as source_job, read
+    # under another name than the column's; a strict read does not require them
+    FILLED_LATER = frozenset({"aid", "source_job", "time_proc", "is_ss_candidate",
                               "rb_threshold", "rb_version", "pixel_area_factor",
                               "first_ref_mjd", "last_ref_mjd"})
 

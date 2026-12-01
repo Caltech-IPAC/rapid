@@ -100,6 +100,7 @@ from rapidpipe.foundation.prefix import get
 from rapidpipe.products import storage
 from rapidpipe.products.diffimage import INFORMATIONAL_SOURCE_FLAGS
 from rapidpipe.products.spatial import within
+from rapidpipe.science.alerts.param_registry import dia_source_id
 from rapidpipe.science.spatial import field_neighbours
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -473,7 +474,8 @@ def packet_set_failures(job: int) -> tuple[list[str], Counter]:
             continue
         counts["packets"] += 1
         if (record["diaSourceId"], record["diaObject"]["diaObjectId"],
-                record["diaSource"]["midpointMjd"]) != (row["sid"], row["aid"], row["trigger_mjd"]):
+                record["diaSource"]["midpointMjd"]) != (dia_source_id(row["source_job"], row["sid"]),
+                                                        row["aid"], row["trigger_mjd"]):
             bad.append(f"{where}: the locator decodes to another record")
         trigger = row["trigger_mjd"]
         for prv in record["prvDiaSources"] or []:

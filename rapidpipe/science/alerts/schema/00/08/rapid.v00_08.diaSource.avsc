@@ -8,7 +8,7 @@
         {
             "name": "diaSourceId",
             "type": "long",
-            "doc": "Unique identifier for this source detection"
+            "doc": "Unique identifier for this source detection: the source set's job and the source's id within the set packed as job * 2^24 + xsid; decode with job = id >> 24, xsid = id & (2^24 - 1)"
         },
         {
             "name": "expId",

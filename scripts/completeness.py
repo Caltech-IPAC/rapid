@@ -285,7 +285,8 @@ def history(rows: pd.DataFrame, records: dict, read_sets: dict) -> pd.DataFrame:
     """One row per alerted injected source's later packet: ``expected``, ``present``, ``missing``,
     ``late`` earlier alerted epochs, and ``undetected`` earlier injected epochs.
 
-    ``records`` maps ``(packet_job, sid)`` to the set of ``prvDiaSources`` source ids; ``read_sets``
+    ``records`` maps ``(packet_job, sid)`` to the set of ``prvDiaSources`` (source job, sid) pairs,
+    their ``diaSourceId`` decoded; ``read_sets``
     maps a packet job to the source-set jobs it recorded reading.
     """
     out = []
@@ -298,8 +299,8 @@ def history(rows: pd.DataFrame, records: dict, read_sets: dict) -> pd.DataFrame:
             earlier = alerted.iloc[:i]
             prv = records.get((int(r["packet_job"]), int(r["sid"])), set())
             read = read_sets.get(int(r["packet_job"]), set())
-            present = sum(int(e["sid"]) in prv for _, e in earlier.iterrows())
-            absent = [e for _, e in earlier.iterrows() if int(e["sid"]) not in prv]
+            present = sum((int(e["job"]), int(e["sid"])) in prv for _, e in earlier.iterrows())
+            absent = [e for _, e in earlier.iterrows() if (int(e["job"]), int(e["sid"])) not in prv]
             missing = sum(int(e["job"]) in read for e in absent)
             out.append({"src_id": src_id, "packet_job": int(r["packet_job"]), "sid": int(r["sid"]),
                         "expid": int(r["expid"]), "expected": len(earlier), "present": present,
@@ -311,10 +312,12 @@ def history(rows: pd.DataFrame, records: dict, read_sets: dict) -> pd.DataFrame:
 
 
 def _records(conn_rows: list[dict]) -> dict:
-    """``prvDiaSources`` ids per (packet job, sid), decoded from the packet files by their locators."""
+    """``prvDiaSources`` (source job, sid) pairs per (packet job, sid), decoded from the packet files by
+    their locators."""
     import fastavro
 
     from rapidpipe.foundation.prefix import get
+    from rapidpipe.science.alerts.param_registry import dia_source_pair
 
     by_file = defaultdict(list)
     for r in conn_rows:
@@ -328,7 +331,7 @@ def _records(conn_rows: list[dict]) -> dict:
         for r in rows:
             chunk = data[:header_end] + data[r["byte_offset"]:r["byte_offset"] + r["byte_length"]]
             (rec,) = list(fastavro.reader(io.BytesIO(chunk)))
-            got[(r["job"], r["sid"])] = {p["diaSourceId"] for p in rec["prvDiaSources"] or []}
+            got[(r["job"], r["sid"])] = {dia_source_pair(p["diaSourceId"]) for p in rec["prvDiaSources"] or []}
         return got
 
     out = {}
