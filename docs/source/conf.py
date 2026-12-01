@@ -33,6 +33,14 @@ rst_epilog = f"""
 .. |alert_schema_version| replace:: {ALERT_SCHEMA_VERSION}
 """
 
+# Shown at the top of every page: where the documentation is moving.
+rst_prolog = """
+.. attention::
+
+   RAPID's documentation is moving to https://roman-rapid.readthedocs.io/.
+   These pages describe the original pipeline on the ``dev`` branch.
+
+"""
 
 # -- Project information -----------------------------------------------------
 
