@@ -212,6 +212,21 @@ def test_dry_run_writes_nothing(tmp_path, monkeypatch, capsys):
     assert out.count(" inject mjd") == 3 and out.count(" copy mjd") == 3
 
 
+def test_programs_keeps_other_programs_files_out(tmp_path, monkeypatch, capsys):
+    other = [s.replace("r00342", "r01049") for s in STEMS]
+    s3 = OnceS3()
+    s3.get_paginator = lambda name: type("P", (), {"paginate": lambda self, **kw: [s3.list_objects_v2(**kw)]})()
+    monkeypatch.setattr(inject_dataset, "list_stems", lambda client, root, sel: STEMS + other)
+    monkeypatch.setattr(inject_dataset, "header_mjd", lambda client, root, s: MJDS[s.replace("r01049", "r00342")])
+    import boto3
+    monkeypatch.setattr(boto3, "client", lambda *a, **k: s3)
+    assert inject_dataset.main(["--source-root", SRC, "--filter", "F146", "--scas", "8", "--pointings", "all",
+                                "--programs", "342", "--bound-mjd", str(BOUND), "--dest", DEST, "--dataset", "x",
+                                "--truth", str(tmp_path / "t.parquet"), "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert ": 6 files" in out and "r01049" not in out
+
+
 def test_start_mjd_from_the_files_own_tree_not_its_blocks(tmp_path):
     import asdf
     from astropy.time import Time
