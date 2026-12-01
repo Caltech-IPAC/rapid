@@ -101,7 +101,7 @@ the pipeline imports.
   table, every dataset the existing runs name registered in it, then the
   foreign key from `runs.dataset`), then `2026-11-24-psfs-psf-set.sql`
   (`psfs.psf_set`, the reference PSF's set in its key and in
-  `psfs_official`'s key match), then `2026-11-24-xsources-position-errors.sql`
+  `psfs_official`'s key match), then `2026-11-30-xsources-shape-and-mjdmid.sql`
   (nine nullable columns on `xsources` and, by inheritance, every child,
   which the difference stage writes, and `mjdmid`, the exposure's
   mid-time, on `l2files`, which intake writes, and on `forced` and every

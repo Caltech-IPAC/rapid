@@ -1,4 +1,5 @@
--- SExtractor's position uncertainties on xsources (not in dev): the
+-- SExtractor's position uncertainties and second moments on xsources, and
+-- the exposure's mid-time on l2files and forced (none in dev): the
 -- windowed position's variances and covariance in pixel^2 and its error
 -- ellipse on the sky, which the difference stage stores and the packet
 -- stage converts to xErr, yErr, raErr and decErr; and its windowed

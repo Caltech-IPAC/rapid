@@ -916,4 +916,5 @@ def test_an_image_whose_pairs_are_all_reused_is_never_fetched(tmp_path, monkeypa
     forced_id = fp.forced_measurement_id(201, 7, ra, dec)
     rows, measured = measure_forced([image], [fp.Position(7, ra, dec)],
                                     {forced_id: {"forced_id": forced_id, "aid": 7}}, 61000.0)
-    assert (rows, measured) == ([{"forced_id": forced_id, "aid": 7}], 0) and s3.calls == []
+    # the reused row had no mid-time (measured before the column) and is given its image's
+    assert (rows, measured) == ([{"forced_id": forced_id, "aid": 7, "mjdmid": MJD[1]}], 0) and s3.calls == []
