@@ -16,7 +16,9 @@ import pytest
 from astropy.io import fits
 
 from rapidpipe.science.alerts import assemble, crossmatch, cutouts, gen_schema
-from rapidpipe.science.alerts.param_registry import ALERT_PARAMS, NOT_USED, VERSION
+from rapidpipe.science.alerts.param_registry import (
+    ALERT_PARAMS, DIA_SOURCE_JOB_BITS, DIA_SOURCE_XSID_BITS, NOT_USED, VERSION, dia_source_id,
+    dia_source_pair)
 from rapidpipe.science.alerts.records import Cutouts, ObjectRecord, Source
 
 
@@ -32,7 +34,7 @@ WIRE_NAMES = {"program_id": "program", "execution_plan": "plan", "obs_pass": "pa
 
 
 def _source(sid, **overrides):
-    row = {"sid": sid, "expid": 1234, "sca": 7, "mjdobs": 61273.125, "ra": 269.45,
+    row = {"sid": sid, "source_job": 77, "expid": 1234, "sca": 7, "mjdobs": 61273.125, "ra": 269.45,
            "dec": -28.77, "xfit": 10.0, "yfit": 12.0, "band": "F184", "xerr": 0.01,
            "yerr": 0.02, "fluxfit": 100.0, "fluxerr": 2.0, "flags": 0, "field": 5321,
            "hp6": 1, "hp9": 2, "pid": 4242, "isdiffpos": True, "qfit": 0.1, "cfit": 0.1,
@@ -184,7 +186,25 @@ def test_assemble_alert_is_devs_packet():
     decoded = fastavro.schemaless_reader(
         io.BytesIO(assemble.serialize_alert(alert, assemble.load_schema())),
         assemble.load_schema())
-    assert decoded["diaSourceId"] == 1 and decoded["cutoutDifference"] == b"FITS"
+    assert decoded["diaSourceId"] == dia_source_id(77, 1) and decoded["cutoutDifference"] == b"FITS"
+
+
+def test_dia_source_id_tells_apart_one_xsid_in_two_jobs_and_decodes_to_the_pair():
+    """The id packs (job, xsid): one xsid in two sets gives two ids, each decoding to its pair."""
+    ids = [dia_source_id(job, 7) for job in (161137, 161138)]
+    assert ids[0] != ids[1]
+    assert [dia_source_pair(i) for i in ids] == [(161137, 7), (161138, 7)]
+    largest = dia_source_id((1 << DIA_SOURCE_JOB_BITS) - 1, (1 << DIA_SOURCE_XSID_BITS) - 1)
+    assert largest == (1 << 63) - 1                     # the largest positive Avro long
+    assert dia_source_pair(largest) == ((1 << DIA_SOURCE_JOB_BITS) - 1, (1 << DIA_SOURCE_XSID_BITS) - 1)
+
+
+@pytest.mark.parametrize("job, xsid", [(1 << DIA_SOURCE_JOB_BITS, 1), (1, 1 << DIA_SOURCE_XSID_BITS),
+                                       (-1, 1), (1, -1), (None, 1), (1, 2.0)])
+def test_dia_source_id_refuses_a_job_or_xsid_past_its_width(job, xsid):
+    """Past its width, negative or not an integer: refused, never wrapped into another pair's id."""
+    with pytest.raises((ValueError, TypeError)):
+        dia_source_id(job, xsid)
 
 
 
@@ -264,7 +284,7 @@ def test_locate_records_gives_each_records_block_and_index():
     raw = _container([1, 2, 3, 4], 6000)
     assert fastavro.reader(io.BytesIO(raw)).codec == "deflate"
     locators = assemble.locate_records(io.BytesIO(raw))
-    assert [loc.dia_source_id for loc in locators] == [1, 2, 3, 4]
+    assert [loc.dia_source_id for loc in locators] == [dia_source_id(77, s) for s in (1, 2, 3, 4)]
     assert [loc.record_ordinal for loc in locators] == [0, 1, 2, 3]
     assert [loc.record_index for loc in locators] == [0, 1, 2, 0]
     assert len({loc.block_offset for loc in locators[:3]}) == 1
