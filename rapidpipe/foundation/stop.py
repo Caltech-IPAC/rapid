@@ -221,10 +221,13 @@ def cleanup(connect: Callable[[], Any], run_id: int, outputs_root: str, batch_cl
 
     ``connect()`` is a context manager yielding a connection. Raises
     :class:`~rapidpipe.foundation.official.Refused` when the run is not stopped, when a job is not
-    shown ended (each named with what would end it), or when the run's published jobs wrote under
-    another root than ``outputs_root``.
+    shown ended (each named with what would end it), or when none of the run's published jobs wrote
+    under ``outputs_root``. A run may write under several roots (a production run's intakes under the
+    products root, its imports under a scratch root): only what is under ``outputs_root`` is listed
+    or removed, and ``elsewhere`` counts the published jobs that wrote under another root and names
+    those roots, each to be listed with its own call.
 
-    Returns ``{"run", "prefix", "attempts", "files", "protected", "unrecognised"}``: ``attempts`` one
+    Returns ``{"run", "prefix", "attempts", "files", "protected", "unrecognised", "elsewhere"}``: ``attempts`` one
     entry per attempt directory that qualifies (``job``, ``stage``, ``state``, ``attempt``, ``prefix``,
     ``files``), ``files`` their total, ``protected`` the published attempts and their file count, which
     are never listed, and ``unrecognised`` the count of files under the run's prefix that are no job's
@@ -254,11 +257,13 @@ def cleanup(connect: Callable[[], Any], run_id: int, outputs_root: str, batch_cl
                         " WHERE run = %s", (run_id,))
             jobs = {r[0]: r[1:] for r in cur.fetchall()}
         conn.commit()
-    elsewhere = sorted(job for job, (_, state, _, written) in jobs.items()
-                       if state == "published" and not (written or "").startswith(prefix))
-    if elsewhere:
-        raise Refused(f"run {run_id}'s published job {elsewhere[0]} wrote under {jobs[elsewhere[0]][3]}, not "
-                      f"under {prefix}: RAPIDPIPE_OUTPUTS_ROOT here is not the root the run wrote to")
+    published = {job: written or "" for job, (_, state, _, written) in jobs.items() if state == "published"}
+    elsewhere = sorted(job for job, written in published.items() if not written.startswith(prefix))
+    if elsewhere and len(elsewhere) == len(published):
+        raise Refused(f"run {run_id}'s published job {elsewhere[0]} wrote under {published[elsewhere[0]]}, and "
+                      f"none wrote under {prefix}: RAPIDPIPE_OUTPUTS_ROOT here is not a root the run wrote to")
+    marker = f"/{run_id}/"
+    other_roots = sorted({w[:w.index(marker)] if marker in w else w for w in (published[j] for j in elsewhere)})
     groups: dict[tuple[int, int], list[str]] = {}
     protected: dict[tuple[int, int], int] = {}
     unrecognised: dict[str, int] = {}
@@ -276,7 +281,8 @@ def cleanup(connect: Callable[[], Any], run_id: int, outputs_root: str, batch_cl
               for (job, attempt), files in sorted(groups.items())]
     result = {"run": run_id, "prefix": prefix, "attempts": listed, "files": sum(a["files"] for a in listed),
               "protected": {"attempts": len(protected), "files": sum(protected.values())},
-              "unrecognised": unrecognised}
+              "unrecognised": unrecognised,
+              "elsewhere": {"jobs": len(elsewhere), "roots": other_roots}}
     if not delete:
         return result
     deleted, kept, failed = 0, [], []
