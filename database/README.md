@@ -105,7 +105,11 @@ the pipeline imports.
   (nine nullable columns on `xsources` and, by inheritance, every child,
   which the difference stage writes, and `mjdmid`, the exposure's
   mid-time, on `l2files`, which intake writes, and on `forced` and every
-  child, which the packet stage writes).
+  child, which the packet stage writes). `2026-12-01-pipeline-role.sql` is
+  not a schema change: it renames the pipeline's login
+  `rapid_rebuild_pipeline` to `rapid_pipeline` in the adoption window (and
+  its rehearsal), dropping the retired login of that name; its header is the
+  whole procedure, the secret's commands and the test login included.
 
   Applying one is one command, run by whoever merges the pull request that
   adds it, from their own workstation under its instance role, with no

@@ -2,15 +2,15 @@
   // The team's pipeline image with THIS checkout mounted at /code ahead of the
   // installed package, on the deployed database: scripts/dev.sh's deployed
   // target, as a VS Code dev container. The database is reached through the
-  // rebuild parameter tree under the workstation's instance role; nothing is
+  // pipeline's parameter tree under the workstation's instance role; nothing is
   // copied in. A run here is a real run on the deployed database: use a
-  // dataset of your own, and run the test suites in the rebuild-local config.
+  // dataset of your own, and run the test suites in the local config.
   //
   // Before the first open, on the workstation:
   //   export RAPID_DEV_IMAGE=$(scripts/dev.sh image pull)
   //   export RAPIDPIPE_OUTPUTS_ROOT=s3://<scratch bucket>/rapidpipe/<your prefix>
   // (rapid_systems docs/workstation-submission.md names the bucket and queue).
-  "name": "rapid (rebuild image, deployed database)",
+  "name": "rapid (pipeline image, deployed database)",
   "image": "${localEnv:RAPID_DEV_IMAGE}",
 
   "workspaceMount": "source=${localWorkspaceFolder},target=/code,type=bind,consistency=cached",
@@ -26,7 +26,7 @@
     "PYTHONPATH": "/code",
     // The image's Python environment (the Containerfile's RAPID_PYTHON) is not on its PATH.
     "PATH": "/opt/rapid/conda/envs/rapid/bin:${containerEnv:PATH}",
-    "RAPID_PARAMETER_PATH": "/rapid/rebuild",
+    "RAPID_PARAMETER_PATH": "/rapid/pipeline",
     "RAPIDPIPE_OUTPUTS_ROOT": "${localEnv:RAPIDPIPE_OUTPUTS_ROOT}",
     "RAPIDPIPE_BATCH_JOB_QUEUE": "${localEnv:RAPIDPIPE_BATCH_JOB_QUEUE}",
     "AWS_DEFAULT_REGION": "${localEnv:AWS_DEFAULT_REGION:us-east-1}",

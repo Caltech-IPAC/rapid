@@ -635,11 +635,11 @@ rapid_sw = "/code"
 cfg_path = "/code/cdf"
 # The interpreter that runs py_zogy.py. `dev` hard-codes
 # /usr/bin/python3.11; empty means the interpreter running this stage
-# (the rebuild image's conda environment). New.
+# (the pipeline image's conda environment). New.
 python = ""
 zogy_code = "/code/modules/zogy/v21Aug2018/py_zogy.py"
 # `dev`: rapid_sw + "/c/bin/bkgest" and rapid_sw + "/c/include". The
-# rebuild pipeline image does not carry `dev`'s /code/c tree; its bkgest
+# pipeline image does not carry `dev`'s /code/c tree; its bkgest
 # comes from the rapid-cmodules RPM (rapid_systems
 # rpms/rapid-cmodules/rapid-cmodules.spec), which installs the binary at
 # the flat /opt/rapid/bin prefix every rapid-* RPM uses (already on PATH,
@@ -933,8 +933,9 @@ photutils_cols_prefilter_only = true
 # set by --set for a run; "" (shipped) reads the bucket from the SSM
 # parameter model_bucket_parameter, as [kafka] names its deployment values,
 # under model_key. The model's version is the prefix's last path component.
-# The parameter is the rebuild's own tree, /rapid/rebuild, which the scratch
-# and production job roles and the Operators' workstations all read; under
+# The parameter is the pipeline's own tree, /rapid/pipeline (/rapid/rebuild
+# until the adoption window, decision 10), which the scratch and production
+# job roles and the Operators' workstations all read; under
 # /rapid/scratch the production job role could not read it (program 1049's
 # first production run, Azalee Bostroem, 2026-11-20). The bucket is named
 # by the deployment, never here (AGENTS.md).
@@ -946,7 +947,7 @@ photutils_cols_prefilter_only = true
 # because the inputs bucket is write-once and the rubrat/ prefix's
 # SHA256SUMS could not take the file.
 model_prefix = ""
-model_bucket_parameter = "/rapid/rebuild/s3/inputs-bucket"
+model_bucket_parameter = "/rapid/pipeline/s3/inputs-bucket"
 model_key = "rubrat-onnx/2026-10-06_canonical9_seed42"
 model = "best.onnx"
 feats_scaler = "canonical_9.json"
