@@ -74,17 +74,22 @@ DEFAULT_BACKOFF_MULTIPLIER = 2.0
 DEFAULT_BACKOFF_CAP_S = 8.0
 
 # The connect retry budget: how long one connect() keeps retrying before it
-# raises ConnectionUnavailable (exit 75). Set from the Thursday database
-# window's reboot branch, the longest the database is closed to new logins
-# in a routine week: PAUSE to the first login the restarted pooler accepted
-# took 177.7, 178.1 and 177.8 s on 2026-10-22, 10-29 and 11-05 (the window's
-# fence marker to its reopen check). 300 s is that plus 120 s of headroom.
-# Under PAUSE a login hangs and each attempt spends the 10 s connect timeout;
-# once the pooler is down each is refused at once and the backoff paces it.
-# The budget it replaced, five tries, gave up after 57.5 s under PAUSE and
-# 7.5 s refused (the canary dry run, 2026-10-27), so Batch's three attempts,
-# placed seconds apart, could all fall inside one reboot.
-DEFAULT_CONNECT_RETRY_S = 300.0
+# raises ConnectionUnavailable (exit 75). Set so that a job outlasts a
+# database outage of 15 minutes without failing, wherever the outage finds
+# it: a job between database calls spends up to three Batch attempts of this
+# budget, and a job in the middle of a statement exits 75 at once and has two
+# attempts left, 1,200 s at 600 s each (300 s gave it 600 s). The outages it
+# is sized against: a release replaces the database host's root volume and
+# the pooler with it, 245 s from the swap's start to the host's proof on
+# 2026-12-03 (10:02:21 to 10:06:26 UTC), about twice that when a failed
+# proof puts the old root back; the roll of 2026-11-12 closed the database
+# for 427 s. While the host is down each attempt spends the 10 s connect
+# timeout; once the pooler is stopped each is refused at once and the
+# backoff paces it. The budget before 300 s, five tries, gave up after
+# 57.5 s under a pause and 7.5 s refused (the canary dry run, 2026-10-27),
+# so Batch's three attempts, placed seconds apart, could all fall inside one
+# reboot.
+DEFAULT_CONNECT_RETRY_S = 600.0
 
 # The maintenance lock a refused connect names in its log, once per connect():
 # an SSM String parameter, `<run_id> <state> <expires> <step> <target>`,
@@ -548,8 +553,8 @@ def connect(
     Secrets Manager); nothing in production passes it.
 
     Connecting retries on ``psycopg2.OperationalError`` for up to
-    ``retry_seconds`` (default :data:`DEFAULT_CONNECT_RETRY_S`, the
-    measured database reboot plus headroom): no attempt starts once the
+    ``retry_seconds`` (default :data:`DEFAULT_CONNECT_RETRY_S`, sized so
+    Batch's attempts outlast a 15-minute database outage): no attempt starts once the
     next wait would take it past the budget. The waits back off
     exponentially from ``backoff_initial`` up to ``backoff_cap``,
     growing by ``backoff_multiplier`` each time. The first refusal of a
