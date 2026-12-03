@@ -531,13 +531,18 @@ REUSE_SQL = ("SELECT f.*, o.key ->> 'dataset' AS p_dataset, (o.key ->> 'expid'):
              " ORDER BY f.ctid")
 
 #: The official packet sets holding any forced row on the window's images in one field's child,
-#: with their keys: the ``packets`` reads the manifest records, one row per set.
+#: with their keys: the ``packets`` reads the manifest records, one row per set. Each official set
+#: is asked for one such row through the child's ``(job, forced_id)`` index and the search stops at
+#: the first (``LIMIT 1``, which also keeps the planner from joining the child whole): the same sets
+#: as joining every row on those images to its set, for the rows of the official sets alone. The
+#: join read the child whole, a child having no index on ``pid`` (run 289: 345 children, 129 GB,
+#: 62 sessions in this read at once and the read step 5 s to 2,000 s; publish-throughput).
 REUSE_SETS_SQL = ("SELECT DISTINCT o.job, o.key ->> 'dataset' AS p_dataset,"
                   " (o.key ->> 'expid')::integer AS p_expid,"
                   " (o.key ->> 'sca')::smallint AS p_sca, (o.key ->> 'fid')::smallint AS p_fid"
-                  " FROM {child} f JOIN official o"
-                  " ON o.closed_at IS NULL AND o.product = 'packets' AND o.job = f.job"
-                  " WHERE f.pid = ANY(%(pids)s::integer[])")
+                  " FROM official o CROSS JOIN LATERAL (SELECT 1 FROM {child} f"
+                  " WHERE f.job = o.job AND f.pid = ANY(%(pids)s::integer[]) LIMIT 1) held"
+                  " WHERE o.closed_at IS NULL AND o.product = 'packets'")
 
 #: Window images whose files are fetched ahead of the one being measured (``measure_forced``):
 #: measured on run 277's job 160585 (83 window images) at 0, 1, 2 and 4, the smallest within 5 % of
