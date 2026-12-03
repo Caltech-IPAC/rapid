@@ -10,7 +10,8 @@ SCAs' names and another for another exposure; a library template reaches
 the injection; an
 object already under the destination is skipped, never rewritten; the
 dry run writes nothing; the start MJD is the file's own ``start_time``,
-read from its ASDF tree without its blocks.
+read from its ASDF tree without its blocks; a position the WCS inverse
+folds back onto the image is neither injected nor in the truth.
 """
 
 from __future__ import annotations
@@ -171,6 +172,23 @@ def test_read_catalog_refuses_a_repeated_id_no_magnitude_and_a_truth_column(tmp_
         pq.write_table(pa.Table.from_pylist(bad), tmp_path / f"{name}.parquet")
         with pytest.raises(ValueError):
             inject_dataset.read_catalog(tmp_path / f"{name}.parquet")
+
+
+def test_a_position_the_inverse_folds_back_onto_the_image_is_not_placed():
+    def to_pixel(ra, dec):                       # a position 0.8 deg off lands where 0.8 deg nearer would
+        ra = np.asarray(ra)
+        return (np.where(ra > 10.5, ra - 0.8, ra) - 10.0) / 1e-5, (np.asarray(dec) + 5.0) / 1e-5
+    image = inject_dataset.keyed({
+        "shape": (4088, 4088), "mjd": 61590.0, "zp": 26.861, "context": "roman_0046.pmap", "to_pixel": to_pixel,
+        "to_sky": lambda x, y: (10.0 + np.asarray(x) * 1e-5, -5.0 + np.asarray(y) * 1e-5)}, STEMS[0])
+    catalog = [{"src_id": i, "ra": ra, "dec": -4.99, "mag_ref": None, "mag_sci": 24.0}
+               for i, ra in ((1, 10.01), (2, 10.81), (3, 9.9998))]   # on, folded back, 20 px off the edge
+
+    sources = inject_dataset.catalog_sources(catalog, "mag_sci", image)
+    rows = inject_dataset.truth_rows([{**c, "mag": 24.0} for c in catalog], image, "inj")
+
+    assert [s["src_id"] for s in sources] == [1, 3]
+    assert [r["src_id"] for r in rows] == [1, 3]
 
 
 def test_existing_object_skipped_not_rewritten(tmp_path):
