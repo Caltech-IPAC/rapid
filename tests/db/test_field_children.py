@@ -20,6 +20,7 @@ import psycopg2.extensions
 from psycopg2 import errors, sql
 
 from rapidpipe.foundation import create_run, publish
+from rapidpipe.foundation.catalog import between
 from rapidpipe.foundation.children import FIELD_PARENTS, field_child_name
 from tests.db.foundation_helpers import (
     DATASET, new_job, new_run, register_datasets, wait_until_blocked, write_attempt,
@@ -270,6 +271,35 @@ def test_the_dataset_readers_give_every_run_s_rows_of_the_dataset_and_fields_onl
         assert sorted(j for (j,) in _rows(conn, f"SELECT job FROM {parent}_in(ARRAY[7], %s)",
                                           (DATASET,))) == sorted(jobs[r] for r in runs[:2])
         assert _rows(conn, f"SELECT count(*) FROM {parent}_in(ARRAY[7, 9], %s)", ("F",)) == [(0,)]
+
+
+def test_the_reconcile_read_gives_the_dataset_s_objects_in_the_fields_founded_outside_the_read_in_order(
+        connect, tmp_path):
+    """catalog.between: the dataset's xobjects in the job's fields, of every run, whose founding job
+    is neither the job nor one the read saw (the read's list as recorded, one entry per field and
+    job), none of another dataset's or another field's, ordered by job and xaid."""
+    conn = connect()
+    register_datasets(conn, DATASET, "E")
+    gbtds, hlwas, other = (create_run(conn, "tester", "t", "abc123", {}, survey, dataset)
+                           for survey, dataset in (("GBTDS", DATASET), ("HLWAS", DATASET), ("GBTDS", "E")))
+    founders = {}                                 # (xaid, field) of each, xaids out of job order
+    for name, run, dataset, xaids in (("read", gbtds, DATASET, ((9, 7), (2, 9))),
+                                      ("me", gbtds, DATASET, ((6, 7),)),
+                                      ("since", gbtds, DATASET, ((8, 9), (3, 7), (5, 8))),
+                                      ("other run", hlwas, DATASET, ((1, 7),)),
+                                      ("other dataset", other, "E", ((4, 7),))):
+        job = founders[name] = new_job(conn, run)
+        publish(conn, job, 1, write_attempt(tmp_path / f"job-{job}", {
+            "xobjects": [{**_xobject(xaid, field), "dataset": dataset} for xaid, field in xaids],
+            "xmemberships": [_xmember(job, xaid, field, xaid) for xaid, field in xaids]}))
+    with conn.cursor() as cur:
+        got = between(cur, founders["me"], {"dataset": DATASET, "fields": [9, 7], "radius": 1.0},
+                      [founders["read"], founders["read"]], "xobjects")
+    conn.commit()
+    expected = sorted((founders[name], xaid, 20.0 + xaid, -5.0, field)
+                      for name, xaids in (("since", ((8, 9), (3, 7))), ("other run", ((1, 7),)))
+                      for xaid, field in xaids)
+    assert [tuple(r) for r in got] == expected
 
 
 #: The packet stage's three reads as rapidpipe.stages.packet shipped them before

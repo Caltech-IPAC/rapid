@@ -118,9 +118,12 @@ def between(cur, job: int, catalog: dict, read_jobs: list[int],
     list of tuple
         ``(job, id, ra0, dec0, field)``, ordered by job and id.
     """
+    # The read's jobs go as bigint[], the type of ``job``: as the integer[] a list of ints is sent
+    # as, the test of each row walked the whole list (thousands of jobs on overlapping sky, 12 s
+    # for job 188378 of run 289 under its locks) where bigint[] is hashed once (0.7 s).
     ident = CATALOGS[table][2]
     cur.execute(f"SELECT o.job, o.{ident}, o.ra0, o.dec0, o.field FROM {table}_in(%s::integer[], %s) o"
-                f" WHERE o.job <> %s AND NOT o.job = ANY(%s) ORDER BY o.job, o.{ident}",
+                f" WHERE o.job <> %s AND NOT o.job = ANY(%s::bigint[]) ORDER BY o.job, o.{ident}",
                 (fields(catalog), catalog["dataset"], job, list(read_jobs)))
     return cur.fetchall()
 
