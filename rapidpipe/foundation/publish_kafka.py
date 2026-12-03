@@ -8,22 +8,27 @@ stays official and unstamped, and is sent by a later sweep whose answer is
 send. A
 packet job that its publisher has just loaded and bound sends its own set
 there as its last act (``job run``, ``job local``); ``rapidpipe publish
---run <id>``, and the loop's per-pass publish step, call it for every
+--run <id>`` calls it for every
 official packet set of the run (an open ``packets`` binding) whose
 ``jobs.kafka_published_at`` is null: the re-publication verb, and the
 recovery sweep for a container that died between its database publish and
 its acknowledgements, so the set is sent without rerunning its science.
 The sweep leaves a set alone for :data:`SETTLE_S` after its job ended,
 the container's own window to send it, so the two paths do not both send
-one set; a set inside that window is reported as ``waiting``.
+one set; a set inside that window is reported as ``waiting``. The loop
+does not sweep: a pass that sent sets one at a time held submission
+behind them (run 292, 2026-12-03: 58 sets in 43 minutes), so the sweep
+is run beside the loop, as its own process.
 
 Each packet of a set is read from the outbox (the container the
 ``packets`` index names, through :func:`rapidpipe.foundation.prefix.get`;
 a download is removed from the cache once read, and a set sent again is
 downloaded again) and sent as one message:
 
-- key the run's dataset, so a dataset's messages share one partition
-  and keep their order there;
+- key the packet set's job id, as decimal ASCII, so a set's messages
+  share one partition and keep their order there, and a run's sets
+  spread over the topic's partitions (keyed by dataset until 2026-12-03,
+  a run then filled one partition and loaded one leader);
 - headers ``rapid-set`` (the packet set's job id) and ``rapid-sid`` (the
   packet's ``sid``), the foundation's packet identity, as decimal ASCII;
 - value the container's header (its schema included) followed by the
@@ -36,7 +41,7 @@ read, and only then is the set stamped: ``kafka_published_at`` with the
 partition and the first and last offsets its acknowledgements gave
 (``kafka_partition``, ``kafka_first_offset``, ``kafka_last_offset`` on the
 set's job row), which ``scripts/consume_packets.py`` seeks to. Concurrent
-sets of one dataset interleave in the partition, so the range's length is
+sets interleave in a partition, so the range's length is
 not the set's count. No message waits in the producer behind another set
 (2026-10-23: five loops' passes of thousands of packets each, queued
 before one flush, outwaited the client's delivery timeout, and
@@ -74,11 +79,17 @@ from rapidpipe.foundation.prefix import get, is_staged
 
 logger = logging.getLogger(__name__)
 
-#: Seconds to wait for one set's flush, and then for each of its acknowledgements.
-ACK_TIMEOUT_S = 120
+#: Seconds to wait for one set's flush, and then for each of its acknowledgements; the producer's
+#: own delivery timeout is the same (:func:`producer`). Half an hour, because packet jobs end in
+#: bursts and the brokers then take minutes to drain them: 120 s, the client's default, failed
+#: the sends of run 292 (2026-12-03), and a burst of 300 sets is about 138 GB.
+ACK_TIMEOUT_S = 1800
 #: Seconds after a packet job ended during which the sweep leaves its set to the job's own send:
 #: the endpoint read and the connection, one flush and its acknowledgements, with a margin.
 SETTLE_S = 2 * ACK_TIMEOUT_S + 60
+#: The producer's batch size in bytes, about twenty packets, and how long it waits to fill one.
+BATCH_BYTES = 4 * 1024 * 1024
+LINGER_MS = 20
 
 
 class PublishError(RuntimeError):
@@ -133,10 +144,10 @@ def set_index(conn, job: int) -> list[dict]:
                         " FROM packets_of(ARRAY[%s]::bigint[]) ORDER BY sid", (job,))
 
 
-def set_run(conn, job: int) -> dict:
-    """``job``'s run's ``dataset`` (the messages' key) and ``[gate]`` table (``gate``, or ``None``)."""
-    return _query(conn, "SELECT r.dataset, r.settings -> 'gate' AS gate FROM jobs j"
-                        " JOIN runs r ON r.id = j.run WHERE j.id = %s", (job,))[0]
+def set_gate(conn, job: int) -> dict | None:
+    """The ``[gate]`` table of ``job``'s run, or ``None``."""
+    return _query(conn, "SELECT r.settings -> 'gate' AS gate FROM jobs j"
+                        " JOIN runs r ON r.id = j.run WHERE j.id = %s", (job,))[0]["gate"]
 
 
 def stamp(conn, job: int, partition: int, first: int, last: int) -> None:
@@ -192,14 +203,13 @@ def deliver(conn, job: int, producer: Any, topic: str) -> dict[str, Any]:
     finish raises :class:`FlushStalled`, and a failed acknowledgement its
     own error, with nothing stamped.
     """
-    run = set_run(conn, job)
-    answer = gate.decide(conn, job, run["gate"])
+    answer = gate.decide(conn, job, set_gate(conn, job))
     if not answer["send"]:
         logger.warning("packet set %d: held by the quality gate (%s); not sent", job, answer["reason"])
         return {"job": job, "held": answer}
-    dataset = run["dataset"].encode()
+    key = str(job).encode()
     batch = messages(set_index(conn, job))
-    futures = [producer.send(topic, key=dataset, value=value, headers=headers(job, sid))
+    futures = [producer.send(topic, key=key, value=value, headers=headers(job, sid))
                for sid, value in batch]
     try:
         producer.flush(timeout=ACK_TIMEOUT_S)
@@ -330,7 +340,15 @@ def producer(bootstrap_servers: list[str], max_request_bytes: int):
     ``ClusterAuthorizationFailedError`` on ``InitProducerIdRequest`` in every
     packet job); it came back once that grant was live (rapid_systems PR 425,
     2026-10-24 14:14 UTC).
+
+    A message is given :data:`ACK_TIMEOUT_S` to be acknowledged, the wait
+    :func:`deliver` gives its flush. Messages go in batches of up to
+    :data:`BATCH_BYTES` after a :data:`LINGER_MS` wait: the client's
+    16 KiB default is smaller than one packet (about 193 kB), so every
+    packet was a request of its own.
     """
     from kafka import KafkaProducer
     return KafkaProducer(acks="all", enable_idempotence=True, max_request_size=max_request_bytes,
+                         delivery_timeout_ms=ACK_TIMEOUT_S * 1000,
+                         batch_size=min(BATCH_BYTES, max_request_bytes), linger_ms=LINGER_MS,
                          **client_config(bootstrap_servers))

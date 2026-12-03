@@ -8,8 +8,8 @@ first and last offsets its acknowledgements gave
 those ranges, no consumer group, one partition assigned at a time and its
 overlapping ranges merged and read once (a poll that brings nothing ends
 the range), and identifies a set's own messages within a range
-by the message key (the run's dataset) and the ``rapid-set`` and
-``rapid-sid`` headers: concurrent sets of one dataset interleave in a
+by the message key (the set's job id) and the ``rapid-set`` and
+``rapid-sid`` headers: concurrent sets interleave in a
 partition, so a range's length is not a count. For every set it checks
 that each of its index's packets was read in its range and no message
 names a packet the index lacks; for a sample of one set per field (the
@@ -62,9 +62,9 @@ SHIPPED = Path(__file__).resolve().parents[1] / "rapidpipe" / "settings" / "foun
 
 
 def stamped_sets(conn, run: int) -> list[dict]:
-    """The run's stamped packet sets: ``job``, ``dataset``, ``partition``, ``first``, ``last``, ``field``."""
+    """The run's stamped packet sets: ``job``, ``partition``, ``first``, ``last``, ``field``."""
     return publish_kafka._query(conn, """
-        SELECT j.id AS job, r.dataset, j.kafka_partition AS partition,
+        SELECT j.id AS job, j.kafka_partition AS partition,
                j.kafka_first_offset AS first, j.kafka_last_offset AS last,
                (SELECT min(l.field) FROM l2files l WHERE l.dataset = r.dataset
                   AND l.expid = (j.scope->>'expid')::integer AND l.sca = (j.scope->>'sca')::smallint
@@ -113,9 +113,9 @@ def check(messages: Iterable[tuple[bytes, list, bytes]], sets: dict[int, dict],
           load: Callable[[int], tuple[dict[int, bytes], dict[int, str]]]) -> tuple[dict, list[str]]:
     """Counts and failures for ``(key, headers, value)`` messages against the sets ``sets`` names.
 
-    ``sets`` maps a job to its ``dataset``, its index's ``sids`` and whether
-    it is ``sampled``. A message is the set's when its key is the set's
-    dataset and its headers name the set. ``load(job)`` gives a sampled
+    ``sets`` maps a job to its index's ``sids`` and whether
+    it is ``sampled``. A message is the set's when its key and its
+    headers name the set. ``load(job)`` gives a sampled
     set's outbox, loaded at its first message and dropped once every one of
     its packets has been seen.
     """
@@ -126,7 +126,7 @@ def check(messages: Iterable[tuple[bytes, list, bytes]], sets: dict[int, dict],
     for key, headers, value in messages:
         counts["read"] += 1
         found = publish_kafka.identity(headers)
-        if found is None or found[0] not in sets or key != sets[found[0]]["dataset"].encode():
+        if found is None or found[0] not in sets or key != str(found[0]).encode():
             continue
         job, sid = found
         counts["kept"] += 1
@@ -210,7 +210,7 @@ def main(argv: list[str] | None = None) -> int:
         failures = [f"packet set {s['job']}: stamped without acknowledgement offsets"
                     for s in stamped if s not in located]
         sampled, sids = sample(located), index_sids(conn, [s["job"] for s in located])
-        sets = {s["job"]: {"dataset": s["dataset"], "sids": sids[s["job"]], "sampled": s["job"] in sampled}
+        sets = {s["job"]: {"sids": sids[s["job"]], "sampled": s["job"] in sampled}
                 for s in located}
         ranges = merged_ranges(located)
         started = time.monotonic()

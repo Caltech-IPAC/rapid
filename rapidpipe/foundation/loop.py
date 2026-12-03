@@ -65,8 +65,8 @@ the reference on. ``--dry-run`` (:func:`dry_run`) prints one pass's plan and
 does nothing: it reads the ids ``exposure_ids`` already holds and assigns
 none, so an exposure never seen plans with ``expid`` null and is named under
 ``unassigned``; ``--local`` runs each planned submission here through ``job
-local``'s path, in stage order, with no Batch, no reconcile, no rerun and
-no publish sweep (a packet job sends its own set), passes repeating at once
+local``'s path, in stage order, with no Batch, no reconcile and no rerun,
+passes repeating at once
 until one drains; ``--stage NAME`` (:func:`cut_to_stage`) keeps one stage's
 submissions and, since such a pass cannot drain, implies ``--once``.
 
@@ -206,17 +206,12 @@ One pass, in order:
   is on (``gaia``, ``ned``, ``lvs``; a missing one is a usage error), the science PSF and the
   source set; it reads the object catalog and the forced window as they
   stand at its read (``rapidpipe.stages.packet``).
-- ``kafka``: the caller's ``publish()`` over the run's unstamped official
-  packet sets: each packet job sends its own set as its last act, so this
-  is the recovery sweep for a set whose job died before its
-  acknowledgements, and a set still inside its job's send window is
-  reported under ``sets_waiting`` and keeps the selection from draining.
-  ``sets_late`` counts the run's sets a sweep sent after that window, so
-  a failing container send shows in the pass line once the sweep has
-  sent its set (none in a healthy run whose gate held nothing). A sweep
-  that cannot send is reported as ``send_error`` and the pass goes on;
-  ``sets_unsent`` names the sets past that window neither stamped nor
-  held by the gate, whatever the sweep raised.
+
+A pass sends nothing to Kafka and does not wait for a send: each packet
+job sends its own set as its last act, and the recovery sweep for a set
+whose job died before its acknowledgements is ``rapidpipe publish --run``,
+run beside the loop as its own process
+(:mod:`rapidpipe.foundation.publish_kafka` says why).
 """
 
 from __future__ import annotations
@@ -1340,7 +1335,7 @@ def dry_run(conn_factory: Callable[[], Any], run: int, selection: Selection, ste
 
 
 def run_pass(conn_factory: Callable[[], Any], run: int, selection: Selection, stems: list[str],
-             submit: Callable[[dict], Any], publish: Callable[[], dict] | None,
+             submit: Callable[[dict], Any],
              max_intake: int = 100, batch: Any = None,
              rerun: Callable[[int, str], Any] | None = None,
              unsent_sets: Callable[[], list[dict]] | None = None, spot: dict | None = None,
@@ -1351,12 +1346,12 @@ def run_pass(conn_factory: Callable[[], Any], run: int, selection: Selection, st
     ``[batch.spot]``), snapshot, resolve the exposure ids of the admitted stems' names that no
     published intake holds (:func:`exposure_ids`, committed before anything is submitted), plan
     at most ``[batch] max_submissions_per_pass`` submissions, submit each without waiting
-    (``submit(item)`` returns the job id), then publish; return the summary, with the run's
+    (``submit(item)`` returns the job id); return the summary, with the run's
     ``attempts`` report and, when ``unsent_sets`` is given (the gate's answer, with ``send``, for
-    each official set still unstamped after the publish and past its send window), ``held_sets``,
+    each official set still unstamped and past its send window; the loop's ``--local`` gives
+    it), ``held_sets``,
     those the quality gate holds, and ``sets_unsent``, the jobs of the rest: sets a send failed
-    to deliver. A ``publish()`` that could not send returns its ``error``, reported as
-    ``send_error``. ``stage`` submits one stage's alone (:func:`cut_to_stage`); such a
+    to deliver. ``stage`` submits one stage's alone (:func:`cut_to_stage`); such a
     pass never drains. ``queue`` names, under ``queues``, the submissions no Spot queue took
     (``local`` for the loop's ``--local``, whose jobs run here)."""
     with conn_factory() as conn:
@@ -1382,15 +1377,8 @@ def run_pass(conn_factory: Callable[[], Any], run: int, selection: Selection, st
     for item in submissions:
         queues[item.get("queue") or queue].append(submit(item))
     counts["queues"] = dict(queues)
-    produced = publish() if publish is not None else {"packets": 0, "sets": []}
-    counts["packets_produced"] = produced["packets"]
-    counts["sets_produced"] = produced["sets"]
-    counts["sets_waiting"] = produced.get("waiting", [])
-    counts["sets_late"] = produced.get("late", 0)
-    if "error" in produced:
-        counts["send_error"] = produced["error"]
     counts["drained"] = (counts["new"] == 0 and not submissions and not counts.get("cut")
-                         and not any(counts["pending"].values()) and not counts["sets_waiting"])
+                         and not any(counts["pending"].values()))
     if unsent_sets is not None:
         unsent = unsent_sets()
         counts["held_sets"] = [{k: v for k, v in a.items() if k != "send"} for a in unsent if not a["send"]]

@@ -1,6 +1,6 @@
 """scripts/consume_packets.py's check: a run's sets read at their recorded offsets against the index and outbox.
 
-Contracts: a set's messages are those keyed by its dataset whose headers
+Contracts: a set's messages are those keyed by its job id whose headers
 name it, among other sets' messages interleaved in its range; every
 packet of every set read is clean; a packet never read, or a message
 naming a packet the index lacks, is a failure; a sampled set's messages
@@ -39,15 +39,15 @@ def _write(sid: int) -> bytes:
 CONTAINERS = {sid: _write(sid) for sid in (70, 71, 80, 81)}
 
 
-def _message(job: int, sid: int, dataset: bytes = b"D", value: bytes | None = None):
-    return (dataset, [("rapid-set", str(job).encode()), ("rapid-sid", str(sid).encode())],
+def _message(job: int, sid: int, key: bytes | None = None, value: bytes | None = None):
+    return (str(job).encode() if key is None else key, [("rapid-set", str(job).encode()), ("rapid-sid", str(sid).encode())],
             CONTAINERS[sid] if value is None else value)
 
 
 def _check(monkeypatch, messages, sampled=(7,), loads=None):
     monkeypatch.setattr(consume_packets, "load_schema", lambda version: SCHEMA)
-    sets = {7: {"dataset": "D", "sids": {70, 71}, "sampled": 7 in sampled},
-            8: {"dataset": "D", "sids": {80, 81}, "sampled": 8 in sampled}}
+    sets = {7: {"sids": {70, 71}, "sampled": 7 in sampled},
+            8: {"sids": {80, 81}, "sampled": 8 in sampled}}
 
     def load(job):
         if loads is not None:
@@ -58,10 +58,10 @@ def _check(monkeypatch, messages, sampled=(7,), loads=None):
 
 
 def test_interleaved_sets_counted_and_the_sampled_one_byte_equal_are_clean(monkeypatch):
-    other_dataset = _message(7, 70, dataset=b"E", value=b"x")
-    other_set = (b"D", [("rapid-set", b"99"), ("rapid-sid", b"1")], b"x")
+    other_key = _message(7, 70, key=b"8", value=b"x")
+    other_set = (b"99", [("rapid-set", b"99"), ("rapid-sid", b"1")], b"x")
     loads = []
-    counts, failures = _check(monkeypatch, [_message(7, 70), other_dataset, _message(8, 80), other_set,
+    counts, failures = _check(monkeypatch, [_message(7, 70), other_key, _message(8, 80), other_set,
                                             _message(7, 71), _message(8, 81)], loads=loads)
     assert failures == []
     assert counts == {"read": 6, "kept": 4, "valid": 2, "byte_equal": 2, "expected": 4, "seen": 4}
