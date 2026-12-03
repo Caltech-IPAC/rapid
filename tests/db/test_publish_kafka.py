@@ -49,7 +49,8 @@ def test_only_unstamped_official_packet_sets_of_the_run_are_offered(connect):
         _bind(cur, closed, "packets", 9, closed=True)
         _bind(cur, associate, "objects", 0)
         cur.execute("UPDATE jobs SET kafka_published_at = now() WHERE id = %s", (stamped,))
-        cur.execute("UPDATE jobs SET ended = now() - interval '1 hour' WHERE id = %s", (offered,))
+        cur.execute("UPDATE jobs SET ended = now() - make_interval(secs => %s) WHERE id = %s",
+                    (2 * publish_kafka.SETTLE_S, offered))      # well past its job's send window
         cur.execute("UPDATE jobs SET ended = now() WHERE id = %s", (settling,))
     conn.commit()
     assert publish_kafka.unpublished_sets(conn, runs[0]) == [offered]
