@@ -5,7 +5,8 @@
 Outside the pipeline: it only reads the database, named as for every rapidpipe
 command. Each row is one published difference job of the run with its L2 file's
 stem, SCA, pointing (``RA_TARG``, ``DEC_TARG``), ``MJD-OBS``, ``DATE-OBS``, field,
-filter and exposure time, and the published directories of the reference it
+filter in the Roman spelling (``F062``, not the ``filters`` table's ``R062``) and
+exposure time, and the published directories and job ids of the reference it
 differenced against, of the difference job itself and of its packet job. A
 directory is ``<run>/<stage>/<job>/<attempt>``, relative to the outputs root.
 The reference and L2 file are the difference job's recorded inputs. The packet
@@ -20,8 +21,10 @@ import csv
 import sys
 from pathlib import Path
 
+from rapidpipe.products.filters import RAPID_TO_ROMAN_FILTER_NAMES
+
 COLUMNS = ["l2_stem", "sca", "ra", "dec", "mjdobs", "dateobs", "field", "filter", "exptime",
-           "reference_dir", "difference_dir", "packet_dir"]
+           "reference_dir", "difference_dir", "packet_dir", "ref_jobid", "diff_jobid", "packet_jobid"]
 
 #: Suffix intake gives the gzipped FITS it makes from ``<stem>_cal.asdf``.
 L2_SUFFIX = "_cal.fits.gz"
@@ -129,10 +132,11 @@ def product_rows(conn, dataset: str, run: int) -> list[dict]:
     conn.commit()
     return [{"l2_stem": l2_stem(r["l2_filename"]), "sca": r["sca"], "ra": r["ra"], "dec": r["dec"],
              "mjdobs": r["mjdobs"], "dateobs": r["dateobs"].isoformat(), "field": r["field"],
-             "filter": r["filter"], "exptime": r["exptime"],
+             "filter": RAPID_TO_ROMAN_FILTER_NAMES.get(r["filter"], r["filter"]), "exptime": r["exptime"],
              "reference_dir": job_dir(r["ref_run"], "reference", r["ref_job"], r["ref_attempt"]),
              "difference_dir": job_dir(r["diff_run"], "difference", r["diff_job"], r["diff_attempt"]),
-             "packet_dir": job_dir(r["packet_run"], "packet", r["packet_job"], r["packet_attempt"])}
+             "packet_dir": job_dir(r["packet_run"], "packet", r["packet_job"], r["packet_attempt"]),
+             "ref_jobid": r["ref_job"], "diff_jobid": r["diff_job"], "packet_jobid": r["packet_job"]}
             for r in records]
 
 
