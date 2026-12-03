@@ -1,7 +1,7 @@
 """Official packet sets onto the Kafka topic, stamped with their acknowledgements' offsets.
 
 Contracts: only the run's sets with a null stamp are sent; every packet of
-every set is sent, keyed by the run's dataset, its set and sid in its
+every set is sent, keyed by its set's job id, its set and sid in its
 headers, the container header and its block as the value, then flushed and
 stamped with the partition and the first and last acknowledged offsets
 before the next set is sent; one connection serves the pass; a failed
@@ -91,7 +91,7 @@ def outbox(tmp_path, monkeypatch):
     monkeypatch.setattr(publish_kafka, "settling_sets", lambda conn, run: [11] if run == 3 else [])
     monkeypatch.setattr(publish_kafka, "late_sets", lambda conn, run: 2 if run == 3 else 0)
     monkeypatch.setattr(publish_kafka, "set_index", lambda conn, job: index[job])
-    monkeypatch.setattr(publish_kafka, "set_run", lambda conn, job: {"dataset": "r00342-x", "gate": None})
+    monkeypatch.setattr(publish_kafka, "set_gate", lambda conn, job: None)
     monkeypatch.setattr(publish_kafka.gate, "decide", lambda conn, job, settings: {
         "send": job not in HELD, "reason": "n_sources_snr_gt20 off-scale"})
     monkeypatch.setattr(publish_kafka, "stamp", lambda conn, job, *coordinates: events.append(("stamp", job, *coordinates)))
@@ -131,7 +131,7 @@ def test_each_set_is_sent_flushed_and_stamped_before_the_next_on_one_connection(
                       ("stamp", 7, 2, 101, 103), ("send", b"9:90"), ("flush", None), ("stamp", 9, 2, 104, 104)]
     assert connect.opened == 1
     assert (result["sets"], result["packets"], result["waiting"], result["late"]) == ([7, 9], 4, [11], 2)
-    assert {key for _, key, _, _ in producer.sent} == {b"r00342-x"}
+    assert all(key == packet.split(b":")[0] for _, key, _, packet in producer.sent)     # keyed by its set
     assert publish_kafka.publish(_connect, 4, producer, "topic")["packets"] == 0
 
 
@@ -224,6 +224,9 @@ def test_the_producer_waits_for_every_replica_and_is_idempotent(monkeypatch):
     monkeypatch.setattr(publish_kafka, "client_config", lambda servers: {})
     publish_kafka.producer(["b:9098"], 1 << 20)
     assert built["acks"] == "all" and built["enable_idempotence"] is True
+    # a message is given as long to be acknowledged as deliver waits for it; a batch holds more than one packet
+    assert built["delivery_timeout_ms"] == publish_kafka.ACK_TIMEOUT_S * 1000
+    assert 193_000 < built["batch_size"] <= 1 << 20
 
 
 def test_a_held_set_is_neither_sent_nor_stamped_by_the_sweep_and_the_others_are(outbox, held):

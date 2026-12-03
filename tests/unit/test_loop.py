@@ -12,8 +12,7 @@ official source set gets one packet job naming its reference, Gaia, PSF and
 source set only, in any order, whatever else of its field is upstream or
 pending (association is in the difference job), in every field in the same
 pass; a pass with nothing new, pending or to submit is
-drained and the verb exits 0, and a packet set still inside its job's
-send window keeps it from draining; the listing pages only the observations of
+drained and the verb exits 0; the listing pages only the observations of
 the selected filters; the packet stage's Gaia input names the catalog by
 its whole key, dataset included. With ``before_mjd`` set: the reference
 names only rows before it and waits while a selected stem is unpublished;
@@ -39,12 +38,9 @@ published with its binding refused is reported under ``failed`` with its
 reason and its key not resubmitted, and the loop exits 1 for it as for a
 failed job once the rest drains.
 A pass reports the quality gate's held sets when given the query.
-A sweep that cannot send (``PublishError``, or the client's error as the
-producer is made) is reported in its pass and logged once, and the loop goes
-on: a difference that ends later still gets its packet job; the loop exits 1
-when its last pass has a set unsent that the gate does not hold, and as it
-would have without the failure once a later sweep stamped the set; any other
-exception ends the loop.
+A Batch loop sends nothing to the topic and asks the gate nothing: a set
+left unstamped neither keeps it from draining nor fails it (the sweep is
+``rapidpipe publish``'s).
 Spot, with ``[batch.spot]``: a stage's submissions go to the Spot queue
 while more than ``backlog`` remain, the rest to the prompt queue, and none
 without the table; a Spot job that ended unpublished for any reason is
@@ -98,14 +94,12 @@ import contextlib
 import dataclasses
 import json
 import tomllib
-import types
 
 import pytest
-from kafka.errors import KafkaTimeoutError
 
 from rapidpipe.cli import main as cli
 from rapidpipe.exitcodes import ExitCode
-from rapidpipe.foundation import loop, publish_kafka
+from rapidpipe.foundation import loop
 
 D = "r00342"
 SEL = loop.Selection.parse("F146", "8", "all")
@@ -307,20 +301,13 @@ def test_drained_pass_exits_zero(monkeypatch, capsys):
     monkeypatch.setattr(cli, "connect", lambda **kw: contextlib.nullcontext(None))
     monkeypatch.setattr(cli.foundation, "run_show", lambda conn, run: {"settings": SETTINGS})
     monkeypatch.setattr(cli.storage, "s3_client", lambda unsigned=False: Pages([stem(1, 1, 1) + "_cal.asdf"]))
-    monkeypatch.setattr(cli.publish_kafka, "unpublished_sets", lambda conn, run: [])
-    monkeypatch.setattr(cli.publish_kafka, "settling_sets", lambda conn, run: [])
-    monkeypatch.setattr(cli.publish_kafka, "late_sets", lambda conn, run: 1)
     monkeypatch.setattr(cli.launch, "batch_client", lambda: Batch({}))
     monkeypatch.setattr(loop, "reconcile", lambda conn, run, client, *a: {"retrying": []})
     monkeypatch.setattr(loop.attempts, "run_entries", lambda conn, run: [])
     code = cli.main(["loop", "--run", "12", "--filters", "F146", "--scas", "8", "--pointings", "001_0001",
                      "--job-definition", "jd", "--interval", "0"])
     assert code == ExitCode.SUCCESS
-    out = capsys.readouterr().out
-    assert '"drained": true' in out and '"sets_late": 1' in out     # the run's late sets in the pass line
-    summary = loop.run_pass(lambda: contextlib.nullcontext(None), 12, SEL, [stem(1, 1, 1)], lambda item: None,
-                            lambda: {"packets": 0, "sets": [], "waiting": [90]})
-    assert summary["sets_waiting"] == [90] and not summary["drained"]
+    assert '"drained": true' in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("listed, code", [([], ExitCode.USAGE), ([stem(1, 1, 1)], ExitCode.SUCCESS)],
@@ -334,9 +321,6 @@ def test_a_first_pass_listing_no_stem_of_the_selection_exits_64_and_a_drained_on
     monkeypatch.setattr(cli, "connect", lambda **kw: contextlib.nullcontext(None))
     monkeypatch.setattr(cli.foundation, "run_show", lambda conn, run: {"settings": SETTINGS})
     monkeypatch.setattr(cli.storage, "s3_client", lambda unsigned=False: Pages([s + "_cal.asdf" for s in listed]))
-    monkeypatch.setattr(cli.publish_kafka, "unpublished_sets", lambda conn, run: [])
-    monkeypatch.setattr(cli.publish_kafka, "settling_sets", lambda conn, run: [])
-    monkeypatch.setattr(cli.publish_kafka, "late_sets", lambda conn, run: 0)
     monkeypatch.setattr(cli.launch, "batch_client", lambda: Batch({}))
     monkeypatch.setattr(loop, "reconcile", lambda conn, run, client, *a: {"retrying": []})
     monkeypatch.setattr(loop.attempts, "run_entries", lambda conn, run: [])
@@ -369,9 +353,6 @@ def test_a_failed_chain_holds_only_its_own_work_and_the_loop_exits_1_once_the_re
     monkeypatch.setattr(cli.launch, "job_environment", lambda settings: {})
     monkeypatch.setattr(cli.storage, "s3_client",
                         lambda unsigned=False: Pages([stem(1, 1, 1) + "_cal.asdf", stem(2, 1, 1) + "_cal.asdf"]))
-    monkeypatch.setattr(cli.publish_kafka, "unpublished_sets", lambda conn, run: [])
-    monkeypatch.setattr(cli.publish_kafka, "settling_sets", lambda conn, run: [])
-    monkeypatch.setattr(cli.publish_kafka, "late_sets", lambda conn, run: 0)
     monkeypatch.setattr(cli.launch, "batch_client", lambda: Batch({}))
     monkeypatch.setattr(loop, "reconcile", lambda conn, run, client, *a: {"retrying": []})
     monkeypatch.setattr(loop.attempts, "run_entries", lambda conn, run: [])
@@ -450,7 +431,7 @@ def test_a_failed_row_under_batchs_retry_is_held_pending_not_failed(monkeypatch)
     monkeypatch.setattr(loop, "snapshot",
                         lambda conn, run: snap(l2={k1: l2row(7, 1.0, 20)}, refs={(7, 8): 30}, jobs=[job]))
     conn = Rows([(80, "difference", "failed", "b-80", None)])
-    summary = loop.run_pass(lambda: contextlib.nullcontext(conn), 12, SEL, [], lambda item: None, None,
+    summary = loop.run_pass(lambda: contextlib.nullcontext(conn), 12, SEL, [], lambda item: None,
                             batch=Batch({"b-80": ("RUNNABLE", "")}))
     assert summary["failed"] == [] and summary["pending"]["difference"] == 1
     assert summary["submitted"]["difference"] == 0 and conn.updates == []
@@ -636,14 +617,14 @@ def test_a_container_that_died_unrecorded_is_rerun_once_and_held_pending(monkeyp
     monkeypatch.setattr(loop, "snapshot",
                         lambda conn, run: snap(l2={k1: l2row(7, 1.0, 20)}, refs={(7, 8): 30}, jobs=[dict(job)]))
     conn, reruns = Rows([(81, "difference", "running", "b-81", None)]), []
-    summary = loop.run_pass(lambda: contextlib.nullcontext(conn), 12, SEL, [], lambda item: None, None,
+    summary = loop.run_pass(lambda: contextlib.nullcontext(conn), 12, SEL, [], lambda item: None,
                             batch=Batch({"b-81": ("FAILED", "Host EC2 (instance i-1) terminated.")}),
                             rerun=lambda j, s: reruns.append((j, s)))
     assert reruns == [(81, "difference")] and summary["rerun"] == [81]
     assert summary["failed"] == [] and summary["pending"]["difference"] == 1
     # The rerun's container dies too: no second rerun, and the job fails the pass.
     conn, reruns = Rows([(81, "difference", "failed", "b-82", "Batch FAILED: Task failed to start")]), []
-    summary = loop.run_pass(lambda: contextlib.nullcontext(conn), 12, SEL, [], lambda item: None, None,
+    summary = loop.run_pass(lambda: contextlib.nullcontext(conn), 12, SEL, [], lambda item: None,
                             batch=Batch({"b-82": ("FAILED", "Task failed to start", "rapid-difference-81-rerun")}),
                             rerun=lambda j, s: reruns.append((j, s)))
     assert reruns == [] and [(f["job"], f["stage"]) for f in summary["failed"]] == [(81, "difference")]
@@ -862,111 +843,39 @@ def test_job_wait_names_a_job_that_does_not_exist():
 def test_a_pass_reports_the_gates_held_sets_when_given(monkeypatch):
     held = [{"job": 5, "metric": "core_fraction", "value": 0.04}]
     monkeypatch.setattr(loop, "snapshot", lambda conn, run: snap())
-    summary = loop.run_pass(lambda: contextlib.nullcontext(None), 12, SEL, [], lambda item: None, None,
+    summary = loop.run_pass(lambda: contextlib.nullcontext(None), 12, SEL, [], lambda item: None,
                             unsent_sets=lambda: [{**held[0], "send": False}])
     assert summary["held_sets"] == held and summary["sets_unsent"] == []
     assert "held_sets" not in loop.run_pass(lambda: contextlib.nullcontext(None), 12, SEL, [],
-                                            lambda item: None, None)
+                                            lambda item: None)
 
 
-class Sweep:
-    """A Batch loop's Kafka side, faked: ``unstamped`` are the run's official sets past their send
-    window, the gate answers ``send`` for each, and each pass's sweep takes the next of ``acts``:
-    an exception ``publish_kafka.publish`` raises, one the producer's construction raises
-    (``at="producer"``), ``"stamps"``, a sweep that sends and stamps every set, or ``None``, one
-    that raises nothing and sends nothing."""
+def test_a_batch_loop_sends_nothing_and_drains_with_a_set_unsent(monkeypatch, capsys):
+    """The sweep is ``rapidpipe publish``'s: a pass makes no producer, asks the gate nothing, and an
+    unstamped set neither keeps the loop from draining nor fails it."""
+    k1 = (expid(1, 1, 1), 8, 8)
+    done = snap(published_stems={stem(1, 1, 1)}, l2={k1: l2row(7, 1.0, 20, stem=stem(1, 1, 1))}, refs={(7, 8): 30},
+                diffs={k1: 41}, sources={k1: 41}, packets={k1: 90})
 
-    def __init__(self, monkeypatch, snaps, acts, send=True, at="publish"):
-        self.unstamped, self.submitted, acts, snaps = [90], [], iter(acts), iter(snaps)
-        k1, k2 = (expid(1, 1, 1), 8, 8), (expid(2, 1, 1), 8, 8)
-        rows = {"published_stems": {stem(1, 1, 1), stem(2, 1, 1)}, "refs": {(7, 8): 30},
-                "l2": {k1: l2row(7, 1.0, 20, stem=stem(1, 1, 1)), k2: l2row(7, 1.1, 21, stem=stem(2, 1, 1))}}
-        running = {"id": 42, "stage": "difference", "state": "running", "scope": {"expid": k2[0], "sca": 8, "fid": 8}}
-        shapes = {"differencing": snap(jobs=[running], diffs={k1: 41}, sources={k1: 41}, packets={k1: 90}, **rows),
-                  "differenced": snap(diffs={k1: 41, k2: 42}, sources={k1: 41, k2: 42}, packets={k1: 90}, **rows),
-                  "done": snap(diffs={k1: 41, k2: 42}, sources={k1: 41, k2: 42}, packets={k1: 90, k2: 91}, **rows)}
+    def refuse(*a, **kw):
+        raise AssertionError("the loop reached for the topic or the gate")
 
-        def act(step):
-            if isinstance(step, Exception):
-                raise step
-            sent = list(self.unstamped) if step == "stamps" else []
-            if sent:
-                self.unstamped.clear()
-            return {"packets": len(sent), "sets": sent}
-
-        def producer(servers, size):
-            if at == "producer":
-                act(next(acts))
-            return types.SimpleNamespace(close=lambda timeout: None)
-
-        patch = monkeypatch.setattr
-        patch(loop, "snapshot", lambda conn, run: shapes[next(snaps)])
-        patch(cli, "connect", lambda **kw: contextlib.nullcontext(None))
-        patch(cli.foundation, "run_show", lambda conn, run: {"settings": SETTINGS})
-        patch(cli.foundation, "create_job", lambda conn, run, stage, *a: self.submitted.append(stage) or 91)
-        patch(cli.launch, "submit", lambda *a, **kw: "batch-91")
-        patch(cli.launch, "job_environment", lambda settings: {})
-        patch(cli.launch, "batch_client", lambda: Batch({}))
-        patch(cli.storage, "s3_client",
-              lambda unsigned=False: Pages([stem(1, 1, 1) + "_cal.asdf", stem(2, 1, 1) + "_cal.asdf"]))
-        patch(cli.publish_kafka, "unpublished_sets", lambda conn, run: list(self.unstamped))
-        patch(cli.publish_kafka, "settling_sets", lambda conn, run: [])
-        patch(cli.publish_kafka, "late_sets", lambda conn, run: 0)
-        patch(cli.publish_kafka, "endpoint",
-              lambda settings: {"bootstrap_servers": ["b:9098"], "max_request_bytes": 1, "topic": "t"})
-        patch(cli.publish_kafka, "producer", producer)
-        patch(cli.publish_kafka, "publish", lambda connect, run, producer, topic: act(
-            "stamps" if at == "producer" else next(acts)))
-        patch(cli.gate, "decide", lambda conn, job, settings: {
-            "send": send, "metric": None if send else "core_fraction", "value": None, "bound": None,
-            "reason": None, "difference_job": 41})
-        patch(loop, "reconcile", lambda conn, run, client, *a: {"retrying": []})
-        patch(loop.attempts, "run_entries", lambda conn, run: [])
-
-    def loop(self, capsys, *more):
-        code = cli.main(["loop", "--run", "12", "--filters", "F146", "--scas", "8", "--pointings", "001_0001",
-                         "--job-definition", "jd", "--interval", "0", *more])
-        return code, [json.loads(line) for line in capsys.readouterr().out.splitlines()]
-
-
-UNSTAMPED = publish_kafka.PublishError("run 12: packet sets [90] left unstamped after a failed acknowledgement")
-
-
-@pytest.mark.parametrize("at, error", [("publish", UNSTAMPED),
-                                       ("producer", KafkaTimeoutError("Unable to bootstrap from ['b:9098']"))])
-def test_a_pass_whose_sweep_cannot_send_reports_the_error_and_the_sets_left_and_logs_it_once(
-        monkeypatch, capsys, caplog, at, error):
-    _, lines = Sweep(monkeypatch, ["done"], [error], at=at).loop(capsys, "--once")
-    assert str(error) in lines[0]["send_error"] and type(error).__name__ in lines[0]["send_error"]
-    assert lines[0]["sets_unsent"] == [90] and lines[0]["sets_produced"] == []
-    assert [r.levelname for r in caplog.records].count("ERROR") == 1
-
-
-def test_after_a_failed_sweep_a_difference_that_ends_later_still_gets_its_packet_job(monkeypatch, capsys):
-    sweep = Sweep(monkeypatch, ["differencing", "differenced", "done"], [UNSTAMPED] * 3)
-    _, lines = sweep.loop(capsys)
-    assert "send_error" in lines[0] and not lines[0]["queues"]            # the sweep failed before the difference ended
-    assert sweep.submitted == ["packet"] and len(lines) == 3
-
-
-@pytest.mark.parametrize("send, code", [(True, ExitCode.FAILURE), (False, ExitCode.SUCCESS)], ids=["unsent", "held"])
-def test_a_loop_that_ends_with_a_set_unsent_exits_1_unless_the_gate_holds_it(monkeypatch, capsys, send, code):
-    ended, lines = Sweep(monkeypatch, ["done"], [None], send=send).loop(capsys)   # this sweep raised nothing
-    assert ended == code and lines[-1]["drained"] and "send_error" not in lines[-1]
-    assert (lines[-1]["sets_unsent"], [h["job"] for h in lines[-1]["held_sets"]]) == (([90], []) if send else ([], [90]))
-
-
-def test_a_loop_whose_failed_set_a_later_sweep_stamped_exits_as_without_the_failure(monkeypatch, capsys):
-    ended, lines = Sweep(monkeypatch, ["differencing", "differenced", "done"],
-                         [UNSTAMPED, "stamps", None]).loop(capsys)
-    assert lines[0]["sets_unsent"] == [90] and lines[-1]["sets_unsent"] == []
-    assert ended == ExitCode.SUCCESS
-
-
-def test_an_exception_that_is_not_a_send_failure_still_ends_the_loop(monkeypatch, capsys):
-    broke = RuntimeError("the database went away")
-    ended, lines = Sweep(monkeypatch, ["differencing", "differenced", "done"], [broke]).loop(capsys)
-    assert ended == cli.exit_code(broke) != ExitCode.SUCCESS and lines == []
+    patch = monkeypatch.setattr
+    patch(loop, "snapshot", lambda conn, run: done)
+    patch(cli, "connect", lambda **kw: contextlib.nullcontext(None))
+    patch(cli.foundation, "run_show", lambda conn, run: {"settings": SETTINGS})
+    patch(cli.storage, "s3_client", lambda unsigned=False: Pages([stem(1, 1, 1) + "_cal.asdf"]))
+    patch(cli.launch, "batch_client", lambda: Batch({}))
+    patch(loop, "reconcile", lambda conn, run, client, *a: {"retrying": []})
+    patch(loop.attempts, "run_entries", lambda conn, run: [])
+    for name in ("unpublished_sets", "settling_sets", "late_sets", "endpoint", "producer", "publish"):
+        patch(cli.publish_kafka, name, refuse)
+    patch(cli.gate, "decide", refuse)
+    code = cli.main(["loop", "--run", "12", "--filters", "F146", "--scas", "8", "--pointings", "001_0001",
+                     "--job-definition", "jd", "--interval", "0"])
+    line = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert code == ExitCode.SUCCESS and line["drained"]
+    assert not {"sets_unsent", "held_sets", "sets_waiting", "sets_produced", "send_error"} & set(line)
 
 
 SPOT = {"queue": "spot-q", "backlog": 2, "hedge_factor": 3.0}
@@ -1013,7 +922,7 @@ def test_a_pass_reports_its_submissions_by_queue(monkeypatch):
     monkeypatch.setattr(loop, "exposure_ids", lambda conn, dataset, names: resolved(*(stem(p, 1, 1) for p in (1, 2, 3))))
     ids = iter(range(500, 600))
     summary = loop.run_pass(lambda: contextlib.nullcontext(None), 12, SEL, [stem(p, 1, 1) for p in (1, 2, 3)],
-                            lambda item: next(ids), None)
+                            lambda item: next(ids))
     assert summary["queues"] == {"spot-q": [500, 501], "prompt": [502]}
 
 
@@ -1266,9 +1175,6 @@ def test_the_loop_selects_by_programs_and_exits_64_when_none_of_the_listing_is_s
     monkeypatch.setattr(cli, "connect", lambda **kw: contextlib.nullcontext(None))
     monkeypatch.setattr(cli.foundation, "run_show", lambda conn, run: {"settings": SETTINGS})
     monkeypatch.setattr(cli.storage, "s3_client", lambda unsigned=False: Pages([stem(1, 1, 1) + "_cal.asdf"]))
-    monkeypatch.setattr(cli.publish_kafka, "unpublished_sets", lambda conn, run: [])
-    monkeypatch.setattr(cli.publish_kafka, "settling_sets", lambda conn, run: [])
-    monkeypatch.setattr(cli.publish_kafka, "late_sets", lambda conn, run: 0)
     monkeypatch.setattr(cli.launch, "batch_client", lambda: Batch({}))
     monkeypatch.setattr(loop, "reconcile", lambda conn, run, client, *a: {"retrying": []})
     monkeypatch.setattr(loop.attempts, "run_entries", lambda conn, run: [])
@@ -1338,7 +1244,7 @@ def test_stage_keeps_one_stages_submissions_and_such_a_pass_never_drains():
         mp.setattr(loop, "snapshot", lambda conn, run: monkey["snapshot"])
         mp.setattr(loop, "exposure_ids", lambda conn, dataset, names: resolved(stem(2, 1, 1)))
         summary = loop.run_pass(lambda: contextlib.nullcontext(None), 12, SEL, [stem(1, 1, 1), stem(2, 1, 1)],
-                                lambda item: submitted.append(item["stage"]), None, stage="difference")
+                                lambda item: submitted.append(item["stage"]), stage="difference")
     assert submitted == ["difference"]
     assert summary["submitted"] == {"psf": 0, "intake": 0, "reference": 0, "difference": 1, "packet": 0}
     assert summary["cut"] == {"intake": 1} and not summary["drained"]

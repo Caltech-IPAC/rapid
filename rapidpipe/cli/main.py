@@ -66,13 +66,13 @@ The foundation verbs (foundation plan v5, milestone 0, and those added since) wr
   [--stage NAME] [--once] [--max-intake N] [--interval S]``
   carries the selection (every term ``all`` when left out, each term's
   help saying whether it bounds the files taken in, the official L2 rows,
-  or both) one stage forward per pass on Batch and ends each
-  pass at the Kafka topic (``rapidpipe.foundation.loop``), printing one
+  or both) one stage forward per pass on Batch
+  (``rapidpipe.foundation.loop``), printing one
   summary line per pass, until a pass finds the selection drained: exit 0
   (64 when the first pass finds no stem of the selection under the source
   root, a selection that matches nothing: the refusal names the term that
   admits no file there, :func:`_nothing_admitted`); ``--local`` runs each planned
-  job here through ``job local``'s path instead, with no Batch and no sweep,
+  job here through ``job local``'s path instead, with no Batch,
   passes repeating at once; ``--dry-run`` prints one pass's plan and does
   nothing; ``--stage`` keeps one stage's submissions and implies ``--once``,
   or 1 when a job of the run has failed or was published with its binding
@@ -85,13 +85,11 @@ The foundation verbs (foundation plan v5, milestone 0, and those added since) wr
   ``[batch] max_submissions_per_pass``, and a difference only while the
   run's differences in Batch number fewer than its ``[batch]
   max_differences_in_flight`` (the rest ``deferred_differences``, planned
-  again next pass); every pass reports ``held_sets``,
+  again next pass); a pass sends nothing to the topic: a packet job sends
+  its own set and ``publish --run`` beside the loop sends what a job could
+  not; a ``--local`` pass reports ``held_sets``,
   the run's unsent official packet sets the quality gate holds
-  (``rapidpipe.foundation.gate``), with the metric and value; a sweep that
-  cannot send is reported in its pass (``send_error``, and ``sets_unsent``,
-  the sets past their send window neither stamped nor held) and logged as
-  one error while the loop goes on building, and the loop exits 1 when its
-  last pass still has a set in ``sets_unsent``; ``--job-queue``
+  (``rapidpipe.foundation.gate``), with the metric and value; ``--job-queue``
   names the prompt queue, and a run whose ``[batch.spot]`` names a Spot queue
   sends a backlog there, one attempt each, with the next attempt and any
   hedged straggler on the prompt queue (``rapidpipe.foundation.loop``), each
@@ -100,7 +98,10 @@ The foundation verbs (foundation plan v5, milestone 0, and those added since) wr
 - ``publish --run [--settings FILE]`` produces the run's official packet
   sets not yet stamped to the Kafka topic the ``[kafka]`` table's SSM
   parameters name (``rapidpipe.foundation.publish_kafka``), printing the
-  counts; a producer error exits non-zero with the set unstamped;
+  counts, the sets still in their job's send window (``waiting``) and the
+  sets the quality gate holds (``held``); a producer error exits non-zero
+  with the set unstamped; one pass, repeated beside a Batch loop by
+  whatever starts the loop, since the loop does not send;
 - ``reprocess --run N --stem STEM [--skip-intake] (--job-definition D
   [--job-queue Q] | --local | --dry-run) [--timeout S] [--interval S]``
   processes one L2 file of the run's dataset again
@@ -315,7 +316,7 @@ def _build_parser() -> argparse.ArgumentParser:
              "(default: the shipped foundation-thin.toml).")
 
     loop_parser = subparsers.add_parser(
-        "loop", help="Carry a selection one stage forward per pass, through Kafka.",
+        "loop", help="Carry a selection one stage forward per pass.",
         description="Admit what is new under the run's [intake] source_root for the selection "
                     "and submit every ready job one stage forward on Batch, never waiting; end "
                     "each pass by producing the run's newly official packet sets to the topic. "
@@ -327,9 +328,8 @@ def _build_parser() -> argparse.ArgumentParser:
                     "the publish queue feeding itself on overlapping sky: the ceiling is the publish "
                     "step, not this number, and a run on sky that does not overlap raises it by "
                     "--set at 'run create'. "
-                    "A pass that cannot send reports the error and the sets left unsent and the "
-                    "loop goes on building: exit 1 when the last pass still has a set unsent "
-                    "that the quality gate does not hold. "
+                    "A pass sends nothing to the Kafka topic: each packet job sends its own set, "
+                    "and 'rapidpipe publish --run' beside the loop sends a set its job could not. "
                     "Exit 64 when the first pass admits nothing, naming the term that admits no "
                     "file. With --local each planned job runs here instead, as 'job local' "
                     "runs one, passes repeating at once until one drains; with --dry-run one pass's "
@@ -616,8 +616,8 @@ def _send_own_set(connect_job, job_id: int) -> dict:
     """A packet job's last act: its own official set to the topic its run's ``[kafka]`` table names.
 
     Returns :func:`~rapidpipe.foundation.publish_kafka.deliver`'s result (``held``
-    when the quality gate holds the set: nothing sent), or ``{"error": ...}``: a set this could not send stays unstamped for the
-    loop's publish sweep, and the job, published and bound, still exits 0.
+    when the quality gate holds the set: nothing sent), or ``{"error": ...}``: a set this could not send stays unstamped for
+    ``rapidpipe publish``, and the job, published and bound, still exits 0.
     """
     logger = logging.getLogger("rapidpipe.cli")
     logger.info("packet set %d published and bound; producing it to the topic", job_id)
@@ -631,7 +631,7 @@ def _send_own_set(connect_job, job_id: int) -> dict:
             finally:
                 producer.close(timeout=publish_kafka.ACK_TIMEOUT_S)
     except Exception as error:  # noqa: BLE001 - the sweep sends what this could not
-        logger.exception("packet set %d: not produced (%s: %s); left unstamped for the loop's publish sweep",
+        logger.exception("packet set %d: not produced (%s: %s); left unstamped for 'rapidpipe publish'",
                          job_id, type(error).__name__, error)
         return {"error": str(error)}
 
@@ -810,7 +810,6 @@ def _loop(args: argparse.Namespace) -> int:
         return int(ExitCode.SUCCESS)
     batch = None if args.local else launch.batch_client()
     spot = None if args.local else launch.spot(settings)
-    logger = logging.getLogger("rapidpipe.cli")
 
     def submit(item: dict) -> int:
         return _submit_item(connect_loop, args.run, settings, item, args.job_definition, args.job_queue)
@@ -825,28 +824,7 @@ def _loop(args: argparse.Namespace) -> int:
                           name_suffix=loop.RERUN_SUFFIX,
                           environment_extra=launch.job_environment(settings), queue=args.job_queue)
 
-    def publish() -> dict:
-        with connect_loop() as conn:
-            if not publish_kafka.unpublished_sets(conn, args.run):
-                return {"packets": 0, "sets": [], "waiting": publish_kafka.settling_sets(conn, args.run),
-                        "late": publish_kafka.late_sets(conn, args.run)}
-        from kafka.errors import KafkaError   # an unreachable broker raises it as the producer is made
-        endpoint = publish_kafka.endpoint(settings["kafka"])
-        try:
-            producer = publish_kafka.producer(endpoint["bootstrap_servers"], endpoint["max_request_bytes"])
-            try:
-                return publish_kafka.publish(connect_loop, args.run, producer, endpoint["topic"])
-            finally:
-                producer.close(timeout=publish_kafka.ACK_TIMEOUT_S)
-        except (publish_kafka.PublishError, KafkaError) as error:   # the send's own failure: said, and the loop goes on
-            logger.error("run %d: the sweep could not send (%s: %s); the loop goes on",
-                         args.run, type(error).__name__, error)
-            with connect_loop() as conn:
-                return {"packets": 0, "sets": [], "waiting": publish_kafka.settling_sets(conn, args.run),
-                        "late": publish_kafka.late_sets(conn, args.run),
-                        "error": f"{type(error).__name__}: {error}"}
-
-    def unsent_sets() -> list[dict]:
+    def unsent_sets() -> list[dict]:      # --local only: on Batch the gate is asked off the submission path
         with connect_loop() as conn:
             answers = [{"job": job, **gate.decide(conn, job, settings.get("gate"))}
                        for job in publish_kafka.unpublished_sets(conn, args.run)]
@@ -857,12 +835,12 @@ def _loop(args: argparse.Namespace) -> int:
     while True:
         started = time.monotonic()
         stems = loop.list_stems(s3, intake["source_root"], selection)
-        if args.local:                  # no Batch, no rerun, no sweep: a packet job sends its own set
-            summary = loop.run_pass(connect_loop, args.run, selection, stems, submit_local, None,
+        if args.local:                  # no Batch, no rerun
+            summary = loop.run_pass(connect_loop, args.run, selection, stems, submit_local,
                                     args.max_intake, unsent_sets=unsent_sets, stage=args.stage, queue="local")
         else:
-            summary = loop.run_pass(connect_loop, args.run, selection, stems, submit, publish,
-                                    args.max_intake, batch, rerun, unsent_sets, spot, args.stage)
+            summary = loop.run_pass(connect_loop, args.run, selection, stems, submit,
+                                    args.max_intake, batch, rerun, spot=spot, stage=args.stage)
         summary["seconds"] = round(time.monotonic() - started, 1)
         summary["at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         print(json.dumps(summary, sort_keys=True), flush=True)
@@ -870,14 +848,10 @@ def _loop(args: argparse.Namespace) -> int:
             raise CommandExit(int(ExitCode.USAGE), _nothing_admitted(args, intake, selection, s3))
         first = False
         if once or summary["drained"]:
-            unsent = [] if args.local else summary["sets_unsent"]      # --local has no sweep to have sent them
             if summary["failed"]:
                 sys.stderr.write(f"rapidpipe loop: failed or refused jobs of run {args.run}: "
                                  f"{', '.join(str(f['job']) for f in summary['failed'])}\n")
-            if unsent:
-                sys.stderr.write(f"rapidpipe loop: packet sets of run {args.run} not sent and not held: "
-                                 f"{', '.join(map(str, unsent))}\n")
-            return int(ExitCode.FAILURE if summary["failed"] or unsent else ExitCode.SUCCESS)
+            return int(ExitCode.FAILURE if summary["failed"] else ExitCode.SUCCESS)
         if not args.local:              # locally nothing is pending between passes: the next starts at once
             time.sleep(max(0.0, args.interval - (time.monotonic() - started)))
 
