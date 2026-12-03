@@ -64,7 +64,10 @@ each xsource read as a :class:`Source` by :func:`xsource_fields`. The
 ``"sources"`` value of ``[packet] alert_catalog`` was retired with them
 (Emily, 2026-11-11), and a run body that still names it is refused
 (:func:`alert_catalog`). The index's ``aid`` and ``sid`` are the ``xaid``
-and ``xsid``.
+and ``xsid``; a packet's ``diaSourceId``, the trigger's and every previous
+detection's, is its xsource's set job and ``xsid`` packed into one ``long``
+(:func:`~rapidpipe.science.alerts.param_registry.dia_source_id`), since the
+``xsid`` alone repeats between sets.
 
 The job's ``expects`` row names the previous packet binding for its key,
 or none.
@@ -84,6 +87,12 @@ Per trigger, the packet (`dev`'s ``assemble_alert_for_source``):
   history as ``nDiaSources`` is (:data:`COVERAGE_SQL`,
   :func:`coverage_counts`): how often the position was observed against
   how often it was detected. The forced list stays the 30-day window.
+- ``firstRefMjd``, ``lastRefMjd`` (not `dev`'s; rapid_docs
+  decision-reference-dates): on every detection, the trigger and the
+  previous ones, the earliest and latest ``mjdobs`` of the frames of the
+  reference its own difference job named whose footprint holds the
+  detection's position (:data:`REFERENCE_FRAMES_SQL`,
+  :func:`reference_dates`); null where no frame does.
 - ``prvDiaForcedSources``: `dev`'s forced photometry
   (:mod:`rapidpipe.science.alerts.forced`) at the object's founding
   position on every window image whose footprint holds it, both the
@@ -131,13 +140,16 @@ Per trigger, the packet (`dev`'s ``assemble_alert_for_source``):
 A difference image's neighbours (its PSF, uncertainty, science image and
 template) are read under the difference image's own suffix
 (:func:`neighbour`): ``.fits.gz`` from a difference job that gzips its
-files, ``.fits`` from one before it (run 12's). A gzipped file is
-decompressed once per job when it is first read (:func:`_plain`), to a
-plain file beside its staged copy, or in the download cache for a
-``file://`` product, which is never changed; forced photometry and the cutouts then
-read the plain file, so the trigger's difference and science images, read
-by both, and a science PSF shared by several window images, are not
-decompressed again.
+files, ``.fits`` from one before it (run 12's). A window image's files are
+fetched when forced photometry reaches it, :data:`LOOKAHEAD` images ahead
+of the one measured, and removed once the last image measured on them is
+done (:func:`measure_forced`); the trigger's three cutout images are
+fetched by the read and kept. A gzipped file is decompressed once when it
+is staged (:func:`_plain`), to a plain file beside its staged copy, or in
+the download cache for a ``file://`` product, which is never changed;
+forced photometry and the cutouts then read the plain file, so the
+trigger's difference and science images, read by both, and a science PSF
+shared by several window images, are not decompressed again.
 
 Outputs under the prefix: ``packets/<expid>-<sca>-<fid>.avro`` (one Avro
 object container, deflate level 1, one record per block), declared tables
@@ -152,12 +164,25 @@ The manifest's ``metrics``: ``n_packets``, the set's packets, and
 above 20 (``n_packets_bright_footprint`` was retired with the sources
 path: an xsource's flags are the fit's, never that bit); and the job's seconds by
 step, wall clock: ``packet_read_s``, the reads (:func:`_read`: the one
-transaction and the window's difference images and PSFs fetched);
-``packet_forced_s``, the forced photometry measured on the window;
+transaction and the trigger's cutout images fetched);
+``packet_forced_s``, the window's files fetched and the forced photometry
+measured on them;
 ``packet_matching_s``, the catalog and reference-catalog matches;
 ``packet_cutouts_s``, the trigger's three images read and every stamp cut;
+``packet_calibration_s``, the fluxes converted to nJy and the pixel area
+maps loaded;
 ``packet_assembly_s``, the packets built and written, the stamps' seconds
-excluded. The last four are the ``packet`` summary's ``timing_s``.
+excluded. The last five are the ``packet`` summary's ``timing_s``.
+
+The packets' fluxes are in nJy (new, not `dev`'s; rapid_docs
+``decision-fluxes-in-njy``): each source and forced row is calibrated by
+the zero point and the pixel area map of its own image's ``l2files`` row
+(:func:`calibrate_fluxes`), each distinct map loaded once
+(:func:`area_map_loader`), before assembly, so the object's flux statistics
+are of calibrated fluxes. Each record carries its ``zeroPoint`` and
+``pixelAreaFactor``. The ``forced`` table and the source tables keep
+instrumental fluxes. The summary's ``calibration`` records the maps used
+and how many fluxes had no zero point (null) or no factor (zero point alone).
 """
 
 from __future__ import annotations
@@ -167,8 +192,14 @@ import gzip
 import logging
 import math
 import shutil
+import tempfile
 import time
+import urllib.request
+from collections import Counter
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from urllib.parse import urlparse
 
 import fastavro
 import numpy as np
@@ -178,10 +209,15 @@ from astropy.time import Time
 from psycopg2 import sql
 from psycopg2.extras import RealDictCursor
 
-from rapidpipe.foundation.children import set_children
+from rapidpipe.foundation.children import field_child_name, set_children
 from rapidpipe.foundation.local import JobContext
-from rapidpipe.foundation.prefix import cache_dir, get, is_staged
+from rapidpipe.foundation.prefix import cache_dir, get, is_staged, local_path
+from rapidpipe.foundation.steps import add as add_count
 from rapidpipe.foundation.steps import step
+from rapidpipe.products import storage
+from rapidpipe.exitcodes import CommandExit, ExitCode
+from rapidpipe.science import psfmodel
+from rapidpipe.science.alerts import calibration
 from rapidpipe.science.alerts import forced as fp
 from rapidpipe.science.alerts.assemble import (
     VERSION, AlertContainer, assemble_alert, load_schema, sync_marker_for)
@@ -223,7 +259,7 @@ FORCED_SCHEMA = pa.schema([
     ("x", pa.float32()), ("y", pa.float32()),
     ("psf_flux", pa.float64()), ("psf_fluxerr", pa.float64()),
     ("science_flux", pa.float64()), ("science_fluxerr", pa.float64()),
-    ("flags", pa.int32()), ("time_proc", pa.float64()),
+    ("flags", pa.int32()), ("time_proc", pa.float64()), ("mjdmid", pa.float64()),
 ])
 EXTERNAL_SCHEMA = pa.schema([
     ("catid", pa.string()), ("ra", pa.float64()), ("dec", pa.float64()),
@@ -236,15 +272,20 @@ EXTERNAL_SCHEMA = pa.schema([
 EXPOSURE_COLUMNS = (
     ", f.filter AS band, e.job AS exposure_job, e.exptime,"
     " e.program_id, e.execution_plan, e.pass AS obs_pass, e.segment, e.observation, e.visit,"
-    " e.exposure, e.observation_id, sv.program_title AS survey")
+    " e.exposure, e.observation_id, sv.program_title AS survey,"
+    " lf.zptmag, lf.pixel_area_map, lf.mjdmid")
 #: The exposure is the official ``exposures`` row of the source's (dataset, expid), the one intake
 #: wrote; the survey is a LEFT JOIN, as `dev`'s, so a program not in ``surveys`` drops nothing.
+#: The zero point and the pixel area map's name are those of the L2 row the source's difference
+#: image was made from (rapid_docs ``decision-fluxes-in-njy``; not `dev`'s).
 SOURCE_JOINS = (
     " JOIN filters f ON f.fid = s.fid"
     " LEFT JOIN official oe ON oe.closed_at IS NULL AND oe.product = 'exposures'"
     " AND oe.key = jsonb_build_object('dataset', s.dataset, 'expid', s.expid)"
     " LEFT JOIN exposures e ON e.job = oe.job AND e.dataset = s.dataset AND e.expid = s.expid"
-    " LEFT JOIN surveys sv ON sv.program_id = e.program_id")
+    " LEFT JOIN surveys sv ON sv.program_id = e.program_id"
+    " LEFT JOIN diffimages di ON di.job = s.job AND di.pid = s.pid"
+    " LEFT JOIN l2files lf ON lf.rid = di.rid")
 
 #: The trigger set's xmemberships: its xsources' xobjects and their fields, from the children of
 #: ``xmemberships`` its difference job wrote (``xmemberships_of``), never the parent (``{aid}``
@@ -278,8 +319,10 @@ OWN_ROWS_SQL = "SELECT {columns} FROM {{child}} s" + SOURCE_JOINS + " WHERE s.jo
 XSOURCE_COLUMNS = (
     "s.job AS source_job, s.dataset, s.xsid AS sid, s.expid, s.sca, s.mjdobs, s.ra, s.dec, s.x, s.y,"
     " s.fluxap1, s.fluxerrap1, s.fluxfit, s.snrfit, s.flagsfit, s.redchi, s.npixfit, s.cfit,"
-    " s.sharpness, s.roundness1, s.roundness2, s.field, s.hp6, s.hp9, s.pid, s.isdiffpos, s.rb,"
-    " s.rblabel" + EXPOSURE_COLUMNS)
+    " s.sharpness, s.roundness1, s.roundness2, s.awinimage, s.bwinimage, s.field, s.hp6, s.hp9,"
+    " s.pid, s.isdiffpos, s.rb, s.rblabel,"
+    " s.errx2win, s.erry2win, s.errawinworld, s.errbwinworld, s.errthetawinworld,"
+    " s.x2win, s.y2win, s.xywin" + EXPOSURE_COLUMNS)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -352,6 +395,37 @@ def _finite(value) -> float | None:
     return value if math.isfinite(value) else None
 
 
+def _root(variance) -> float | None:
+    """The square root of ``variance``, or None when it is null, not finite or negative."""
+    variance = _finite(variance)
+    return math.sqrt(variance) if variance is not None and variance >= 0 else None
+
+
+def sky_errors(a, b, theta) -> tuple[float | None, float | None]:
+    """A position's 1-sigma uncertainties along right ascension and declination.
+
+    Parameters
+    ----------
+    a, b : float or None
+        The error ellipse's axes, ``ERRAWIN_WORLD`` and ``ERRBWIN_WORLD`` [deg].
+    theta : float or None
+        Its angle from the right ascension axis, ``ERRTHETAWIN_WORLD`` [deg].
+
+    Returns
+    -------
+    tuple
+        ``sqrt(a² cos²θ + b² sin²θ)`` and ``sqrt(a² sin²θ + b² cos²θ)`` [deg],
+        each an angle on the sky (the first is the uncertainty in
+        ``ra × cos(dec)``, rapid_docs decision-position-uncertainties);
+        both None when a value is null or not finite or an axis is negative.
+    """
+    a, b, theta = _finite(a), _finite(b), _finite(theta)
+    if a is None or b is None or theta is None or a < 0 or b < 0:
+        return None, None
+    cos, sin = math.cos(math.radians(theta)), math.sin(math.radians(theta))
+    return math.hypot(a * cos, b * sin), math.hypot(a * sin, b * cos)
+
+
 def xsource_fields(row: dict) -> dict:
     """An xsource row (:data:`XSOURCE_COLUMNS`) as :class:`Source` fields, the ruling's mapping.
 
@@ -361,6 +435,13 @@ def xsource_fields(row: dict) -> dict:
     0) takes the 3 px aperture, ``FLUX_APER_1`` and ``FLUXERR_APER_1``,
     and flags 0. ``apflux``, ``apfluxerr`` are always the 3 px aperture;
     ``xfit``, ``yfit`` are ``XWIN_IMAGE``, ``YWIN_IMAGE`` made zero-based.
+    ``elongation`` is ``AWIN_IMAGE / BWIN_IMAGE`` (new, not `dev`'s), null
+    without both widths. ``xerr``, ``yerr`` are the square roots of
+    ``ERRX2WIN_IMAGE``, ``ERRY2WIN_IMAGE`` and ``raerr``, ``decerr`` are
+    :func:`sky_errors` of the position's error ellipse (new, not `dev`'s),
+    null for a row stored before the columns were. ``ixx``, ``iyy``,
+    ``ixy`` are ``X2WIN_IMAGE``, ``Y2WIN_IMAGE``, ``XYWIN_IMAGE`` as stored,
+    in pixel^2 (new, not `dev`'s), null likewise.
 
     Parameters
     ----------
@@ -377,11 +458,19 @@ def xsource_fields(row: dict) -> dict:
     fluxap, fluxerrap = _finite(out.pop("fluxap1")), _finite(out.pop("fluxerrap1"))
     fluxfit, snrfit = _finite(out.pop("fluxfit")), _finite(out.pop("snrfit"))
     flagsfit = out.pop("flagsfit")
+    awin, bwin = _finite(out.pop("awinimage")), _finite(out.pop("bwinimage"))
     fitted = fluxfit is not None and snrfit                # snrfit neither null nor 0
+    xerr, yerr = _root(out.pop("errx2win")), _root(out.pop("erry2win"))
+    raerr, decerr = sky_errors(out.pop("errawinworld"), out.pop("errbwinworld"),
+                               out.pop("errthetawinworld"))
+    out.update(xerr=xerr, yerr=yerr, raerr=raerr, decerr=decerr)
+    # TODO: evaluate arcsec^2 on the sky's axes (rapid_docs decision-second-moments)
+    out.update(ixx=_finite(out.pop("x2win")), iyy=_finite(out.pop("y2win")), ixy=_finite(out.pop("xywin")))
     out.update(xfit=float(x) - 1.0, yfit=float(y) - 1.0, apflux=fluxap, apfluxerr=fluxerrap,
                fluxfit=fluxfit if fitted else fluxap,
                fluxerr=fluxfit / snrfit if fitted else fluxerrap,
-               flags=int(flagsfit or 0) if fitted else 0)
+               flags=int(flagsfit or 0) if fitted else 0,
+               elongation=awin / bwin if awin is not None and bwin is not None and bwin > 0 else None)
     return out
 
 
@@ -391,7 +480,7 @@ def xsource_fields(row: dict) -> dict:
 WINDOW_SQL = (
     "SELECT d.job, d.pid, d.rid, d.dataset, d.expid, d.sca, d.fid, d.filename,"
     " d.ra1, d.dec1, d.ra2, d.dec2, d.ra3, d.dec3, d.ra4, d.dec4, f.filter,"
-    " l.mjdobs, l.exptime, l.job AS l2_job, l.filename AS l2file"
+    " l.mjdobs, l.exptime, l.mjdmid, l.job AS l2_job, l.filename AS l2file, l.zptmag, l.pixel_area_map"
     " FROM diffimages d JOIN filters f ON f.fid = d.fid JOIN l2files l ON l.rid = d.rid"
     " WHERE d.dataset = %(dataset)s"
     " AND 2 * asin(sqrt(power(sin(radians(d.dec0 - %(dec0)s) / 2), 2) + cos(radians(d.dec0))"
@@ -413,19 +502,72 @@ COVERAGE_SQL = (
     " AND EXISTS (SELECT 1 FROM official o WHERE o.closed_at IS NULL"
     " AND o.product = 'l2files' AND o.job = l.job)")
 
-#: Official packet sets' forced rows on the window's images, from the triggers' objects' fields'
-#: children of ``forced`` (a forced row is filed under its object's field), each with its set's key,
-#: the key of its open binding. The images and the binding are filtered inside each child's query
-#: (``packet_reuse_rows``); the join supplies the key.
+#: The reference each difference job named as its input, by that job: one row per job, since an
+#: object's history spans many jobs that share a few references.
+JOB_REFERENCES_SQL = (
+    "SELECT i.job, r.job AS ref_job, r.rfid, r.dataset, r.field, r.fid FROM job_inputs i"
+    " JOIN refimages r ON r.job = i.source_job AND r.dataset = i.key ->> 'dataset'"
+    " AND r.field = (i.key ->> 'field')::integer AND r.fid = (i.key ->> 'fid')::smallint"
+    " WHERE i.job = ANY(%s) AND i.kind = 'input' AND i.product = 'refimages'")
+
+#: The frames coadded into the given references, each reference's once: each frame's start and
+#: corners (``firstRefMjd``, ``lastRefMjd``; :func:`reference_dates`).
+REFERENCE_FRAMES_SQL = (
+    "SELECT m.job AS ref_job, m.rfid, l.mjdobs,"
+    " l.ra1, l.dec1, l.ra2, l.dec2, l.ra3, l.dec3, l.ra4, l.dec4 FROM refimimages m"
+    " JOIN l2files l ON l.rid = m.rid"
+    " WHERE (m.job, m.rfid) IN (SELECT * FROM unnest(%s::bigint[], %s::integer[]))")
+
+#: Official packet sets' forced rows of the triggers' objects on the window's images, from one
+#: field's child of ``forced`` (a forced row is filed under its object's field), each with its set's
+#: key, the key of its open binding; the child's ``aid`` index serves it. Only these rows can be
+#: reused: a pair's ``forced_id`` hashes its object. Run 277's job 160585 read every object's rows
+#: on its images, 3.8 M of which 19,650 were reused, and died at 5,120 MiB (packet-window-lean).
 REUSE_SQL = ("SELECT f.*, o.key ->> 'dataset' AS p_dataset, (o.key ->> 'expid')::integer AS p_expid,"
              " (o.key ->> 'sca')::smallint AS p_sca, (o.key ->> 'fid')::smallint AS p_fid"
-             " FROM packet_reuse_rows(%s::integer[], %s::integer[]) f JOIN official o"
-             " ON o.closed_at IS NULL AND o.product = 'packets' AND o.job = f.job")
+             " FROM {child} f JOIN official o"
+             " ON o.closed_at IS NULL AND o.product = 'packets' AND o.job = f.job"
+             " WHERE f.aid = ANY(%(aids)s::bigint[]) AND f.pid = ANY(%(pids)s::integer[])"
+             " ORDER BY f.ctid")
+
+#: The official packet sets holding any forced row on the window's images in the given fields'
+#: children, with their keys: the ``packets`` reads the manifest records, one row per set, in one
+#: statement. A set holds a row on an image only if that image was in its window, and a packet job
+#: records a ``diffimages`` read of every image of its window, so the sets that can hold one are
+#: those with such a read of one of these images' jobs (``job_inputs``, by ``source_job``); each
+#: of those that is official is then asked for one row on these images through each child's
+#: ``(job, forced_id)`` index, the search ending at the first. ``{held}`` is :data:`REUSE_HELD_SQL`
+#: for each child. The read this replaces joined every forced row on those images to its set, and
+#: a child has no index on ``pid``, so it read each child whole (run 289: 345 children, 129 GB, 62
+#: sessions in it at once, the read step 5 s to 2,000 s; publish-throughput).
+REUSE_SETS_SQL = ("WITH sharing AS MATERIALIZED (SELECT DISTINCT i.job FROM job_inputs i"
+                  " WHERE i.source_job = ANY(%(image_jobs)s::bigint[])"
+                  " AND i.kind = 'input' AND i.product = 'diffimages'),"
+                  " sets AS MATERIALIZED (SELECT DISTINCT o.job, o.key ->> 'dataset' AS p_dataset,"
+                  " (o.key ->> 'expid')::integer AS p_expid,"
+                  " (o.key ->> 'sca')::smallint AS p_sca, (o.key ->> 'fid')::smallint AS p_fid"
+                  " FROM sharing s JOIN official o"
+                  " ON o.closed_at IS NULL AND o.product = 'packets' AND o.job = s.job)"
+                  " SELECT s.* FROM sets s CROSS JOIN LATERAL"
+                  " (SELECT 1 FROM ({held}) rows LIMIT 1) held")
+
+#: One child's part of :data:`REUSE_SETS_SQL`: one forced row of the set on the window's images.
+#: The ``LIMIT`` keeps the planner from joining the child whole.
+REUSE_HELD_SQL = ("(SELECT 1 FROM {child} f WHERE f.job = s.job"
+                  " AND f.pid = ANY(%(pids)s::integer[]) LIMIT 1)")
+
+#: Window images whose files are fetched ahead of the one being measured (``measure_forced``):
+#: measured on run 277's job 160585 (83 window images) at 0, 1, 2 and 4, the smallest within 5 % of
+#: the fastest's wall time (packet-window-lean). Each image staged is about 191 MiB decompressed.
+LOOKAHEAD = 1
 
 
 @dataclasses.dataclass
 class WindowImage:
-    """One named difference image of the window, with the files measured on it."""
+    """One named difference image of the window, with the URLs of the files measured on it.
+
+    The files are fetched when the image is measured (:func:`measure_forced`), not when it is read.
+    """
 
     pid: int
     rid: int
@@ -435,13 +577,21 @@ class WindowImage:
     band: str
     mjdobs: float
     corners: tuple[float, ...]
-    diff: Path
-    diff_psf: Path
-    diff_uncert: Path | None
-    sci: Path
-    sci_psf: Path | None                          # None: no psfs row for the image; science not measured
+    diff: str
+    diff_psf: str
+    diff_uncert: str | None
+    sci: str
+    sci_psf: str | None                           # None: no psfs row for the image; science not measured
     l2: str | None = None                         # the L2 file's URL: the trigger's header holds the ephemeris
-    exptime: float | None = None                  # the L2 row's EXPTIME: the forced record's mid-time
+    exptime: float | None = None                  # the L2 row's EXPTIME
+    mjdmid: float | None = None                   # the L2 row's mid-time; None: stored before the column
+
+    @property
+    def midpoint(self) -> float:
+        """The image's mid-time: stored, else the start plus half the exposure time."""
+        return midpoint_mjd(self.mjdobs, self.exptime, self.mjdmid)
+    zptmag: float | None = None                   # the L2 row's AB zero point: its forced fluxes in nJy
+    pixel_area_map: str | None = None             # the L2 row's pixel area map, by its CRDS name
 
 
 @dataclasses.dataclass
@@ -645,6 +795,10 @@ def _read(job: JobContext) -> Read:
                         " WHERE job = ANY(%s) ORDER BY job", (sorted(member_sets),))
             reads += [{"product": "sources", "source_job": r.pop("job"), "key": dict(r)}
                       for r in cur.fetchall()]
+        by_set: dict[int, list[Source]] = {source_job: list(triggers)}
+        for set_job, member in (pair for pairs in members.values() for pair in pairs):
+            by_set.setdefault(set_job, []).append(member)
+        reads += set_reference_dates(cur, by_set, ref_in)
 
         cur.execute("SELECT filename FROM psfs WHERE job = %s AND "
                     + _key_where(psf_in["key"], "psfs")[0],
@@ -669,7 +823,8 @@ def _read(job: JobContext) -> Read:
         chosen = covering(cur.fetchall(), [objects[a][:2] for a in aids], source_job)
         psf_rows, psf_reads = science_psfs(cur, chosen, key["dataset"], named_psf)
         reads += psf_reads
-        fetched_psfs: dict[str, Path] = {}
+        fetched_psfs: dict[str, str] = {}
+        oversampled = psfmodel.fit_model(job.settings) == "oversampled"
         for d in chosen:
             image_key = {"dataset": d["dataset"], "expid": d["expid"], "sca": d["sca"], "fid": d["fid"]}
             reads += [{"product": "diffimages", "key": image_key, "source_job": d["job"]},
@@ -680,32 +835,35 @@ def _read(job: JobContext) -> Read:
                                " psfs row; measured on its difference image only",
                                job.job, d["pid"], d["expid"], d["sca"], d["fid"])
                 sci_psf = None
+            elif oversampled:                    # fetched now: a missing stamp rejects the job
+                if psf_row["filename"] not in fetched_psfs:
+                    fetched_psfs[psf_row["filename"]] = _fit_psf(job, psf_row["filename"]).as_uri()
+                sci_psf = fetched_psfs[psf_row["filename"]]
             else:
-                sci_psf = fetched_psfs.setdefault(psf_row["filename"], get(psf_row["filename"]))
-            diff = get(d["filename"])
-            plain = diff.name.removesuffix(".gz")
+                sci_psf = psf_row["filename"]
+            diff = d["filename"]
+            plain = diff.rsplit("/", 1)[-1].removesuffix(".gz")
             uncert = fp.DIFF_UNCERT_BASENAMES.get(plain)
             if (d["expid"], d["sca"], d["fid"]) == (key["expid"], key["sca"], key["fid"]):
-                for name in CUTOUT_FILES.values():  # write_set finds them beside the trigger
-                    _beside(d["filename"], name)
+                for url in cutout_files(diff):   # the cutouts' three images, fetched now and kept
+                    get(url)
             images.append(WindowImage(
                 pid=d["pid"], rid=d["rid"], expid=d["expid"], sca=d["sca"], fid=d["fid"],
                 band=d["filter"], mjdobs=d["mjdobs"],
                 corners=tuple(d[c] for c in ("ra1", "dec1", "ra2", "dec2",
                                              "ra3", "dec3", "ra4", "dec4")),
-                diff=diff, diff_psf=_beside(d["filename"], fp.DIFF_PSF_BASENAMES[plain]),
-                diff_uncert=_beside(d["filename"], uncert) if uncert else None,
-                sci=_beside(d["filename"], fp.SCI_BASENAME), sci_psf=sci_psf, l2=d["l2file"],
-                exptime=d["exptime"]))
+                # Under [psf] fit_model = "oversampled" the difference is fitted with the science
+                # PSF's oversampled stamp too: without cross-convolution, which the setting
+                # requires, SFFT's difference PSF is the science PSF.
+                diff=diff, diff_psf=(sci_psf if oversampled and sci_psf is not None
+                                     else _beside_url(diff, fp.DIFF_PSF_BASENAMES[plain])),
+                diff_uncert=_beside_url(diff, uncert) if uncert else None,
+                sci=_beside_url(diff, fp.SCI_BASENAME), sci_psf=sci_psf, l2=d["l2file"],
+                exptime=d["exptime"], mjdmid=d["mjdmid"], zptmag=d["zptmag"],
+                pixel_area_map=d["pixel_area_map"]))
 
-        reuse: dict[int, dict] = {}
-        reused_sets = {}
-        cur.execute(REUSE_SQL, (fields, [i.pid for i in images]))
-        for row in cur.fetchall():
-            reused_sets[row["job"]] = {"dataset": row.pop("p_dataset"), "expid": row.pop("p_expid"),
-                                       "sca": row.pop("p_sca"), "fid": row.pop("p_fid")}
-            row.pop("job")
-            reuse[row["forced_id"]] = dict(row)
+        reuse, reused_sets = reuse_rows(cur, fields, aids, [i.pid for i in images],
+                                        sorted({d["job"] for d in chosen}))
         reads += [{"product": "packets", "key": k, "source_job": j}
                   for j, k in sorted(reused_sets.items())]
 
@@ -740,6 +898,59 @@ def _read(job: JobContext) -> Read:
                 catalogs={name: _open_catalog(name, catalog_job, location)
                           for name, (catalog_job, location) in locations.items()},
                 refcat_path=get(ref["filename"]), reads=reads)
+
+
+def reuse_rows(cur, fields: list[int], aids: list[int], pids: list[int],
+               image_jobs: list[int]) -> tuple[dict[int, dict], dict[int, dict]]:
+    """The forced rows the job can reuse, by ``forced_id``, and the packet sets to record as read.
+
+    The rows are the official packet sets' rows of the objects ``aids`` on the images ``pids``
+    (:data:`REUSE_SQL`), each held once, as a plain dict without its set's job. The sets, by job
+    with their keys, are every official set holding a row on those images in the objects'
+    fields (:data:`REUSE_SETS_SQL`), the ``packets`` reads the stage has always recorded.
+    A ``forced_id`` several sets hold (sets that measured the pair at once) takes the row
+    last in its child's storage order: the copies differ only in their own ``time_proc``, and
+    the whole-field read this replaces took whichever its scan met last, which varied from run
+    to run (two reads of run 277's job 160585 on one cutoff chose differently for 66 of its
+    19,650 reused pairs; packet-window-lean).
+
+    Parameters
+    ----------
+    cur : psycopg2 cursor
+        The reading transaction's ``RealDictCursor``.
+    fields : list of int
+        The objects' fields.
+    aids, pids : list of int
+        The triggers' objects and the window's difference images.
+    image_jobs : list of int
+        The difference jobs of the window's images, the jobs a packet set's ``diffimages``
+        reads name.
+    """
+    reuse: dict[int, dict] = {}
+    sets: dict[int, dict] = {}
+    if not fields or not aids or not pids:
+        return reuse, sets
+    children = sorted(field_child_name("forced", f) for f in set(fields))
+    cur.execute("SELECT c FROM unnest(%s::text[]) c WHERE to_regclass('public.' || quote_ident(c))"
+                " IS NOT NULL", (children,))
+    present = {r["c"] for r in cur.fetchall()}
+    children = [c for c in children if c in present]
+    if not children:
+        return reuse, sets
+    params = {"aids": aids, "pids": pids, "image_jobs": image_jobs}
+    held = sql.SQL(" UNION ALL ").join(sql.SQL(REUSE_HELD_SQL).format(child=sql.Identifier(c))
+                                       for c in children)
+    cur.execute(sql.SQL(REUSE_SETS_SQL).format(held=held), params)
+    for row in cur.fetchall():
+        sets[row["job"]] = {"dataset": row["p_dataset"], "expid": row["p_expid"],
+                            "sca": row["p_sca"], "fid": row["p_fid"]}
+    for child in children:
+        cur.execute(sql.SQL(REUSE_SQL).format(child=sql.Identifier(child)), params)
+        for row in cur:                          # one row object at a time, never a list of them
+            for name in ("job", "p_dataset", "p_expid", "p_sca", "p_fid"):
+                del row[name]
+            reuse[row["forced_id"]] = dict(row)
+    return reuse, sets
 
 
 #: The science ``psfs`` rows the window images' difference jobs named as inputs, by image job.
@@ -844,6 +1055,62 @@ def coverage_counts(candidates: list[dict], positions: list[tuple[float, float]]
     return [int(n) for n in counts]
 
 
+def reference_dates(frames: list[dict],
+                    positions: list[tuple[float, float]]) -> list[tuple[float | None, float | None]]:
+    """The earliest and latest ``mjdobs`` of the ``frames`` whose footprint holds each of ``positions``.
+
+    ``frames`` are one reference's coadded L2 rows (``mjdobs`` and the
+    eight corner columns); the footprint test is :func:`covering`'s. A
+    position no frame holds gives ``(None, None)``.
+    """
+    if not positions:
+        return []
+    if not frames:
+        return [(None, None)] * len(positions)
+    corners = np.array([[f[c] for c in ("ra1", "dec1", "ra2", "dec2", "ra3", "dec3", "ra4", "dec4")]
+                        for f in frames], dtype=float).reshape(-1, 8)
+    holds = fp.contains_positions(corners, [p[0] for p in positions], [p[1] for p in positions])
+    mjdobs = np.array([f["mjdobs"] for f in frames], dtype=float)
+    dates = []
+    for held in (mjdobs[column] for column in holds.T):
+        dates.append((float(held.min()), float(held.max())) if held.size else (None, None))
+    return dates
+
+
+def set_reference_dates(cur, by_set: dict[int, list[Source]], named: dict) -> list[dict]:
+    """Set ``first_ref_mjd`` and ``last_ref_mjd`` on each source, and return the reads to record.
+
+    ``by_set`` holds the sources by their source set's job, the difference
+    job: each takes the reference that job named as its input
+    (:data:`JOB_REFERENCES_SQL`), at its own position. The sets are grouped
+    by reference: each distinct reference's frames are read once
+    (:data:`REFERENCE_FRAMES_SQL`) and all the sources made against it are
+    tested together. A set whose job named no reference (an imported
+    epoch) leaves its sources' dates None. Every reference read that is
+    not ``named``, the packet job's own ``refimages`` input, is returned
+    as a ``refimages`` read, once.
+    """
+    made_against: dict[tuple[int, int], list[Source]] = {}       # (ref_job, rfid) -> its sources
+    keys: dict[int, dict] = {}
+    if by_set:
+        cur.execute(JOB_REFERENCES_SQL, (sorted(by_set),))
+        for row in cur.fetchall():
+            made_against.setdefault((row["ref_job"], row["rfid"]), []).extend(by_set[row["job"]])
+            keys[row["ref_job"]] = {"dataset": row["dataset"], "field": row["field"], "fid": row["fid"]}
+    frames: dict[tuple[int, int], list[dict]] = {}
+    if made_against:
+        references = sorted(made_against)
+        cur.execute(REFERENCE_FRAMES_SQL, ([r[0] for r in references], [r[1] for r in references]))
+        for row in cur.fetchall():
+            frames.setdefault((row["ref_job"], row["rfid"]), []).append(row)
+    for reference, sources in made_against.items():
+        dates = reference_dates(frames.get(reference, []), [(s.ra, s.dec) for s in sources])
+        for source, (first, last) in zip(sources, dates):
+            source.first_ref_mjd, source.last_ref_mjd = first, last
+    return [{"product": "refimages", "key": key, "source_job": ref_job}
+            for ref_job, key in sorted(keys.items()) if ref_job != named["source_job"]]
+
+
 def _separation(ra1: float, dec1: float, ra2: float, dec2: float) -> float:
     """Degrees between two positions, the haversine the window's query evaluates."""
     r1, d1, r2, d2 = map(math.radians, (ra1, dec1, ra2, dec2))
@@ -856,9 +1123,57 @@ def neighbour(name: str, diff: str) -> str:
     return name + ".gz" if diff.endswith(".fits.gz") else name
 
 
+def _fit_psf(job: JobContext, science_psf_url: str) -> Path:
+    """The oversampled stamp the import keeps beside the science PSF ``science_psf_url``
+    (``[psf] fit_model = "oversampled"``); a missing one rejects the job (exit 65)."""
+    name = psfmodel.companion_name(science_psf_url)
+    try:
+        return get(science_psf_url.rsplit("/", 1)[0] + "/" + name)
+    except FileNotFoundError:
+        raise CommandExit(int(ExitCode.INPUT_REJECTED),
+                          f"job {job.job}: [psf] fit_model = \"oversampled\" but no {name} beside the "
+                          f"science PSF {science_psf_url}") from None
+
+
+def _beside_url(url: str, name: str) -> str:
+    """The URL of the neighbour ``name`` of the difference image ``url``, in its directory."""
+    return url.rsplit("/", 1)[0] + "/" + neighbour(name, url)
+
+
 def _beside(url: str, name: str) -> Path:
     """The neighbour ``name`` of the difference image ``url``, in its directory, fetched like it."""
-    return get(url.rsplit("/", 1)[0] + "/" + neighbour(name, url))
+    return get(_beside_url(url, name))
+
+
+def _local(url: str) -> Path:
+    """Where :func:`~rapidpipe.foundation.prefix.get` puts ``url``'s file, fetched or not."""
+    parsed = urlparse(url)
+    if parsed.scheme == "file":
+        return local_path(url)
+    return cache_dir() / parsed.netloc / parsed.path.lstrip("/")
+
+
+def _stage(url: str, client) -> tuple[Path, int]:
+    """``url``'s file staged and readable (:func:`_plain`), and the bytes downloaded for it.
+
+    ``get`` without its step: this runs in a fetch thread, which must not enter a step
+    (:mod:`rapidpipe.foundation.steps`); the measuring thread charges its wait to ``s3_read``.
+    A file already staged, or already decompressed beside its download, is not fetched again.
+    """
+    path = _local(url)
+    fetched = 0
+    parsed = urlparse(url)
+    if parsed.scheme != "file" and not path.is_file() and not (
+            path.suffix == ".gz" and path.with_suffix("").is_file()):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            client.download_file(parsed.netloc, parsed.path.lstrip("/"), str(path))
+        except Exception as exc:  # noqa: BLE001 - ClientError-shaped, as get
+            if storage.is_not_found(exc):
+                raise FileNotFoundError(url) from exc
+            raise
+        fetched = path.stat().st_size
+    return _plain(path), fetched
 
 
 def _plain(path: Path) -> Path:
@@ -878,8 +1193,23 @@ def _plain(path: Path) -> Path:
     return plain
 
 
+def cutout_files(diff: str) -> list[str]:
+    """The URLs of the cutouts' difference, science and reference images beside the trigger's
+    difference image ``diff``: fetched by :func:`_read` and kept for the cutouts."""
+    return [diff, *(_beside_url(diff, CUTOUT_FILES[k]) for k in ("sci", "ref"))]
+
+
+def _files(image: WindowImage) -> list[str]:
+    """The URLs of the files ``image`` is measured on, each once."""
+    urls = [image.diff, image.diff_psf, image.diff_uncert]
+    if image.sci_psf is not None:
+        urls += [image.sci, image.sci_psf]
+    return list(dict.fromkeys(u for u in urls if u is not None))
+
+
 def measure_forced(images: list[WindowImage], positions: list[fp.Position],
-                   reuse: dict[int, dict], time_proc: float) -> tuple[list[dict], int]:
+                   reuse: dict[int, dict], time_proc: float, keep: frozenset[str] = frozenset(),
+                   lookahead: int = LOOKAHEAD) -> tuple[list[dict], int]:
     """One forced row per (object, image) whose footprint holds the object.
 
     A pair whose ``forced_id`` is in ``reuse`` is that row, unchanged; the
@@ -888,68 +1218,232 @@ def measure_forced(images: list[WindowImage], positions: list[fp.Position],
     ``flags`` the OR of both fits'). A position the footprint test admits
     but the pixel margin rejects gets no row, as in `dev`. Returns the rows
     and how many were measured.
+
+    An image with a pair to measure has its files fetched while the
+    ``lookahead`` images before it are measured, in fetch threads, and each
+    staged file is removed once the last image measured on it is done, so
+    the job holds about ``lookahead + 1`` images' files whatever its window
+    (run 277: 813 jobs filled the node's disk holding the whole window). A
+    file shared by several images (a science PSF) is fetched once and
+    removed after the last of them; the files in ``keep`` (the trigger's
+    cutout images) and a ``file://`` product's own file are never removed.
+    An image whose pairs are all reused is not fetched.
     """
     if not positions or not images:
         return [], 0
     holds = fp.contains_positions(np.array([i.corners for i in images]),
                                   [p.ra for p in positions], [p.dec for p in positions])
-    rows: list[dict] = []
-    measured = 0
+    plan = []                                    # (image, reused rows, positions to measure)
     for image, row_mask in zip(images, holds):
-        todo = []
+        reused, todo = [], []
         for p in (positions[j] for j in np.flatnonzero(row_mask)):
             forced_id = fp.forced_measurement_id(image.rid, p.pos_id, p.ra, p.dec)
             if forced_id in reuse:
-                rows.append(dict(reuse[forced_id]))
+                row = dict(reuse[forced_id])
+                if row.get("mjdmid") is None:    # measured before the column: its image's
+                    row["mjdmid"] = image.midpoint
+                reused.append(row)
             else:
                 todo.append(p)
-        if not todo:
-            continue
-        merged: dict[int, dict] = {}
-        for product, path, psf, uncert in (("diff", image.diff, image.diff_psf, image.diff_uncert),
-                                           ("science", image.sci, image.sci_psf, None)):
-            if psf is None:                      # no science PSF: the difference alone, as dev
+        plan.append((image, reused, todo))
+    queue = [_files(image) for image, _, todo in plan if todo]
+    users = Counter(url for urls in queue for url in urls)
+    client = (storage.s3_client() if any(urlparse(u).scheme == "s3" for u in users) else None)
+    pool = ThreadPoolExecutor(max_workers=max(1, lookahead), thread_name_prefix="packet-fetch")
+    staged = {}                                  # url -> the future of its (path, bytes fetched)
+    counted: set[str] = set()                    # urls whose bytes are in s3_read_bytes
+    submitted = done = 0
+    rows: list[dict] = []
+    measured = 0
+    try:
+        for image, reused, todo in plan:
+            rows.extend(reused)
+            if not todo:
                 continue
-            for m in fp.forced_photometry(str(_plain(path)), str(_plain(psf)), todo, rid=image.rid,
-                                          product=product,
-                                          uncert_path=str(_plain(uncert)) if uncert else None):
-                rec = merged.setdefault(m.pos_id, {
-                    "aid": m.pos_id, "rid": image.rid, "pid": image.pid, "expid": image.expid,
-                    "sca": image.sca, "fid": image.fid, "band": image.band,
-                    "mjdobs": image.mjdobs, "x": m.x, "y": m.y,
-                    "psf_flux": math.nan, "psf_fluxerr": math.nan,
-                    "science_flux": math.nan, "science_fluxerr": math.nan, "flags": 0})
-                if product == "diff":
-                    rec["psf_flux"], rec["psf_fluxerr"], rec["x"], rec["y"] = m.flux, m.fluxerr, m.x, m.y
-                else:
-                    rec["science_flux"], rec["science_fluxerr"] = m.flux, m.fluxerr
-                rec["flags"] |= int(m.flags)
-        by_aid = {p.pos_id: p for p in todo}
-        for rec in merged.values():
-            p = by_aid[rec["aid"]]
-            rec.update(ra=p.ra, dec=p.dec, time_proc=time_proc,
-                       forced_id=fp.forced_measurement_id(image.rid, p.pos_id, p.ra, p.dec))
-            for name in ("psf_flux", "psf_fluxerr", "science_flux", "science_fluxerr"):
-                if not math.isfinite(rec[name]):
-                    rec[name] = None
-            rows.append(rec)
-            measured += 1
+            while submitted < len(queue) and submitted <= done + lookahead:
+                for url in queue[submitted]:
+                    if url not in staged:
+                        staged[url] = pool.submit(_stage, url, client)
+                submitted += 1
+            local = {}
+            with step("s3_read"):                # the wait for the fetch threads
+                for url in queue[done]:
+                    local[url], fetched = staged[url].result()
+                    if url not in counted:
+                        counted.add(url)
+                        add_count("s3_read_bytes", fetched)
+            new_rows = _measure_image(image, todo, local, time_proc)
+            rows.extend(new_rows)
+            measured += len(new_rows)
+            for url in queue[done]:
+                users[url] -= 1
+                if not users[url] and url not in keep and is_staged(local[url]):
+                    local[url].unlink(missing_ok=True)
+            done += 1
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
     return rows, measured
 
 
-def _forced_phot(row: dict, exptime: float | None) -> ForcedPhot:
-    """The forced record of a ``forced`` row, with its image's exposure time (its mid-time's).
+def _measure_image(image: WindowImage, todo: list[fp.Position], local: dict[str, Path],
+                   time_proc: float) -> list[dict]:
+    """The rows of ``todo`` measured on ``image``, its files staged at ``local`` (URL to path)."""
+    merged: dict[int, dict] = {}
+    for product, path, psf, uncert in (("diff", image.diff, image.diff_psf, image.diff_uncert),
+                                       ("science", image.sci, image.sci_psf, None)):
+        if psf is None:                          # no science PSF: the difference alone, as dev
+            continue
+        for m in fp.forced_photometry(str(local[path]), str(local[psf]), todo, rid=image.rid,
+                                      product=product,
+                                      uncert_path=str(local[uncert]) if uncert else None):
+            rec = merged.setdefault(m.pos_id, {
+                "aid": m.pos_id, "rid": image.rid, "pid": image.pid, "expid": image.expid,
+                "sca": image.sca, "fid": image.fid, "band": image.band,
+                "mjdobs": image.mjdobs, "mjdmid": image.midpoint, "x": m.x, "y": m.y,
+                "psf_flux": math.nan, "psf_fluxerr": math.nan,
+                "science_flux": math.nan, "science_fluxerr": math.nan, "flags": 0})
+            if product == "diff":
+                rec["psf_flux"], rec["psf_fluxerr"], rec["x"], rec["y"] = m.flux, m.fluxerr, m.x, m.y
+            else:
+                rec["science_flux"], rec["science_fluxerr"] = m.flux, m.fluxerr
+            rec["flags"] |= int(m.flags)
+    by_aid = {p.pos_id: p for p in todo}
+    for rec in merged.values():
+        p = by_aid[rec["aid"]]
+        rec.update(ra=p.ra, dec=p.dec, time_proc=time_proc,
+                   forced_id=fp.forced_measurement_id(image.rid, p.pos_id, p.ra, p.dec))
+        for name in ("psf_flux", "psf_fluxerr", "science_flux", "science_fluxerr"):
+            if not math.isfinite(rec[name]):
+                rec[name] = None
+    return list(merged.values())
 
-    TODO (Emily, 2026-11-16): the ``forced`` row should store the exposure
-    time; until it does the window image's ``l2files`` row supplies it.
+
+def _forced_phot(row: dict, exptime: float | None, zptmag: float | None = None,
+                 factor: float | None = None) -> ForcedPhot:
+    """The forced record of a ``forced`` row, its fluxes in nJy, with its image's exposure time.
+
+    The row's fluxes are instrumental and stay so; the record's are
+    calibrated by the measured image's zero point ``zptmag`` and its pixel
+    area map's ``factor`` at the row's position (:func:`calibrate_fluxes`),
+    null without a zero point. Its mid-time is the row's own ``mjdmid``
+    (rapid_docs ``decision-exposure-midpoint``); ``exptime`` serves only a
+    row that has none.
     """
+    scale = calibration.njy_per_dn_s(zptmag)
+    fluxes = {name: calibration.calibrate(row[column], scale, factor)
+              for name, column in (("flux", "psf_flux"), ("fluxerr", "psf_fluxerr"),
+                                   ("science_flux", "science_flux"),
+                                   ("science_fluxerr", "science_fluxerr"))}
     return ForcedPhot(forced_id=row["forced_id"], aid=row["aid"], expid=row["expid"],
                       sca=row["sca"], ra=row["ra"], dec=row["dec"], mjdobs=row["mjdobs"],
-                      exptime=exptime,
+                      exptime=exptime, mjdmid=row.get("mjdmid"),
                       time_proc=row["time_proc"], band=row["band"] or None,
-                      flux=row["psf_flux"], fluxerr=row["psf_fluxerr"],
-                      science_flux=row["science_flux"],
-                      science_fluxerr=row["science_fluxerr"], flags=row["flags"])
+                      flags=row["flags"], zptmag=zptmag, pixel_area_factor=factor, **fluxes)
+
+
+def calibrate_fluxes(read: Read, forced_rows: list[dict],
+                     load_map: Callable[[str], np.ndarray | None]) -> tuple[dict[int, tuple], dict]:
+    """Convert the set's sources to nJy in place and give each forced row's calibration.
+
+    Every flux a packet carries is calibrated by its own image's zero point
+    and pixel area map (rapid_docs ``decision-fluxes-in-njy``). The
+    triggers and their objects' members, each once: ``fluxfit``,
+    ``fluxerr``, ``apflux`` and ``apfluxerr`` become nJy and
+    ``pixel_area_factor`` the map's value at (``xfit``, ``yfit``), so the
+    object statistics computed from them at assembly are calibrated too. A
+    source whose image has no zero point gets null fluxes. Call it once
+    per :class:`Read`.
+
+    Parameters
+    ----------
+    read : Read
+        What the job read; its sources are changed in place.
+    forced_rows : list of dict
+        The set's ``forced`` rows, unchanged: the table keeps instrumental
+        fluxes.
+    load_map : callable
+        A pixel area map's CRDS name to its array, or None when it cannot
+        be had (:func:`area_map_loader`).
+
+    Returns
+    -------
+    dict
+        ``forced_id`` to ``(zptmag, factor)`` of the row's image and
+        position, for :func:`_forced_phot`.
+    dict
+        The manifest's record: the maps used and the counts calibrated
+        without a zero point or a factor.
+    """
+    image_of = {i.rid: i for i in read.images}
+    sources = {id(s): s for s in read.triggers}
+    for members in read.members.values():
+        for _, member in members:
+            sources.setdefault(id(member), member)
+    positions = {("source", key): (s.pixel_area_map, s.xfit, s.yfit) for key, s in sources.items()}
+    for row in forced_rows:
+        image = image_of.get(row["rid"])
+        # a forced row's x and y are 1-based (FITS); a source's xfit and yfit are zero-based
+        positions["forced", row["forced_id"]] = (image.pixel_area_map if image else None,
+                                                 row["x"] - 1.0, row["y"] - 1.0)
+    factors = calibration.area_factors(positions, load_map)
+    no_zero_point = 0
+    for key, s in sources.items():
+        scale = calibration.njy_per_dn_s(s.zptmag)
+        no_zero_point += scale is None
+        s.pixel_area_factor = factors.get(("source", key))
+        for name in ("fluxfit", "fluxerr", "apflux", "apfluxerr"):
+            setattr(s, name, calibration.calibrate(getattr(s, name), scale, s.pixel_area_factor))
+    forced = {row["forced_id"]: (getattr(image_of.get(row["rid"]), "zptmag", None),
+                                 factors.get(("forced", row["forced_id"]))) for row in forced_rows}
+    record = {"maps": sorted({name for name, _, _ in positions.values() if name}),
+              "sources": len(sources), "sources_without_zero_point": no_zero_point,
+              "sources_without_area_factor": sum(1 for s in sources.values()
+                                                 if s.pixel_area_factor is None),
+              "forced_without_zero_point": sum(1 for z, _ in forced.values()
+                                               if calibration.njy_per_dn_s(z) is None),
+              "forced_without_area_factor": sum(1 for _, f in forced.values() if f is None)}
+    if no_zero_point or record["forced_without_zero_point"]:
+        logger.warning("calibration: %d sources and %d forced rows have no zero point; their fluxes"
+                       " are null", no_zero_point, record["forced_without_zero_point"])
+    return forced, record
+
+
+def area_map_loader(settings: dict) -> Callable[[str], np.ndarray | None]:
+    """A loader of pixel area maps by CRDS name, for :func:`calibrate_fluxes`.
+
+    A map is read from ``[pixel_area_map] store`` when the run names one,
+    else, or when the store lacks it, fetched by name from ``crds_server``.
+    When neither gives it the loader warns and returns None, and the fluxes
+    on that map's images are calibrated by their zero points alone: a
+    missing map never fails a packet job. A run whose settings predate the
+    ``[pixel_area_map]`` table has neither and loads none.
+    """
+    table = settings.get("pixel_area_map", {})
+    store, server = table.get("store", ""), table.get("crds_server", "")
+
+    def load(name: str) -> np.ndarray | None:
+        if store:
+            try:
+                return calibration.load_area_map(get(store.rstrip("/") + "/" + name))
+            except Exception as error:  # noqa: BLE001 - a missing map never fails a packet job
+                logger.warning("pixel area map %s: not read from the store: %s: %s",
+                               name, type(error).__name__, error)
+        if server:
+            try:
+                with tempfile.TemporaryDirectory(prefix="rapidpipe-area-map-") as scratch:
+                    path = Path(scratch) / name
+                    url = server.rstrip("/") + "/unchecked_get/references/roman/" + name
+                    with urllib.request.urlopen(url, timeout=120) as reply, path.open("wb") as stream:
+                        shutil.copyfileobj(reply, stream, 1 << 20)
+                    return calibration.load_area_map(path)
+            except Exception as error:  # noqa: BLE001
+                logger.warning("pixel area map %s: not fetched from CRDS: %s: %s",
+                               name, type(error).__name__, error)
+        logger.warning("pixel area map %s: not available; its images' fluxes are calibrated by"
+                       " their zero points alone", name)
+        return None
+
+    return load
 
 
 def history(trigger: tuple[int, Source], members: list[tuple[int, Source]],
@@ -1097,7 +1591,8 @@ def run(job: JobContext) -> None:
     with step("write_set"):
         summary = write_set(read, job.settings["packet"], job.path, job.prefix, job.dataset,
                             sync_seed=f"{job.job}/{job.attempt}",
-                            reliability=reliability(job.settings))
+                            reliability=reliability(job.settings),
+                            load_map=area_map_loader(job.settings))
     # A source set with no triggers is a set of no packets, validly; one with triggers is not.
     with step("manifest"):
         job.write_manifest([("packets", "packets.parquet"), ("forced", "forced.parquet"),
@@ -1123,11 +1618,14 @@ def reliability(settings: dict) -> tuple[float, str]:
 
 
 def write_set(read: Read, settings: dict, path: Path, prefix: str, dataset: str,
-              sync_seed: str, reliability: tuple[float | None, str | None] = (None, None)) -> dict:
+              sync_seed: str, reliability: tuple[float | None, str | None] = (None, None),
+              load_map: Callable[[str], np.ndarray | None] = lambda name: None) -> dict:
     """Build the packet set from what was read; write its files under ``path``.
 
     ``prefix`` is ``path``'s URL, recorded in the index. ``reliability`` is
-    stamped on every scored trigger (:func:`reliability`). Returns the
+    stamped on every scored trigger (:func:`reliability`). ``load_map``
+    gives a pixel area map by its CRDS name (:func:`area_map_loader`; the
+    default loads none, so fluxes are calibrated by zero point alone). Returns the
     manifest's ``packet`` summary: counts, the Avro size and the timing.
     """
     trigger_mjd = read.trigger_image.mjdobs
@@ -1141,7 +1639,8 @@ def write_set(read: Read, settings: dict, path: Path, prefix: str, dataset: str,
                   <= trigger_mjd + TRIGGER_EPSILON_DAYS]
         aids = sorted({read.aid_of[s.sid] for s in read.triggers})
         positions = [fp.Position(aid, *read.objects[aid][:2]) for aid in aids]
-        forced_rows, measured = measure_forced(window, positions, read.reuse, time_proc)
+        forced_rows, measured = measure_forced(window, positions, read.reuse, time_proc,
+                                               keep=frozenset(cutout_files(read.trigger_image.diff)))
         for row in forced_rows:                      # filed under its object's field, as reused rows are
             row["field"] = read.field_of[row["aid"]]
         forced_rows.sort(key=lambda r: (r["aid"], r["mjdobs"], r["rid"]))
@@ -1170,16 +1669,18 @@ def write_set(read: Read, settings: dict, path: Path, prefix: str, dataset: str,
     with step("cutouts"):
         half = int(settings["stamp_half_width"])
         stamps = {}
-        for kind, stamp_path in (
-                ("difference", read.trigger_image.diff),
-                ("science", read.trigger_image.diff.with_name(
-                    neighbour(CUTOUT_FILES["sci"], read.trigger_image.diff.name))),
-                ("template", read.trigger_image.diff.with_name(
-                    neighbour(CUTOUT_FILES["ref"], read.trigger_image.diff.name)))):
+        for kind, stamp_url in zip(("difference", "science", "template"),
+                                   cutout_files(read.trigger_image.diff)):
+            stamp_path = _local(stamp_url)
             stamps[kind] = load_fits_image(_plain(stamp_path))
             if stamps[kind][0] is None:  # the trigger's own images are required, not optional
                 raise ValueError(f"the trigger's {kind} image {stamp_path} could not be read")
     timing["cutouts_s"] = time.perf_counter() - t0
+
+    t0 = time.perf_counter()
+    with step("calibration"):  # every flux a packet carries to nJy; the forced rows stay instrumental
+        forced_calibration, calibrated = calibrate_fluxes(read, forced_rows, load_map)
+    timing["calibration_s"] = time.perf_counter() - t0
 
     exptime_of = {i.rid: i.exptime for i in read.images}  # each forced row's image, by rid
     forced_by_aid: dict[int, list[dict]] = {}
@@ -1215,7 +1716,8 @@ def write_set(read: Read, settings: dict, path: Path, prefix: str, dataset: str,
                                          for kind, (pixels, header) in stamps.items()})
                 cutout_s += time.perf_counter() - c0
                 lo = trigger_mjd - float(settings["forced_window_days"])
-                forced = [_forced_phot(r, exptime_of.get(r["rid"])) for r in forced_by_aid.get(aid, [])
+                forced = [_forced_phot(r, exptime_of.get(r["rid"]), *forced_calibration[r["forced_id"]])
+                          for r in forced_by_aid.get(aid, [])
                           if lo <= r["mjdobs"] <= source.mjdobs + TRIGGER_EPSILON_DAYS]
                 alert = assemble_alert(source, obj, prv, ss_matches=ss_matches, ref_matches=ref_matches,
                                        ned_matches=ned_matches, lvs_matches=lvs_matches,
@@ -1256,7 +1758,8 @@ def write_set(read: Read, settings: dict, path: Path, prefix: str, dataset: str,
                   "fid": read.key["fid"], "object_job": read.object_job[aid], "aid": aid,
                   "field": read.field_of[aid],
                   "source_job": read.source_job, "sid": source.sid,
-                  "trigger_mjd": midpoint_mjd(source.mjdobs, source.exptime),  # the packet's midpointMjd
+                  # the packet's midpointMjd
+                  "trigger_mjd": midpoint_mjd(source.mjdobs, source.exptime, source.mjdmid),
                   "band": source.band, "schema_version": VERSION, "filename": url,
                   "byte_offset": offset, "byte_length": size}
                  for (source, aid), (offset, size, _) in zip(order, blocks)]
@@ -1274,6 +1777,7 @@ def write_set(read: Read, settings: dict, path: Path, prefix: str, dataset: str,
             "window_without_science_psf": sum(1 for i in window if i.sci_psf is None),
             "forced_rows": len(forced_rows),
             "forced_measured": measured, "forced_reused": len(forced_rows) - measured,
+            "calibration": calibrated,
             **{f"{kind}_matches": sum(len(m) for m in matches[kind] if m) for kind in CATALOG_KINDS},
             "catalogs": records,
             "catalogs_failed": sorted(kind for kind, r in records.items() if "error" in r),

@@ -16,7 +16,7 @@ from psycopg2 import errors
 
 from rapidpipe.foundation import publish
 from tests.db.foundation_helpers import (
-    DATASET, new_job, new_run, wait_until_blocked, write_attempt,
+    DATASET, new_job, new_run, register_datasets, wait_until_blocked, write_attempt,
 )
 
 #: MJD 61348 is 2026-11-04; MJD days begin at 0h UT.
@@ -108,6 +108,7 @@ def test_the_child_is_named_for_the_ut_date_of_mjdobs(conn, mjdobs, child):
 
 
 def _job(cur) -> int:
+    register_datasets(cur, "D")
     cur.execute("INSERT INTO runs (who, why, revision, settings, survey, dataset)"
                 " VALUES ('t', 't', 'r', '{}', 'S', 'D') RETURNING id")
     cur.execute("INSERT INTO jobs (run, stage, scope) VALUES (%s, 'difference', '{}')"
@@ -211,6 +212,56 @@ def test_a_sets_xsources_load_into_their_own_child_and_are_official_with_its_sou
                     " closed_why = 't' WHERE product = 'sources' AND job = %s", (job,))
     conn.commit()
     assert _one(conn, "SELECT count(*) FROM xsources_official WHERE job = %s", (job,)) == [(0,)]
+
+
+POSITION_ERRORS = ("errx2win", "erry2win", "errxywin", "errawinworld", "errbwinworld",
+                   "errthetawinworld")
+
+
+def test_a_sets_position_errors_load_and_a_set_written_without_them_reads_null(connect, tmp_path):
+    """The six SExtractor position-error columns are nullable: a set written before them (a job on
+    an older image) still loads, beside one that has them."""
+    conn = connect()
+    run = new_run(conn, live=True)
+    values = dict(zip(POSITION_ERRORS, (4.0e-4, 9.0e-4, -1.0e-4, 4.0e-7, 3.0e-7, 30.0)))
+    with_errors = [{**row, **values} for row in xsource_rows(NOV4 + 0.7, 8, n=1)]
+    with_errors[0]["errawinworld"] = None            # one SExtractor could not compute
+    jobs = []
+    for expid, rows in ((1, with_errors), (2, xsource_rows(NOV4 + 0.7, 8, n=1))):
+        key = {"dataset": DATASET, "expid": expid, "sca": 8, "fid": 1}
+        rows = [{**row, "expid": expid} for row in rows]
+        job = new_job(conn, run, expects=[{"product": "sources", "key": key, "binding": None}])
+        publish(conn, job, 1, write_attempt(tmp_path / f"attempt{expid}", {
+            "sources": source_rows(NOV4 + 0.7, 8, expid=expid), "xsources": rows}))
+        jobs.append(job)
+
+    columns = ", ".join(POSITION_ERRORS)
+    stored, older = (_one(conn, f"SELECT {columns} FROM xsources_20261104_8 WHERE job = %s", (job,))
+                     for job in jobs)
+    assert stored == [pytest.approx((4.0e-4, 9.0e-4, -1.0e-4, None, 3.0e-7, 30.0))]
+    assert older == [(None,) * 6]
+    assert _one(conn, "SELECT count(*) FROM ONLY xsources") == [(0,)]
+
+
+def test_a_sets_second_moments_load_and_a_set_written_without_them_reads_null(connect, tmp_path):
+    """The three SExtractor second-moment columns are nullable, as the position errors are."""
+    conn = connect()
+    run = new_run(conn, live=True)
+    with_moments = [{**row, "x2win": 0.61, "y2win": 0.58, "xywin": -0.047}
+                    for row in xsource_rows(NOV4 + 0.7, 8, n=1)]
+    jobs = []
+    for expid, rows in ((1, with_moments), (2, xsource_rows(NOV4 + 0.7, 8, n=1))):
+        key = {"dataset": DATASET, "expid": expid, "sca": 8, "fid": 1}
+        rows = [{**row, "expid": expid} for row in rows]
+        job = new_job(conn, run, expects=[{"product": "sources", "key": key, "binding": None}])
+        publish(conn, job, 1, write_attempt(tmp_path / f"attempt{expid}", {
+            "sources": source_rows(NOV4 + 0.7, 8, expid=expid), "xsources": rows}))
+        jobs.append(job)
+
+    stored, older = (_one(conn, "SELECT x2win, y2win, xywin FROM xsources_20261104_8 WHERE job = %s", (job,))
+                     for job in jobs)
+    assert stored == [pytest.approx((0.61, 0.58, -0.047))]
+    assert older == [(None,) * 3]
 
 
 def test_a_set_with_its_sources_skipped_still_binds_and_its_xsources_are_official(connect, tmp_path):

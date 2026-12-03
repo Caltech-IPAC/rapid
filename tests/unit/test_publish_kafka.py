@@ -1,7 +1,7 @@
 """Official packet sets onto the Kafka topic, stamped with their acknowledgements' offsets.
 
 Contracts: only the run's sets with a null stamp are sent; every packet of
-every set is sent, keyed by the run's dataset, its set and sid in its
+every set is sent, keyed by its set's job id, its set and sid in its
 headers, the container header and its block as the value, then flushed and
 stamped with the partition and the first and last acknowledged offsets
 before the next set is sent; one connection serves the pass; a failed
@@ -13,7 +13,9 @@ binds sends its own set, a failure to send it leaves the job exit 0 and the
 set unstamped, and a job that did not bind sends nothing; a set the
 quality gate holds is neither sent nor stamped, by the sweep or by its own
 packet job, and the others are; the producer waits for every replica and
-is idempotent.
+is idempotent; an Avro packet file downloaded from ``s3://`` is removed
+from the download cache once read, and a ``file://`` URL's own Avro packet
+file is kept.
 """
 
 from __future__ import annotations
@@ -28,7 +30,9 @@ import pytest
 
 from rapidpipe.cli import main as cli
 from rapidpipe.exitcodes import ExitCode
-from rapidpipe.foundation import publish_kafka
+from rapidpipe.foundation import prefix, publish_kafka
+
+from .fakes3 import FakeS3
 
 SCHEMA = fastavro.parse_schema({"type": "record", "name": "P", "fields": [
     {"name": "sid", "type": "long"}]})
@@ -87,7 +91,7 @@ def outbox(tmp_path, monkeypatch):
     monkeypatch.setattr(publish_kafka, "settling_sets", lambda conn, run: [11] if run == 3 else [])
     monkeypatch.setattr(publish_kafka, "late_sets", lambda conn, run: 2 if run == 3 else 0)
     monkeypatch.setattr(publish_kafka, "set_index", lambda conn, job: index[job])
-    monkeypatch.setattr(publish_kafka, "set_run", lambda conn, job: {"dataset": "r00342-x", "gate": None})
+    monkeypatch.setattr(publish_kafka, "set_gate", lambda conn, job: None)
     monkeypatch.setattr(publish_kafka.gate, "decide", lambda conn, job, settings: {
         "send": job not in HELD, "reason": "n_sources_snr_gt20 off-scale"})
     monkeypatch.setattr(publish_kafka, "stamp", lambda conn, job, *coordinates: events.append(("stamp", job, *coordinates)))
@@ -127,7 +131,7 @@ def test_each_set_is_sent_flushed_and_stamped_before_the_next_on_one_connection(
                       ("stamp", 7, 2, 101, 103), ("send", b"9:90"), ("flush", None), ("stamp", 9, 2, 104, 104)]
     assert connect.opened == 1
     assert (result["sets"], result["packets"], result["waiting"], result["late"]) == ([7, 9], 4, [11], 2)
-    assert {key for _, key, _, _ in producer.sent} == {b"r00342-x"}
+    assert all(key == packet.split(b":")[0] for _, key, _, packet in producer.sent)     # keyed by its set
     assert publish_kafka.publish(_connect, 4, producer, "topic")["packets"] == 0
 
 
@@ -150,6 +154,18 @@ def test_each_message_is_a_one_record_container_of_its_packet(outbox):
     for _, _, value, packet in producer.sent:
         (record,) = fastavro.reader(io.BytesIO(value))
         assert packet.decode().endswith(f":{record['sid']}")
+
+
+def test_a_downloaded_packet_file_is_removed_once_read_and_a_file_url_packet_file_is_kept(tmp_path, monkeypatch):
+    fake = FakeS3(page_size=2)
+    monkeypatch.setattr("rapidpipe.products.storage.s3_client", lambda: fake)
+    monkeypatch.setattr(prefix, "_cache", tmp_path / "cache")
+    local = _outbox(tmp_path, 7, [70, 71])
+    fake.seed("bucket", "run/1/packet/7/1/packets/7.avro", (tmp_path / "7.avro").read_bytes())
+    staged = [{**row, "filename": "s3://bucket/run/1/packet/7/1/packets/7.avro"} for row in local]
+    assert publish_kafka.messages(staged) == publish_kafka.messages(local)
+    assert not (tmp_path / "cache" / "bucket" / "run/1/packet/7/1/packets/7.avro").exists()
+    assert (tmp_path / "7.avro").is_file()
 
 
 def test_a_producer_error_leaves_the_stamp_null_and_the_verb_exits_non_zero(outbox, tmp_path, monkeypatch):
@@ -208,6 +224,9 @@ def test_the_producer_waits_for_every_replica_and_is_idempotent(monkeypatch):
     monkeypatch.setattr(publish_kafka, "client_config", lambda servers: {})
     publish_kafka.producer(["b:9098"], 1 << 20)
     assert built["acks"] == "all" and built["enable_idempotence"] is True
+    # a message is given as long to be acknowledged as deliver waits for it; a batch holds more than one packet
+    assert built["delivery_timeout_ms"] == publish_kafka.ACK_TIMEOUT_S * 1000
+    assert 193_000 < built["batch_size"] <= 1 << 20
 
 
 def test_a_held_set_is_neither_sent_nor_stamped_by_the_sweep_and_the_others_are(outbox, held):

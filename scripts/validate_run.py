@@ -100,6 +100,7 @@ from rapidpipe.foundation.prefix import get
 from rapidpipe.products import storage
 from rapidpipe.products.diffimage import INFORMATIONAL_SOURCE_FLAGS
 from rapidpipe.products.spatial import within
+from rapidpipe.science.alerts.param_registry import dia_source_id
 from rapidpipe.science.spatial import field_neighbours
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -112,7 +113,7 @@ KEYS = {
     "sources": ("dataset", "expid", "sca", "fid"),
     "packets": ("dataset", "expid", "sca", "fid"),
     "refimages": ("dataset", "field", "fid"),
-    "psfs": ("dataset", "fid", "sca", "kind"),
+    "psfs": ("dataset", "psf_set", "fid", "sca", "kind"),
     "objects": ("dataset", "field"),
     "xobjects": ("dataset", "field"),
     "catalogs": ("dataset", "name", "version"),
@@ -188,7 +189,9 @@ def rows_of(table: str, jobs: str) -> str:
 
 
 def keyed(product: str, alias: str = "t") -> str:
-    return "jsonb_build_object(" + ", ".join(f"'{c}', {alias}.{c}" for c in KEYS[product]) + ")"
+    built = "jsonb_build_object(" + ", ".join(f"'{c}', {alias}.{c}" for c in KEYS[product]) + ")"
+    # A science PSF's key has no psf_set (psfs_official's key match strips the null).
+    return f"jsonb_strip_nulls({built})" if product == "psfs" else built
 
 
 def report(name: str, failures: list[str], detail: str, t0: float) -> bool:
@@ -223,16 +226,28 @@ def check_lineage(run: int) -> bool:
                 bad.append(f"{table}.{col}: {r['n']} rows of the run naming an unpublished job")
     n_inputs, inputs_declared = 0, Counter()
     for product in KEYS:
-        rows = q(f"""SELECT i.job, i.kind, i.key, i.source_job,
-                       coalesce(sj.state = 'published' AND sj.manifest -> 'empty_ok' ? %(product)s, false)
-                       AND NOT EXISTS (SELECT 1 FROM {rows_of(product, 'ARRAY[i.source_job]')} t
-                                       WHERE t.job = i.source_job) AS declared_empty
-                     FROM job_inputs i JOIN jobs rj ON rj.id = i.job LEFT JOIN jobs sj ON sj.id = i.source_job
-                     WHERE rj.run = %(run)s AND i.kind = 'input' AND i.product = %(product)s
-                       AND NOT EXISTS (SELECT 1 FROM {rows_of(product, 'ARRAY[i.source_job]')} t
-                                       JOIN jobs pj ON pj.id = t.job
-                                       AND pj.state = 'published'
-                                       WHERE t.job = i.source_job AND i.key = {keyed(product)})""",
+        # Each distinct (source job, key) is resolved once, not once per input row: a source job's rows
+        # are read by a function over its child tables, and run 289's 19.2 million xobjects inputs name
+        # 3,647 source jobs, so reading them per row never returned (5,375 s on one product).
+        ins = ("FROM job_inputs i JOIN jobs rj ON rj.id = i.job"
+               " WHERE rj.run = %(run)s AND i.kind = 'input' AND i.product = %(product)s")
+        rows = q(f"""WITH pairs AS MATERIALIZED (SELECT DISTINCT i.source_job, i.key {ins}),
+                     resolved AS MATERIALIZED (
+                       SELECT p.source_job, p.key FROM pairs p
+                       WHERE EXISTS (SELECT 1 FROM {rows_of(product, 'ARRAY[p.source_job]')} t
+                                     JOIN jobs pj ON pj.id = t.job AND pj.state = 'published'
+                                     WHERE t.job = p.source_job AND p.key = {keyed(product)})),
+                     empty AS MATERIALIZED (
+                       SELECT s.source_job FROM (SELECT DISTINCT source_job FROM pairs) s
+                       JOIN jobs sj ON sj.id = s.source_job
+                       WHERE sj.state = 'published' AND coalesce(sj.manifest -> 'empty_ok' ? %(product)s, false)
+                         AND NOT EXISTS (SELECT 1 FROM {rows_of(product, 'ARRAY[s.source_job]')} t
+                                         WHERE t.job = s.source_job))
+                   SELECT i.job, i.kind, i.key, i.source_job,
+                          EXISTS (SELECT 1 FROM empty e WHERE e.source_job = i.source_job) AS declared_empty
+                   {ins}
+                     AND NOT EXISTS (SELECT 1 FROM resolved r
+                                     WHERE r.source_job = i.source_job AND r.key = i.key)""",
                  {"run": run, "product": product})
         inputs_declared[product] += sum(r["declared_empty"] for r in rows)
         bad += [f"job {r['job']} {r['kind']} {product} {r['key']} from job {r['source_job']}:"
@@ -445,8 +460,10 @@ def packet_set_failures(job: int) -> tuple[list[str], Counter]:
         return [f"packet job {job}: {len(sources_in)} source sets of its key among its inputs"], counts
     forced = {r["forced_id"]: r for r in read_output(job, "forced").to_pylist()}
     rids = sorted({r["rid"] for r in forced.values()})
-    exptime = {r["rid"]: r["exptime"] for r in q("SELECT rid, exptime FROM l2files WHERE rid = ANY(%s)",
-                                                 (rids,))} if rids else {}
+    l2 = {r["rid"]: r for r in q("SELECT rid, exptime, zptmag FROM l2files WHERE rid = ANY(%s)",
+                                 (rids,))} if rids else {}
+    exptime = {rid: r["exptime"] for rid, r in l2.items()}
+    zptmag = {rid: r["zptmag"] for rid, r in l2.items()}
     (run_row,) = q("SELECT r.settings FROM jobs j JOIN runs r ON r.id = j.run WHERE j.id = %s", (job,))
     size = 2 * int(run_row["settings"]["packet"]["stamp_half_width"]) + 1
     # The index's aid and sid name xobjects and xsources (rapid_docs decision-packets-from-xsources;
@@ -469,7 +486,8 @@ def packet_set_failures(job: int) -> tuple[list[str], Counter]:
             continue
         counts["packets"] += 1
         if (record["diaSourceId"], record["diaObject"]["diaObjectId"],
-                record["diaSource"]["midpointMjd"]) != (row["sid"], row["aid"], row["trigger_mjd"]):
+                record["diaSource"]["midpointMjd"]) != (dia_source_id(row["source_job"], row["sid"]),
+                                                        row["aid"], row["trigger_mjd"]):
             bad.append(f"{where}: the locator decodes to another record")
         trigger = row["trigger_mjd"]
         for prv in record["prvDiaSources"] or []:
@@ -499,11 +517,10 @@ def packet_set_failures(job: int) -> tuple[list[str], Counter]:
                 bad.append(f"{where}: forced {entry['diaForcedSourceId']} is not in its forced.parquet")
                 continue
             differ = [f for f, c in rpk.FORCED_FIELDS.items() if not rpk._same(entry[f], stored[c])]
-            expected_mid = stored["mjdobs"] + (exptime.get(stored["rid"]) or 0.0) / 2.0 / 86400.0
-            if abs(entry["midpointMjd"] - expected_mid) > 1.0e-8:   # the row's start plus half its exposure
+            expected_mid = rpk.midpoint_mjd(stored["mjdobs"], exptime.get(stored["rid"]), stored.get("mjdmid"))
+            if abs(entry["midpointMjd"] - expected_mid) > 1.0e-8:   # the row's mid-time
                 differ.append("midpointMjd")
-            differ += [f for f, c in rpk.FORCED_FLOAT32.items()
-                       if not rpk._same(entry[f], rpk._float32(stored[c]))]
+            differ += rpk.forced_flux_differences(entry, stored, zptmag.get(stored["rid"]))
             if differ:
                 bad.append(f"{where}: forced {entry['diaForcedSourceId']} differs in {', '.join(differ)}")
     if counts["packets"] != len(index):

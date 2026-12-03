@@ -4,17 +4,20 @@ Contracts: the catalog is the same for a seed and differs for another;
 files before the bound are copied byte for byte and files after it
 injected, under their own names; the truth table has one row per source
 per injected epoch, keyed by the exposure's name, the same sources in
-every epoch of a pointing; a file's noise seed follows the seed and the
-exposure's name, the same for the 18 SCAs' names and another for another
-exposure; an
+every epoch of a pointing, with the ePSF they were drawn with; a file's
+noise seed follows the seed and the exposure's name, the same for the 18
+SCAs' names and another for another exposure; a library template reaches
+the injection; an
 object already under the destination is skipped, never rewritten; the
 dry run writes nothing; the start MJD is the file's own ``start_time``,
-read from its ASDF tree without its blocks.
+read from its ASDF tree without its blocks; a position the WCS inverse
+folds back onto the image is neither injected nor in the truth.
 """
 
 from __future__ import annotations
 
 import importlib.util
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -113,6 +116,79 @@ def test_truth_one_row_per_source_per_injected_epoch(tmp_path):
     assert len({frozenset(v) for v in by_epoch.values()}) == 1      # the same sources in every epoch
     r = rows[0]
     assert np.isclose(r["dnps"], 10 ** (-0.4 * (r["mag_ab"] - 26.861)))
+    assert {r["psf"] for r in rows} == {"crds"}
+
+
+def test_epsf_library_reaches_the_injection_and_the_truth(tmp_path, monkeypatch):
+    calls = []
+    fake = type(sys)("rapid_l2_injections")
+    fake.inject_variable_stars_into_l2 = lambda *a, **kw: calls.append(kw)
+    monkeypatch.setitem(sys.modules, "rapid_l2_injections", fake)
+    template = "s3://lib/epsf_os3_FILTER_scaSCAID.fits"
+    inject_dataset.inject_file(tmp_path / "in.asdf", tmp_path / "x.list", tmp_path / "out.asdf", 1,
+                               "roman_0046.pmap", epsf_library=template)
+    assert calls[0]["epsf_library"] == template
+    s3, actions, group, ctx = setup(tmp_path)
+    _, rows = inject_dataset.process_pointing(group, actions, {**ctx, "epsf_library": template})
+    assert {r["psf"] for r in rows} == {template}
+
+
+def catalog_row(src_id, x, mag_ref, mag_sci, cls):
+    return {"src_id": src_id, "ra": 10.0 + x * 1e-5, "dec": -5.0 + 2000 * 1e-5, "mag_ref": mag_ref,
+            "mag_sci": mag_sci, "source_type": cls}
+
+
+def test_catalog_injects_each_epochs_magnitude_and_carries_its_columns(tmp_path):
+    catalog = [catalog_row(1, 1000, 20.5, 21.0, "star"), catalog_row(2, 2000, None, 24.0, "blank"),
+               catalog_row(3, 3000, 23.5, None, "blank"), catalog_row(4, 9000, 22.0, 22.0, "star")]  # 4 off image
+    s3, _, group, ctx = setup(tmp_path)
+    actions, _ = inject_dataset.plan(STEMS, MJDS, BOUND, reference=True)
+    lines, rows = inject_dataset.process_pointing(group, actions, {**ctx, "catalog": catalog, "extras": ("source_type",)})
+    assert sorted(line.split()[1] for line in lines) == ["injected"] * 6
+    for s in STEMS:
+        name = inject_dataset.stem_ids(s)["name"]
+        epoch = {(r["src_id"], r["mag_ab"], r["source_type"]) for r in rows if r["exposure"] == name}
+        assert epoch == ({(1, 21.0, "star"), (2, 24.0, "blank")} if MJDS[s] > BOUND else
+                         {(1, 20.5, "star"), (3, 23.5, "blank")})
+    # a catalog with nothing for the reference's epochs leaves them byte for byte
+    s3, _, group, ctx = setup(tmp_path)
+    lines, _ = inject_dataset.process_pointing(group, actions, {**ctx, "catalog": catalog[1:2], "extras": ("source_type",)})
+    assert sorted(line.split()[1] for line in lines) == ["copied"] * 3 + ["injected"] * 3
+    assert s3._objects[("inputs", f"r00342-injt/l2/{STEMS[0]}_cal.asdf")] == f"bytes of {STEMS[0]}".encode()
+
+
+def test_read_catalog_refuses_a_repeated_id_no_magnitude_and_a_truth_column(tmp_path):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    import pytest
+
+    good = [catalog_row(1, 1000, 20.5, 21.0, "star"), catalog_row(2, 2000, None, 24.0, "blank")]
+    pq.write_table(pa.Table.from_pylist(good), tmp_path / "ok.parquet")
+    rows, extras, _ = inject_dataset.read_catalog(tmp_path / "ok.parquet")
+    assert len(rows) == 2 and extras == ("source_type",)
+    for name, bad in (("dup", good + [catalog_row(1, 3000, 22.0, None, "blank")]),
+                      ("none", good + [catalog_row(3, 3000, None, None, "blank")]),
+                      ("clash", [{**r, "mjd": 1.0} for r in good])):
+        pq.write_table(pa.Table.from_pylist(bad), tmp_path / f"{name}.parquet")
+        with pytest.raises(ValueError):
+            inject_dataset.read_catalog(tmp_path / f"{name}.parquet")
+
+
+def test_a_position_the_inverse_folds_back_onto_the_image_is_not_placed():
+    def to_pixel(ra, dec):                       # a position 0.8 deg off lands where 0.8 deg nearer would
+        ra = np.asarray(ra)
+        return (np.where(ra > 10.5, ra - 0.8, ra) - 10.0) / 1e-5, (np.asarray(dec) + 5.0) / 1e-5
+    image = inject_dataset.keyed({
+        "shape": (4088, 4088), "mjd": 61590.0, "zp": 26.861, "context": "roman_0046.pmap", "to_pixel": to_pixel,
+        "to_sky": lambda x, y: (10.0 + np.asarray(x) * 1e-5, -5.0 + np.asarray(y) * 1e-5)}, STEMS[0])
+    catalog = [{"src_id": i, "ra": ra, "dec": -4.99, "mag_ref": None, "mag_sci": 24.0}
+               for i, ra in ((1, 10.01), (2, 10.81), (3, 9.9998))]   # on, folded back, 20 px off the edge
+
+    sources = inject_dataset.catalog_sources(catalog, "mag_sci", image)
+    rows = inject_dataset.truth_rows([{**c, "mag": 24.0} for c in catalog], image, "inj")
+
+    assert [s["src_id"] for s in sources] == [1, 3]
+    assert [r["src_id"] for r in rows] == [1, 3]
 
 
 def test_existing_object_skipped_not_rewritten(tmp_path):
@@ -152,6 +228,21 @@ def test_dry_run_writes_nothing(tmp_path, monkeypatch, capsys):
     assert s3._objects == before and not (tmp_path / "t.parquet").exists()
     out = capsys.readouterr().out
     assert out.count(" inject mjd") == 3 and out.count(" copy mjd") == 3
+
+
+def test_programs_keeps_other_programs_files_out(tmp_path, monkeypatch, capsys):
+    other = [s.replace("r00342", "r01049") for s in STEMS]
+    s3 = OnceS3()
+    s3.get_paginator = lambda name: type("P", (), {"paginate": lambda self, **kw: [s3.list_objects_v2(**kw)]})()
+    monkeypatch.setattr(inject_dataset, "list_stems", lambda client, root, sel: STEMS + other)
+    monkeypatch.setattr(inject_dataset, "header_mjd", lambda client, root, s: MJDS[s.replace("r01049", "r00342")])
+    import boto3
+    monkeypatch.setattr(boto3, "client", lambda *a, **k: s3)
+    assert inject_dataset.main(["--source-root", SRC, "--filter", "F146", "--scas", "8", "--pointings", "all",
+                                "--programs", "342", "--bound-mjd", str(BOUND), "--dest", DEST, "--dataset", "x",
+                                "--truth", str(tmp_path / "t.parquet"), "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert ": 6 files" in out and "r01049" not in out
 
 
 def test_start_mjd_from_the_files_own_tree_not_its_blocks(tmp_path):

@@ -1,15 +1,14 @@
 # Runs scripts/science-drift.sh against origin/dev on every push and
-# pull request to `rebuild`, plus on demand. It is a report, not a gate:
+# pull request to `main`, plus on demand. It is a report, not a gate:
 # the script exits 0 whenever it wrote science-drift.md, whatever the
 # report says, and non-zero only when it wrote none (a crash or a syntax
 # error), which fails the job. The report is written to the job summary
 # and uploaded as an artifact; a missing one leaves a one-line
 # placeholder in the summary.
 #
-# No schedule trigger: GitHub only runs a workflow's `schedule` trigger
-# from the repository's default branch, which is `main` here (never
-# touched by rebuild work), so a cron trigger on this file would never
-# fire.
+# No schedule trigger: the nightly drift run is off by decision (the
+# 2026-11-30 cutover planning session); the push and pull-request
+# report is the whole of it.
 #
 # actions/checkout is pinned by SHA, following this repo's existing
 # convention (see .github/workflows/public-safety.yml); fetch-depth 0
@@ -20,9 +19,9 @@ name: science-drift
 
 on:
   push:
-    branches: [rebuild]
+    branches: [main]
   pull_request:
-    branches: [rebuild]
+    branches: [main]
   workflow_dispatch:
 
 permissions:

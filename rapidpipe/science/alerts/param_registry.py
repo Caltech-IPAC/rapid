@@ -46,6 +46,7 @@ Usage:
 Gives a summary of fields and statuses in this file.
 """
 
+import operator
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Callable, TypeAlias
@@ -185,22 +186,62 @@ _PSFFLUX_FAIL_BITS = (_PSF_FLAG_NONPOS_FLUX | _PSF_FLAG_NO_CONVERGENCE
 # diaSource -- built from providers.Source
 # ---------------------------------------------------------------------------
 
-def midpoint_mjd(mjdobs: float, exptime: float | None) -> float:
-    """The exposure's mid-time: ``mjdobs`` (MJD-OBS, the start) plus half ``exptime``, in days;
-    the start alone when the exposure time is unknown. The one definition of ``midpointMjd``:
-    the same arithmetic as intake's Gaia propagation epoch, and what the check scripts expect.
-    The ASDF ``meta.exposure.mid_time`` is not carried in the database (2026-11-16)."""
+def midpoint_mjd(mjdobs: float, exptime: float | None, mjdmid: float | None = None) -> float:
+    """The exposure's mid-time: the stored ``mjdmid`` (``l2files.mjdmid``, ``forced.mjdmid``)
+    when there is one; else ``mjdobs`` (MJD-OBS, the start) plus half ``exptime``, in days, the
+    start alone when the exposure time is unknown. The one definition of ``midpointMjd``, which
+    the packet stage and the check scripts share (rapid_docs decision-exposure-midpoint); the
+    sum is what a row stored before the columns reads as."""
+    if mjdmid is not None:
+        return float(mjdmid)
     return float(mjdobs) + (float(exptime) if exptime is not None else 0.0) / 2.0 / 86400.0
 
 
+#: The low bits of a ``diaSourceId`` hold the xsource's ``xsid``, the bits above them its source
+#: set's job: 24 bits for 2,094 times the largest set on SMDC (8,012 xsources, 2026-12-01), 39 for
+#: 3.4 million times its largest job id then (161,137), the sign bit clear.
+DIA_SOURCE_XSID_BITS = 24
+DIA_SOURCE_JOB_BITS = 63 - DIA_SOURCE_XSID_BITS
+
+
+def dia_source_id(job: int, xsid: int) -> int:
+    """The ``diaSourceId`` of the xsource ``(job, xsid)``: ``job << 24 | xsid``.
+
+    The database keys an xsource by its source set's job and its ``xsid``,
+    numbered from 1 within the set, so ``xsid`` alone repeats between sets;
+    the packed pair does not, and stays a positive Avro ``long``. A job or
+    ``xsid`` outside its width (or negative) is refused, never wrapped into
+    another pair's id. :func:`dia_source_pair` is the inverse.
+    """
+    job, xsid = operator.index(job), operator.index(xsid)
+    if not 0 <= job < 1 << DIA_SOURCE_JOB_BITS:
+        raise ValueError(f"diaSourceId: job {job} outside 0 to 2^{DIA_SOURCE_JOB_BITS} - 1")
+    if not 0 <= xsid < 1 << DIA_SOURCE_XSID_BITS:
+        raise ValueError(f"diaSourceId: xsid {xsid} outside 0 to 2^{DIA_SOURCE_XSID_BITS} - 1")
+    return job << DIA_SOURCE_XSID_BITS | xsid
+
+
+def dia_source_pair(dia_source_id: int) -> tuple[int, int]:
+    """The ``(job, xsid)`` a ``diaSourceId`` packs: ``(id >> 24, id & (2^24 - 1))``."""
+    return (dia_source_id >> DIA_SOURCE_XSID_BITS,
+            dia_source_id & ((1 << DIA_SOURCE_XSID_BITS) - 1))
+
+
+#: The field's description, decoding included, for the alert's and every diaSource's id.
+_DIA_SOURCE_ID_DECODING = ("the source set's job and the source's id within the set packed as "
+                           "job * 2^24 + xsid; decode with job = id >> 24, xsid = id & (2^24 - 1)")
+
+
 def _midpoint(record) -> float:
-    return midpoint_mjd(record.mjdobs, getattr(record, "exptime", None))
+    return midpoint_mjd(record.mjdobs, getattr(record, "exptime", None), getattr(record, "mjdmid", None))
 
 
 DIA_SOURCE_PARAMS = (
     # --- Identifiers & associations -------------------------------------
-    Param("diaSourceId",   "long",             "Unique identifier for this source detection",
-                    IMPLEMENTED, "sources.sid",    attr="sid"),
+    Param("diaSourceId",   "long",             "Unique identifier for this source detection: "
+                                                + _DIA_SOURCE_ID_DECODING,
+                    IMPLEMENTED, "xsources (job, xsid), packed by dia_source_id()",
+                    getter=lambda d: dia_source_id(d.source_job, d.sid)),
     Param("expId",         "long",             "RAPID-assigned exposure identifier (pipeline database serial, "
                                                 "not a Roman SOC identifier; see observation_id)",
                     IMPLEMENTED, "sources.expid",  attr="expid"),
@@ -213,8 +254,9 @@ DIA_SOURCE_PARAMS = (
 
     # --- Time ------------------------------------------------------------
     #TODO - make sure final Roman decision is UTC, propagate to other times
-    Param("midpointMjd", "double",          "Effective mid-observation time: the exposure start plus half the exposure time (UTC scale) [MJD]",
-                    IMPLEMENTED, "sources.mjdobs (MJD-OBS) + exposures.exptime / 2", getter=_midpoint),
+    Param("midpointMjd", "double",          "Mid-observation time of the exposure, as its L2 file gives it (UTC scale) [MJD]",
+                    IMPLEMENTED, "l2files.mjdmid (MJD-AVG); a row without one: mjdobs + exptime / 2",
+                    getter=_midpoint),
     Param("timeProcessedMjd",  ["null", "double"],  "Time alert was processed (UTC scale) [MJD]",
                     IMPLEMENTED, "set at assembly time", attr="time_proc"),
     Param("exposureTime",  ["null", "float"],  "Exposure time [s]",
@@ -231,31 +273,46 @@ DIA_SOURCE_PARAMS = (
                     IMPLEMENTED, "sources.xfit",   attr="xfit"),
     Param("y",             "float",            "y-pixel position on detector [pixels]",
                     IMPLEMENTED, "sources.yfit",   attr="yfit"),
-    Param("xErr",          ["null", "float"],  "Uncertainty in x [pixels]",
-                    IMPLEMENTED, "sources.xerr",   attr="xerr"),
-    Param("yErr",          ["null", "float"],  "Uncertainty in y [pixels]",
-                    IMPLEMENTED, "sources.yerr",   attr="yerr"),
-    Param("raErr",         ["null", "float"],  "Uncertainty in ra [deg]", #TODO: implement in run_photutils.py?
-                    STUB, "not produced by PSF fit yet"),
-    Param("decErr",        ["null", "float"],  "Uncertainty in dec [deg]", #TODO: see raErr
-                    STUB, "not produced by PSF fit yet"),
+    # SExtractor's windowed position uncertainties on the difference image, converted by the
+    # packet stage (rapid_docs decision-position-uncertainties); null for a detection stored
+    # before xsources kept them
+    Param("xErr",          ["null", "float"],  "1-sigma uncertainty in x; null if not stored [pixels]",
+                    IMPLEMENTED, "sqrt(xsources.errx2win)", attr="xerr"),
+    Param("yErr",          ["null", "float"],  "1-sigma uncertainty in y; null if not stored [pixels]",
+                    IMPLEMENTED, "sqrt(xsources.erry2win)", attr="yerr"),
+    Param("raErr",         ["null", "float"],  "1-sigma angular uncertainty in right ascension "
+                    "(dRA*cos(Dec)); null if not stored [deg]",
+                    IMPLEMENTED, "xsources.errawinworld, errbwinworld, errthetawinworld",
+                    attr="raerr"),
+    Param("decErr",        ["null", "float"],  "1-sigma angular uncertainty in dec; null if not "
+                    "stored [deg]",
+                    IMPLEMENTED, "xsources.errawinworld, errbwinworld, errthetawinworld",
+                    attr="decerr"),
 
     # --- Photometry --------------------------------------------------------
     Param("band",          ["null", "string"], "Filter band name (F062, F087, F106, F129, F146, F158, F184, F213)",
                     IMPLEMENTED, "filters.filter"),
     Param("psfFlux",       ["null", "float"],  "Flux from PSF-fit on difference image [nJy]",
-                    IMPLEMENTED, "sources.fluxfit (instrumental; nJy calibration pending)", attr="fluxfit"),
+                    IMPLEMENTED, "sources.fluxfit, in nJy by zeroPoint and pixelAreaFactor", attr="fluxfit"),
     Param("psfFluxErr",    ["null", "float"],  "Uncertainty in psfFlux [nJy]",
-                    IMPLEMENTED, "sources.fluxerr", attr="fluxerr"),
+                    IMPLEMENTED, "sources.fluxerr, calibrated as psfFlux", attr="fluxerr"),
     Param("snr",           ["null", "float"],  "Signal-to-noise ratio (psfFlux / psfFluxErr)",
                     IMPLEMENTED, "computed: fluxfit / fluxerr"),
     Param("isNegative",    "boolean",          "true if source is from negative (ref minus sci) subtraction",
                     IMPLEMENTED, "sources.isdiffpos (inverted; renamed per schema spreadsheet)",
                     getter=lambda d: not d.isdiffpos),
     Param("apFlux",        ["null", "float"],  "Aperture flux on difference image (stub) [nJy]",
-                    IMPLEMENTED, "xsources.fluxap1 (FLUX_APER_1, 3 px; null for a source)", attr="apflux"),
+                    IMPLEMENTED, "xsources.fluxap1 (FLUX_APER_1, 3 px; null for a source), calibrated as "
+                                 "psfFlux; no aperture correction", attr="apflux"),
     Param("apFluxErr",     ["null", "float"],  "Uncertainty in apFlux (stub) [nJy]",
-                    IMPLEMENTED, "xsources.fluxerrap1 (FLUXERR_APER_1)", attr="apfluxerr"),
+                    IMPLEMENTED, "xsources.fluxerrap1 (FLUXERR_APER_1), calibrated as psfFlux", attr="apfluxerr"),
+    Param("zeroPoint",     ["null", "float"],  "AB zero point of the image the fluxes were measured on: "
+                                               "the magnitude of 1 DN/s [mag]",
+                    IMPLEMENTED, "l2files.zptmag of the difference image's L2 file", attr="zptmag"),
+    Param("pixelAreaFactor", ["null", "float"], "Pixel area map value at the source position, a factor in "
+                                                "the fluxes; null when the image has no map",
+                    IMPLEMENTED, "the L2 file's CRDS area reference (l2files.pixel_area_map), interpolated "
+                                 "at (xfit, yfit)", attr="pixel_area_factor"),
     # --- Forced Photometry ---------------------------------------------------- #TODO
     Param("scienceFlux",   ["null", "float"],  "Forced PSF flux on science image (stub) [nJy]", #TODO: why is this not in diaForcedSource???
                     STUB, _FP),
@@ -270,21 +327,33 @@ DIA_SOURCE_PARAMS = (
 
     # --- PSF-fit quality (photutils) ---------------------------------------
     Param("psfQfit",          ["null", "float"],  "PSF-fit quality parameter",
-                    IMPLEMENTED, "sources.qfit", attr="qfit"),
+                    STUB, "not stored: xsources has no qfit column"),
     Param("psfCfit",          ["null", "float"],  "PSF-fit chi parameter",
                     IMPLEMENTED, "sources.cfit", attr="cfit"),
     Param("psfRChi2",        ["null", "float"],  "Reduced chi-square of PSF fit",
                     IMPLEMENTED, "sources.redchi", attr="redchi"),
     Param("psfNdata",       ["null", "int"],    "Number of pixels used in  PSF fit", #TODO: used to be npixfit
                     IMPLEMENTED, "sources.npixfit", attr="npixfit"),
-    Param("sharpness",     ["null", "float"],  "PSF-fit sharpness parameter",
-                    IMPLEMENTED, "sources.sharpness"),
-    Param("roundness1",    ["null", "float"],  "PSF-fit roundness parameter 1", #TODO: better description
-                    IMPLEMENTED, "sources.roundness1"),
-    Param("roundness2",    ["null", "float"],  "PSF-fit roundness parameter 2",
-                    IMPLEMENTED, "sources.roundness2"),
+    # The three below are DAOStarFinder's detection statistics, not PSF-fit results: the
+    # difference stage computes them at the peak of the smoothed difference image within one
+    # pixel of the source (rapidpipe.science.difference.xsources.daofind_columns), null for a
+    # source that did not pass the database prefilter.
+    Param("sharpness",     ["null", "float"],  "DAOFIND sharpness: the central pixel's excess over its "
+                                               "neighbors, over the smoothed peak; high for a cosmic ray, "
+                                               "low for an extended source",
+                    IMPLEMENTED, "xsources.sharpness"),
+    Param("roundness1",    ["null", "float"],  "DAOFIND roundness from the source's symmetry about its "
+                                               "center (SROUND); 0 is round",
+                    IMPLEMENTED, "xsources.roundness1"),
+    Param("roundness2",    ["null", "float"],  "DAOFIND roundness: the difference of the Gaussian fit "
+                                               "heights along x and y over their mean (GROUND); 0 is round",
+                    IMPLEMENTED, "xsources.roundness2"),
+    Param("elongation",    ["null", "float"],  "Ratio of the source's windowed long to short width "
+                                               "(AWIN_IMAGE / BWIN_IMAGE); 1 is round",
+                    IMPLEMENTED, "xsources.awinimage / xsources.bwinimage", attr="elongation"),
+    # TODO (Emily, 2026-11-20): peak and psfQfit are stubs; xsources has no such columns.
     Param("peak",          ["null", "float"],  "Peak pixel value in source stamp [DN]",
-                    IMPLEMENTED, "sources.peak"),
+                    STUB, "not stored: xsources has no peak column"),
     # Param("psfChi2",       ["null", "float"],  "Chi-square of PSF fit (stub)",
     #                 NOT_USED, "overlaps sources.redchi (reduced chi2) -- decide whether to derive or rename"),
     # Param("psfNdata",      ["null", "int"],    "Number of data points in PSF fit (stub)",
@@ -326,21 +395,26 @@ DIA_SOURCE_PARAMS = (
     Param("dipoleAngle",   ["null", "float"],  "Dipole orientation (stub) [deg]",
                     NOT_USED, "dipole analysis (not run)"),
 
-    # --- Shape moments (all stubs) --------------------------------------------
-    Param("ixx",           ["null", "float"],  "Adaptive second moment Ixx (stub) [arcsec^2]",
-                    STUB, "shape measurement (not in DB flow; SExtractor moments in file flow)"),
-    Param("iyy",           ["null", "float"],  "Adaptive second moment Iyy (stub) [arcsec^2]",
-                    STUB, "shape measurement"),
-    Param("ixy",           ["null", "float"],  "Adaptive second moment Ixy (stub) [arcsec^2]",
-                    STUB, "shape measurement"),
-    Param("ixxErr",        ["null", "float"],  "Uncertainty in ixx (stub) [arcsec^2]",
-                    STUB, "shape measurement"),
-    Param("iyyErr",        ["null", "float"],  "Uncertainty in iyy (stub) [arcsec^2]",
-                    STUB, "shape measurement"),
-    Param("ixyErr",        ["null", "float"],  "Uncertainty in ixy (stub) [arcsec^2]",
-                    STUB, "shape measurement"),
-    Param("elong",         ["null", "float"],  "Elongation of source: ratio of major to minor axis (stub)",
-                    STUB, "shape measurement (SExtractor ELONGATION in file flow)"),
+    # --- Shape moments ---------------------------------------------------------
+    # SExtractor's windowed second moments on the difference image, as stored (rapid_docs
+    # decision-second-moments); null for a detection stored before xsources kept them.
+    # TODO: evaluate arcsec^2 on the sky's axes instead of pixel^2 on the detector's.
+    Param("ixx",           ["null", "float"],  "Windowed second moment of the source along the "
+                    "detector's x axis (X2WIN_IMAGE); null if not stored [pixel^2]",
+                    IMPLEMENTED, "xsources.x2win", attr="ixx"),
+    Param("iyy",           ["null", "float"],  "Windowed second moment of the source along the "
+                    "detector's y axis (Y2WIN_IMAGE); null if not stored [pixel^2]",
+                    IMPLEMENTED, "xsources.y2win", attr="iyy"),
+    Param("ixy",           ["null", "float"],  "Windowed cross moment of the source in the "
+                    "detector's x and y (XYWIN_IMAGE); null if not stored [pixel^2]",
+                    IMPLEMENTED, "xsources.xywin", attr="ixy"),
+    # stubs: SExtractor measures no uncertainty on the moments
+    Param("ixxErr",        ["null", "float"],  "Uncertainty in ixx (stub) [pixel^2]",
+                    STUB, "not measured"),
+    Param("iyyErr",        ["null", "float"],  "Uncertainty in iyy (stub) [pixel^2]",
+                    STUB, "not measured"),
+    Param("ixyErr",        ["null", "float"],  "Uncertainty in ixy (stub) [pixel^2]",
+                    STUB, "not measured"),
 
     # --- Flags -----------------------------------------------------------------
     Param("psfFitFlags",   "long",             "Bitmask of PhotUtils PSFPhotometry fit-condition flags; "
@@ -374,18 +448,23 @@ DIA_SOURCE_PARAMS = (
                     IMPLEMENTED, "computed: KONA predictions within providers.SS_CANDIDATE_SEP_ARCSEC",
                     attr="is_ss_candidate"), #TODO: tune the separation cut
 
-    # --- The reference this detection was made against (stubs; moved from diaObject,
-    # which is filter-independent while a reference is per field and filter, 2026-11-16) ---
-    Param("firstRefMjd",   ["null", "double"],  "MJD of the earliest exposure coadded into the reference image this "
-                                                "detection was made against (UTC scale) [MJD] (stub)",
-                    STUB, "refimimages of the refimages row the difference job named, joined to l2files.mjdobs"),
-    Param("lastRefMjd",    ["null", "double"],  "MJD of the latest exposure coadded into the reference image this "
-                                                "detection was made against (UTC scale) [MJD] (stub)",
-                    STUB, "refimimages of the refimages row the difference job named, joined to l2files.mjdobs"),
+    # --- The reference this detection was made against (moved from diaObject, which is
+    # filter-independent while a reference is per field and filter, 2026-11-16) ---
+    Param("firstRefMjd",   ["null", "double"],  "Start MJD of the earliest exposure, among those coadded into the "
+                                                "reference image this detection was made against, whose footprint "
+                                                "holds this position; null if none does (UTC scale) [MJD]",
+                    IMPLEMENTED, "the packet stage: refimimages of the reference the difference job named, "
+                                 "joined to l2files (mjdobs and corners)", attr="first_ref_mjd"),
+    Param("lastRefMjd",    ["null", "double"],  "Start MJD of the latest exposure, among those coadded into the "
+                                                "reference image this detection was made against, whose footprint "
+                                                "holds this position; null if none does (UTC scale) [MJD]",
+                    IMPLEMENTED, "the packet stage: refimimages of the reference the difference job named, "
+                                 "joined to l2files (mjdobs and corners)", attr="last_ref_mjd"),
     Param("refMayContainObject", ["null", "boolean"], "true if the object was first detected at or before lastRefMjd, "
                                                       "so its light may be in the template; a date comparison, not a "
                                                       "measurement (stub)",
-                    STUB, "computed at assembly from the object's detections and lastRefMjd"),
+                    STUB, "left unfilled until the team agrees it would be read correctly (2026-11-24); "
+                          "would be computed at assembly from the object's detections and lastRefMjd"),
 
     # --- Roman-specific identifiers & tiling ------------------------------------
     Param("field",         "int",              "Roman field identifier",
@@ -454,18 +533,25 @@ DIA_FORCED_SOURCE_PARAMS = (
     Param("band",              ["null", "string"], "Filter band name",
                         IMPLEMENTED, "filters.filter of the measured epoch"),
     Param("psfFlux",           ["null", "float"], "Forced PSF flux on difference image [nJy]",
-                        IMPLEMENTED, "forced_phot.psfphot on the difference image (instrumental; nJy calibration pending)",
-                        attr="flux"),
+                        IMPLEMENTED, "forced_phot.psfphot on the difference image, in nJy by zeroPoint and "
+                                     "pixelAreaFactor", attr="flux"),
     Param("psfFluxErr",        ["null", "float"], "Uncertainty in psfFlux [nJy]",
-                        IMPLEMENTED, "forced_phot.psfphot (instrumental; nJy calibration pending)", attr="fluxerr"),
+                        IMPLEMENTED, "forced_phot.psfphot, calibrated as psfFlux", attr="fluxerr"),
     # TODO: drop "(stub)" from the two doc strings below at the next schema
     # version bump; the wording is baked into the checked-in .avsc files.
     Param("scienceFlux",       ["null", "float"], "Forced PSF flux on science image (stub) [nJy]",
-                        IMPLEMENTED, "forced_phot.psfphot on the background-subtracted science image "
-                                     "(instrumental; nJy calibration pending)", attr="science_flux"),
+                        IMPLEMENTED, "forced_phot.psfphot on the background-subtracted science image, "
+                                     "calibrated as psfFlux", attr="science_flux"),
     Param("scienceFluxErr",    ["null", "float"], "Uncertainty in scienceFlux (stub) [nJy]",
-                        IMPLEMENTED, "forced_phot.psfphot (instrumental; nJy calibration pending)",
+                        IMPLEMENTED, "forced_phot.psfphot, calibrated as psfFlux",
                         attr="science_fluxerr"),
+    Param("zeroPoint",         ["null", "float"], "AB zero point of the image the fluxes were measured on: "
+                                                  "the magnitude of 1 DN/s [mag]",
+                        IMPLEMENTED, "l2files.zptmag of the measured image's L2 file", attr="zptmag"),
+    Param("pixelAreaFactor",   ["null", "float"], "Pixel area map value at the measured position, a factor in "
+                                                  "the fluxes; null when the image has no map",
+                        IMPLEMENTED, "the L2 file's CRDS area reference (l2files.pixel_area_map), interpolated "
+                                     "at the forced position", attr="pixel_area_factor"),
     # TODO (2026-09-29): decide where the forced-position reference flux lives.
     # Not here for now. It is one number per object per band (per reference
     # version), so the natural home is the diaObject record; the case for
@@ -476,8 +562,9 @@ DIA_FORCED_SOURCE_PARAMS = (
     # forced-photometry position, not the detection position.
 
     # --- Time ---
-    Param("midpointMjd",    "double",          "Effective mid-observation time: the exposure start plus half the exposure time (UTC scale) [MJD]",
-                        IMPLEMENTED, "l2files.mjdobs (MJD-OBS) + l2files.exptime / 2 of the measured epoch", getter=_midpoint),
+    Param("midpointMjd",    "double",          "Mid-observation time of the measured exposure, as its L2 file gives it (UTC scale) [MJD]",
+                        IMPLEMENTED, "forced.mjdmid, the measured image's l2files.mjdmid; a row without "
+                        "one: mjdobs + exptime / 2", getter=_midpoint),
     Param("timeProcessedMjd", "double",        "Time measurement was processed (UTC scale) [MJD]",
                         IMPLEMENTED, "time the chip's forced-photometry run started", attr="time_proc"),
     Param("timeWithdrawnMjd", ["null", "double"], "Time measurement was withdrawn (UTC scale) [MJD]",
@@ -506,12 +593,11 @@ def _per_filter_flux_params():
         One param per (Roman filter, flux statistic) pair, read from the
         statistics the packet stage computes over the object's detections up
         to the trigger (``lightcurve.flux_statistics``); null for a filter
-        the object has no detection in. The fluxes are the catalog's, as
-        diaSource.psfFlux: the nJy calibration is pending for both.
+        the object has no detection in. The fluxes are the detections'
+        diaSource.psfFlux, in nJy, each calibrated by its own image.
     """
     src = ("computed at assembly over the object's detections up to the trigger "
-           "(rapidpipe.science.statistics.lightcurve.flux_statistics; instrumental, "
-           "nJy calibration pending, see roman_rapid_alerts FILTER_ZP_EFF)")
+           "(rapidpipe.science.statistics.lightcurve.flux_statistics), from their psfFlux in nJy")
     params = []
     for b in ROMAN_FILTERS:
         params += [
@@ -875,8 +961,9 @@ ALERT_PARAMS = (
                         STUB, "pipeline build/release identifier (not plumbed through)"),
 
     # --- Triggering source detection --------------------------------------------
-    Param("diaSourceId",    "long",           "Identifier for the triggering diaSource",
-                        IMPLEMENTED, "produce.assemble_alert()"),
+    Param("diaSourceId",    "long",           "Identifier for the triggering diaSource: "
+                                              + _DIA_SOURCE_ID_DECODING,
+                        IMPLEMENTED, "produce.assemble_alert(), by dia_source_id()"),
     Param("diaSource",      "@diaSource",     "Triggering source detection",
                         IMPLEMENTED, "produce.assemble_alert()"),
 

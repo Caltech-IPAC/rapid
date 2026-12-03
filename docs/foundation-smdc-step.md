@@ -326,12 +326,16 @@ regression), run 158 (FAIL on the consumer only: the gate holds all but one of i
 | base-rb-record | the newer base's `rb` move accepted without a bisect (Ben, 2026-11-12 21:37 UTC; rapid_docs `decision-base-1e5a0b6d-rb`): from `rapid-rebuild:132` the image builds on base `1e5a0b6d` (photutils 3.1.1) and the pin on `576304f3` is lifted. On run 237 against run 235 `rb` differs by more than 1e-6 on 2,488,689 of 2,537,235 xsources at identical rows and positions (max 0.95), S/N > 20 sources +3.8 %, scored +0.005 %, packets and held sets equal; the cause is the re-locked base, the package unverified. A later item's like-for-like reference is a run on the same base, run 237 the first. Docs only: no code, no image, no run | 237 | this PR; rapid_docs 220 (decisions.md, the findings page's outcome) |
 | ports-hlwas-regression | The ports-only tip `497691b7` (draft PR 620's 19 port picks and the cutover's scope cut) on HLWAS's injected drift epoch 4040101 (r00342-inj1, pointing 001_0001, SCA 8, F146), against the nightly drift runs 238 (`rapid-rebuild:132`, `b59eda3f`, base `1e5a0b6d`) and 239 (`rapid-rebuild:133`, `745d3d81`, base `dab32480`). Run 240 under dataset `ports-hlwas-regression-1` was made in the nightly's shape at `rapid-rebuild:134` (`sha256:fd062fec…`, base `dab32480`), and every Batch job ran at that digest. Its psf, four intake, reference and difference jobs published and 0 failed. The loop exited 64 at packet planning: "the run has no official catalogs binding named ss for the packet stage, and [packet] ss_match is on". That is run 239's cause too, read in its night's log: since `076c41d3` the base ships `ss_match = true` and the nightly imports only Gaia, so the nightly has made no packet job since that commit (it predates the ports). `check_run.sh` returned FAIL: validate 5/6 (lineage: binding 67794's empty `sources` set "has no published row"), reader 0/0, consumer 0/0 ("no stamped packet set"). Drift columns as 238 / 239 / 240 against `drift-spread.toml`: packets 380 / 0 / 0, RED, emptied by the `ss` cause; core −0.003865 / −0.003865 / −0.003909, green, moved −0.000044 (612); ring −0.003673 / −0.003673 / −0.003628, RED as before, moved +0.000045 (612); detected at the threshold 156 / 156 / 156, green, unmoved; false positives 191 / 0 / 0, RED, emptied by the `ss` cause; difference 137.9 / 136.8 / 106.5 s, green, moved −30.3 s (the scope cut: no ZOGY 13.2 s, ZOGY catalogs 12.1 s or naive 3.0 s). Recovery (`completeness.py`): 193 of 200 detected on all three runs, every AB bin equal, 13 of 20 at 26.5. Alerted and sent were 189 on 238 and 0 on 239 and 240 (the `ss` cause). Kept 508 → 505, S/N > 20 180 → 184 and xsources 502 → 486 (612: its 2 px bright-source mask fix moves the masks of the base's OpenUniverse SFFT block, bsmask 50 / 100, which HLWAS runs). 592's AB magnitudes moved nothing measured: SFFT's gain-match and mask catalogs keep `[sextractor_gainmatch]`'s zero point 0. Under `skip_loading_sources_records = true`, 0 `sources` rows and 0 memberships were loaded (239: 776 and 393). That fails `validate_run.py`'s lineage check and leaves its catalog check checking 0 rows; the drift gate, `compare_runs.py` and `completeness.py` read the xsources and job metrics and lost nothing. The scripts are identical between `745d3d81` and `497691b7` (`stream_l2_files.py` added), and they read run 238 as the nightly's own table did. For Ben to accept; not merged until `cutover-db-window` | 238, 239, 240 | this PR; draft rapid 620 |
 | cutover-db-window-2 | SMDC's `public` recreated from the merged `schema.sql` (the integration branch: rapid 620 rebase-merged at `b0d9bae1`, `rebuild` `745d3d81` → `4b7055c9`; 621 squash-merged, → `3f504508`; rapid_docs 222 → `main` `423615d0`, all by attempt 1 at 10:53 to 11:00 UTC) in one transaction as `postgres` by `podman exec` on rapid-db (11:26:12 to 11:26:49 UTC, psql 0, last tag COMMIT): `DROP SCHEMA public CASCADE` dropped 4,460 objects (16,534 relations and 63 functions) in 4.7 s, `CREATE SCHEMA`, `schema.sql` (sha256 `ceba164a…`, q3c 2.0.5), the eleven grants above, `runs.id` and `jobs.id` restarted at 244 and 131,976 above the old maxima 243 and 131,975, and the assertion on the other schemas (ops 14 relations, 0 functions, 6 types, 19 constraints; pgbouncer 0, 1, 0, 0; no other) held. Every row went first to `s3://<the backups bucket>/archive/pre-cutover-public/20261114T104606Z/` (`pg_dump` custom format, 4,138,330,252 bytes, sha256 `bc7d3f3f…`, the 4,383 children's data excluded by name, listed back: 4,411 tables, 28 with data, runs 243, jobs 131,975 rows). Attempt 1's transaction (11:01 UTC) had run every granted statement clean and rolled back whole on its own diagnostic `SELECT` before `COMMIT` (`seqstart`, not a column of `pg_sequences`); this run is the same file less that line and the one after `COMMIT`. After the commit a `pg_dump --schema-only -n public` of the live database equals one of `schema.sql`, the grants and the restarts applied by the same route to an empty database in the same image, but for the dump's random `\restrict` token and the order of two entries inside one default-privileges ACL; 26 tables, 18 views, 29 functions, 9 sequences, 37 q3c members; `rapid_rebuild_pipeline` and `rapid_read` pass every privilege read and the pipeline's own login reads `runs` (0 rows) through the pooler. Then `rebuild-3f504508…-dab32480` (`sha256:1efd8acf…`) built on base `dab32480`, `rapid-rebuild:136` registered, production promoted to that digest (`rapid-rebuild-production:94`, `ProductionReleaseIdentity rebuild-3f504508…`, from `rebuild-745d3d81…` / `sha256:e535708c…`), and one program 1049 intake job (F062 SCA 11 expid 1010101, `flight.toml`) published under dataset `window-smoke`, run 244, job 131977, its `exposures` row `program_id` 1049. The nightly drift's comparator (runs 238 and 239) went with the drop; its window stays disabled until a new baseline. Evidence under run 244's `qa/cutover-db-window-2/` | 244 | this PR; rapid 620, 621; rapid_docs 222 |
+| datasets-and-psf-set-apply | the two 2026-11-24 files applied on SMDC 2026-11-30, in their names' order (runbook §13, `apply-dated-sql.sh`, both Batch queues empty, no other session active): `datasets` at 21:03:00 UTC registered the 28 datasets the 34 existing runs name, added `flight`, which none of them named, and added `runs_dataset_fkey`; `psfs-psf-set` at 21:03:13 UTC added `psfs.psf_set`, the `psfs_check` CHECK (not valid, as the file says) and the key with the set, and replaced `psfs_official`. Counts before and after: `datasets` absent → 29 rows, runs 34 → 34 with none unregistered, `psfs` 917 → 917 (no reference rows, none with a set), `psfs_official` 853 → 853; `datasets` and `psfs_official` carry the pipeline's and the read role's grants. On Ben's go of 2026-11-30 20:58 UTC, after the merges, before any image of this tip was registered | | PRs 651, 653; rapid_docs 236, 238 |
+| xsources-shape-and-mjdmid-apply | `2026-11-30-xsources-shape-and-mjdmid.sql` applied on SMDC 2026-12-01 17:57:23 UTC (runbook §13, `apply-dated-sql.sh`, every Batch queue empty, no other session active): nine nullable columns on `xsources` (`errx2win`, `erry2win`, `errxywin`, `errawinworld`, `errbwinworld`, `errthetawinworld`, `x2win`, `y2win`, `xywin`) and `mjdmid` on `l2files` and `forced`. Counts before and after: `l2files` 19,131 → 19,131, every row's `mjdmid` filled and equal to `mjdobs + exptime / 2`; all 144 `xsources` children and all 334 `forced` children carry the new columns; existing `xsources` and `forced` rows read null, as the file says. On Ben's go of 2026-12-01 17:56 UTC, after the merge (`7bbf0b43`), before any image of this tip was registered; the production image of `cf365b98` writes its rows as before | | PR 671 |
 
 ## Current procedure
 
-What an operator runs at the tip of `rebuild`. rapid_docs' loop page,
+What an operator runs at the tip of `main`. rapid_docs' loop page,
 Starting a night, is the verbatim recipe for a night and its exit-code
-table; the README's Getting started runs one epoch locally.
+table; the README's Getting started is two worked examples, a local test
+(one HLWAS epoch by `scripts/dev.sh` and `loop --local`) and a flight
+program on SMDC (create, loop on Batch, check, stop, clean up).
 
 **The environment.** Account names come from rapid_systems, never from
 this repository. A night runs on a workstation under its own instance
@@ -360,8 +364,8 @@ in the Thursday maintenance window. The first job on 3.14 is run 170 on
 unset AWS_PROFILE            # the workstation's own instance role
 export AWS_REGION=us-east-1
 export PY=...                # the rapid environment's python3
-export PYTHONPATH=$PWD       # a checkout of rebuild
-export RAPID_PARAMETER_PATH=/rapid/rebuild   # the job definition's parameter tree
+export PYTHONPATH=$PWD       # a checkout of main
+export RAPID_PARAMETER_PATH=/rapid/pipeline   # the job definition's parameter tree
 unset PGHOST PGPORT PGDATABASE PGUSER PGPASSWORD
 export RAPIDPIPE_OUTPUTS_ROOT=s3://<the scratch bucket>/rapidpipe/foundation
 export RAPIDPIPE_BATCH_JOB_QUEUE=rapid-queue-prompt
@@ -375,24 +379,24 @@ Then, as `postgres`, in one transaction, `DROP SCHEMA public CASCADE`,
 `CREATE SCHEMA public` and `database/schema.sql`, then the grants:
 
 ```sql
-GRANT USAGE ON SCHEMA public TO rapid_rebuild_pipeline;
-GRANT SELECT, INSERT, UPDATE, DELETE, MAINTAIN ON ALL TABLES IN SCHEMA public TO rapid_rebuild_pipeline;
-GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO rapid_rebuild_pipeline;
+GRANT USAGE ON SCHEMA public TO rapid_pipeline;
+GRANT SELECT, INSERT, UPDATE, DELETE, MAINTAIN ON ALL TABLES IN SCHEMA public TO rapid_pipeline;
+GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO rapid_pipeline;
 ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
-  GRANT SELECT, INSERT, UPDATE, DELETE, MAINTAIN ON TABLES TO rapid_rebuild_pipeline;
+  GRANT SELECT, INSERT, UPDATE, DELETE, MAINTAIN ON TABLES TO rapid_pipeline;
 ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
-  GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO rapid_rebuild_pipeline;
+  GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO rapid_pipeline;
 GRANT USAGE ON SCHEMA public TO rapid_read;
 GRANT SELECT ON ALL TABLES IN SCHEMA public TO rapid_read;
 ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT SELECT ON TABLES TO rapid_read;
-GRANT EXECUTE ON FUNCTION create_catalog_child(text, double precision, integer) TO rapid_rebuild_pipeline;
-GRANT EXECUTE ON FUNCTION create_field_child(text, integer) TO rapid_rebuild_pipeline;
+GRANT EXECUTE ON FUNCTION create_catalog_child(text, double precision, integer) TO rapid_pipeline;
+GRANT EXECUTE ON FUNCTION create_field_child(text, integer) TO rapid_pipeline;
 ```
 
 Check: no table (`relkind` `r`, `p`) of `public` fails
-`has_table_privilege('rapid_rebuild_pipeline', oid,
+`has_table_privilege('rapid_pipeline', oid,
 'SELECT,INSERT,UPDATE,DELETE,MAINTAIN')` and no sequence fails
-`has_sequence_privilege(..., 'USAGE,SELECT,UPDATE')`; `rapid_rebuild_pipeline`
+`has_sequence_privilege(..., 'USAGE,SELECT,UPDATE')`; `rapid_pipeline`
 passes `has_function_privilege(..., 'create_catalog_child(text,double
 precision,integer)', 'EXECUTE')` and `has_function_privilege(...,
 'create_field_child(text,integer)', 'EXECUTE')`, the functions that make
@@ -416,18 +420,18 @@ one dated file, one granted statement as `postgres` on the database host
 (`podman exec -i rapid-postgres psql -U postgres -d rapid -X -v
 ON_ERROR_STOP=1`), applied once and recorded in its step.
 
-**The image.** rapid_systems' `containers/rapid-pipeline/build-rebuild.sh
-<sha>`, the full 40-character sha (a short one fails the deploy hook
-after the push), which tags the image `rebuild-<sha>-<base8>` after the
-first eight hex of its base image's digest, then its
-`cloudformation/release-hooks/deploy` with `RELEASE_TAG` and
-`RELEASE_IMAGE_DIGEST`, which registers the next `rapid-rebuild` revision
-and never moves `rapid-rebuild-production`'s: only `release-hooks/promote`
-repins production, from a retained release (rapid_docs
-`decision-production-retained-releases`). One deploy at a time
-(one stack). A proof submits the revision its own deploy printed, or,
-when two deploys meet one tag, the revision whose image digest the job
-definition shows. Never prove on `rapid-rebuild:85` or `:86`: both carry
+**The image.** rapid_systems' `rapidctl pipeline build <sha>`, the full
+40-character sha, which builds the image on the newest base, tags it
+`<sha>-<base8>` after the first eight hex of its base image's digest
+(its `RAPID_RELEASE_IDENTITY` is `<sha>`), and registers the next
+`rapid-pipeline` revision; it never moves `rapid-pipeline-production`:
+only `rapidctl pipeline promote <sha256:digest>` repins production, from
+an image already built and checked (rapid_docs
+`decision-production-retained-releases`). One build at a time
+(one stack). A proof submits the revision its own build printed, or,
+when two builds meet one tag, the revision whose image digest the job
+definition shows. The revisions and tags below are the names before the
+adoption window (`rapid-rebuild`, `rebuild-<sha>-<base8>`). Never prove on `rapid-rebuild:85` or `:86`: both carry
 PR 465's `ring_count` regression. Nor on `rapid-rebuild:91`
 (`rapid-rebuild-production:82`, PR 485 before its revert by PR 486) or
 `rapid-rebuild:92` (`rapid-rebuild-production:83`, ZOGY by default):
@@ -466,7 +470,7 @@ sha, `--overlay` the dataset's `rapidpipe/settings/datasets/*.toml`, and
 
 ```sh
 timeout 5400 $PY -m rapidpipe.cli.main loop --run $RUN --filters F146 --scas 8 \
-  --pointings 001_0001 --passes 1,2,3,4 --job-definition rapid-rebuild:<n> --interval 60
+  --pointings 001_0001 --passes 1,2,3,4 --job-definition rapid-pipeline:<n> --interval 60
 ```
 
 The bounds: HLWAS's are part 9 step 2's table; GBTDS gb1 61679.1449,
@@ -524,7 +528,8 @@ catalogs are under every difference job's `diff/` either way. Under SFFT
 the difference job scores every candidate with dev's RuBR-AT model
 (`[difference.rubrat]`), its ONNX export run on onnxruntime in the job's
 own process, loaded once per job for all four catalogs, fetched from the
-bucket the SSM parameter `model_bucket_parameter` names under
+bucket the SSM parameter `model_bucket_parameter`
+(`/rapid/pipeline/s3/inputs-bucket`, which the production job role reads too) names under
 `model_key`, `rubrat-onnx/2026-10-06_canonical9_seed42` (the `[kafka]`
 venue, no per-run `--set`; a run's `difference.rubrat.model_prefix`
 wins) and checked against its `SHA256SUMS`; `sources.rb` and `rblabel` hold it,
@@ -602,7 +607,7 @@ run 71's source root.
   `rp job run --job <id>` here. A wrong binding is undone with `rp
   official undo <group>`. `rp job local` with `[difference.paths]` at a
   checkout reproduces a difference failure in about two minutes. A fault
-  in the code is fixed by a pull request on `rebuild`, the image rebuilt
+  in the code is fixed by a pull request on `main`, the image rebuilt
   for the new commit, and a new run naming that commit, so the run and
   job records name the code that ran.
 

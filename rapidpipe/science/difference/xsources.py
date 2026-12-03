@@ -53,6 +53,7 @@ from typing import Any, Sequence
 
 import numpy as np
 
+from rapidpipe.science import psfmodel
 from rapidpipe.science.difference import columns
 from rapidpipe.science.load.catalogs import healpix_arrays, tessellation_ids
 
@@ -80,6 +81,19 @@ SEXTRACTOR_COLUMNS = (
     ("BWIN_IMAGE", "bwinimage"), ("FWHM_IMAGE", "fwhmimage"), ("CLASS_STAR", "classstar"),
     ("FLAGS", "flags"),
 )
+
+#: SExtractor's position uncertainties (not in `dev`'s table): catalog name, column.
+#: The windowed position's variances and covariance [pixel^2] and its error
+#: ellipse on the sky [deg]; a value that is not finite is null, and so is
+#: every value of a column the catalog does not have.
+POSITION_ERROR_COLUMNS = (
+    ("ERRX2WIN_IMAGE", "errx2win"), ("ERRY2WIN_IMAGE", "erry2win"), ("ERRXYWIN_IMAGE", "errxywin"),
+    ("ERRAWIN_WORLD", "errawinworld"), ("ERRBWIN_WORLD", "errbwinworld"),
+    ("ERRTHETAWIN_WORLD", "errthetawinworld"),
+)
+
+#: SExtractor's windowed second moments [pixel^2] (not in `dev`'s table), null as above.
+MOMENT_COLUMNS = (("X2WIN_IMAGE", "x2win"), ("Y2WIN_IMAGE", "y2win"), ("XYWIN_IMAGE", "xywin"))
 
 #: The extra columns of ``xsources``: computed name, column, integer-valued
 #: (`dev`'s loader's ``extra_cols``, in its order).
@@ -306,7 +320,14 @@ def _fit_chunk(index: np.ndarray) -> dict[str, np.ndarray]:
     inputs = _FIT_INPUTS
     psf = inputs["psf"]
     psf_ny, psf_nx = psf.shape
-    model = ImagePSF(psf, flux=np.sum(psf), x_0=(psf_nx - 1) / 2, y_0=(psf_ny - 1) / 2)
+    oversampling = inputs.get("oversampling", 1)
+    if oversampling == 1:
+        model = ImagePSF(psf, flux=np.sum(psf), x_0=(psf_nx - 1) / 2, y_0=(psf_ny - 1) / 2)
+    else:
+        # Not dev: an oversampled stamp ([psf] fit_model = "oversampled"), at unit flux.
+        model = ImagePSF(psfmodel.unit_flux(psf, oversampling), flux=1.0,
+                         x_0=(psf_nx - 1) / 2 / oversampling, y_0=(psf_ny - 1) / 2 / oversampling,
+                         oversampling=oversampling)
     photometry = PSFPhotometry(psf_model=model, fit_shape=inputs["fit_shape"],
                                aperture_radius=inputs["aperture_radius"],
                                xy_bounds=inputs["xy_bounds"])
@@ -333,7 +354,7 @@ def _fit_chunk(index: np.ndarray) -> dict[str, np.ndarray]:
 def photutils_columns(data: np.ndarray, error: np.ndarray, psf: np.ndarray, x0, y0, *,
                       fwhm: float, fit_shape: Sequence[int], aperture_radius: float,
                       snap_radius: int = 1, xy_bounds=None,
-                      num_processes: int = 1) -> dict[str, np.ndarray]:
+                      num_processes: int = 1, oversampling: int = 1) -> dict[str, np.ndarray]:
     """`dev`'s ``compute_photutils_cols_for_diff_image``, on arrays and zero-based positions.
 
     Parameters
@@ -358,6 +379,9 @@ def photutils_columns(data: np.ndarray, error: np.ndarray, psf: np.ndarray, x0, 
         PSFPhotometry's bound on how far a fitted position moves; None leaves it free.
     num_processes : int, optional
         Forked processes the fits are split among; the results do not depend on it.
+    oversampling : int, optional
+        ``psf``'s oversampling (:func:`rapidpipe.science.psfmodel.oversampling`); 1, `dev`'s
+        detector-sampled stamp, unless ``[psf] fit_model`` is ``"oversampled"``.
 
     Returns
     -------
@@ -421,7 +445,8 @@ def photutils_columns(data: np.ndarray, error: np.ndarray, psf: np.ndarray, x0, 
     _FIT_INPUTS = {"data": np.where(mask, 0.0, data), "mask": mask,
                    "error": np.where(mask, 1.0, error), "psf": np.asarray(psf, dtype=np.float64),
                    "fit_shape": tuple(int(s) for s in fit_shape),
-                   "aperture_radius": aperture_radius, "xy_bounds": xy_bounds, "x0": x0, "y0": y0}
+                   "aperture_radius": aperture_radius, "xy_bounds": xy_bounds, "x0": x0, "y0": y0,
+                   "oversampling": int(oversampling)}
     processes = max(1, min(int(num_processes), len(index)))
     try:
         if processes > 1:
@@ -475,7 +500,7 @@ def fit_selection(catalog, pixel: dict[str, np.ndarray], naxis1: int, naxis2: in
 
 
 def extra_columns(catalog, data: np.ndarray, error: np.ndarray, psf: np.ndarray,
-                  settings: dict[str, Any]) -> tuple[dict[str, np.ndarray], int]:
+                  settings: dict[str, Any], oversampling: int = 1) -> tuple[dict[str, np.ndarray], int]:
     """`dev`'s ``compute_extra_cols_sxtractor`` but RuBR-AT, which the stage adds (:func:`rb_input`).
 
     Parameters
@@ -487,6 +512,8 @@ def extra_columns(catalog, data: np.ndarray, error: np.ndarray, psf: np.ndarray,
     settings : dict
         The stage's ``[difference]`` table: ``sumrat``, ``extra_catalog_cols``,
         ``psfcat_diffimage`` and ``xsources_database_prefilter`` (:func:`prefilter_table`).
+    oversampling : int, optional
+        ``psf``'s oversampling, for :func:`photutils_columns`.
 
     Returns
     -------
@@ -513,7 +540,8 @@ def extra_columns(catalog, data: np.ndarray, error: np.ndarray, psf: np.ndarray,
                                fit_shape=fit_shape, aperture_radius=float(p["aperture_radius"]),
                                snap_radius=int(e["photutils_cols_snap_radius"]),
                                xy_bounds=e["photutils_cols_xy_bounds"] or None,
-                               num_processes=int(e["photutils_cols_num_processes"]))
+                               num_processes=int(e["photutils_cols_num_processes"]),
+                               oversampling=oversampling)
     for name in PHOTUTILS_COLUMNS:
         values = np.full(len(catalog), np.nan)
         values[index] = fitted[name]
@@ -629,8 +657,8 @@ def xsource_rows(catalog, extra: dict[str, np.ndarray], *, isdiffpos: bool, key:
     Returns
     -------
     tuple
-        The columns of :data:`SEXTRACTOR_COLUMNS` and :data:`EXTRA_COLUMNS`
-        and the set's own (``xsid`` not among them), for the kept rows; and
+        The columns of :data:`SEXTRACTOR_COLUMNS`, :data:`POSITION_ERROR_COLUMNS`,
+        :data:`MOMENT_COLUMNS` and :data:`EXTRA_COLUMNS` and the set's own (``xsid`` not among them), for the kept rows; and
         the number of rows read.
     """
     n = len(catalog)
@@ -641,6 +669,10 @@ def xsource_rows(catalog, extra: dict[str, np.ndarray], *, isdiffpos: bool, key:
     rows = np.flatnonzero(keep)
     m = len(rows)
     out: dict[str, Any] = {name: np.asarray(catalog[source])[rows] for source, name in SEXTRACTOR_COLUMNS}
+    for source, name in POSITION_ERROR_COLUMNS + MOMENT_COLUMNS:   # null when the catalog lacks the column
+        values = (np.asarray(catalog[source], dtype=np.float64)[rows] if source in catalog.colnames
+                  else np.full(m, np.nan))
+        out[name] = np.where(np.isfinite(values), values, np.nan)
     for name, column, _ in EXTRA_COLUMNS:
         out[column] = (np.asarray(extra[name], dtype=np.float64)[rows] if name in extra
                        else np.full(m, np.nan))
@@ -692,11 +724,16 @@ def xsources_table(parts: Sequence[dict[str, np.ndarray]]):
             table[name] = pa.array(np.round(np.where(finite, values, 0)).astype(np.int16), mask=~finite)
         else:
             table[name] = pa.array(np.where(finite, values, 0.0), mask=~finite)
+    for _, name in POSITION_ERROR_COLUMNS + MOMENT_COLUMNS:
+        values = joined(name).astype(np.float64)
+        finite = np.isfinite(values)
+        table[name] = pa.array(np.where(finite, values, 0.0), mask=~finite)
     return pa.table(table)
 
 
 __all__: Sequence[str] = (
-    "CATALOG_FILL_VALUE", "EDGE_MARGIN", "EXTRA_COLUMNS", "PHOTUTILS_COLUMNS", "SEXTRACTOR_COLUMNS", "aperture_snr",
+    "CATALOG_FILL_VALUE", "EDGE_MARGIN", "EXTRA_COLUMNS", "MOMENT_COLUMNS", "PHOTUTILS_COLUMNS", "POSITION_ERROR_COLUMNS",
+    "SEXTRACTOR_COLUMNS", "aperture_snr",
     "catalog_extra_columns", "daofind_columns", "extra_columns", "fit_selection", "photutils_columns",
     "positions_within_image", "prefilter", "prefilter_table", "rb_input", "read_catalog", "snap_to_daofind_peak", "threshold",
     "xsource_rows", "xsources_table",

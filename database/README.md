@@ -4,7 +4,7 @@ The `rapid` PostgreSQL database schema and the sky-tessellation helpers
 the pipeline imports.
 
 - [`schema.sql`](schema.sql): the foundation schema (foundation plan v5,
-  Part 1): the scientific tables with a job on every row, `runs`, `jobs`,
+  Part 1): the scientific tables with a job on every row, `datasets`, `runs`, `jobs`,
   `job_inputs`, `official` and the `<table>_official` views. It is applied
   to an empty PostgreSQL 18 database in one run, by CI
   (`foundation.yml`) and by hand:
@@ -94,7 +94,43 @@ the pipeline imports.
   `2026-11-17-survey-programs.sql`, `2026-11-18-refimmeta.sql`,
   `2026-11-20-exposure-ids.sql` (the last after the other two; it records
   every exposure already stored under the id it has and refuses, changing
-  nothing, where it cannot).
+  nothing, where it cannot), then `2026-11-20-run-stopped.sql` (three
+  nullable columns on `runs`, which `rapidpipe run stop` writes), then
+  `2026-11-23-pixel-area-map.sql` (one nullable column on `l2files`,
+  which intake writes), then `2026-11-24-datasets.sql` (the `datasets`
+  table, every dataset the existing runs name registered in it, then the
+  foreign key from `runs.dataset`), then `2026-11-24-psfs-psf-set.sql`
+  (`psfs.psf_set`, the reference PSF's set in its key and in
+  `psfs_official`'s key match), then `2026-11-30-xsources-shape-and-mjdmid.sql`
+  (nine nullable columns on `xsources` and, by inheritance, every child,
+  which the difference stage writes, and `mjdmid`, the exposure's
+  mid-time, on `l2files`, which intake writes, and on `forced` and every
+  child, which the packet stage writes). `2026-12-01-pipeline-role.sql` is
+  not a schema change: it renames the pipeline's login
+  `rapid_rebuild_pipeline` to `rapid_pipeline` in the adoption window (and
+  its rehearsal), dropping the retired login of that name; its header is the
+  whole procedure, the secret's commands and the test login included.
+
+  Applying one is one command, run by whoever merges the pull request that
+  adds it, from their own workstation under its instance role, with no
+  profile and no database login of their own: in a rapid_systems checkout,
+
+  ```
+  cloudformation/apply-dated-sql.sh <path to the dated file>
+  ```
+
+  It pipes the file to `psql -X -v ON_ERROR_STOP=1` as `postgres` on the
+  database host, prints psql's output and exits 0 only when the file applied
+  (rapid_systems' operator runbook, "Apply a dated schema file", gives the
+  checks around it). "As postgres" in a file's header names the role the
+  statements run as, not a person. A file is one transaction, so a failure
+  leaves the database as it was. Nothing records which files a database has
+  taken but the runbook page, so a second application is the file's own
+  behaviour: one that only adds missing rows (`2026-11-17-survey-programs.sql`)
+  adds none; one that adds a table or a column fails at that statement and
+  changes nothing. A person's own database login cannot apply one: it may not
+  create in `public`, and a table it owned would lack the grants the
+  pipeline's roles get from `postgres`'s default privileges.
 - [`queries.sql`](queries.sql): the read queries the official views
   answer (foundation plan v5, Part 2): the plan's eight (as eleven
   statements: packet history three ways, lineage up and down) and the

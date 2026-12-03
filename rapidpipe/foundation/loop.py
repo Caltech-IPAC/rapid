@@ -65,8 +65,8 @@ the reference on. ``--dry-run`` (:func:`dry_run`) prints one pass's plan and
 does nothing: it reads the ids ``exposure_ids`` already holds and assigns
 none, so an exposure never seen plans with ``expid`` null and is named under
 ``unassigned``; ``--local`` runs each planned submission here through ``job
-local``'s path, in stage order, with no Batch, no reconcile, no rerun and
-no publish sweep (a packet job sends its own set), passes repeating at once
+local``'s path, in stage order, with no Batch, no reconcile and no rerun,
+passes repeating at once
 until one drains; ``--stage NAME`` (:func:`cut_to_stage`) keeps one stage's
 submissions and, since such a pass cannot drain, implies ``--once``.
 
@@ -83,6 +83,17 @@ too, the job stays ``failed``.
 
 A pass submits at most the run's ``[batch] max_submissions_per_pass``, in
 stage order; the rest are ``deferred`` to the next pass.
+
+A pass submits a difference only while the run's differences in Batch
+(pending: submitted and not ended) number fewer than the run's ``[batch]
+max_differences_in_flight`` (:data:`DIFFERENCES_IN_FLIGHT` for a run whose
+settings lack the key); the rest are ``deferred_differences``, planned again
+by the next pass. It guards against the publish queue feeding itself on
+overlapping sky: a difference publishes under the locks of its fields, about
+two publishers hold them at once however many wait, and a waiting job holds
+its Batch slot until Batch's attempt limit ends it. The ceiling is that
+publish step, not this number, and a run on sky that does not overlap
+raises it by ``--set`` at ``run create``. No other stage is capped.
 
 Spot, a probe and never production (Ben, 2026-10-24), only when the run's
 ``[batch.spot]`` names a ``queue`` (:func:`assign_queues`, :func:`reconcile`):
@@ -120,8 +131,9 @@ One pass, in order:
   ``psfs`` key has no official row, scoped to the first new stem of that
   SCA and expecting the key unbound, unless a ``psf`` job of this run
   already serves the pair (pending, failed or published). That SCA's stems
-  wait for intake until the row is official. (The reference PSF is the
-  difference job's own measurement, not a product.)
+  wait for intake until the row is official. (A reference PSF is the
+  difference job's own measurement or an imported set's row, never this
+  job's.)
 - ``intake``: a job per listed ``_cal.asdf`` stem the selection admits for
   which no intake job of the dataset is published and no intake job of this
   run exists, and whose filter and SCA have official PSFs, at most
@@ -142,6 +154,19 @@ One pass, in order:
   min_frames`` of them; its scope's SCA is the first in order among the
   rows that will be differenced against it. A dithered visit's later
   epoch so gets a reference from earlier epochs centred in other fields.
+  With ``[reference.psfcat] enabled`` its PSF follows ``[difference]
+  reference_psf``: it names the official science ``psfs`` row of its
+  filter and scope SCA under ``"measured"`` and ``"science"``, the run's
+  set's row under ``"precomputed"`` and under ``"measured"`` with a set
+  named, and under ``"measured"`` it expects the 18 reference ``psfs``
+  keys of set ``refimage-<field>-<filter>`` its measured PSF binds, each
+  naming the binding it replaces. A missing set row stops the pass with
+  ``NotFound``; a missing science row plans a ``psf`` job for the pair
+  from one of the reference's stems (unless one of the run serves it) and
+  holds the reference under ``held`` until the row is official. A
+  reference graded status 0 is published with its binding refused, so it
+  is reported under ``failed``, holds its field and filter in the run, and
+  gets no difference.
 - With ``[reference.selection] selection_type = "coverage"``
   (``rapidpipe.products.coverage``) the frames are chosen by how much of the
   reference they cover: the candidates are the selected official rows of the
@@ -170,21 +195,23 @@ One pass, in order:
 - ``difference``: a job per official L2 row whose field has an official
   reference and whose key has no official difference and no difference job
   of this run pending or failed. It associates its sources with the
-  field's objects as they stand when it reads them, in any order.
+  field's objects as they stand when it reads them, in any order. Under
+  ``[difference] reference_psf = "precomputed"``, and under ``"measured"``
+  with a ``reference_psf_set`` named (its fallback), it also names the
+  official reference ``psfs`` row of that set, filter and SCA; with none
+  official the pass stops with ``NotFound``, as for a missing science PSF.
 - ``packet``: a job per official source set of a selected key with no
   official packet set and no packet job of this run pending or failed,
   naming the reference, the dataset's catalogs whose ``[packet] <name>_match``
   is on (``gaia``, ``ned``, ``lvs``; a missing one is a usage error), the science PSF and the
   source set; it reads the object catalog and the forced window as they
   stand at its read (``rapidpipe.stages.packet``).
-- ``kafka``: the caller's ``publish()`` over the run's unstamped official
-  packet sets: each packet job sends its own set as its last act, so this
-  is the recovery sweep for a set whose job died before its
-  acknowledgements, and a set still inside its job's send window is
-  reported under ``sets_waiting`` and keeps the selection from draining.
-  ``sets_late`` counts the run's sets a sweep sent after that window, so
-  a failing container send shows in the pass line once the sweep has
-  sent its set (none in a healthy run whose gate held nothing).
+
+A pass sends nothing to Kafka and does not wait for a send: each packet
+job sends its own set as its last act, and the recovery sweep for a set
+whose job died before its acknowledgements is ``rapidpipe publish --run``,
+run beside the loop as its own process
+(:mod:`rapidpipe.foundation.publish_kafka` says why).
 """
 
 from __future__ import annotations
@@ -200,7 +227,7 @@ import psycopg2.extras
 from rapidpipe.foundation import attempts
 from rapidpipe.foundation.official import NotFound
 from rapidpipe.products import coverage
-from rapidpipe.products.filters import RAPID_TO_ROMAN_FILTER_NAMES, rapid_filter_name
+from rapidpipe.products.filters import RAPID_TO_ROMAN_FILTER_NAMES, rapid_filter_name, refimage_psf_set
 from rapidpipe.products.storage import split_source_root
 
 #: A SOC L2 stem, the fields the selection reads (the intake stage parses all of them).
@@ -227,6 +254,11 @@ LITE_SUFFIX = "_cal_lite.fits.gz"
 #: The readers whose data have no passes: a pointing is one integer.
 PASSLESS = (OPENUNIVERSE, RIMTIMSIM)
 PENDING = ("launched", "running")
+
+#: ``[batch] max_differences_in_flight`` for a run whose settings lack the key (a run created
+#: before the key shipped: a run's settings are frozen at ``run create``); the shipped
+#: setting's value, its measurement in foundation-thin.toml's comment.
+DIFFERENCES_IN_FLIGHT = 500
 #: Batch's job states before it ends one (``SUCCEEDED`` and ``FAILED`` end it).
 BATCH_ACTIVE = ("SUBMITTED", "PENDING", "RUNNABLE", "STARTING", "RUNNING")
 STAGES = ("psf", "intake", "reference", "difference", "packet")
@@ -283,9 +315,24 @@ class Selection:
         Returns
         -------
         Selection
-            The parsed selection; ``ValueError`` names a malformed term, a stem of another
-            reader or no reader, or a window whose low end is above its high end.
+            The parsed selection; ``ValueError`` names the term and its text when it is
+            malformed, a stem of another reader or no reader, or a window whose low end is
+            above its high end.
         """
+        def numbers(term: str, text: str, convert=int) -> frozenset | None:
+            if text == "all":
+                return None
+            try:
+                return frozenset(convert(part) for part in text.split(","))
+            except ValueError as exc:
+                raise ValueError(f"--{term} {text}: {exc}") from exc
+
+        def pointing(part: str) -> tuple[int, int]:
+            visit, sep, exposure = part.partition("_")
+            if not sep:
+                raise ValueError(f"{part!r} is not VVV_EEEE")
+            return int(visit), int(exposure)
+
         prefixes = None
         if exposures != "all":
             prefixes = tuple(sorted({p.strip() for p in exposures.split(",") if p.strip()}))
@@ -294,10 +341,9 @@ class Selection:
         if reader in PASSLESS:
             if passes != "all":
                 raise ValueError(f"a {reader} selection has no passes: select its pointings")
-            points = None if pointings == "all" else frozenset(int(p) for p in pointings.split(","))
+            points = numbers("pointings", pointings)
         else:
-            points = None if pointings == "all" else frozenset(
-                (int(v), int(e)) for v, e in (p.split("_") for p in pointings.split(",")))
+            points = numbers("pointings", pointings, pointing)
         named = keys = None
         if stems != "all":
             named = frozenset(s.strip() for s in (stems.split(",") if isinstance(stems, str) else stems)
@@ -311,14 +357,41 @@ class Selection:
         window = None
         if mjd != "all":
             lo, _, hi = mjd.partition("-")
-            window = (float(lo), float(hi))
+            try:
+                window = (float(lo), float(hi))
+            except ValueError as exc:
+                raise ValueError(f"--mjd {mjd}: expected LO-HI: {exc}") from exc
             if window[0] > window[1]:
                 raise ValueError(f"--mjd {mjd}: the window's low end is above its high end")
         return cls(None if filters == "all" else frozenset(f.strip().upper() for f in filters.split(",")),
-                   None if scas == "all" else frozenset(int(s) for s in scas.split(",")), points,
-                   None if passes == "all" else frozenset(int(p) for p in passes.split(",")), reader, prefixes,
-                   None if programs == "all" else frozenset(int(p) for p in programs.split(",")),
+                   numbers("scas", scas), points, numbers("passes", passes), reader, prefixes,
+                   numbers("programs", programs),
                    None if fixed_program == "" else int(fixed_program), named, keys, window, mjd_hi_exclusive)
+
+    def admitted_by_term(self, stems: Iterable[str]) -> tuple[int, dict[str, int]]:
+        """How many of ``stems`` each file-bounding term admits by itself, to name the one that admits none.
+
+        Parameters
+        ----------
+        stems : iterable of str
+            Every stem under the source root, of any filter.
+
+        Returns
+        -------
+        tuple of (int, dict)
+            The stems the run's reader reads at all, and, for each of ``filters``, ``scas``,
+            ``pointings``, ``passes``, ``exposures``, ``programs`` and ``stems`` that is set, the
+            count that term alone admits. The MJD window bounds rows, not files, and is not a term here.
+        """
+        stems = list(stems)
+        alone = Selection(None, None, None, reader=self.reader, fixed_program=self.fixed_program)
+
+        def count(selection: "Selection") -> int:
+            return sum(selection.admits_stem(s) is not None for s in stems)
+
+        terms = ("filters", "scas", "pointings", "passes", "exposures", "programs", "stems")
+        return count(alone), {term: count(dataclasses.replace(alone, **{term: getattr(self, term)}))
+                              for term in terms if getattr(self, term) is not None}
 
     def admits_name(self, name: str) -> bool:
         """Whether an exposure's name is selected: it starts with one of ``exposures``, or there are none."""
@@ -611,7 +684,7 @@ class Snapshot:
     fids: dict[str, int]
     published_stems: set[str]
     jobs: list[dict]
-    psfs: dict[tuple[int, int, str], tuple[int, int]]          # (fid, sca, kind) -> (job, binding)
+    psfs: dict[tuple[int, int, str, str | None], tuple[int, int]]  # (fid, sca, kind, psf_set) -> (job, binding)
     exposures: set[int]                                          # expids with an open binding
     l2: dict[tuple[int, int, int], dict]                         # key -> {field, overlapfields, mjdobs, job, stem, program, ra0, dec0, corners}
     refs: dict[tuple[int, int], int]                             # (field, fid) -> job
@@ -670,8 +743,8 @@ def snapshot(conn, run: int) -> Snapshot:
     return Snapshot(
         dataset=d, survey=meta[0]["survey"], settings=meta[0]["settings"], fids=fids,
         published_stems=stems, jobs=jobs,
-        psfs={(int(b["key"]["fid"]), int(b["key"]["sca"]), b["key"]["kind"]): (b["job"], b["id"])
-              for b in by["psfs"]},
+        psfs={(int(b["key"]["fid"]), int(b["key"]["sca"]), b["key"]["kind"], b["key"].get("psf_set")):
+              (b["job"], b["id"]) for b in by["psfs"]},
         exposures={int(b["key"]["expid"]) for b in by["exposures"]},
         l2=l2,
         refs={(int(b["key"]["field"]), int(b["key"]["fid"])): b["job"] for b in by["refimages"]},
@@ -812,7 +885,8 @@ def _fid(band: str, fids: dict[str, int]) -> int:
     for name, fid in fids.items():
         if name[1:] == band[1:]:
             return fid
-    raise NotFound(f"no filters row for {band}")
+    known = ", ".join(sorted("F" + name[1:] for name in fids))
+    raise NotFound(f"no filters row for {band}; the filters table holds {known}")
 
 
 def reference_center(reference: dict, field: int) -> tuple[float, float]:
@@ -890,6 +964,104 @@ def select_by_coverage(reference: dict, pool: list[tuple[tuple, dict]],
     return held
 
 
+def psf_input(snap: Snapshot, fid: int, sca: int, kind: str = "science",
+              psf_set: str | None = None) -> dict:
+    """The official PSF of a filter and SCA as a job's input row, with the binding it was read through.
+
+    Parameters
+    ----------
+    snap : Snapshot
+        The pass's read of the tables.
+    fid, sca : int
+        The filter and SCA.
+    kind : str
+        The ``psfs`` key's kind, ``science`` by default.
+    psf_set : str or None
+        The reference PSF set the row belongs to; ``None`` for a science PSF.
+
+    Returns
+    -------
+    dict
+        ``{"product", "key", "source_job", "binding"}``; ``NotFound`` when the dataset has no
+        official row of that key.
+    """
+    if (fid, sca, kind, psf_set) not in snap.psfs:
+        named = f" of set {psf_set!r}" if psf_set else ""
+        raise NotFound(f"no official {kind} psfs row{named} for fid {fid} sca {sca} in {snap.dataset}")
+    job, binding = snap.psfs[fid, sca, kind, psf_set]
+    key = {"dataset": snap.dataset, "fid": fid, "sca": sca, "kind": kind}
+    if psf_set:
+        key["psf_set"] = psf_set
+    return {"product": "psfs", "key": key, "source_job": job, "binding": binding}
+
+
+def reference_psf_mode(snap: Snapshot) -> tuple[str, str, bool]:
+    """The run's ``[difference] reference_psf`` mode, its ``reference_psf_set``, and whether a job
+    that may read the set names its row.
+
+    Parameters
+    ----------
+    snap : Snapshot
+        The pass's read of the tables.
+
+    Returns
+    -------
+    tuple of (str, str, bool)
+        The mode (``measured`` when the body has none), the set's name (empty when none), and
+        True under ``"precomputed"``, and under ``"measured"`` with a set named (its fallback).
+    """
+    settings = snap.settings.get("difference", {})
+    reference_set = settings.get("reference_psf_set", "")
+    mode = settings.get("reference_psf", "measured")
+    return mode, reference_set, mode == "precomputed" or (mode == "measured" and bool(reference_set))
+
+
+def reference_psf_inputs(snap: Snapshot, fid: int, sca: int) -> list[dict]:
+    """The reference PSF set's row a difference job names, when the run's settings bind one.
+
+    Parameters
+    ----------
+    snap : Snapshot
+        The pass's read of the tables.
+    fid, sca : int
+        The filter and SCA.
+
+    Returns
+    -------
+    list of dict
+        One :func:`psf_input` row of ``[difference] reference_psf_set`` under ``reference_psf =
+        "precomputed"``, and under ``"measured"`` with a set named (its fallback); else empty.
+        ``NotFound`` when the set has no official row of the filter and SCA.
+    """
+    _, reference_set, bind_reference = reference_psf_mode(snap)
+    return [psf_input(snap, fid, sca, "reference", reference_set)] if bind_reference else []
+
+
+def packet_catalogs(snap: Snapshot) -> list[str]:
+    """The catalogs a packet job names: each of ``gaia``, ``ned``, ``lvs`` and ``ss`` whose
+    ``[packet] <name>_match`` is on.
+
+    Parameters
+    ----------
+    snap : Snapshot
+        The pass's read of the tables.
+
+    Returns
+    -------
+    list of str
+        The names, in that order; ``NotFound`` names any the dataset has no official
+        ``catalogs`` binding for.
+    """
+    # A switch the run's body lacks is off: the body was resolved before that catalog
+    # existed and the run never named it (ss joined on 2026-11-12).
+    wanted = [n for n in ("gaia", "ned", "lvs", "ss") if snap.settings["packet"].get(f"{n}_match", False)]
+    missing = [n for n in wanted if n not in snap.catalogs]
+    if missing:
+        raise NotFound(f"the run has no official catalogs binding named {', '.join(missing)} for the"
+                       f" packet stage, and [packet] {', '.join(f'{n}_match' for n in missing)} is on")
+    return wanted
+
+
 def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
          max_intake: int = 100, max_submissions: int | None = None,
          ids: Mapping[str, int | None] | None = None) -> tuple[list[dict], dict]:
@@ -907,7 +1079,11 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
     With ``max_submissions``, only the first that many are made, in stage order, and
     ``deferred`` counts the rest; the next pass plans them again. (An exposure's
     ``exposures`` expectation rides on its first SCA's intake, earlier in the order than
-    its other SCAs', so a cut never strands it.) A job published but refused its binding
+    its other SCAs', so a cut never strands it.) A difference is planned only while the
+    run's pending differences and the pass's own number fewer than the run's ``[batch]
+    max_differences_in_flight`` (:data:`DIFFERENCES_IN_FLIGHT` without the key), and
+    ``deferred_differences`` counts the rest; no other stage is held by it, and a value under
+    1, which would defer every difference for ever, is a ``ValueError``. A job published but refused its binding
     (``refusal`` set) is reported under ``failed`` with a failed one, each with its
     ``refusal``, and like a failed one holds its key: neither is submitted again.
     """
@@ -930,12 +1106,10 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
     def scope_l2(job):
         return int(job["scope"]["expid"]), int(job["scope"]["sca"]), int(job["scope"]["fid"])
 
-    def psf(fid, sca, kind):
-        if (fid, sca, kind) not in snap.psfs:
-            raise NotFound(f"no official {kind} psfs row for fid {fid} sca {sca} in {d}")
-        job, binding = snap.psfs[fid, sca, kind]
-        return {"product": "psfs", "key": {"dataset": d, "fid": fid, "sca": sca, "kind": kind},
-                "source_job": job, "binding": binding}
+    def psf(fid, sca, kind, psf_set=None):
+        return psf_input(snap, fid, sca, kind, psf_set)
+
+    psf_mode, reference_set, bind_reference = reference_psf_mode(snap)
 
     out: list[dict] = []
     stems = list(stems)
@@ -953,14 +1127,18 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
     for stem in new:
         a = admitted[stem]
         pair = (fids[a["filter"]], a["sca"])
-        if (*pair, "science") not in snap.psfs:
+        if (*pair, "science", None) not in snap.psfs:
             unready.setdefault(pair, stem)
-    for (fid, sca), stem in sorted(unready.items()):
-        if (fid, sca) in served:
-            continue
+    def psf_job(fid, sca, stem):
+        served.add((fid, sca))
         out.append({"stage": "psf", "scope": {"dataset": d, "file": stem}, "inputs": [],
                     "expects": [{"product": "psfs", "key": {"dataset": d, "fid": fid, "sca": sca,
                                                             "kind": "science"}, "binding": None}]})
+
+    for (fid, sca), stem in sorted(unready.items()):
+        if (fid, sca) in served:
+            continue
+        psf_job(fid, sca, stem)
     ready_stems = [s for s in new if (fids[admitted[s]["filter"]], admitted[s]["sca"]) not in unready]
     for stem in ready_stems[:max_intake]:
         a = admitted[stem]
@@ -983,6 +1161,18 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
     intake_pending = bool(pending["intake"])
     bound = snap.settings["reference"]["selection"].get("before_mjd")
     after = {k: v for k, v in selected.items() if bound is None or v["mjdobs"] >= float(bound)}
+
+    def reference_psf_wait(fid, sca, rows):
+        """Plan the science PSF a reference needs from one of its stems, once, and say why it waits."""
+        if (fid, sca) in served:
+            return f"waits for the official science psfs row of fid {fid} sca {sca}"
+        stems = [selected[e, s, fid].get("stem") for e, s, _ in rows if s == sca]
+        stems += [row.get("stem") for (_, s, f), row in sorted(selected.items()) if (s, f) == (sca, fid)]
+        stem = next((x for x in stems if x), None)
+        if stem is None:
+            return f"no official science psfs row of fid {fid} sca {sca}, and no stem to plan its psf job from"
+        psf_job(fid, sca, stem)
+        return f"waits for the official science psfs row of fid {fid} sca {sca}, its psf job planned"
 
     # Reference: per (field, filter) a row to be differenced has as its own field, from the rows
     # (before the bound, when set) whose overlapfields list it ("nframes") or any tile under the
@@ -1013,6 +1203,9 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
         skip = set(snap.refs) | held_refs
         held_why = select_by_coverage(snap.settings["reference"], pool,
                                       {need: rows for need, rows in frames.items() if need not in skip})
+    # With [reference.psfcat] on, the reference's PSF follows [difference] reference_psf.
+    psfcat_on = bool(snap.settings["reference"].get("psfcat", {}).get("enabled", False))
+    filter_names = {fid: name for name, fid in snap.fids.items()}
     held = []
     if ready:
         for (field, fid), rows in sorted(frames.items()):
@@ -1023,23 +1216,50 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
                 continue
             if mode == "nframes" and len(rows) < min_frames:
                 continue
+            sca = scope_sca[field, fid]
+            psf_inputs, psf_expects = [], []
+            if psfcat_on and psf_mode in ("measured", "science"):
+                if (fid, sca, "science", None) not in snap.psfs:
+                    held.append({"field": field, "fid": fid, "reason": reference_psf_wait(fid, sca, rows)})
+                    continue
+                psf_inputs.append(psf(fid, sca, "science"))
+            if psfcat_on and bind_reference:
+                psf_inputs.insert(0, psf(fid, sca, "reference", reference_set))
+            if psfcat_on and psf_mode == "measured":
+                stored = refimage_psf_set(field, filter_names[fid])
+                psf_expects = [{"product": "psfs",
+                                "key": {"dataset": d, "fid": fid, "sca": s, "kind": "reference", "psf_set": stored},
+                                "binding": snap.psfs.get((fid, s, "reference", stored), (None, None))[1]}
+                               for s in range(1, 19)]
             held_refs.add((field, fid))
-            out.append({"stage": "reference", "scope": {"field": field, "fid": fid, "sca": scope_sca[field, fid]},
-                        "inputs": [{"product": "l2files", "key": key(e, s, fid), "source_job": j}
-                                   for e, s, j in rows],
+            out.append({"stage": "reference", "scope": {"field": field, "fid": fid, "sca": sca},
+                        "inputs": [*[{"product": "l2files", "key": key(e, s, fid), "source_job": j}
+                                     for e, s, j in rows], *psf_inputs],
                         "expects": [{"product": "refimages",
-                                     "key": {"dataset": d, "field": field, "fid": fid}, "binding": None}]})
+                                     "key": {"dataset": d, "field": field, "fid": fid}, "binding": None},
+                                    *psf_expects]})
 
-    # Difference: per official L2 row with an official reference, after the bound when one is set.
+    # Difference: per official L2 row with an official reference, after the bound when one is set,
+    # while the run has room under its cap on differences in Batch.
+    in_flight_cap = snap.settings.get("batch", {}).get("max_differences_in_flight", DIFFERENCES_IN_FLIGHT)
+    if in_flight_cap < 1:
+        raise ValueError(f"[batch] max_differences_in_flight {in_flight_cap!r} is under 1: no difference would run")
+    room = in_flight_cap - len(pending["difference"])
+    deferred_differences = 0
     held_diffs = {scope_l2(j) for j in taken["difference"]}
     for k, row in sorted(after.items()):
         expid, sca, fid = k
         ref = snap.refs.get((row["field"], fid))
         if ref is None or k in snap.diffs or k in held_diffs:
             continue
+        reference_psf = reference_psf_inputs(snap, fid, sca)
+        if room <= 0:
+            deferred_differences += 1
+            continue
+        room -= 1
         out.append({"stage": "difference", "scope": {"expid": expid, "sca": sca, "fid": fid},
                     "inputs": [{"product": "l2files", "key": key(*k), "source_job": row["job"]},
-                               psf(fid, sca, "science"),
+                               psf(fid, sca, "science"), *reference_psf,
                                {"product": "refimages", "key": {"dataset": d, "field": row["field"],
                                                                 "fid": fid}, "source_job": ref}],
                     "expects": [{"product": "diffimages", "key": key(*k), "binding": None},
@@ -1050,13 +1270,7 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
     for k, row in sorted(after.items()):
         if k not in snap.sources or k in snap.packets or k in packet_keys:
             continue
-        # A switch the run's body lacks is off: the body was resolved before that catalog
-        # existed and the run never named it (ss joined on 2026-11-12).
-        wanted = [n for n in ("gaia", "ned", "lvs", "ss") if snap.settings["packet"].get(f"{n}_match", False)]
-        missing = [n for n in wanted if n not in snap.catalogs]
-        if missing:
-            raise NotFound(f"the run has no official catalogs binding named {', '.join(missing)} for the"
-                           f" packet stage, and [packet] {', '.join(f'{n}_match' for n in missing)} is on")
+        wanted = packet_catalogs(snap)
         expid, sca, fid = k
         out.append({"stage": "packet", "scope": {"expid": expid, "sca": sca, "fid": fid},
                     "inputs": [{"product": "refimages", "key": {"dataset": d, "field": row["field"],
@@ -1074,6 +1288,7 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
     spot = snap.settings.get("batch", {}).get("spot") or {}
     assign_queues(out, spot if spot.get("queue") else None)
     counts = {"listed": len(stems), "admitted": len(admitted), "new": len(new), "deferred": deferred,
+              "deferred_differences": deferred_differences,
               "submitted": {s: sum(1 for o in out if o["stage"] == s) for s in STAGES},
               "pending": {s: len(pending[s]) for s in STAGES},
               "failed": [{"job": j["id"], "stage": j["stage"], "scope": j["scope"],
@@ -1120,21 +1335,25 @@ def dry_run(conn_factory: Callable[[], Any], run: int, selection: Selection, ste
 
 
 def run_pass(conn_factory: Callable[[], Any], run: int, selection: Selection, stems: list[str],
-             submit: Callable[[dict], Any], publish: Callable[[], dict] | None,
+             submit: Callable[[dict], Any],
              max_intake: int = 100, batch: Any = None,
              rerun: Callable[[int, str], Any] | None = None,
-             held_sets: Callable[[], list[dict]] | None = None, spot: dict | None = None,
-             stage: str | None = None) -> dict:
+             unsent_sets: Callable[[], list[dict]] | None = None, spot: dict | None = None,
+             stage: str | None = None, queue: str = "prompt") -> dict:
     """One pass: reconcile with ``batch`` (a Batch client) when given, rerun once through ``rerun``
     (``(job, stage)``, on the prompt queue) each job whose container died for a reason not the
     code's, or whose Spot submission ended unpublished or was hedged (``spot``, the run's
     ``[batch.spot]``), snapshot, resolve the exposure ids of the admitted stems' names that no
     published intake holds (:func:`exposure_ids`, committed before anything is submitted), plan
     at most ``[batch] max_submissions_per_pass`` submissions, submit each without waiting
-    (``submit(item)`` returns the job id), then publish; return the summary, with ``held_sets``,
-    the quality gate's held packet sets after the publish (``held_sets()``), when given, and the
-    run's ``attempts`` report. ``stage`` submits one stage's alone (:func:`cut_to_stage`); such a
-    pass never drains."""
+    (``submit(item)`` returns the job id); return the summary, with the run's
+    ``attempts`` report and, when ``unsent_sets`` is given (the gate's answer, with ``send``, for
+    each official set still unstamped and past its send window; the loop's ``--local`` gives
+    it), ``held_sets``,
+    those the quality gate holds, and ``sets_unsent``, the jobs of the rest: sets a send failed
+    to deliver. ``stage`` submits one stage's alone (:func:`cut_to_stage`); such a
+    pass never drains. ``queue`` names, under ``queues``, the submissions no Spot queue took
+    (``local`` for the loop's ``--local``, whose jobs run here)."""
     with conn_factory() as conn:
         if batch is not None:
             medians = median_seconds(conn, run) if spot and spot.get("hedge_factor") else None
@@ -1156,17 +1375,14 @@ def run_pass(conn_factory: Callable[[], Any], run: int, selection: Selection, st
     submissions = cut_to_stage(submissions, counts, stage)
     queues = defaultdict(list)
     for item in submissions:
-        queues[item.get("queue") or "prompt"].append(submit(item))
+        queues[item.get("queue") or queue].append(submit(item))
     counts["queues"] = dict(queues)
-    produced = publish() if publish is not None else {"packets": 0, "sets": []}
-    counts["packets_produced"] = produced["packets"]
-    counts["sets_produced"] = produced["sets"]
-    counts["sets_waiting"] = produced.get("waiting", [])
-    counts["sets_late"] = produced.get("late", 0)
     counts["drained"] = (counts["new"] == 0 and not submissions and not counts.get("cut")
-                         and not any(counts["pending"].values()) and not counts["sets_waiting"])
-    if held_sets is not None:
-        counts["held_sets"] = held_sets()
+                         and not any(counts["pending"].values()))
+    if unsent_sets is not None:
+        unsent = unsent_sets()
+        counts["held_sets"] = [{k: v for k, v in a.items() if k != "send"} for a in unsent if not a["send"]]
+        counts["sets_unsent"] = [a["job"] for a in unsent if a["send"]]
     if checked is not None:
         counts["batch"] = checked
         with conn_factory() as conn:

@@ -12,8 +12,7 @@ official source set gets one packet job naming its reference, Gaia, PSF and
 source set only, in any order, whatever else of its field is upstream or
 pending (association is in the difference job), in every field in the same
 pass; a pass with nothing new, pending or to submit is
-drained and the verb exits 0, and a packet set still inside its job's
-send window keeps it from draining; the listing pages only the observations of
+drained and the verb exits 0; the listing pages only the observations of
 the selected filters; the packet stage's Gaia input names the catalog by
 its whole key, dataset included. With ``before_mjd`` set: the reference
 names only rows before it and waits while a selected stem is unpublished;
@@ -39,6 +38,9 @@ published with its binding refused is reported under ``failed`` with its
 reason and its key not resubmitted, and the loop exits 1 for it as for a
 failed job once the rest drains.
 A pass reports the quality gate's held sets when given the query.
+A Batch loop sends nothing to the topic and asks the gate nothing: a set
+left unstamped neither keeps it from draining nor fails it (the sweep is
+``rapidpipe publish``'s).
 Spot, with ``[batch.spot]``: a stage's submissions go to the Spot queue
 while more than ``backlog`` remain, the rest to the prompt queue, and none
 without the table; a Spot job that ended unpublished for any reason is
@@ -78,6 +80,12 @@ for it (the run's fixed ``program_id``, else the stem's) is selected, a row
 only when its exposure's official ``program_id`` is, a row without one never;
 no intake, reference frame or difference comes from an unselected program,
 and an official reference built from any program is still used; all by default.
+With ``[reference.psfcat] enabled`` a reference names the PSF rows
+``[difference] reference_psf`` calls for at its filter and scope SCA, and
+under ``"measured"`` expects the 18 keys of its own measured set, each
+naming the binding it replaces; a missing science row plans one psf job
+from the reference's stem and holds the reference, and a missing set row
+stops the pass; with the catalog off a reference names no PSF.
 """
 
 from __future__ import annotations
@@ -85,6 +93,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import json
+import tomllib
 
 import pytest
 
@@ -153,7 +162,7 @@ class Pages:
 def snap(**kw) -> loop.Snapshot:
     base = dict(dataset=D, survey="HLWAS", settings=SETTINGS, fids={"W146": 8, "F184": 1},
                 published_stems=set(), jobs=[],
-                psfs={(8, 8, "science"): (10, 100)},
+                psfs={(8, 8, "science", None): (10, 100)},
                 exposures=set(), l2={}, refs={}, diffs={}, sources={}, packets={},
                 catalogs={"gaia": {"key": {"dataset": D, "name": "gaia", "version": "DR3"}, "job": 12}})
     base.update(kw)
@@ -292,20 +301,13 @@ def test_drained_pass_exits_zero(monkeypatch, capsys):
     monkeypatch.setattr(cli, "connect", lambda **kw: contextlib.nullcontext(None))
     monkeypatch.setattr(cli.foundation, "run_show", lambda conn, run: {"settings": SETTINGS})
     monkeypatch.setattr(cli.storage, "s3_client", lambda unsigned=False: Pages([stem(1, 1, 1) + "_cal.asdf"]))
-    monkeypatch.setattr(cli.publish_kafka, "unpublished_sets", lambda conn, run: [])
-    monkeypatch.setattr(cli.publish_kafka, "settling_sets", lambda conn, run: [])
-    monkeypatch.setattr(cli.publish_kafka, "late_sets", lambda conn, run: 1)
     monkeypatch.setattr(cli.launch, "batch_client", lambda: Batch({}))
     monkeypatch.setattr(loop, "reconcile", lambda conn, run, client, *a: {"retrying": []})
     monkeypatch.setattr(loop.attempts, "run_entries", lambda conn, run: [])
     code = cli.main(["loop", "--run", "12", "--filters", "F146", "--scas", "8", "--pointings", "001_0001",
                      "--job-definition", "jd", "--interval", "0"])
     assert code == ExitCode.SUCCESS
-    out = capsys.readouterr().out
-    assert '"drained": true' in out and '"sets_late": 1' in out     # the run's late sets in the pass line
-    summary = loop.run_pass(lambda: contextlib.nullcontext(None), 12, SEL, [stem(1, 1, 1)], lambda item: None,
-                            lambda: {"packets": 0, "sets": [], "waiting": [90]})
-    assert summary["sets_waiting"] == [90] and not summary["drained"]
+    assert '"drained": true' in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("listed, code", [([], ExitCode.USAGE), ([stem(1, 1, 1)], ExitCode.SUCCESS)],
@@ -319,9 +321,6 @@ def test_a_first_pass_listing_no_stem_of_the_selection_exits_64_and_a_drained_on
     monkeypatch.setattr(cli, "connect", lambda **kw: contextlib.nullcontext(None))
     monkeypatch.setattr(cli.foundation, "run_show", lambda conn, run: {"settings": SETTINGS})
     monkeypatch.setattr(cli.storage, "s3_client", lambda unsigned=False: Pages([s + "_cal.asdf" for s in listed]))
-    monkeypatch.setattr(cli.publish_kafka, "unpublished_sets", lambda conn, run: [])
-    monkeypatch.setattr(cli.publish_kafka, "settling_sets", lambda conn, run: [])
-    monkeypatch.setattr(cli.publish_kafka, "late_sets", lambda conn, run: 0)
     monkeypatch.setattr(cli.launch, "batch_client", lambda: Batch({}))
     monkeypatch.setattr(loop, "reconcile", lambda conn, run, client, *a: {"retrying": []})
     monkeypatch.setattr(loop.attempts, "run_entries", lambda conn, run: [])
@@ -329,7 +328,7 @@ def test_a_first_pass_listing_no_stem_of_the_selection_exits_64_and_a_drained_on
                      "--passes", "1", "--job-definition", "jd", "--interval", "0"]) == code
     if code == ExitCode.USAGE:
         err = capsys.readouterr().err
-        assert SETTINGS["intake"]["source_root"] in err and "F146" in err and "passes 1" in err
+        assert f"no soc-l2 file under {SETTINGS['intake']['source_root']}" in err     # an empty root: no term's doing
 
 
 @pytest.mark.parametrize("state, refusal", [("failed", None), ("published", "binding refused")])
@@ -354,9 +353,6 @@ def test_a_failed_chain_holds_only_its_own_work_and_the_loop_exits_1_once_the_re
     monkeypatch.setattr(cli.launch, "job_environment", lambda settings: {})
     monkeypatch.setattr(cli.storage, "s3_client",
                         lambda unsigned=False: Pages([stem(1, 1, 1) + "_cal.asdf", stem(2, 1, 1) + "_cal.asdf"]))
-    monkeypatch.setattr(cli.publish_kafka, "unpublished_sets", lambda conn, run: [])
-    monkeypatch.setattr(cli.publish_kafka, "settling_sets", lambda conn, run: [])
-    monkeypatch.setattr(cli.publish_kafka, "late_sets", lambda conn, run: 0)
     monkeypatch.setattr(cli.launch, "batch_client", lambda: Batch({}))
     monkeypatch.setattr(loop, "reconcile", lambda conn, run, client, *a: {"retrying": []})
     monkeypatch.setattr(loop.attempts, "run_entries", lambda conn, run: [])
@@ -435,7 +431,7 @@ def test_a_failed_row_under_batchs_retry_is_held_pending_not_failed(monkeypatch)
     monkeypatch.setattr(loop, "snapshot",
                         lambda conn, run: snap(l2={k1: l2row(7, 1.0, 20)}, refs={(7, 8): 30}, jobs=[job]))
     conn = Rows([(80, "difference", "failed", "b-80", None)])
-    summary = loop.run_pass(lambda: contextlib.nullcontext(conn), 12, SEL, [], lambda item: None, None,
+    summary = loop.run_pass(lambda: contextlib.nullcontext(conn), 12, SEL, [], lambda item: None,
                             batch=Batch({"b-80": ("RUNNABLE", "")}))
     assert summary["failed"] == [] and summary["pending"]["difference"] == 1
     assert summary["submitted"]["difference"] == 0 and conn.updates == []
@@ -500,14 +496,14 @@ def test_a_dithered_visits_last_epoch_is_referenced_from_the_earlier_epochs_that
           e2: l2row(3014320, 2.0, 21, overlap=(3010224, 3014319)),
           e3: l2row(3014320, 2.1, 22, overlap=(3010224, 3014319)),
           e4: l2row(3010224, 3.0, 23, overlap=(3014320,))}
-    subs, counts = loop.plan(snap(settings=BOUND, l2=l2, psfs={(8, 2, "science"): (10, 100)}), [], sel)
+    subs, counts = loop.plan(snap(settings=BOUND, l2=l2, psfs={(8, 2, "science", None): (10, 100)}), [], sel)
     (ref,) = stages(subs, "reference")
     assert ref["scope"] == {"field": 3010224, "fid": 8, "sca": 2}
     assert [i["source_job"] for i in ref["inputs"]] == [20, 21, 22] and counts["held"] == []
 
     # Once it is official, epoch 4 is differenced against it, and nothing else is.
     subs, _ = loop.plan(snap(settings=BOUND, l2=l2, refs={(3010224, 8): 30},
-                             psfs={(8, 2, "science"): (10, 100)}), [], sel)
+                             psfs={(8, 2, "science", None): (10, 100)}), [], sel)
     (diff,) = stages(subs, "difference")
     assert diff["scope"]["expid"] == e4[0] and diff["inputs"][-1]["source_job"] == 30
 
@@ -525,8 +521,8 @@ def test_a_reference_takes_overlapping_rows_of_any_sca_scoped_to_the_first_sca_i
     sel = loop.Selection.parse("F146", "8,9", "all")
     a, b, c = (expid(1, 1, 1), 8, 8), (expid(2, 1, 1), 9, 8), (expid(3, 1, 1), 9, 8)
     l2 = {a: l2row(5, 1.0, 20, overlap=(7,)), b: l2row(7, 2.0, 21), c: l2row(7, 3.0, 22)}
-    subs, _ = loop.plan(snap(settings=BOUND, l2=l2, psfs={(8, 8, "science"): (10, 100),
-                                                         (8, 9, "science"): (11, 101)}), [], sel)
+    subs, _ = loop.plan(snap(settings=BOUND, l2=l2, psfs={(8, 8, "science", None): (10, 100),
+                                                         (8, 9, "science", None): (11, 101)}), [], sel)
     (ref,) = stages(subs, "reference")
     assert ref["scope"] == {"field": 7, "fid": 8, "sca": 9}
     assert [(i["key"]["sca"], i["source_job"]) for i in ref["inputs"]] == [(8, 20), (9, 21)]
@@ -543,7 +539,7 @@ def test_without_the_bound_the_reference_takes_every_row_and_nothing_is_held():
 def test_a_missing_psf_submits_one_psf_job_and_no_intake_of_that_sca():
     sel = loop.Selection.parse("F146", "8,9", "all")
     stems = [stem(1, 1, 1), stem(2, 1, 1), stem(1, 1, 1, sca=9), stem(2, 1, 1, sca=9)]
-    psfs = {(8, 9, "science"): (12, 102)}
+    psfs = {(8, 9, "science", None): (12, 102)}
     subs, _ = loop.plan(snap(psfs=psfs), stems, sel, ids=resolved(*stems))   # SCA 8 lacks its science PSF
     (psf,) = stages(subs, "psf")
     assert psf["scope"] == {"dataset": D, "file": stem(1, 1, 1)}
@@ -621,14 +617,14 @@ def test_a_container_that_died_unrecorded_is_rerun_once_and_held_pending(monkeyp
     monkeypatch.setattr(loop, "snapshot",
                         lambda conn, run: snap(l2={k1: l2row(7, 1.0, 20)}, refs={(7, 8): 30}, jobs=[dict(job)]))
     conn, reruns = Rows([(81, "difference", "running", "b-81", None)]), []
-    summary = loop.run_pass(lambda: contextlib.nullcontext(conn), 12, SEL, [], lambda item: None, None,
+    summary = loop.run_pass(lambda: contextlib.nullcontext(conn), 12, SEL, [], lambda item: None,
                             batch=Batch({"b-81": ("FAILED", "Host EC2 (instance i-1) terminated.")}),
                             rerun=lambda j, s: reruns.append((j, s)))
     assert reruns == [(81, "difference")] and summary["rerun"] == [81]
     assert summary["failed"] == [] and summary["pending"]["difference"] == 1
     # The rerun's container dies too: no second rerun, and the job fails the pass.
     conn, reruns = Rows([(81, "difference", "failed", "b-82", "Batch FAILED: Task failed to start")]), []
-    summary = loop.run_pass(lambda: contextlib.nullcontext(conn), 12, SEL, [], lambda item: None, None,
+    summary = loop.run_pass(lambda: contextlib.nullcontext(conn), 12, SEL, [], lambda item: None,
                             batch=Batch({"b-82": ("FAILED", "Task failed to start", "rapid-difference-81-rerun")}),
                             rerun=lambda j, s: reruns.append((j, s)))
     assert reruns == [] and [(f["job"], f["stage"]) for f in summary["failed"]] == [(81, "difference")]
@@ -643,12 +639,60 @@ def test_a_job_the_code_failed_is_not_rerun():
 def test_a_pass_submits_at_most_the_cap_in_stage_order_and_defers_the_rest():
     stems = [stem(1, 1, 1), stem(1, 1, 1, sca=9), stem(2, 1, 1)]
     sel = loop.Selection.parse("F146", "8,9", "all")
-    psfs = {(8, 8, "science"): (10, 100), (8, 9, "science"): (11, 101)}
+    psfs = {(8, 8, "science", None): (10, 100), (8, 9, "science", None): (11, 101)}
     subs, counts = loop.plan(snap(psfs=psfs), stems, sel, max_submissions=2, ids=resolved(*stems))
     assert [s["scope"]["file"] for s in subs] == stems[:2] and counts["deferred"] == 1
     assert [e["product"] for e in subs[0]["expects"]] == ["exposures", "l2files"]
     whole, counts = loop.plan(snap(psfs=psfs), stems, sel, ids=resolved(*stems))
     assert len(whole) == 3 and counts["deferred"] == 0
+
+
+def differences_ready(n: int, in_flight: int, settings: dict = SETTINGS) -> loop.Snapshot:
+    """A run with ``in_flight`` differences in Batch (one launched, the rest running), ``n`` more
+    official L2 rows of field 7 ready for theirs, and one official source set awaiting its packet."""
+    flying = [(expid(1, 1, e), 8, 8) for e in range(1, in_flight + 1)]
+    ready = [(expid(2, 1, e), 8, 8) for e in range(1, n + 1)]
+    done = (expid(3, 1, 1), 8, 8)
+    jobs = [{"id": 500 + i, "stage": "difference", "state": "launched" if i == 0 else "running",
+             "scope": {"expid": k[0], "sca": 8, "fid": 8}} for i, k in enumerate(flying)]
+    l2 = {k: l2row(7, 1.0 + i, 20 + i) for i, k in enumerate([*flying, *ready, done])}
+    return snap(settings=settings, l2=l2, refs={(7, 8): 30}, diffs={done: 41}, sources={done: 41}, jobs=jobs)
+
+
+def capped(cap: int) -> dict:
+    return {**SETTINGS, "batch": {"max_differences_in_flight": cap}}
+
+
+def test_a_pass_with_n_differences_in_flight_submits_at_most_the_cap_minus_n_more_and_counts_the_rest():
+    subs, counts = loop.plan(differences_ready(5, in_flight=2, settings=capped(4)), [], SEL)
+    assert [s["scope"]["expid"] for s in stages(subs, "difference")] == [expid(2, 1, 1), expid(2, 1, 2)]
+    assert counts["deferred_differences"] == 3 and counts["deferred"] == 0
+    # Under the cap with room to spare, every ready difference goes and none is deferred.
+    subs, counts = loop.plan(differences_ready(5, in_flight=2, settings=capped(7)), [], SEL)
+    assert len(stages(subs, "difference")) == 5 and counts["deferred_differences"] == 0
+    with pytest.raises(ValueError, match="max_differences_in_flight"):
+        loop.plan(differences_ready(1, in_flight=0, settings=capped(0)), [], SEL)
+
+
+def test_a_pass_at_the_difference_cap_still_submits_the_other_stages_jobs():
+    stems = [stem(4, 1, 1)]
+    subs, counts = loop.plan(differences_ready(3, in_flight=2, settings=capped(2)), stems, SEL, ids=resolved(*stems))
+    assert counts["submitted"] == {"psf": 0, "intake": 1, "reference": 0, "difference": 0, "packet": 1}
+    assert counts["deferred_differences"] == 3
+
+
+def test_a_run_whose_settings_lack_the_difference_cap_behaves_as_at_the_default():
+    assert "batch" not in SETTINGS
+    n = loop.DIFFERENCES_IN_FLIGHT
+    lacking, _ = loop.plan(differences_ready(n + 2, in_flight=1), [], SEL)
+    default, counts = loop.plan(differences_ready(n + 2, in_flight=1, settings=capped(n)), [], SEL)
+    assert lacking == default and len(stages(default, "difference")) == n - 1
+    assert counts["deferred_differences"] == 3
+
+
+def test_the_shipped_difference_cap_is_the_default_a_run_without_the_key_gets():
+    shipped = tomllib.loads(cli._SHIPPED_SETTINGS.read_text())
+    assert shipped["batch"]["max_differences_in_flight"] == loop.DIFFERENCES_IN_FLIGHT
 
 
 def test_passes_select_the_surveys_passes_in_stems_and_rows_and_default_to_all():
@@ -680,7 +724,7 @@ def test_passes_pointings_and_programs_select_a_row_by_its_intake_stem_and_a_ste
 def test_the_18_stems_of_one_exposure_get_one_scope_expid_and_exactly_one_exposures_expectation():
     stems = [stem(1, 1, 1, sca=s) for s in range(1, 19)]
     sel = loop.Selection.parse("F146", ",".join(str(s) for s in range(1, 19)), "all")
-    psfs = {(8, s, "science"): (10 + s, 100 + s) for s in range(1, 19)}
+    psfs = {(8, s, "science", None): (10 + s, 100 + s) for s in range(1, 19)}
     ids = resolved(*stems)
     assert list(ids) == [name(stems[0])]                                     # one name for the 18
     subs, _ = loop.plan(snap(psfs=psfs), stems, sel, ids=ids)
@@ -713,7 +757,7 @@ def test_a_readers_name_function_is_the_only_thing_a_naming_change_touches(monke
     id the mapping's) the plan's submissions and the selection are the same but for the names."""
     stems = [stem(1, 1, 1), stem(1, 1, 1, sca=9), stem(2, 3, 1), stem(2, 4, 1)]
     sel = loop.Selection.parse("F146", "8,9", "all", "1,2", exposures="r0034201001,r0034201002001004003")
-    world = dict(psfs={(8, 8, "science"): (10, 100), (8, 9, "science"): (11, 101)}, refs={(7, 8): 30},
+    world = dict(psfs={(8, 8, "science", None): (10, 100), (8, 9, "science", None): (11, 101)}, refs={(7, 8): 30},
                  l2={(expid(1, 1, 1), 8, 8): l2row(7, 1.0, 20, stem=stem(1, 1, 1)),
                      (expid(2, 3, 1), 8, 8): l2row(7, 2.0, 21, stem=stem(2, 3, 1)),
                      (expid(2, 4, 1), 8, 8): l2row(7, 3.0, 22, stem=stem(2, 4, 1))})
@@ -799,11 +843,39 @@ def test_job_wait_names_a_job_that_does_not_exist():
 def test_a_pass_reports_the_gates_held_sets_when_given(monkeypatch):
     held = [{"job": 5, "metric": "core_fraction", "value": 0.04}]
     monkeypatch.setattr(loop, "snapshot", lambda conn, run: snap())
-    summary = loop.run_pass(lambda: contextlib.nullcontext(None), 12, SEL, [], lambda item: None, None,
-                            held_sets=lambda: held)
-    assert summary["held_sets"] == held
+    summary = loop.run_pass(lambda: contextlib.nullcontext(None), 12, SEL, [], lambda item: None,
+                            unsent_sets=lambda: [{**held[0], "send": False}])
+    assert summary["held_sets"] == held and summary["sets_unsent"] == []
     assert "held_sets" not in loop.run_pass(lambda: contextlib.nullcontext(None), 12, SEL, [],
-                                            lambda item: None, None)
+                                            lambda item: None)
+
+
+def test_a_batch_loop_sends_nothing_and_drains_with_a_set_unsent(monkeypatch, capsys):
+    """The sweep is ``rapidpipe publish``'s: a pass makes no producer, asks the gate nothing, and an
+    unstamped set neither keeps the loop from draining nor fails it."""
+    k1 = (expid(1, 1, 1), 8, 8)
+    done = snap(published_stems={stem(1, 1, 1)}, l2={k1: l2row(7, 1.0, 20, stem=stem(1, 1, 1))}, refs={(7, 8): 30},
+                diffs={k1: 41}, sources={k1: 41}, packets={k1: 90})
+
+    def refuse(*a, **kw):
+        raise AssertionError("the loop reached for the topic or the gate")
+
+    patch = monkeypatch.setattr
+    patch(loop, "snapshot", lambda conn, run: done)
+    patch(cli, "connect", lambda **kw: contextlib.nullcontext(None))
+    patch(cli.foundation, "run_show", lambda conn, run: {"settings": SETTINGS})
+    patch(cli.storage, "s3_client", lambda unsigned=False: Pages([stem(1, 1, 1) + "_cal.asdf"]))
+    patch(cli.launch, "batch_client", lambda: Batch({}))
+    patch(loop, "reconcile", lambda conn, run, client, *a: {"retrying": []})
+    patch(loop.attempts, "run_entries", lambda conn, run: [])
+    for name in ("unpublished_sets", "settling_sets", "late_sets", "endpoint", "producer", "publish"):
+        patch(cli.publish_kafka, name, refuse)
+    patch(cli.gate, "decide", refuse)
+    code = cli.main(["loop", "--run", "12", "--filters", "F146", "--scas", "8", "--pointings", "001_0001",
+                     "--job-definition", "jd", "--interval", "0"])
+    line = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert code == ExitCode.SUCCESS and line["drained"]
+    assert not {"sets_unsent", "held_sets", "sets_waiting", "sets_produced", "send_error"} & set(line)
 
 
 SPOT = {"queue": "spot-q", "backlog": 2, "hedge_factor": 3.0}
@@ -850,7 +922,7 @@ def test_a_pass_reports_its_submissions_by_queue(monkeypatch):
     monkeypatch.setattr(loop, "exposure_ids", lambda conn, dataset, names: resolved(*(stem(p, 1, 1) for p in (1, 2, 3))))
     ids = iter(range(500, 600))
     summary = loop.run_pass(lambda: contextlib.nullcontext(None), 12, SEL, [stem(p, 1, 1) for p in (1, 2, 3)],
-                            lambda item: next(ids), None)
+                            lambda item: next(ids))
     assert summary["queues"] == {"spot-q": [500, 501], "prompt": [502]}
 
 
@@ -874,7 +946,7 @@ def test_an_openuniverse_pointing_is_the_sequence_row_in_stems_and_rows():
     sel = loop.Selection.parse("F158", "10", "1012,2034", reader=OU)
     stems = [ou(1012), ou(2034), ou(3000), ou(1012, 4), stem(1, 1, 1, sca=10)]
     ids = resolved(*stems)
-    subs, counts = loop.plan(snap(fids={"H158": 2}, psfs={(2, 10, "science"): (10, 100)}), stems, sel, ids=ids)
+    subs, counts = loop.plan(snap(fids={"H158": 2}, psfs={(2, 10, "science", None): (10, 100)}), stems, sel, ids=ids)
     intake = stages(subs, "intake")
     assert [s["scope"]["file"] for s in intake] == [ou(1012), ou(2034)] and counts["admitted"] == 2
     assert name(ou(1012)) == "roman_tds_H158_1012" == name(ou(1012, 4))
@@ -919,7 +991,7 @@ def test_a_rimtimsim_pointing_is_the_exposure_number_in_stems_and_rows():
     sel = loop.Selection.parse("F213", "2", "411,827", reader=RTS)
     stems = [rts(411), rts(827), rts(1243), rts(411, sca=3), ou(411, 2, "K213"), stem(1, 1, 1, sca=2)]
     ids = resolved(*stems)
-    subs, counts = loop.plan(snap(fids={"K213": 4}, psfs={(4, 2, "science"): (10, 100)}), stems, sel, ids=ids)
+    subs, counts = loop.plan(snap(fids={"K213": 4}, psfs={(4, 2, "science", None): (10, 100)}), stems, sel, ids=ids)
     intake = stages(subs, "intake")
     assert [s["scope"]["file"] for s in intake] == [rts(411), rts(827)] and counts["admitted"] == 2
     assert name(rts(411)) == "rimtimsim_WFI_F213_000000411" == name(rts(411, sca=3))
@@ -1103,9 +1175,6 @@ def test_the_loop_selects_by_programs_and_exits_64_when_none_of_the_listing_is_s
     monkeypatch.setattr(cli, "connect", lambda **kw: contextlib.nullcontext(None))
     monkeypatch.setattr(cli.foundation, "run_show", lambda conn, run: {"settings": SETTINGS})
     monkeypatch.setattr(cli.storage, "s3_client", lambda unsigned=False: Pages([stem(1, 1, 1) + "_cal.asdf"]))
-    monkeypatch.setattr(cli.publish_kafka, "unpublished_sets", lambda conn, run: [])
-    monkeypatch.setattr(cli.publish_kafka, "settling_sets", lambda conn, run: [])
-    monkeypatch.setattr(cli.publish_kafka, "late_sets", lambda conn, run: 0)
     monkeypatch.setattr(cli.launch, "batch_client", lambda: Batch({}))
     monkeypatch.setattr(loop, "reconcile", lambda conn, run, client, *a: {"retrying": []})
     monkeypatch.setattr(loop.attempts, "run_entries", lambda conn, run: [])
@@ -1175,7 +1244,7 @@ def test_stage_keeps_one_stages_submissions_and_such_a_pass_never_drains():
         mp.setattr(loop, "snapshot", lambda conn, run: monkey["snapshot"])
         mp.setattr(loop, "exposure_ids", lambda conn, dataset, names: resolved(stem(2, 1, 1)))
         summary = loop.run_pass(lambda: contextlib.nullcontext(None), 12, SEL, [stem(1, 1, 1), stem(2, 1, 1)],
-                                lambda item: submitted.append(item["stage"]), None, stage="difference")
+                                lambda item: submitted.append(item["stage"]), stage="difference")
     assert submitted == ["difference"]
     assert summary["submitted"] == {"psf": 0, "intake": 0, "reference": 0, "difference": 1, "packet": 0}
     assert summary["cut"] == {"intake": 1} and not summary["drained"]
@@ -1251,7 +1320,7 @@ def test_local_runs_each_planned_job_here_in_order_and_repeats_at_once_until_dra
     assert code == ExitCode.SUCCESS and ran == ["psf", "intake"]
     lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     assert [line["drained"] for line in lines] == [False, False, True]
-    assert lines[0]["queues"] == {"prompt": [1]} and "batch" not in lines[0]
+    assert lines[0]["queues"] == {"local": [1]} and "batch" not in lines[0]
 
 
 def test_a_local_job_that_fails_is_logged_and_the_pass_goes_on_around_it(monkeypatch, capsys, caplog):
@@ -1308,3 +1377,212 @@ def test_job_local_without_a_stage_names_the_stages(monkeypatch, capsys):
     with pytest.raises(SystemExit) as stop:                       # a stage that does not exist: argparse's list
         cli.main(["job", "local", "--run", "1", "--stage", "associate", "--scope", "{}"])
     assert stop.value.code == ExitCode.USAGE and "'associate'" in capsys.readouterr().err
+
+
+SELECTION_TERMS = ("filters", "scas", "pointings", "passes", "exposures", "programs", "stems", "mjd", "dates")
+
+
+def test_every_selection_term_is_all_when_left_out_and_its_help_says_so_and_what_it_bounds():
+    """One form for the nine terms: ``all`` the default, and the help naming it and files, rows or both."""
+    parser = cli._build_parser()
+    args = parser.parse_args(["loop", "--run", "12", "--dry-run"])
+    assert {term: getattr(args, term) for term in SELECTION_TERMS} == dict.fromkeys(SELECTION_TERMS, "all")
+    loop_parser = parser._subparsers._group_actions[0].choices["loop"]
+    helps = {a.dest: a.help for a in loop_parser._actions if a.dest in SELECTION_TERMS}
+    assert set(helps) == set(SELECTION_TERMS)
+    for term, text in helps.items():
+        assert "or 'all' (default). Bounds " in text, term
+    assert all("Bounds rows only" in helps[term] for term in ("mjd", "dates"))
+    assert all("Bounds files" in helps[term] for term in SELECTION_TERMS[:7])
+
+
+def test_dates_all_is_no_window(monkeypatch, capsys):
+    _local_patches(monkeypatch, [snap(psfs={})], [stem(1, 1, 1)])
+    assert cli.main(["loop", "--run", "12", "--dry-run", "--dates", "all"]) == ExitCode.SUCCESS
+    assert json.loads(capsys.readouterr().out)["selection"]["mjd"] == "all"
+
+
+def test_a_selection_admitting_nothing_is_refused_naming_the_term_that_admits_no_file(monkeypatch, capsys):
+    listed = [stem(1, 1, 1), stem(2, 1, 1), stem(1, 1, 1, sca=9)]
+
+    def refusal(*terms: str) -> str:
+        _local_patches(monkeypatch, [snap()], listed)
+        assert cli.main(["loop", "--run", "12", "--dry-run", *terms]) == ExitCode.USAGE
+        return capsys.readouterr().err
+
+    # One term admits no file by itself: it alone is named, not the terms that admit some.
+    err = refusal("--filters", "F146", "--scas", "8", "--passes", "7")
+    assert "--passes 7 admits none of the 3 files under s3://bucket/l2/" in err
+    assert "--scas" not in err and "--filters" not in err
+    # A filter the root holds no file of is named the same way, though the listing is by filter.
+    assert "--filters F184 admits none of the 3 files" in refusal("--filters", "F184")
+    # Each term admits some and no file passes both: both are named, with what each admits.
+    err = refusal("--scas", "9", "--passes", "2")
+    assert "no file under s3://bucket/l2/ is admitted by every term" in err
+    assert "--scas 9 admits 1" in err and "--passes 2 admits 1" in err and "of 3 files" in err
+    # The MJD window bounds rows, never files: it is not blamed.
+    assert "--mjd" not in refusal("--mjd", "1-2", "--passes", "7")
+
+
+def test_a_root_with_no_file_of_the_runs_reader_is_refused_naming_the_root_and_reader(monkeypatch, capsys):
+    _local_patches(monkeypatch, [snap()], [])
+    assert cli.main(["loop", "--run", "12", "--dry-run"]) == ExitCode.USAGE
+    assert "no soc-l2 file under s3://bucket/l2/" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("term, text", [("scas", "eight"), ("passes", "1,,2"), ("programs", "x"),
+                                        ("pointings", "0010001"), ("mjd", "then-now")])
+def test_a_malformed_selection_term_is_refused_naming_the_term_and_its_text(term, text):
+    with pytest.raises(ValueError, match=f"--{term} {text}: "):
+        loop.Selection.parse(**{term: text})
+
+
+def test_a_filter_the_table_lacks_is_refused_naming_the_filters_it_holds():
+    with pytest.raises(loop.NotFound, match=r"no filters row for F999; the filters table holds F146, F158"):
+        loop._fid("F999", {"W146": 8, "F158": 2})
+
+
+REFERENCE_SET = "1043_20260928"
+
+
+def set_settings(mode: str, psf_set: str = REFERENCE_SET) -> dict:
+    return {**SETTINGS, "difference": {"reference_psf": mode, "reference_psf_set": psf_set}}
+
+
+@pytest.mark.parametrize("mode, psf_set, bound", [("precomputed", REFERENCE_SET, True),
+                                                  ("measured", REFERENCE_SET, True),
+                                                  ("measured", "", False),
+                                                  ("science", REFERENCE_SET, False)])
+def test_a_difference_names_its_runs_reference_set_row_when_it_may_read_it(mode, psf_set, bound):
+    k = (expid(1, 1, 1), 8, 8)
+    psfs = {(8, 8, "science", None): (10, 100), (8, 8, "reference", REFERENCE_SET): (15, 105),
+            (8, 8, "reference", "other"): (16, 106)}
+    subs, _ = loop.plan(snap(settings=set_settings(mode, psf_set), l2={k: l2row(7, 1.0, 20)},
+                             refs={(7, 8): 30}, psfs=psfs), [], SEL)
+    (diff,) = stages(subs, "difference")
+    named = [i for i in diff["inputs"] if i["product"] == "psfs"]
+    reference = {"product": "psfs", "key": {"dataset": D, "fid": 8, "sca": 8, "kind": "reference",
+                                            "psf_set": REFERENCE_SET}, "source_job": 15, "binding": 105}
+    assert named == [{"product": "psfs", "key": {"dataset": D, "fid": 8, "sca": 8, "kind": "science"},
+                      "source_job": 10, "binding": 100}] + ([reference] if bound else [])
+
+
+def test_a_run_naming_a_set_with_no_official_row_plans_no_difference_and_says_why():
+    k = (expid(1, 1, 1), 8, 8)
+    psfs = {(8, 8, "science", None): (10, 100), (8, 8, "reference", "other"): (16, 106)}
+    with pytest.raises(loop.NotFound, match=f"no official reference psfs row of set '{REFERENCE_SET}'"
+                                            " for fid 8 sca 8"):
+        loop.plan(snap(settings=set_settings("precomputed"), l2={k: l2row(7, 1.0, 20)},
+                       refs={(7, 8): 30}, psfs=psfs), [], SEL)
+
+
+def test_the_snapshot_keys_a_reference_psf_by_its_set():
+    class Cursor:
+        def __init__(self):
+            self.answers = iter([
+                [{"dataset": D, "survey": "S", "settings": SETTINGS}], [], [], [],
+                [{"id": 100, "product": "psfs", "key": {"dataset": D, "fid": 8, "sca": 8, "kind": "science"},
+                  "job": 10},
+                 {"id": 105, "product": "psfs", "key": {"dataset": D, "psf_set": REFERENCE_SET, "fid": 8,
+                                                        "sca": 8, "kind": "reference"}, "job": 15}],
+                []])
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def execute(self, sql, params=()):
+            self.rows = next(self.answers)
+
+        def fetchall(self):
+            return self.rows
+
+    class Conn:
+        def cursor(self, cursor_factory=None):
+            return Cursor()
+
+        def commit(self):
+            pass
+
+    assert loop.snapshot(Conn(), 1).psfs == {(8, 8, "science", None): (10, 100),
+                                             (8, 8, "reference", REFERENCE_SET): (15, 105)}
+
+
+def psfcat_settings(mode: str, psf_set: str = "") -> dict:
+    return {**SETTINGS, "reference": {"selection": {"min_frames": 2}, "psfcat": {"enabled": True}},
+            "difference": {"reference_psf": mode, "reference_psf_set": psf_set}}
+
+
+def two_rows(sca: int = 8) -> dict:
+    return {(expid(1, 1, 1), sca, 8): {**l2row(7, 1.0, 20), "stem": stem(1, 1, 1, sca)},
+            (expid(2, 1, 1), sca, 8): {**l2row(7, 2.0, 21), "stem": stem(2, 1, 1, sca)}}
+
+
+PSFS = {(8, 8, "science", None): (10, 100), (8, 8, "reference", REFERENCE_SET): (15, 105)}
+
+
+@pytest.mark.parametrize("mode, psf_set, kinds", [
+    ("precomputed", REFERENCE_SET, [("reference", 15)]),
+    ("measured", REFERENCE_SET, [("reference", 15), ("science", 10)]),
+    ("measured", "", [("science", 10)]),
+    ("science", "", [("science", 10)]),
+])
+def test_a_reference_names_the_psf_rows_its_mode_calls_for(mode, psf_set, kinds):
+    subs, _ = loop.plan(snap(settings=psfcat_settings(mode, psf_set), l2=two_rows(), psfs=PSFS), [], SEL)
+    (ref,) = stages(subs, "reference")
+    named = [(i["key"]["kind"], i["source_job"]) for i in ref["inputs"] if i["product"] == "psfs"]
+    assert named == kinds and all(i["key"]["sca"] == 8 for i in ref["inputs"] if i["product"] == "psfs")
+    expects = [e for e in ref["expects"] if e["product"] == "psfs"]
+    assert len(expects) == (18 if mode == "measured" else 0)
+
+
+def test_a_measured_reference_expects_its_own_sets_18_keys_naming_any_binding_they_replace():
+    psfs = {**PSFS, (8, 3, "reference", "refimage-7-F146"): (16, 106)}
+    subs, _ = loop.plan(snap(settings=psfcat_settings("measured"), l2=two_rows(), psfs=psfs), [], SEL)
+    (ref,) = stages(subs, "reference")
+    assert ref["expects"][0]["product"] == "refimages"
+    expects = ref["expects"][1:]
+    assert [e["key"]["sca"] for e in expects] == list(range(1, 19))
+    assert {(e["key"]["psf_set"], e["key"]["kind"], e["key"]["fid"]) for e in expects} == {
+        ("refimage-7-F146", "reference", 8)}
+    assert [e["binding"] for e in expects if e["binding"] is not None] == [106]
+    assert expects[2]["key"]["sca"] == 3 and expects[2]["binding"] == 106
+
+
+def test_with_the_catalog_off_a_reference_names_no_psf():
+    subs, _ = loop.plan(snap(settings={**SETTINGS, "difference": {"reference_psf": "precomputed",
+                                                                  "reference_psf_set": REFERENCE_SET}},
+                             l2=two_rows(), psfs=PSFS), [], SEL)
+    (ref,) = stages(subs, "reference")
+    assert [i["product"] for i in ref["inputs"]] == ["l2files", "l2files"] and len(ref["expects"]) == 1
+
+
+def test_a_missing_science_row_plans_its_psf_job_from_the_references_stem_and_holds_it():
+    sel = loop.Selection.parse("F146", "9", "all")
+    subs, counts = loop.plan(snap(settings=psfcat_settings("measured"), l2=two_rows(sca=9), psfs=PSFS),
+                             [], sel)
+    assert stages(subs, "reference") == []
+    (psf,) = stages(subs, "psf")
+    assert psf["scope"] == {"dataset": D, "file": stem(1, 1, 1, 9)}
+    assert psf["expects"][0]["key"] == {"dataset": D, "fid": 8, "sca": 9, "kind": "science"}
+    assert counts["held"] == [{"field": 7, "fid": 8, "reason": "waits for the official science psfs row of"
+                               " fid 8 sca 9, its psf job planned"}]
+
+    pending = [{"id": 61, "stage": "psf", "state": "running", "scope": {"dataset": D, "file": stem(1, 1, 1, 9)}}]
+    subs, counts = loop.plan(snap(settings=psfcat_settings("science"), l2=two_rows(sca=9), psfs=PSFS,
+                                  jobs=pending), [], sel)
+    assert subs == [] and counts["held"][0]["reason"] == "waits for the official science psfs row of fid 8 sca 9"
+
+    subs, _ = loop.plan(snap(settings=psfcat_settings("science"), l2=two_rows(sca=9),
+                             psfs={**PSFS, (8, 9, "science", None): (12, 102)}), [], sel)
+    (ref,) = stages(subs, "reference")
+    assert [i["source_job"] for i in ref["inputs"] if i["product"] == "psfs"] == [12]
+
+
+def test_a_reference_whose_runs_set_has_no_official_row_stops_the_pass_and_says_why():
+    with pytest.raises(loop.NotFound, match=f"no official reference psfs row of set '{REFERENCE_SET}'"
+                                            " for fid 8 sca 8"):
+        loop.plan(snap(settings=psfcat_settings("precomputed", REFERENCE_SET), l2=two_rows(),
+                       psfs={(8, 8, "science", None): (10, 100)}), [], SEL)

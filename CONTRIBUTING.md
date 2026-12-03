@@ -19,7 +19,7 @@ Use the GitHub Issues tracker to report bugs or request features. Search existin
 
 Keep each pull request (PR) focused on one feature or fix.
 
-1. Fork the repository and create a feature branch from `rebuild`; pull requests target `rebuild`.
+1. Fork the repository and create a feature branch from `main`; pull requests target `main`.
 2. Make your changes in the feature branch.
    - Follow the project's existing style and conventions, including PEP 8 for Python code.
    - Include docstrings for public functions, classes, and modules.
@@ -31,9 +31,10 @@ Keep each pull request (PR) focused on one feature or fix.
 
 ## Review and Acceptance
 
-- A person opens a pull request to `rebuild` and merges it once every CI check is green. The pull request names the [rapid_docs](https://roman-rapid.readthedocs.io/en/latest/) page it implements or corrects, and a page that disagrees with the code is corrected first ([AGENTS.md](AGENTS.md), Design authority).
-- One review by a named maintainer is required once the team names one. Until then, green CI and the doc-first rule are the gate.
-- Coding agents merge their own pull requests on `rebuild` once CI is green ([AGENTS.md](AGENTS.md), Branches and pull requests).
+- Everything lands on `main` by pull request, with every CI check green, by squash or rebase. The pull request names the [rapid_docs](https://roman-rapid.readthedocs.io/en/latest/) page it implements or corrects, and a page that disagrees with the code is corrected first ([AGENTS.md](AGENTS.md), Design authority).
+- The author merges their own pull request once the checks are green. Most changes need no approval.
+- A change to what the pipeline publishes or stores needs one approval from another member of the team before it merges: the alert schema files (`rapidpipe/science/alerts/schema/`), the database schema (`database/schema.sql`) and the shipped settings (`rapidpipe/settings/`). [`.github/CODEOWNERS`](.github/CODEOWNERS) lists the team as the owners of those paths, so GitHub asks for the review; any one of them other than the author can give it.
+- A pull request opened by a coding agent belongs to the person whose agent opened it and follows the same rule: the agent merges it once the checks are green, and on the three paths above the approval comes from a person other than the one who launched the agent. An agent never merges another person's pull request.
 
 Project maintainers may accept or reject any contribution at their discretion.
 

@@ -8,7 +8,7 @@
         {
             "name": "diaSourceId",
             "type": "long",
-            "doc": "Unique identifier for this source detection"
+            "doc": "Unique identifier for this source detection: the source set's job and the source's id within the set packed as job * 2^24 + xsid; decode with job = id >> 24, xsid = id & (2^24 - 1)"
         },
         {
             "name": "expId",
@@ -28,7 +28,7 @@
         {
             "name": "midpointMjd",
             "type": "double",
-            "doc": "Effective mid-observation time: the exposure start plus half the exposure time (UTC scale) [MJD]"
+            "doc": "Mid-observation time of the exposure, as its L2 file gives it (UTC scale) [MJD]"
         },
         {
             "name": "timeProcessedMjd",
@@ -75,7 +75,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Uncertainty in x [pixels]"
+            "doc": "1-sigma uncertainty in x; null if not stored [pixels]"
         },
         {
             "name": "yErr",
@@ -84,7 +84,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Uncertainty in y [pixels]"
+            "doc": "1-sigma uncertainty in y; null if not stored [pixels]"
         },
         {
             "name": "raErr",
@@ -93,7 +93,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Uncertainty in ra [deg]"
+            "doc": "1-sigma angular uncertainty in right ascension (dRA*cos(Dec)); null if not stored [deg]"
         },
         {
             "name": "decErr",
@@ -102,7 +102,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Uncertainty in dec [deg]"
+            "doc": "1-sigma angular uncertainty in dec; null if not stored [deg]"
         },
         {
             "name": "band",
@@ -162,6 +162,24 @@
             ],
             "default": null,
             "doc": "Uncertainty in apFlux (stub) [nJy]"
+        },
+        {
+            "name": "zeroPoint",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "AB zero point of the image the fluxes were measured on: the magnitude of 1 DN/s [mag]"
+        },
+        {
+            "name": "pixelAreaFactor",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Pixel area map value at the source position, a factor in the fluxes; null when the image has no map"
         },
         {
             "name": "scienceFlux",
@@ -251,7 +269,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "PSF-fit sharpness parameter"
+            "doc": "DAOFIND sharpness: the central pixel's excess over its neighbors, over the smoothed peak; high for a cosmic ray, low for an extended source"
         },
         {
             "name": "roundness1",
@@ -260,7 +278,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "PSF-fit roundness parameter 1"
+            "doc": "DAOFIND roundness from the source's symmetry about its center (SROUND); 0 is round"
         },
         {
             "name": "roundness2",
@@ -269,7 +287,16 @@
                 "float"
             ],
             "default": null,
-            "doc": "PSF-fit roundness parameter 2"
+            "doc": "DAOFIND roundness: the difference of the Gaussian fit heights along x and y over their mean (GROUND); 0 is round"
+        },
+        {
+            "name": "elongation",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Ratio of the source's windowed long to short width (AWIN_IMAGE / BWIN_IMAGE); 1 is round"
         },
         {
             "name": "peak",
@@ -323,7 +350,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Adaptive second moment Ixx (stub) [arcsec^2]"
+            "doc": "Windowed second moment of the source along the detector's x axis (X2WIN_IMAGE); null if not stored [pixel^2]"
         },
         {
             "name": "iyy",
@@ -332,7 +359,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Adaptive second moment Iyy (stub) [arcsec^2]"
+            "doc": "Windowed second moment of the source along the detector's y axis (Y2WIN_IMAGE); null if not stored [pixel^2]"
         },
         {
             "name": "ixy",
@@ -341,7 +368,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Adaptive second moment Ixy (stub) [arcsec^2]"
+            "doc": "Windowed cross moment of the source in the detector's x and y (XYWIN_IMAGE); null if not stored [pixel^2]"
         },
         {
             "name": "ixxErr",
@@ -350,7 +377,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Uncertainty in ixx (stub) [arcsec^2]"
+            "doc": "Uncertainty in ixx (stub) [pixel^2]"
         },
         {
             "name": "iyyErr",
@@ -359,7 +386,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Uncertainty in iyy (stub) [arcsec^2]"
+            "doc": "Uncertainty in iyy (stub) [pixel^2]"
         },
         {
             "name": "ixyErr",
@@ -368,16 +395,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Uncertainty in ixy (stub) [arcsec^2]"
-        },
-        {
-            "name": "elong",
-            "type": [
-                "null",
-                "float"
-            ],
-            "default": null,
-            "doc": "Elongation of source: ratio of major to minor axis (stub)"
+            "doc": "Uncertainty in ixy (stub) [pixel^2]"
         },
         {
             "name": "psfFitFlags",
@@ -481,7 +499,7 @@
                 "double"
             ],
             "default": null,
-            "doc": "MJD of the earliest exposure coadded into the reference image this detection was made against (UTC scale) [MJD] (stub)"
+            "doc": "Start MJD of the earliest exposure, among those coadded into the reference image this detection was made against, whose footprint holds this position; null if none does (UTC scale) [MJD]"
         },
         {
             "name": "lastRefMjd",
@@ -490,7 +508,7 @@
                 "double"
             ],
             "default": null,
-            "doc": "MJD of the latest exposure coadded into the reference image this detection was made against (UTC scale) [MJD] (stub)"
+            "doc": "Start MJD of the latest exposure, among those coadded into the reference image this detection was made against, whose footprint holds this position; null if none does (UTC scale) [MJD]"
         },
         {
             "name": "refMayContainObject",

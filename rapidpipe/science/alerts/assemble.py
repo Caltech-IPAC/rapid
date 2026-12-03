@@ -76,7 +76,7 @@ from rapidpipe.science.alerts.cutouts import STAMP_HALF_WIDTH, extract_stamp
 from rapidpipe.science.alerts.param_registry import (
     ALERT_PARAMS, DIA_FORCED_SOURCE_PARAMS, DIA_OBJECT_PARAMS, DIA_SOURCE_PARAMS,
     GAIA_MATCH_PARAMS, LVS_MATCH_PARAMS, NED_MATCH_PARAMS, NOT_USED, RECORDS,
-    REF_MATCH_PARAMS, SS_MATCH_PARAMS, VERSION, Param, Status, is_nullable)
+    REF_MATCH_PARAMS, SS_MATCH_PARAMS, VERSION, Param, Status, dia_source_id, is_nullable)
 from rapidpipe.science.alerts.records import (
     AssociationError, Cutouts, ForcedPhot, GaiaMatch, LvsMatch, NedMatch, ObjectRecord,
     RefMatch, Source, SSMatch)
@@ -283,7 +283,7 @@ def assemble_alert(source: Source, obj: ObjectRecord, prv: list[Source], *,
     alert = {
         "schemaVersion": VERSION,
         "pipelineVersion": None,
-        "diaSourceId": source.sid,
+        "diaSourceId": dia_source_id(source.source_job, source.sid),
         "diaSource": build_dia_source(source),
         "prvDiaSources": prv_dia_sources,
         "diaObject": dia_object,

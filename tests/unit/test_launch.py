@@ -58,7 +58,11 @@ class _Conn:
         return False
 
     def execute(self, sql, params):
-        self.statements.append((sql, params))
+        if not sql.startswith("SELECT"):        # the stopped-run gate's two reads are not recorded
+            self.statements.append((sql, params))
+
+    def fetchone(self):
+        return (None, None, None)               # the gate's reads: the job's run, and that run not stopped
 
     def commit(self):
         self.committed = True
@@ -95,6 +99,8 @@ def test_a_raising_batch_request_leaves_the_row_failed_with_the_reason_and_propa
 def test_a_failing_id_write_after_an_accepted_request_does_not_mark_the_row_failed(batch_env):
     class Unwritable(_Conn):
         def execute(self, sql, params):
+            if sql.startswith("SELECT"):        # the gate's reads, before the request, still answer
+                return
             self.statements.append((sql, params))
             raise RuntimeError("the database went away")
 
@@ -163,6 +169,16 @@ def test_submit_refuses_an_outputs_root_a_batch_job_cannot_write(batch_env, monk
         launch.submit(7, "difference", job_definition="definition", client=batch)
     assert batch.submitted == []
 
+def test_a_submission_refused_for_its_environment_leaves_the_row_failed_with_what_to_export(batch_env, monkeypatch):
+    monkeypatch.delenv("RAPIDPIPE_BATCH_JOB_QUEUE")
+    conn = _Conn()
+    with pytest.raises(launch.LaunchError, match="export the Batch job queue"):
+        launch.submit(7, "difference", job_definition="definition", conn=conn, client=_Batch())
+    ((sql, params),) = conn.statements
+    assert "SET state = 'failed'" in sql and params[1] == 7 and "RAPIDPIPE_BATCH_JOB_QUEUE" in params[0]
+    assert conn.committed
+
+
 
 class _Ssm:
     """A fake SSM client: the database tree under ``/rapid/x`` and the three Kafka parameters."""
@@ -189,6 +205,8 @@ def test_the_job_environment_stands_for_every_ssm_read_and_is_read_once(monkeypa
     ssm = _Ssm()
     monkeypatch.setenv("RAPID_PARAMETER_PATH", "/rapid/x")
     monkeypatch.delenv("PGHOST", raising=False)
+    for name in publish_kafka.ENVIRONMENT.values():   # a dev.sh container sets them
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(launch, "_environments", {})
     env = launch.job_environment({"kafka": KAFKA}, ssm)
     assert env == {"PGHOST": "db.example", "PGPORT": "6432", "PGDATABASE": "rapid", "RAPID_DB_SECRET_ID": "s-1",
@@ -205,3 +223,17 @@ def test_the_job_environment_stands_for_every_ssm_read_and_is_read_once(monkeypa
         monkeypatch.setenv(name, value)
     assert publish_kafka.endpoint(KAFKA, ssm=object()) == {
         "bootstrap_servers": ["b1:9098", "b2:9098"], "topic": "alerts", "max_request_bytes": 4194304}
+
+
+def test_every_stage_asks_for_a_whole_number_of_sixteenths_of_a_node_the_same_in_vcpu_and_memory():
+    # A sixteenth of a 16 vCPU, 128 GiB node: 1 vCPU and 7,680 MiB (sixteen of them 120 GiB,
+    # the rest the host's), so stages pack by one unit and none strands the other resource.
+    import tomllib
+
+    from rapidpipe.cli import main as cli
+
+    batch = tomllib.loads(cli._SHIPPED_SETTINGS.read_text())["batch"]
+    for stage in cli.STAGE_NAMES:
+        vcpus, memory = batch["vcpus"][stage], batch["memory_mib"][stage]
+        assert isinstance(vcpus, int) and 1 <= vcpus <= 16, stage
+        assert memory == vcpus * 7680, stage

@@ -92,6 +92,20 @@ F158 = 26.4
 F184 = 25.9
 F213 = 25.4
 
+[pixel_area_map]
+# New, not dev's: CRDS's area reference, one per detector. True (flight's
+# overlay): intake records each file's map by its CRDS name, from the file,
+# else CRDS's best reference, else the store's index. False: none recorded.
+# TODO(crds-area-keyword): flight L2 files carry INCOMPLETE in
+# meta.ref_file.area; if CRDS fills it, crds_server and crds_context are no
+# longer read.
+lookup = false
+# A prefix holding each map under its CRDS name, with index.json
+# (scripts/copy_pixel_area_maps.py); a location, so a run's --set, never here.
+store = ""
+crds_server = "https://roman-crds.stsci.edu"
+crds_context = "roman-operational"
+
 [psf]
 # New, not dev's: the psf stage (rapidpipe.stages.psf) fetches the CRDS ePSF
 # reference an L2 file names from this server, by name, and reduces it to a
@@ -104,6 +118,13 @@ size = 61
 # never here. Empty: CRDS alone. A 178.6 MB reference from CRDS took most of
 # a psf job's time.
 epsf_cache = ""
+# New: the model the PSF fits use (rapidpipe.science.psfmodel): "native", the
+# science PSF, as dev; "oversampled", the stamp the import keeps beside it
+# (<science PSF stem>_oversampled.fits), for SFFT's PSF-fit catalogs, the
+# xsources and the packet's forced photometry. Refused with
+# [difference.sfft] crossconv_flag true; flight's value once its science PSFs
+# carry their companions. rapid_docs decision-flight-psf-fit-oversampled.
+fit_model = "native"
 
 [psf.epsf]
 # New: the CRDS ePSF reference the psf stage reduces for a file that names
@@ -208,35 +229,69 @@ rb_version = ""
 # at once throttled SSM and 1,448 failed (2026-10-23); 1,000 a pass at the
 # loop's 120 s interval is under that measured case.
 max_submissions_per_pass = 1000
+# New, not dev's: the most differences a run has in Batch at once (submitted
+# and not ended); a pass submits a difference only under it and plans the
+# rest again next pass (`deferred_differences` in its summary). No other
+# stage is capped. A guard against the publish queue feeding itself on
+# overlapping sky, and nothing more: a difference publishes under the locks
+# of its fields and their neighbours, about two publishers hold them at once
+# however many wait, and a waiting job keeps its Batch slot. The ceiling is
+# that publish step, not this number: a run on sky that does not overlap
+# raises it by `--set batch.max_differences_in_flight=N` at `run create`.
+# Run 289 (the Kepler set, 2026-12-02): the publish step cleared 3,288
+# differences in its best hour at about 750 s of compute each, about 700 in
+# flight; with 2,202 in flight the median lock wait reached 8,362 s and the
+# waiting jobs died on Batch's 4-hour attempt limit. 500 leaves margin under
+# the 700.
+max_differences_in_flight = 500
 
 [batch.memory_mib]
 # New, not dev's: the memory each stage's Batch job asks for (a
-# resourceRequirements override of the one job definition's 24 GiB), the
-# 2026-10-21 ramp's measured peaks times about two, rounded (PR 308: intake
-# 910 MiB, reference 2,831, difference 16,125, associate 238, packet 867).
-# A stage with no key gets the job definition's value. The packet stage's
-# from the 2,000-packet sets of `max_alerts` 2000: RimTimSim F087's five epochs
-# 2,246 to 2,443 MiB, rising with the forced window (run 180, every one
-# OOM at 2048), F213's 2,094 (run 179). The difference is the agreed
-# 15 GiB shape (Ben, 2026-11-09), four jobs per 64 GiB node: the GBTDS
-# fakesrc window's 1,980 differences at 15,360 MiB, cgroup anon peak median
-# 14,939 MiB, max 15,050, no exit 137 (run 215).
-intake = 2048
-reference = 6144
+# resourceRequirements override of the one job definition's 24 GiB), and
+# [batch.vcpus] below its vCPUs. Each stage asks for a whole number of
+# sixteenths of the node the runs land on (r8a.4xlarge and r7i.4xlarge: 16
+# vCPU, 128 GiB, a 250 GB disk), vCPU and memory together: a sixteenth is 1
+# vCPU and 7,680 MiB, sixteen of them 120 GiB, the rest left to the host and
+# the ECS agent (eight differences at 15,360 MiB filled such a node, run 215).
+# So the stages pack by the same unit and no stage strands the other's
+# resource; on an instance with less memory per vCPU (the m7 types) the same
+# asks fit fewer jobs. Packing is sized from profiling later (Ben,
+# 2026-12-03). Peaks are cgroup memory (anon) of the published jobs of runs
+# 288 and 289 (the Kepler set and the 1062 sample, 2026-12-02).
+# Intake, 1/16: peak 1,971 MiB (anon 1,143), under one core (median 0.91).
+intake = 7680
+# Psf, 1/16: peak 629 MiB (runs 271 to 287; 288 and 289 imported theirs).
+psf = 7680
+# Import, 1/16: peak 170 MiB (anon 2,763); it had no key, so the job
+# definition's 24 GiB. It uses more than its core when the node has them
+# (median 2.9 cores, a vCPU being a share, not a limit), and it is rare.
+import = 7680
+# Reference, 1/4, for its disk and not its memory: a reference stages about
+# 42 GB, and sixteen on a 250 GB node filled it (run 277: 191 failed on a
+# full disk; run 289: 202, published when resubmitted at 4 vCPU); four fit.
+# Its peak, 6,176 MiB (anon 3,188), sat at its former 6,144 MiB limit.
+reference = 30720
+# Difference, 1/8: the agreed 15 GiB shape (Ben, 2026-11-09), unchanged: the
+# GBTDS fakesrc window's 1,980 differences at 15,360 MiB, cgroup anon peak
+# median 14,939 MiB, max 15,050, no exit 137 (run 215); the Kepler set's
+# peak 10,870 (anon 6,746) at 1.5 cores.
 difference = 15360
-packet = 5120
-# New: the psf stage holds one 178.6 MB ePSF reference and its 42 MB array.
-psf = 2048
+# Packet, 1/16: peak 4,461 MiB (anon 3,949, run 289), the 2,000-packet sets
+# of `max_alerts` 2000; median 0.78 cores.
+packet = 7680
 
 [batch.vcpus]
 # New, not dev's: the vCPUs each stage's Batch job asks for (a
-# resourceRequirements override of the job definition's 1); a stage with no
-# key gets the job definition's. The difference asks for its share of the
-# host at the 15,360 MiB shape, 16 vCPU over 8 jobs on an r7i.4xlarge, so
-# no packing step is lost on any listed type, and its onnxruntime session
-# runs as many intra-op threads (rapid PR 574) on the vCPU that idled beside
-# each job (difference-vcpus: measured on rapid_docs' findings page).
+# resourceRequirements override of the job definition's 1), the same
+# sixteenths as [batch.memory_mib] above, each stage's reason there. The
+# difference's 2 also sets its onnxruntime session's intra-op threads (rapid
+# PR 574; difference-vcpus, rapid_docs' findings page).
+intake = 1
+psf = 1
+import = 1
+reference = 4
 difference = 2
+packet = 1
 
 # [batch.spot] (a table, absent by default): Spot as a probe, never
 # production (Ben, 2026-10-24). `queue` names the Spot job queue; a stage's
@@ -333,8 +388,11 @@ work_subdirectory = "ref"
 
 [reference.selection]
 # [REF_IMAGE] min_n_images_to_coadd, max_n_images_to_coadd. Fewer input
-# frames than min_frames fails the job; frames past max_frames in mjdobs
-# order are not coadded (`dev` breaks its loop) and the manifest names them.
+# frames than min_frames fails the job. The frames are ordered by mjdobs,
+# then by their centre's distance from the mosaic's centre, then by L2 file
+# name (`dev`'s launcher's mjdobs, distance; the name settles an exact tie),
+# never by the l2files row id; frames past max_frames in that order are not
+# coadded (`dev` breaks its loop) and the manifest names them.
 min_frames = 2
 max_frames = 25
 # before_mjd (a float, absent by default): the loop builds a field's
@@ -424,10 +482,7 @@ zprefimg = 17.0
 use_nominal_zptmag = false
 
 [reference.psfcat]
-# [PSFCAT_REFIMAGE]. `dev`'s Photutils reference catalog needs a
-# reference PSF input the input set does not carry yet; designed in, off,
-# not produced in this build (reference page). true fails the job. The table's
-# other values are `dev`'s, kept for when it is ported.
+# [PSFCAT_REFIMAGE]: the mosaic's Photutils PSF-fit catalog, made with the reference PSF [difference] reference_psf chooses and grading InfoBits 5, 6, 7 and 16; off in the base, so the simulations' references make none (Azalee, 2026-11-10).
 enabled = false
 n_clip_sigma = "3.0"
 n_thresh_sigma = "5"
@@ -476,8 +531,7 @@ t04 = 2.0
 fwhm_percentile = 90.0
 # bits 5 and 6: limiting magnitude from the PSF-fit catalog's flux
 # uncertainties < t05, from the background noise and the PSF < t06, at
-# maglim_snr. Neither is computed in this build (no Photutils reference
-# catalog, no reference PSF at the reference stage), so neither bit is set.
+# maglim_snr; computed only with [reference.psfcat] enabled, else neither bit is set.
 t05 = 15.0
 t06 = 15.0
 maglim_snr = 5.0
@@ -490,6 +544,7 @@ t08 = 10
 # bit 10: robust spread (0.5 * (p84 - p16)) of the input frames' ZPTMAG > t10 mag.
 t10 = 3.5
 # Bits that make the reference bad (status 0), as ZTF.
+# A reference with a fatal bit set is published but not made official, and its job fails (Azalee, 2026-11-10).
 fatalinfobits = [2, 5, 7, 8, 16]
 
 # [SEXTRACTOR_REFIMAGE] verbatim (generated from the ini; configparser's
@@ -602,7 +657,10 @@ xy_fit_max_offset = 0.5
 # stars (core and ring residuals, the ring count, registration): "measured"
 # takes the measurement's finder stars, "science" the reference mosaic's
 # SExtractor catalog mapped onto the science grid.
+# "precomputed" reads the reference_psf_set's official reference psfs row; its metrics' stars are the catalog's (Azalee, 2026-11-06).
 reference_psf = "measured"
+# The imported reference PSF set a run reads, by name (import_psf_set.py); "measured" falls back to it on any measurement error, and empty means no fallback (Azalee, 2026-11-13).
+reference_psf_set = ""
 
 [difference.paths]
 # `dev`: rapid_sw = "/code", cfg_path = rapid_sw + "/cdf" (hard-coded in
@@ -611,11 +669,11 @@ rapid_sw = "/code"
 cfg_path = "/code/cdf"
 # The interpreter that runs py_zogy.py. `dev` hard-codes
 # /usr/bin/python3.11; empty means the interpreter running this stage
-# (the rebuild image's conda environment). New.
+# (the pipeline image's conda environment). New.
 python = ""
 zogy_code = "/code/modules/zogy/v21Aug2018/py_zogy.py"
 # `dev`: rapid_sw + "/c/bin/bkgest" and rapid_sw + "/c/include". The
-# rebuild pipeline image does not carry `dev`'s /code/c tree; its bkgest
+# pipeline image does not carry `dev`'s /code/c tree; its bkgest
 # comes from the rapid-cmodules RPM (rapid_systems
 # rpms/rapid-cmodules/rapid-cmodules.spec), which installs the binary at
 # the flat /opt/rapid/bin prefix every rapid-* RPM uses (already on PATH,
@@ -909,6 +967,12 @@ photutils_cols_prefilter_only = true
 # set by --set for a run; "" (shipped) reads the bucket from the SSM
 # parameter model_bucket_parameter, as [kafka] names its deployment values,
 # under model_key. The model's version is the prefix's last path component.
+# The parameter is the pipeline's own tree, /rapid/pipeline (/rapid/rebuild
+# until the adoption window, decision 10), which the scratch and production
+# job roles and the Operators' workstations all read; under
+# /rapid/scratch the production job role could not read it (program 1049's
+# first production run, Azalee Bostroem, 2026-11-20). The bucket is named
+# by the deployment, never here (AGENTS.md).
 # New, not dev's: model, where dev names its Keras checkpoint, is the ONNX
 # file exported from that checkpoint (modules/rubrat/training/export_onnx.py),
 # run on onnxruntime in the stage's process; TensorFlow and Keras are not in
@@ -917,7 +981,7 @@ photutils_cols_prefilter_only = true
 # because the inputs bucket is write-once and the rubrat/ prefix's
 # SHA256SUMS could not take the file.
 model_prefix = ""
-model_bucket_parameter = "/rapid/scratch/s3/inputs-bucket"
+model_bucket_parameter = "/rapid/pipeline/s3/inputs-bucket"
 model_key = "rubrat-onnx/2026-10-06_canonical9_seed42"
 model = "best.onnx"
 feats_scaler = "canonical_9.json"

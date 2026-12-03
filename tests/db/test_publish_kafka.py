@@ -14,6 +14,7 @@ from __future__ import annotations
 from psycopg2.extras import Json
 
 from rapidpipe.foundation import publish_kafka
+from tests.db.foundation_helpers import register_datasets
 
 
 def _job(cur, run: int, stage: str = "packet") -> int:
@@ -34,6 +35,7 @@ def test_only_unstamped_official_packet_sets_of_the_run_are_offered(connect):
     conn = connect()
     with conn.cursor() as cur:
         runs = []
+        register_datasets(cur, "D")
         for _ in range(2):
             cur.execute("INSERT INTO runs (who, why, revision, settings, survey, dataset)"
                         " VALUES ('t', 't', 'r', '{}', 'S', 'D') RETURNING id")
@@ -47,7 +49,8 @@ def test_only_unstamped_official_packet_sets_of_the_run_are_offered(connect):
         _bind(cur, closed, "packets", 9, closed=True)
         _bind(cur, associate, "objects", 0)
         cur.execute("UPDATE jobs SET kafka_published_at = now() WHERE id = %s", (stamped,))
-        cur.execute("UPDATE jobs SET ended = now() - interval '1 hour' WHERE id = %s", (offered,))
+        cur.execute("UPDATE jobs SET ended = now() - make_interval(secs => %s) WHERE id = %s",
+                    (2 * publish_kafka.SETTLE_S, offered))      # well past its job's send window
         cur.execute("UPDATE jobs SET ended = now() WHERE id = %s", (settling,))
     conn.commit()
     assert publish_kafka.unpublished_sets(conn, runs[0]) == [offered]
