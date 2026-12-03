@@ -530,19 +530,31 @@ REUSE_SQL = ("SELECT f.*, o.key ->> 'dataset' AS p_dataset, (o.key ->> 'expid'):
              " WHERE f.aid = ANY(%(aids)s::bigint[]) AND f.pid = ANY(%(pids)s::integer[])"
              " ORDER BY f.ctid")
 
-#: The official packet sets holding any forced row on the window's images in one field's child,
-#: with their keys: the ``packets`` reads the manifest records, one row per set. Each official set
-#: is asked for one such row through the child's ``(job, forced_id)`` index and the search stops at
-#: the first (``LIMIT 1``, which also keeps the planner from joining the child whole): the same sets
-#: as joining every row on those images to its set, for the rows of the official sets alone. The
-#: join read the child whole, a child having no index on ``pid`` (run 289: 345 children, 129 GB,
-#: 62 sessions in this read at once and the read step 5 s to 2,000 s; publish-throughput).
-REUSE_SETS_SQL = ("SELECT DISTINCT o.job, o.key ->> 'dataset' AS p_dataset,"
+#: The official packet sets holding any forced row on the window's images in the given fields'
+#: children, with their keys: the ``packets`` reads the manifest records, one row per set, in one
+#: statement. A set holds a row on an image only if that image was in its window, and a packet job
+#: records a ``diffimages`` read of every image of its window, so the sets that can hold one are
+#: those with such a read of one of these images' jobs (``job_inputs``, by ``source_job``); each
+#: of those that is official is then asked for one row on these images through each child's
+#: ``(job, forced_id)`` index, the search ending at the first. ``{held}`` is :data:`REUSE_HELD_SQL`
+#: for each child. The read this replaces joined every forced row on those images to its set, and
+#: a child has no index on ``pid``, so it read each child whole (run 289: 345 children, 129 GB, 62
+#: sessions in it at once, the read step 5 s to 2,000 s; publish-throughput).
+REUSE_SETS_SQL = ("WITH sharing AS MATERIALIZED (SELECT DISTINCT i.job FROM job_inputs i"
+                  " WHERE i.source_job = ANY(%(image_jobs)s::bigint[])"
+                  " AND i.kind = 'input' AND i.product = 'diffimages'),"
+                  " sets AS MATERIALIZED (SELECT DISTINCT o.job, o.key ->> 'dataset' AS p_dataset,"
                   " (o.key ->> 'expid')::integer AS p_expid,"
                   " (o.key ->> 'sca')::smallint AS p_sca, (o.key ->> 'fid')::smallint AS p_fid"
-                  " FROM official o CROSS JOIN LATERAL (SELECT 1 FROM {child} f"
-                  " WHERE f.job = o.job AND f.pid = ANY(%(pids)s::integer[]) LIMIT 1) held"
-                  " WHERE o.closed_at IS NULL AND o.product = 'packets'")
+                  " FROM sharing s JOIN official o"
+                  " ON o.closed_at IS NULL AND o.product = 'packets' AND o.job = s.job)"
+                  " SELECT s.* FROM sets s CROSS JOIN LATERAL"
+                  " (SELECT 1 FROM ({held}) rows LIMIT 1) held")
+
+#: One child's part of :data:`REUSE_SETS_SQL`: one forced row of the set on the window's images.
+#: The ``LIMIT`` keeps the planner from joining the child whole.
+REUSE_HELD_SQL = ("(SELECT 1 FROM {child} f WHERE f.job = s.job"
+                  " AND f.pid = ANY(%(pids)s::integer[]) LIMIT 1)")
 
 #: Window images whose files are fetched ahead of the one being measured (``measure_forced``):
 #: measured on run 277's job 160585 (83 window images) at 0, 1, 2 and 4, the smallest within 5 % of
@@ -850,7 +862,8 @@ def _read(job: JobContext) -> Read:
                 exptime=d["exptime"], mjdmid=d["mjdmid"], zptmag=d["zptmag"],
                 pixel_area_map=d["pixel_area_map"]))
 
-        reuse, reused_sets = reuse_rows(cur, fields, aids, [i.pid for i in images])
+        reuse, reused_sets = reuse_rows(cur, fields, aids, [i.pid for i in images],
+                                        sorted({d["job"] for d in chosen}))
         reads += [{"product": "packets", "key": k, "source_job": j}
                   for j, k in sorted(reused_sets.items())]
 
@@ -887,8 +900,8 @@ def _read(job: JobContext) -> Read:
                 refcat_path=get(ref["filename"]), reads=reads)
 
 
-def reuse_rows(cur, fields: list[int], aids: list[int],
-               pids: list[int]) -> tuple[dict[int, dict], dict[int, dict]]:
+def reuse_rows(cur, fields: list[int], aids: list[int], pids: list[int],
+               image_jobs: list[int]) -> tuple[dict[int, dict], dict[int, dict]]:
     """The forced rows the job can reuse, by ``forced_id``, and the packet sets to record as read.
 
     The rows are the official packet sets' rows of the objects ``aids`` on the images ``pids``
@@ -909,6 +922,9 @@ def reuse_rows(cur, fields: list[int], aids: list[int],
         The objects' fields.
     aids, pids : list of int
         The triggers' objects and the window's difference images.
+    image_jobs : list of int
+        The difference jobs of the window's images, the jobs a packet set's ``diffimages``
+        reads name.
     """
     reuse: dict[int, dict] = {}
     sets: dict[int, dict] = {}
@@ -918,12 +934,17 @@ def reuse_rows(cur, fields: list[int], aids: list[int],
     cur.execute("SELECT c FROM unnest(%s::text[]) c WHERE to_regclass('public.' || quote_ident(c))"
                 " IS NOT NULL", (children,))
     present = {r["c"] for r in cur.fetchall()}
-    for child in (c for c in children if c in present):
-        params = {"aids": aids, "pids": pids}
-        cur.execute(sql.SQL(REUSE_SETS_SQL).format(child=sql.Identifier(child)), params)
-        for row in cur.fetchall():
-            sets[row["job"]] = {"dataset": row["p_dataset"], "expid": row["p_expid"],
-                                "sca": row["p_sca"], "fid": row["p_fid"]}
+    children = [c for c in children if c in present]
+    if not children:
+        return reuse, sets
+    params = {"aids": aids, "pids": pids, "image_jobs": image_jobs}
+    held = sql.SQL(" UNION ALL ").join(sql.SQL(REUSE_HELD_SQL).format(child=sql.Identifier(c))
+                                       for c in children)
+    cur.execute(sql.SQL(REUSE_SETS_SQL).format(held=held), params)
+    for row in cur.fetchall():
+        sets[row["job"]] = {"dataset": row["p_dataset"], "expid": row["p_expid"],
+                            "sca": row["p_sca"], "fid": row["p_fid"]}
+    for child in children:
         cur.execute(sql.SQL(REUSE_SQL).format(child=sql.Identifier(child)), params)
         for row in cur:                          # one row object at a time, never a list of them
             for name in ("job", "p_dataset", "p_expid", "p_sca", "p_fid"):
