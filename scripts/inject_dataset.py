@@ -36,8 +36,12 @@ epoch, placed through the file's own stored WCS. A variable star is a row
 with both (a fade when ``mag_sci`` is the fainter), a transient a row with
 ``mag_sci`` alone and a source gone by the science epochs a row with
 ``mag_ref`` alone. A file none of the catalog's sources falls on is copied
-byte for byte. The catalog is refused when a required column is missing,
-a ``src_id`` repeats or a row has neither magnitude; ``--per-image`` and
+byte for byte. A position is placed only where the stored WCS's forward
+transform at its pixel returns it to within ``ROUND_TRIP_ARCSEC``: the
+inverse folds positions 0.6 to 1 degree off the image back onto it, and
+datasets injected before this check (``flight-1062-inj2``) carry such
+rows. The catalog is refused when a required column is missing, a
+``src_id`` repeats or a row has neither magnitude; ``--per-image`` and
 ``--mag-range`` are not used.
 
 The truth table, one row per source per injected epoch (``src_id, ra, dec,
@@ -113,6 +117,9 @@ from rapidpipe.products import storage  # noqa: E402
 MARGIN = 100
 #: Dev's on-image test keeps a source within this many pixels outside the image.
 DEV_EDGE = 50.0
+#: A position is placed only where the stored WCS's forward transform at its pixel returns it to within this
+#: many arcseconds (about a pixel): the inverse folds positions 0.6 to 1 degree off the image back onto it.
+ROUND_TRIP_ARCSEC = 0.1
 #: The intake's filter names by the stem's ``fNNN``.
 FILTER_NAMES = {"f062": "R062", "f087": "Z087", "f106": "Y106", "f129": "J129", "f146": "W146",
                 "f158": "H158", "f184": "F184", "f213": "K213"}
@@ -158,19 +165,34 @@ def catalog_json(sources: list[dict]) -> dict:
             for s in sources}
 
 
+def place(image: dict, ra, dec) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The zero-based pixels ``image``'s ``to_pixel`` gives RA/Dec and which of them are placed: within
+    ``DEV_EDGE`` of the image and returned by its ``to_sky`` to within ``ROUND_TRIP_ARCSEC`` of the position.
+    The round trip drops the positions far off the image that the inverse folds back onto it."""
+    ra, dec = np.atleast_1d(np.asarray(ra, float)), np.atleast_1d(np.asarray(dec, float))
+    x, y = (np.atleast_1d(np.asarray(v, float)) for v in image["to_pixel"](ra, dec))
+    ny, nx = image["shape"]
+    on = (np.isfinite(x) & np.isfinite(y) & (x >= -DEV_EDGE) & (x < nx + DEV_EDGE)
+          & (y >= -DEV_EDGE) & (y < ny + DEV_EDGE))
+    if on.any():
+        ra2, dec2 = (np.radians(np.atleast_1d(np.asarray(v, float))) for v in image["to_sky"](x[on], y[on]))
+        ra1, dec1 = np.radians(ra[on]), np.radians(dec[on])
+        hav = np.sin((dec2 - dec1) / 2) ** 2 + np.cos(dec1) * np.cos(dec2) * np.sin((ra2 - ra1) / 2) ** 2
+        sep = np.degrees(2 * np.arcsin(np.sqrt(np.clip(hav, 0, 1)))) * 3600
+        on[np.flatnonzero(on)[~(sep <= ROUND_TRIP_ARCSEC)]] = False
+    return x, y, on
+
+
 def truth_rows(sources: list[dict], image: dict, dataset: str, psf: str = "crds",
                extras: tuple[str, ...] = ()) -> list[dict]:
     """One row per source dev's function places on ``image`` (its ``to_pixel``, ``shape``, ``mjd``,
     ``zp``, ``exposure``, ``sca``, ``fid``); ``psf`` the ePSF it was drawn with, ``crds`` or the library's
     template; ``extras`` the source's own columns carried through (a ``--catalog``'s ``source_type`` and the
     like)."""
-    ra = np.array([s["ra"] for s in sources])
-    dec = np.array([s["dec"] for s in sources])
-    x, y = image["to_pixel"](ra, dec)
-    ny, nx = image["shape"]
+    x, y, on = place(image, [s["ra"] for s in sources], [s["dec"] for s in sources])
     rows = []
-    for s, xi, yi in zip(sources, np.atleast_1d(x), np.atleast_1d(y)):
-        if not (-DEV_EDGE <= xi < nx + DEV_EDGE and -DEV_EDGE <= yi < ny + DEV_EDGE):
+    for s, xi, yi, keep in zip(sources, x, y, on):
+        if not keep:
             continue
         rows.append({"src_id": s["src_id"], "ra": s["ra"], "dec": s["dec"], "x": float(xi), "y": float(yi),
                      "mag_ab": s["mag"], "dnps": float(10 ** (-0.4 * (s["mag"] - image["zp"]))),
@@ -187,11 +209,9 @@ def catalog_sources(catalog: list[dict], epoch: str, image: dict) -> list[dict]:
     rows = [c for c in catalog if c[epoch] is not None and np.isfinite(c[epoch])]
     if not rows:
         return []
-    x, y = image["to_pixel"](np.array([c["ra"] for c in rows]), np.array([c["dec"] for c in rows]))
-    ny, nx = image["shape"]
+    _, _, on = place(image, [c["ra"] for c in rows], [c["dec"] for c in rows])
     return [{**{k: v for k, v in c.items() if k not in CATALOG_MAGS}, "mag": float(c[epoch])}
-            for c, xi, yi in zip(rows, np.atleast_1d(x), np.atleast_1d(y))
-            if -DEV_EDGE <= xi < nx + DEV_EDGE and -DEV_EDGE <= yi < ny + DEV_EDGE]
+            for c, keep in zip(rows, on) if keep]
 
 
 def file_seed(seed: int, stem: str) -> int:
@@ -224,7 +244,7 @@ def open_image(path: Path, stem: str) -> dict:
     zp = -2.5 * np.log10(float(phot.conversion_megajanskys) * 1e6 * float(phot.pixel_area) / 3631.0)
     image = {"shape": tuple(dm.data.shape), "mjd": float(dm.meta.exposure.start_time.mjd), "zp": float(zp),
              "context": str(dm.meta.ref_file.crds.context),
-             "to_sky": lambda x, y: dm.meta.wcs(x, y),
+             "to_sky": lambda x, y: dm.meta.wcs(x, y, with_bounding_box=False),
              "to_pixel": lambda ra, dec: wcs.toImage(ra, dec, units="deg")}
     return keyed(image, stem)
 
