@@ -84,6 +84,17 @@ too, the job stays ``failed``.
 A pass submits at most the run's ``[batch] max_submissions_per_pass``, in
 stage order; the rest are ``deferred`` to the next pass.
 
+A pass submits a difference only while the run's differences in Batch
+(pending: submitted and not ended) number fewer than the run's ``[batch]
+max_differences_in_flight`` (:data:`DIFFERENCES_IN_FLIGHT` for a run whose
+settings lack the key); the rest are ``deferred_differences``, planned again
+by the next pass. It guards against the publish queue feeding itself on
+overlapping sky: a difference publishes under the locks of its fields, about
+two publishers hold them at once however many wait, and a waiting job holds
+its Batch slot until Batch's attempt limit ends it. The ceiling is that
+publish step, not this number, and a run on sky that does not overlap
+raises it by ``--set`` at ``run create``. No other stage is capped.
+
 Spot, a probe and never production (Ben, 2026-10-24), only when the run's
 ``[batch.spot]`` names a ``queue`` (:func:`assign_queues`, :func:`reconcile`):
 
@@ -248,6 +259,11 @@ LITE_SUFFIX = "_cal_lite.fits.gz"
 #: The readers whose data have no passes: a pointing is one integer.
 PASSLESS = (OPENUNIVERSE, RIMTIMSIM)
 PENDING = ("launched", "running")
+
+#: ``[batch] max_differences_in_flight`` for a run whose settings lack the key (a run created
+#: before the key shipped: a run's settings are frozen at ``run create``); the shipped
+#: setting's value, its measurement in foundation-thin.toml's comment.
+DIFFERENCES_IN_FLIGHT = 500
 #: Batch's job states before it ends one (``SUCCEEDED`` and ``FAILED`` end it).
 BATCH_ACTIVE = ("SUBMITTED", "PENDING", "RUNNABLE", "STARTING", "RUNNING")
 STAGES = ("psf", "intake", "reference", "difference", "packet")
@@ -1068,7 +1084,11 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
     With ``max_submissions``, only the first that many are made, in stage order, and
     ``deferred`` counts the rest; the next pass plans them again. (An exposure's
     ``exposures`` expectation rides on its first SCA's intake, earlier in the order than
-    its other SCAs', so a cut never strands it.) A job published but refused its binding
+    its other SCAs', so a cut never strands it.) A difference is planned only while the
+    run's pending differences and the pass's own number fewer than the run's ``[batch]
+    max_differences_in_flight`` (:data:`DIFFERENCES_IN_FLIGHT` without the key), and
+    ``deferred_differences`` counts the rest; no other stage is held by it, and a value under
+    1, which would defer every difference for ever, is a ``ValueError``. A job published but refused its binding
     (``refusal`` set) is reported under ``failed`` with a failed one, each with its
     ``refusal``, and like a failed one holds its key: neither is submitted again.
     """
@@ -1224,7 +1244,13 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
                                      "key": {"dataset": d, "field": field, "fid": fid}, "binding": None},
                                     *psf_expects]})
 
-    # Difference: per official L2 row with an official reference, after the bound when one is set.
+    # Difference: per official L2 row with an official reference, after the bound when one is set,
+    # while the run has room under its cap on differences in Batch.
+    in_flight_cap = snap.settings.get("batch", {}).get("max_differences_in_flight", DIFFERENCES_IN_FLIGHT)
+    if in_flight_cap < 1:
+        raise ValueError(f"[batch] max_differences_in_flight {in_flight_cap!r} is under 1: no difference would run")
+    room = in_flight_cap - len(pending["difference"])
+    deferred_differences = 0
     held_diffs = {scope_l2(j) for j in taken["difference"]}
     for k, row in sorted(after.items()):
         expid, sca, fid = k
@@ -1232,6 +1258,10 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
         if ref is None or k in snap.diffs or k in held_diffs:
             continue
         reference_psf = reference_psf_inputs(snap, fid, sca)
+        if room <= 0:
+            deferred_differences += 1
+            continue
+        room -= 1
         out.append({"stage": "difference", "scope": {"expid": expid, "sca": sca, "fid": fid},
                     "inputs": [{"product": "l2files", "key": key(*k), "source_job": row["job"]},
                                psf(fid, sca, "science"), *reference_psf,
@@ -1263,6 +1293,7 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
     spot = snap.settings.get("batch", {}).get("spot") or {}
     assign_queues(out, spot if spot.get("queue") else None)
     counts = {"listed": len(stems), "admitted": len(admitted), "new": len(new), "deferred": deferred,
+              "deferred_differences": deferred_differences,
               "submitted": {s: sum(1 for o in out if o["stage"] == s) for s in STAGES},
               "pending": {s: len(pending[s]) for s in STAGES},
               "failed": [{"job": j["id"], "stage": j["stage"], "scope": j["scope"],
