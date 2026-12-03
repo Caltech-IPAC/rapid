@@ -97,6 +97,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import json
+import tomllib
 import types
 
 import pytest
@@ -663,6 +664,54 @@ def test_a_pass_submits_at_most_the_cap_in_stage_order_and_defers_the_rest():
     assert [e["product"] for e in subs[0]["expects"]] == ["exposures", "l2files"]
     whole, counts = loop.plan(snap(psfs=psfs), stems, sel, ids=resolved(*stems))
     assert len(whole) == 3 and counts["deferred"] == 0
+
+
+def differences_ready(n: int, in_flight: int, settings: dict = SETTINGS) -> loop.Snapshot:
+    """A run with ``in_flight`` differences in Batch (one launched, the rest running), ``n`` more
+    official L2 rows of field 7 ready for theirs, and one official source set awaiting its packet."""
+    flying = [(expid(1, 1, e), 8, 8) for e in range(1, in_flight + 1)]
+    ready = [(expid(2, 1, e), 8, 8) for e in range(1, n + 1)]
+    done = (expid(3, 1, 1), 8, 8)
+    jobs = [{"id": 500 + i, "stage": "difference", "state": "launched" if i == 0 else "running",
+             "scope": {"expid": k[0], "sca": 8, "fid": 8}} for i, k in enumerate(flying)]
+    l2 = {k: l2row(7, 1.0 + i, 20 + i) for i, k in enumerate([*flying, *ready, done])}
+    return snap(settings=settings, l2=l2, refs={(7, 8): 30}, diffs={done: 41}, sources={done: 41}, jobs=jobs)
+
+
+def capped(cap: int) -> dict:
+    return {**SETTINGS, "batch": {"max_differences_in_flight": cap}}
+
+
+def test_a_pass_with_n_differences_in_flight_submits_at_most_the_cap_minus_n_more_and_counts_the_rest():
+    subs, counts = loop.plan(differences_ready(5, in_flight=2, settings=capped(4)), [], SEL)
+    assert [s["scope"]["expid"] for s in stages(subs, "difference")] == [expid(2, 1, 1), expid(2, 1, 2)]
+    assert counts["deferred_differences"] == 3 and counts["deferred"] == 0
+    # Under the cap with room to spare, every ready difference goes and none is deferred.
+    subs, counts = loop.plan(differences_ready(5, in_flight=2, settings=capped(7)), [], SEL)
+    assert len(stages(subs, "difference")) == 5 and counts["deferred_differences"] == 0
+    with pytest.raises(ValueError, match="max_differences_in_flight"):
+        loop.plan(differences_ready(1, in_flight=0, settings=capped(0)), [], SEL)
+
+
+def test_a_pass_at_the_difference_cap_still_submits_the_other_stages_jobs():
+    stems = [stem(4, 1, 1)]
+    subs, counts = loop.plan(differences_ready(3, in_flight=2, settings=capped(2)), stems, SEL, ids=resolved(*stems))
+    assert counts["submitted"] == {"psf": 0, "intake": 1, "reference": 0, "difference": 0, "packet": 1}
+    assert counts["deferred_differences"] == 3
+
+
+def test_a_run_whose_settings_lack_the_difference_cap_behaves_as_at_the_default():
+    assert "batch" not in SETTINGS
+    n = loop.DIFFERENCES_IN_FLIGHT
+    lacking, _ = loop.plan(differences_ready(n + 2, in_flight=1), [], SEL)
+    default, counts = loop.plan(differences_ready(n + 2, in_flight=1, settings=capped(n)), [], SEL)
+    assert lacking == default and len(stages(default, "difference")) == n - 1
+    assert counts["deferred_differences"] == 3
+
+
+def test_the_shipped_difference_cap_is_the_default_a_run_without_the_key_gets():
+    shipped = tomllib.loads(cli._SHIPPED_SETTINGS.read_text())
+    assert shipped["batch"]["max_differences_in_flight"] == loop.DIFFERENCES_IN_FLIGHT
 
 
 def test_passes_select_the_surveys_passes_in_stems_and_rows_and_default_to_all():

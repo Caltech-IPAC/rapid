@@ -229,6 +229,21 @@ rb_version = ""
 # at once throttled SSM and 1,448 failed (2026-10-23); 1,000 a pass at the
 # loop's 120 s interval is under that measured case.
 max_submissions_per_pass = 1000
+# New, not dev's: the most differences a run has in Batch at once (submitted
+# and not ended); a pass submits a difference only under it and plans the
+# rest again next pass (`deferred_differences` in its summary). No other
+# stage is capped. A guard against the publish queue feeding itself on
+# overlapping sky, and nothing more: a difference publishes under the locks
+# of its fields and their neighbours, about two publishers hold them at once
+# however many wait, and a waiting job keeps its Batch slot. The ceiling is
+# that publish step, not this number: a run on sky that does not overlap
+# raises it by `--set batch.max_differences_in_flight=N` at `run create`.
+# Run 289 (the Kepler set, 2026-12-02): the publish step cleared 3,288
+# differences in its best hour at about 750 s of compute each, about 700 in
+# flight; with 2,202 in flight the median lock wait reached 8,362 s and the
+# waiting jobs died on Batch's 4-hour attempt limit. 500 leaves margin under
+# the 700.
+max_differences_in_flight = 500
 
 [batch.memory_mib]
 # New, not dev's: the memory each stage's Batch job asks for (a

@@ -82,7 +82,10 @@ The foundation verbs (foundation plan v5, milestone 0, and those added since) wr
   container Batch ended without ``job run`` recording it is resubmitted
   once (its Batch name ending ``-rerun``) and fails the loop only if the
   rerun's container dies too, and a pass submits at most the run's
-  ``[batch] max_submissions_per_pass``; every pass reports ``held_sets``,
+  ``[batch] max_submissions_per_pass``, and a difference only while the
+  run's differences in Batch number fewer than its ``[batch]
+  max_differences_in_flight`` (the rest ``deferred_differences``, planned
+  again next pass); every pass reports ``held_sets``,
   the run's unsent official packet sets the quality gate holds
   (``rapidpipe.foundation.gate``), with the metric and value; a sweep that
   cannot send is reported in its pass (``send_error``, and ``sets_unsent``,
@@ -319,6 +322,11 @@ def _build_parser() -> argparse.ArgumentParser:
                     "Repeat every --interval seconds until a pass finds nothing new, pending or "
                     "to submit: exit 0, or 1 when a job of the run has failed or was published "
                     "with its binding refused; the work that does not depend on it drains first. "
+                    "A pass submits a difference only while the run's differences in Batch number "
+                    "fewer than its [batch] max_differences_in_flight (default 500), a guard against "
+                    "the publish queue feeding itself on overlapping sky: the ceiling is the publish "
+                    "step, not this number, and a run on sky that does not overlap raises it by "
+                    "--set at 'run create'. "
                     "A pass that cannot send reports the error and the sets left unsent and the "
                     "loop goes on building: exit 1 when the last pass still has a set unsent "
                     "that the quality gate does not hold. "
