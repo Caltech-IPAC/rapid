@@ -247,32 +247,51 @@ max_differences_in_flight = 500
 
 [batch.memory_mib]
 # New, not dev's: the memory each stage's Batch job asks for (a
-# resourceRequirements override of the one job definition's 24 GiB), the
-# 2026-10-21 ramp's measured peaks times about two, rounded (PR 308: intake
-# 910 MiB, reference 2,831, difference 16,125, associate 238, packet 867).
-# A stage with no key gets the job definition's value. The packet stage's
-# from the 2,000-packet sets of `max_alerts` 2000: RimTimSim F087's five epochs
-# 2,246 to 2,443 MiB, rising with the forced window (run 180, every one
-# OOM at 2048), F213's 2,094 (run 179). The difference is the agreed
-# 15 GiB shape (Ben, 2026-11-09), four jobs per 64 GiB node: the GBTDS
-# fakesrc window's 1,980 differences at 15,360 MiB, cgroup anon peak median
-# 14,939 MiB, max 15,050, no exit 137 (run 215).
-intake = 2048
-reference = 6144
+# resourceRequirements override of the one job definition's 24 GiB), and
+# [batch.vcpus] below its vCPUs. Each stage asks for a whole number of
+# sixteenths of the node the runs land on (r8a.4xlarge and r7i.4xlarge: 16
+# vCPU, 128 GiB, a 250 GB disk), vCPU and memory together: a sixteenth is 1
+# vCPU and 7,680 MiB, sixteen of them 120 GiB, the rest left to the host and
+# the ECS agent (eight differences at 15,360 MiB filled such a node, run 215).
+# So the stages pack by the same unit and no stage strands the other's
+# resource; on an instance with less memory per vCPU (the m7 types) the same
+# asks fit fewer jobs. Packing is sized from profiling later (Ben,
+# 2026-12-03). Peaks are cgroup memory (anon) of the published jobs of runs
+# 288 and 289 (the Kepler set and the 1062 sample, 2026-12-02).
+# Intake, 1/16: peak 1,971 MiB (anon 1,143), under one core (median 0.91).
+intake = 7680
+# Psf, 1/16: peak 629 MiB (runs 271 to 287; 288 and 289 imported theirs).
+psf = 7680
+# Import, 1/16: peak 170 MiB (anon 2,763); it had no key, so the job
+# definition's 24 GiB. It uses more than its core when the node has them
+# (median 2.9 cores, a vCPU being a share, not a limit), and it is rare.
+import = 7680
+# Reference, 1/4, for its disk and not its memory: a reference stages about
+# 42 GB, and sixteen on a 250 GB node filled it (run 277: 191 failed on a
+# full disk; run 289: 202, published when resubmitted at 4 vCPU); four fit.
+# Its peak, 6,176 MiB (anon 3,188), sat at its former 6,144 MiB limit.
+reference = 30720
+# Difference, 1/8: the agreed 15 GiB shape (Ben, 2026-11-09), unchanged: the
+# GBTDS fakesrc window's 1,980 differences at 15,360 MiB, cgroup anon peak
+# median 14,939 MiB, max 15,050, no exit 137 (run 215); the Kepler set's
+# peak 10,870 (anon 6,746) at 1.5 cores.
 difference = 15360
-packet = 5120
-# New: the psf stage holds one 178.6 MB ePSF reference and its 42 MB array.
-psf = 2048
+# Packet, 1/16: peak 4,461 MiB (anon 3,949, run 289), the 2,000-packet sets
+# of `max_alerts` 2000; median 0.78 cores.
+packet = 7680
 
 [batch.vcpus]
 # New, not dev's: the vCPUs each stage's Batch job asks for (a
-# resourceRequirements override of the job definition's 1); a stage with no
-# key gets the job definition's. The difference asks for its share of the
-# host at the 15,360 MiB shape, 16 vCPU over 8 jobs on an r7i.4xlarge, so
-# no packing step is lost on any listed type, and its onnxruntime session
-# runs as many intra-op threads (rapid PR 574) on the vCPU that idled beside
-# each job (difference-vcpus: measured on rapid_docs' findings page).
+# resourceRequirements override of the job definition's 1), the same
+# sixteenths as [batch.memory_mib] above, each stage's reason there. The
+# difference's 2 also sets its onnxruntime session's intra-op threads (rapid
+# PR 574; difference-vcpus, rapid_docs' findings page).
+intake = 1
+psf = 1
+import = 1
+reference = 4
 difference = 2
+packet = 1
 
 # [batch.spot] (a table, absent by default): Spot as a probe, never
 # production (Ben, 2026-10-24). `queue` names the Spot job queue; a stage's
