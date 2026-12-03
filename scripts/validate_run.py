@@ -226,16 +226,28 @@ def check_lineage(run: int) -> bool:
                 bad.append(f"{table}.{col}: {r['n']} rows of the run naming an unpublished job")
     n_inputs, inputs_declared = 0, Counter()
     for product in KEYS:
-        rows = q(f"""SELECT i.job, i.kind, i.key, i.source_job,
-                       coalesce(sj.state = 'published' AND sj.manifest -> 'empty_ok' ? %(product)s, false)
-                       AND NOT EXISTS (SELECT 1 FROM {rows_of(product, 'ARRAY[i.source_job]')} t
-                                       WHERE t.job = i.source_job) AS declared_empty
-                     FROM job_inputs i JOIN jobs rj ON rj.id = i.job LEFT JOIN jobs sj ON sj.id = i.source_job
-                     WHERE rj.run = %(run)s AND i.kind = 'input' AND i.product = %(product)s
-                       AND NOT EXISTS (SELECT 1 FROM {rows_of(product, 'ARRAY[i.source_job]')} t
-                                       JOIN jobs pj ON pj.id = t.job
-                                       AND pj.state = 'published'
-                                       WHERE t.job = i.source_job AND i.key = {keyed(product)})""",
+        # Each distinct (source job, key) is resolved once, not once per input row: a source job's rows
+        # are read by a function over its child tables, and run 289's 19.2 million xobjects inputs name
+        # 3,647 source jobs, so reading them per row never returned (5,375 s on one product).
+        ins = ("FROM job_inputs i JOIN jobs rj ON rj.id = i.job"
+               " WHERE rj.run = %(run)s AND i.kind = 'input' AND i.product = %(product)s")
+        rows = q(f"""WITH pairs AS MATERIALIZED (SELECT DISTINCT i.source_job, i.key {ins}),
+                     resolved AS MATERIALIZED (
+                       SELECT p.source_job, p.key FROM pairs p
+                       WHERE EXISTS (SELECT 1 FROM {rows_of(product, 'ARRAY[p.source_job]')} t
+                                     JOIN jobs pj ON pj.id = t.job AND pj.state = 'published'
+                                     WHERE t.job = p.source_job AND p.key = {keyed(product)})),
+                     empty AS MATERIALIZED (
+                       SELECT s.source_job FROM (SELECT DISTINCT source_job FROM pairs) s
+                       JOIN jobs sj ON sj.id = s.source_job
+                       WHERE sj.state = 'published' AND coalesce(sj.manifest -> 'empty_ok' ? %(product)s, false)
+                         AND NOT EXISTS (SELECT 1 FROM {rows_of(product, 'ARRAY[s.source_job]')} t
+                                         WHERE t.job = s.source_job))
+                   SELECT i.job, i.kind, i.key, i.source_job,
+                          EXISTS (SELECT 1 FROM empty e WHERE e.source_job = i.source_job) AS declared_empty
+                   {ins}
+                     AND NOT EXISTS (SELECT 1 FROM resolved r
+                                     WHERE r.source_job = i.source_job AND r.key = i.key)""",
                  {"run": run, "product": product})
         inputs_declared[product] += sum(r["declared_empty"] for r in rows)
         bad += [f"job {r['job']} {r['kind']} {product} {r['key']} from job {r['source_job']}:"
