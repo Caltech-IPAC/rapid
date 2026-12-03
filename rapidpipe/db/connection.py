@@ -71,7 +71,11 @@ _REQUIRED_VARS = ("PGHOST", "PGPORT", "PGDATABASE", "PGUSER", "PGPASSWORD")
 DEFAULT_CONNECT_TIMEOUT_S = 10
 DEFAULT_BACKOFF_INITIAL_S = 0.5
 DEFAULT_BACKOFF_MULTIPLIER = 2.0
-DEFAULT_BACKOFF_CAP_S = 8.0
+# The cap is the window a reopened database's waiting clients log in over,
+# each wait being a random time up to it (full jitter): 16 s halves the
+# login rate 8 s gave when every job of a large run comes back at once, for
+# at most 8 s more wait a job. No failure set either number.
+DEFAULT_BACKOFF_CAP_S = 16.0
 
 # The connect retry budget: how long one connect() keeps retrying before it
 # raises ConnectionUnavailable (exit 75). Set so that a job outlasts a
