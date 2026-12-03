@@ -223,3 +223,17 @@ def test_the_job_environment_stands_for_every_ssm_read_and_is_read_once(monkeypa
         monkeypatch.setenv(name, value)
     assert publish_kafka.endpoint(KAFKA, ssm=object()) == {
         "bootstrap_servers": ["b1:9098", "b2:9098"], "topic": "alerts", "max_request_bytes": 4194304}
+
+
+def test_every_stage_asks_for_a_whole_number_of_sixteenths_of_a_node_the_same_in_vcpu_and_memory():
+    # A sixteenth of a 16 vCPU, 128 GiB node: 1 vCPU and 7,680 MiB (sixteen of them 120 GiB,
+    # the rest the host's), so stages pack by one unit and none strands the other resource.
+    import tomllib
+
+    from rapidpipe.cli import main as cli
+
+    batch = tomllib.loads(cli._SHIPPED_SETTINGS.read_text())["batch"]
+    for stage in cli.STAGE_NAMES:
+        vcpus, memory = batch["vcpus"][stage], batch["memory_mib"][stage]
+        assert isinstance(vcpus, int) and 1 <= vcpus <= 16, stage
+        assert memory == vcpus * 7680, stage
