@@ -22,7 +22,9 @@
 # elsewhere in this project.
 #
 # Filtering: this script archives the requested commit into a temporary
-# src/ build context, which the Containerfile copies to /code. The archive
+# src/ in the build context, which the Containerfile mounts at /code to install
+# from and copies only cdf/, modules/zogy and modules/sfft of to /code
+# (what the stages run by path). The archive
 # is an explicit include list (INCLUDE_PATHS below), not an exclude list,
 # so a new top-level directory stays out of the image until named here:
 #   rapidpipe/               -- the package itself.
@@ -40,7 +42,7 @@
 #                            -- imported by science/spatial.py and
 #                               science/load/catalogs.py.
 #   pyproject.toml, requirements.txt, LICENSE, README.md
-#                            -- what `pip install --no-deps /code` reads.
+#                            -- what `pip install --no-deps` reads.
 # Left out, among others: docs/, c/ (replaced at runtime by the base
 # image's rapid-* C-tool RPMs, rapid_systems/containers/rapid-base),
 # tests/, scripts/, .github/, and database/schema.sql (applied with psql
