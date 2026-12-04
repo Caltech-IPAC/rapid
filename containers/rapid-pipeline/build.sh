@@ -26,6 +26,8 @@
 # is an explicit include list (INCLUDE_PATHS below), not an exclude list,
 # so a new top-level directory stays out of the image until named here:
 #   rapidpipe/               -- the package itself.
+#   rapid_alert_packet/      -- the alert reader: the alert schema files and the
+#                               message framing rapidpipe writes through.
 #   cdf/                     -- SExtractor/SWarp configuration files the
 #                               stages read at /code/cdf (settings
 #                               `cfg_path`).
@@ -145,6 +147,7 @@ trap 'exit 130' INT TERM
 
 INCLUDE_PATHS=(
   rapidpipe
+  rapid_alert_packet
   cdf
   modules/zogy
   modules/sfft
