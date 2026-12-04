@@ -267,6 +267,8 @@ def main(argv: list[str] | None = None) -> int:
     if wanted is not None:
         made, failed = ([r for r in rows if r["fid"] in wanted] for rows in (made, failed))
     scope, tag = rc.scope_names(args.run, dataset, args.program)
+    if args.run is not None:
+        scope += f", dataset {dataset}"
     args.out.mkdir(parents=True, exist_ok=True)
     records = build(made, failed, references, filters, scope, tag, args.out)
     if args.json:
