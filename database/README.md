@@ -112,19 +112,21 @@ the pipeline imports.
   whole procedure, the secret's commands and the test login included.
 
   Applying one is one command, run by whoever merges the pull request that
-  adds it, from their own workstation under its instance role, with no
-  profile and no database login of their own: in a rapid_systems checkout,
+  adds it, from an Operator host, with no database login of their own: in a
+  rapid_systems checkout,
 
   ```
-  cloudformation/apply-dated-sql.sh <path to the dated file>
+  bin/rapidctl db apply rapid <path to the dated file>
   ```
 
   It pipes the file to `psql -X -v ON_ERROR_STOP=1` as `postgres` on the
-  database host, prints psql's output and exits 0 only when the file applied
-  (rapid_systems' operator runbook, "Apply a dated schema file", gives the
-  checks around it). "As postgres" in a file's header names the role the
-  statements run as, not a person. A file is one transaction, so a failure
-  leaves the database as it was. Nothing records which files a database has
+  database host, prints psql's output (its first row names the role it ran
+  as) and exits 0 only when psql ran the whole file without error
+  (rapid_systems' README, "People"). `postgres` owns the schema and every
+  table, and its default privileges give `rapid_read` and the pipeline's
+  login their grants on what a file creates. "As postgres" in a file's
+  header names the role the statements run as, not a person. A file is one
+  transaction, so a failure leaves the database as it was. Nothing records which files a database has
   taken but the runbook page, so a second application is the file's own
   behaviour: one that only adds missing rows (`2026-11-17-survey-programs.sql`)
   adds none; one that adds a table or a column fails at that statement and
