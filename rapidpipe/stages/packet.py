@@ -520,15 +520,23 @@ REFERENCE_FRAMES_SQL = (
 
 #: Official packet sets' forced rows of the triggers' objects on the window's images, from one
 #: field's child of ``forced`` (a forced row is filed under its object's field), each with its set's
-#: key, the key of its open binding; the child's ``aid`` index serves it. Only these rows can be
-#: reused: a pair's ``forced_id`` hashes its object. Run 277's job 160585 read every object's rows
-#: on its images, 3.8 M of which 19,650 were reused, and died at 5,120 MiB (packet-window-lean).
-REUSE_SQL = ("SELECT f.*, o.key ->> 'dataset' AS p_dataset, (o.key ->> 'expid')::integer AS p_expid,"
+#: key, the key of its open binding, in the child's physical order. Only these rows can be reused: a
+#: pair's ``forced_id`` hashes its object. Run 277's job 160585 read every object's rows on its
+#: images, 3.8 M of which 19,650 were reused, and died at 5,120 MiB (packet-window-lean).
+#: The child is probed through its ``aid`` index once per distinct object (``LATERAL`` with
+#: ``OFFSET 0``, so the probe cannot be flattened into a join), because ``aid`` is a position hash and
+#: every earlier run of the same stars has rows of the same objects there: as ``aid = ANY(...)`` the
+#: planner overestimated the matches about 6.4-fold and chose a parallel scan of the whole child on
+#: some children. Run 306 made about 4,950 such passes over 34 children; on its packet job 257648 the
+#: per-object probe read 44,478 buffers on ``forced_869814`` where the scan read 2.02 M
+#: (reuse-read-plan). The row's ``ctid`` is carried out of the probe only to keep the order.
+REUSE_SQL = ("SELECT (r.f).*, o.key ->> 'dataset' AS p_dataset, (o.key ->> 'expid')::integer AS p_expid,"
              " (o.key ->> 'sca')::smallint AS p_sca, (o.key ->> 'fid')::smallint AS p_fid"
-             " FROM {child} f JOIN official o"
-             " ON o.closed_at IS NULL AND o.product = 'packets' AND o.job = f.job"
-             " WHERE f.aid = ANY(%(aids)s::bigint[]) AND f.pid = ANY(%(pids)s::integer[])"
-             " ORDER BY f.ctid")
+             " FROM (SELECT DISTINCT unnest(%(aids)s::bigint[]) AS aid) a CROSS JOIN LATERAL"
+             " (SELECT f, f.ctid AS row_ctid FROM {child} f"
+             " WHERE f.aid = a.aid AND f.pid = ANY(%(pids)s::integer[]) OFFSET 0) r"
+             " JOIN official o ON o.closed_at IS NULL AND o.product = 'packets' AND o.job = (r.f).job"
+             " ORDER BY r.row_ctid")
 
 #: The official packet sets holding any forced row on the window's images in the given fields'
 #: children, with their keys: the ``packets`` reads the manifest records, one row per set, in one
