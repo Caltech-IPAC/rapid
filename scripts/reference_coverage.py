@@ -246,6 +246,25 @@ def reference_frame(settings: dict, field: int):
     return w, naxis1, naxis2
 
 
+def reference_outline(reference: dict) -> dict:
+    """Give a reference's mosaic footprint for an overview: its four corners, its outcome and its field.
+
+    Parameters
+    ----------
+    reference : dict
+        A :data:`REFERENCES` row.
+
+    Returns
+    -------
+    dict
+        ``corners`` (``(ras, decs)`` [deg], in order around the mosaic), ``outcome`` and ``field``.
+    """
+    w, naxis1, naxis2 = reference_frame(reference["settings"], reference["field"])
+    sky = w.pixel_to_world([-0.5, naxis1 - 0.5, naxis1 - 0.5, -0.5], [-0.5, -0.5, naxis2 - 0.5, naxis2 - 0.5])
+    return {"corners": (list(sky.ra.deg), list(sky.dec.deg)), "outcome": outcome(reference),
+            "field": reference["field"]}
+
+
 def possible_depth(reference: dict, l2: list[dict], bound: float | None) -> tuple[np.ndarray, int]:
     """Sum every frame a reference could have coadded, from the L2 corners, with no stop at a cap.
 
@@ -638,9 +657,7 @@ def build(references: list[dict], l2: list[dict], filters: dict[int, str], overr
                   "possible_fraction": coverage.coverage_fraction(possible, depth_at),
                   "bound_text": "any date (no bound)" if bound is None else f"MJD {bound:g}"}
         records.append(record)
-        sky = w.pixel_to_world([-0.5, naxis1 - 0.5, naxis1 - 0.5, -0.5], [-0.5, -0.5, naxis2 - 0.5, naxis2 - 0.5])
-        outlines.setdefault(reference["fid"], []).append(
-            {"corners": (list(sky.ra.deg), list(sky.dec.deg)), "outcome": record["outcome"], "field": record["field"]})
+        outlines.setdefault(reference["fid"], []).append(reference_outline(reference))
         if drawn:
             half_x, half_y = (0.5 * n * float(c) * 60.0 for n, c in zip((naxis1, naxis2), w.wcs.cdelt))
             # A mosaic north up and east left is labelled on the sky; any other by its own axes.
@@ -669,6 +686,55 @@ def build(references: list[dict], l2: list[dict], filters: dict[int, str], overr
     missing = [{**m, "filter": filters.get(m["fid"], str(m["fid"]))}
                for m in missing_references(l2, references, overview_bound)]
     return records, missing, figures
+
+
+def filter_ids(parser, names: list[str], filters: dict[int, str]) -> set[int] | None:
+    """Resolve ``--filter``'s names, RAPID or Roman, to filter ids; an unknown name is a usage error.
+
+    Parameters
+    ----------
+    parser : argparse.ArgumentParser
+        The command's parser, for the usage error.
+    names : list of str
+        The names given.
+    filters : dict
+        Filter id to RAPID name, the ``filters`` table.
+
+    Returns
+    -------
+    set of int or None
+        The named filters' ids; None when no name was given, for every filter.
+    """
+    named = {rapid_filter_name(name) for name in names}
+    unknown = sorted(named - set(filters.values()))
+    if unknown:
+        parser.error(f"--filter {unknown}: not one of {sorted(filters.values())}, in the RAPID or the Roman spelling")
+    return {fid for fid, name in filters.items() if name in named} if named else None
+
+
+def scope_names(run: int | None, dataset: str, program: int | None) -> tuple[str, str]:
+    """Name a scope for a title and for a file name.
+
+    Parameters
+    ----------
+    run : int or None
+        The run, when the scope is one.
+    dataset : str
+        The scope's dataset.
+    program : int or None
+        The program a dataset's scope is narrowed to.
+
+    Returns
+    -------
+    scope : str
+        ``"run 12"``, ``"dataset D"`` or ``"dataset D, program 7"``.
+    tag : str
+        ``"run-12"``, ``"dataset-D"`` or ``"dataset-D-program-7"``, the dataset's unsafe characters as ``_``.
+    """
+    if run is not None:
+        return f"run {run}", f"run-{run}"
+    of_program = ("", "") if program is None else (f", program {program}", f"-program-{program}")
+    return f"dataset {dataset}{of_program[0]}", "dataset-" + re.sub(r"[^A-Za-z0-9._-]+", "_", dataset) + of_program[1]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -704,20 +770,12 @@ def main(argv: list[str] | None = None) -> int:
             return int(ExitCode.INPUT_REJECTED)
         filters = {int(r["fid"]): r["filter"] for r in _dicts(cur, "SELECT fid, filter FROM filters")}
         l2 = read_l2(cur, dataset, args.program)
-    named = {rapid_filter_name(name) for name in args.filter}
-    unknown = sorted(named - set(filters.values()))
-    if unknown:
-        parser.error(f"--filter {unknown}: not one of {sorted(filters.values())}, in the RAPID or the Roman spelling")
-    if named:
-        wanted = {fid for fid, name in filters.items() if name in named}
+    wanted = filter_ids(parser, args.filter, filters)
+    if wanted is not None:
         references = [r for r in references if r["fid"] in wanted]
         l2 = [r for r in l2 if r["fid"] in wanted]
     overview_bound = args.before_mjd if args.before_mjd is not None else bound
-    scope = f"run {args.run}" if args.run is not None else (
-        f"dataset {dataset}" + (f", program {args.program}" if args.program is not None else ""))
-    tag = f"run-{args.run}" if args.run is not None else (
-        "dataset-" + re.sub(r"[^A-Za-z0-9._-]+", "_", dataset)
-        + (f"-program-{args.program}" if args.program is not None else ""))
+    scope, tag = scope_names(args.run, dataset, args.program)
     args.out.mkdir(parents=True, exist_ok=True)
     records, missing, figures = build(references, l2, filters, args.before_mjd, overview_bound, args.out,
                                       not args.no_maps, tag, args.max_maps)

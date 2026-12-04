@@ -40,8 +40,8 @@ SETTINGS = {"reference": {"selection": {"selection_type": "coverage", "min_frame
                           "awaicgen": {"awaicgen_output_mosaic_cov_map_file": "cov.fits"}}}
 
 
-def publish_l2(conn, tmp_path, run: int, expid: int, mjdobs: float, program: int) -> None:
-    """Publish and bind one exposure of ``program`` and its L2 row, a 0.3 degree frame on the field's centre."""
+def publish_l2(conn, tmp_path, run: int, expid: int, mjdobs: float, program: int) -> int:
+    """Publish and bind one exposure of ``program`` and its L2 row, a 0.3 degree frame on the field's centre; its job."""
     ra, dec = CENTRE
     n = int(0.3 / PIX)
     w = make_refimage_wcs(ra, dec, n, n, -PIX, PIX, 0.0)
@@ -60,6 +60,7 @@ def publish_l2(conn, tmp_path, run: int, expid: int, mjdobs: float, program: int
         {"product": "l2files", "key": key, "binding": None},
         {"product": "exposures", "key": {"dataset": DATASET, "expid": expid}, "binding": None}])
     publish(conn, job, 1, write_attempt(tmp_path / f"l2-{expid}", {"l2files": [row], "exposures": [exposure]}))
+    return job
 
 
 def seed(conn, tmp_path) -> tuple[int, int, int]:
