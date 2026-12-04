@@ -1,7 +1,7 @@
 """Report which references a run, a dataset or a program has, and how they cover the sky its L2 files do.
 
     scripts/reference_coverage.py (--run ID | --dataset NAME [--program ID]) --out DIR
-        [--filter NAME ...] [--before-mjd MJD] [--no-maps] [--json]
+        [--filter NAME ...] [--before-mjd MJD] [--no-maps | --max-maps N] [--json]
 
 Outside the pipeline, like ``inspect_run.py``: it reads the database and
 each reference's published coverage map, and writes only under ``DIR``.
@@ -21,6 +21,12 @@ coadded beside the candidates it could have, and the fraction of its
 pixels at the run's ``min_coverage_depth`` or deeper, real and possible.
 Under it, the fields that have a row to difference and no reference in
 the report. ``--json`` prints the same records on stdout.
+
+``--max-maps N`` reads the coverage map and draws the figure of the first
+``N`` references only, in the table's order (field, filter, job), and
+``--no-maps`` of none: a reference whose map is not read takes its real
+fraction from its manifest's ``reference.coverage.measured``, blank when
+the manifest has none.
 
 ``DIR/ref-<field>-<filter>-<job>.png`` is one reference: its real coverage
 map (awaicgen's, read from beside the mosaic) and its full possible depth
@@ -573,7 +579,7 @@ def coverage_map_url(reference: dict) -> str | None:
 
 def build(references: list[dict], l2: list[dict], filters: dict[int, str], override: float | None,
           overview_bound: float | None, out: Path, maps: bool,
-          tag: str) -> tuple[list[dict], list[dict], list[Path]]:
+          tag: str, max_maps: int | None = None) -> tuple[list[dict], list[dict], list[Path]]:
     """Measure every reference, draw the figures and return the report's records.
 
     Parameters
@@ -592,6 +598,8 @@ def build(references: list[dict], l2: list[dict], filters: dict[int, str], overr
         The directory the figures go under.
     maps : bool
         Whether to read the coverage maps and draw the per-reference figures.
+    max_maps : int or None
+        Read the map and draw the figure of the first this many references only; None for all.
     tag : str
         The scope as the overviews' file names carry it, ``run-<id>`` or ``dataset-<name>``.
 
@@ -609,13 +617,14 @@ def build(references: list[dict], l2: list[dict], filters: dict[int, str], overr
     from rapidpipe.foundation.prefix import get
 
     records, outlines, figures = [], {}, []
-    for reference in references:
+    for index, reference in enumerate(references):
+        drawn = maps and (max_maps is None or index < max_maps)
         settings, bound = reference["settings"], reference_bound(reference, override)
         w, naxis1, naxis2 = reference_frame(settings, reference["field"])
         depth_at = float(settings["selection"].get("min_coverage_depth", 1))
         possible, n_possible = possible_depth(reference, l2, bound)
         measured = ((reference["manifest"] or {}).get("coverage") or {}).get("measured")
-        real, url = None, coverage_map_url(reference) if maps else None
+        real, url = None, coverage_map_url(reference) if drawn else None
         if url is not None:
             try:
                 real = np.asarray(fits.getdata(get(url), 0), dtype=float)
@@ -632,7 +641,7 @@ def build(references: list[dict], l2: list[dict], filters: dict[int, str], overr
         sky = w.pixel_to_world([-0.5, naxis1 - 0.5, naxis1 - 0.5, -0.5], [-0.5, -0.5, naxis2 - 0.5, naxis2 - 0.5])
         outlines.setdefault(reference["fid"], []).append(
             {"corners": (list(sky.ra.deg), list(sky.dec.deg)), "outcome": record["outcome"], "field": record["field"]})
-        if maps:
+        if drawn:
             half_x, half_y = (0.5 * n * float(c) * 60.0 for n, c in zip((naxis1, naxis2), w.wcs.cdelt))
             # A mosaic north up and east left is labelled on the sky; any other by its own axes.
             on_sky = float(settings["mosaic"]["rotation"]) == 0.0 and half_x < 0.0 < half_y
@@ -671,13 +680,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--filter", action="append", default=[],
                         help="a filter's RAPID or Roman name (R062 or F062); repeat for more (default: all)")
     parser.add_argument("--before-mjd", type=float, help="the bound, over the runs' own before_mjd")
-    parser.add_argument("--no-maps", action="store_true", help="read no coverage map and draw no per-reference figure")
+    which = parser.add_mutually_exclusive_group()
+    which.add_argument("--no-maps", action="store_true", help="read no coverage map and draw no per-reference figure")
+    which.add_argument("--max-maps", type=int, metavar="N",
+                         help="read the map and draw the figure of the first N references, by field, filter and job")
     parser.add_argument("--json", action="store_true", help="print the records as JSON on stdout")
     args = parser.parse_args(argv)
     if (args.run is None) == (args.dataset is None):
         parser.error("name exactly one of --run and --dataset")
     if args.program is not None and args.dataset is None:
         parser.error("--program needs --dataset")
+    if args.max_maps is not None and args.max_maps < 0:
+        parser.error("--max-maps is a count, not negative")
     from rapidpipe.db.connection import connect
     from rapidpipe.log import configure_root
 
@@ -706,7 +720,7 @@ def main(argv: list[str] | None = None) -> int:
         + (f"-program-{args.program}" if args.program is not None else ""))
     args.out.mkdir(parents=True, exist_ok=True)
     records, missing, figures = build(references, l2, filters, args.before_mjd, overview_bound, args.out,
-                                      not args.no_maps, tag)
+                                      not args.no_maps, tag, args.max_maps)
     report = args.out / "references.md"
     report.write_text(table(records, missing, f"References of {scope}"))
     if args.json:

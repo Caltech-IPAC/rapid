@@ -152,7 +152,19 @@ def test_no_maps_reads_no_file_and_draws_only_the_overview(tmp_path):
     assert records[0]["real_fraction"] == 0.75 and [p.name for p in figures] == ["overview-run-3-W146.png"]
 
 
-@pytest.mark.parametrize("argv", [["--out", "x"], ["--out", "x", "--run", "1", "--dataset", "D"],
+def test_max_maps_reads_and_draws_only_the_first_references(tmp_path):
+    fits.writeto(tmp_path / "cov.fits", np.ones((NAXIS, NAXIS), dtype=np.float32))
+    url = (tmp_path / "mosaic.fits").as_uri()
+    first, second = reference(150.0, 2.0, filename=url), reference(150.05, 2.0, filename=url, job=8)
+    records, _, figures = rc.build([first, second], [frame(1, 150.0, 2.0, 1.0)], {8: "W146"}, None, None, tmp_path,
+                                   True, "run-3", max_maps=1)
+    assert [r["real_fraction"] for r in records] == [1.0, None]
+    assert [p.name for p in figures] == [f"ref-{first['field']}-W146-7.png", "overview-run-3-W146.png"]
+
+
+@pytest.mark.parametrize("argv", [["--out", "x"], ["--out", "x", "--run", "1", "--max-maps", "-1"],
+                                  ["--out", "x", "--run", "1", "--max-maps", "2", "--no-maps"],
+                                  ["--out", "x", "--run", "1", "--dataset", "D"],
                                   ["--out", "x", "--run", "1", "--program", "5"]])
 def test_a_scope_that_is_not_one_run_or_one_dataset_is_a_usage_error(argv):
     with pytest.raises(SystemExit) as exit_:
