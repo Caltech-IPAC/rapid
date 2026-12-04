@@ -59,6 +59,7 @@ from rapidpipe.science.alerts import forced
 from rapidpipe.science.alerts.cutouts import CUTOUT_FILES
 from rapidpipe.science.difference.tools import ToolFailed
 from rapidpipe.science.load.catalogs import source_set, sources_prefilter
+from rapidpipe.science.spatial import field_center, healpix_indexes, tessellation_field
 from rapidpipe.foundation.local import JobContext
 from tests.support.fakedifftools import (
     SCIENCE_NAME,
@@ -78,6 +79,8 @@ REPO = Path(__file__).resolve().parents[2]
 THIN = tomllib.loads((REPO / "rapidpipe/settings/foundation-thin.toml").read_text())
 PID, RID, RFID = 31, 7001, 4242
 KEY = {"dataset": "D", "expid": 84613, "sca": 7, "fid": 1}
+#: The tessellation field whose centre is at RA 0, reached from either side of it.
+FIELD_AT_RA_ZERO = tessellation_field(359.99, 10.0)
 MJDOBS = 61273.0087
 
 
@@ -218,8 +221,9 @@ def manifest(prefix: Path) -> dict:
 def test_a_job_writes_its_difference_image_row_and_source_set(tmp_path, files, fakes):
     prefix = run_difference(tmp_path, files)
     assert [o["table"] for o in manifest(prefix)["outputs"]] == [
-        "diffimages", "sources", "xsources", "objects", "memberships", "xobjects", "xmemberships"]
-    for table in ("diffimages", "sources", "xsources", "objects", "memberships", "xobjects",
+        "diffimages", "sources", "xsources", "diffimmeta", "objects", "memberships", "xobjects",
+        "xmemberships"]
+    for table in ("diffimages", "sources", "xsources", "diffimmeta", "objects", "memberships", "xobjects",
                   "xmemberships"):
         assert set(pq.read_schema(prefix / f"{table}.parquet").names) == schema_columns(table)
     (row,) = read(prefix, "diffimages")
@@ -522,7 +526,8 @@ def test_skip_loading_sources_records_declares_an_empty_set_and_still_loads_xsou
                             body=settings(skip_loading_sources_records=True))
     recorded = manifest(prefix)
     assert [o["table"] for o in recorded["outputs"]] == [
-        "diffimages", "sources", "xsources", "objects", "memberships", "xobjects", "xmemberships"]
+        "diffimages", "sources", "xsources", "diffimmeta", "objects", "memberships", "xobjects",
+        "xmemberships"]
     assert "sources" in recorded["empty_ok"]
     assert read(prefix, "sources") == [] and read(prefix, "xsources")
     assert set(pq.read_schema(prefix / "sources.parquet").names) == schema_columns("sources")
@@ -805,6 +810,58 @@ def test_the_manifest_records_the_xsources_counts_the_gate_reads(tmp_path, files
     assert metrics["n_xsources_read_positive"] >= sum(1 for x in xsources if x["isdiffpos"])
     assert metrics["n_xsources_snr_gt20"] == sum(
         1 for x in xsources if x["isdiffpos"] and x["snrfit"] is not None and x["snrfit"] > 20)
+
+
+def test_a_job_writes_dev_s_diffimmeta_row_with_the_gates_numbers(tmp_path, files, fakes):
+    """diffimmeta carries dev's DiffImMeta columns from the job's gain match and SExtractor count,
+    of the image's field and that field's centre, and the gate's numbers from its metrics
+    (decision-diffimmeta)."""
+    prefix = run_difference(tmp_path, files)
+    recorded = manifest(prefix)
+    d, metrics = recorded["difference"], recorded["metrics"]
+    (meta,) = read(prefix, "diffimmeta")
+    (image,) = read(prefix, "diffimages")
+    hp6, hp9 = healpix_indexes(*field_center(image["field"]))
+    assert {k: meta[k] for k in ("pid", "field", "hp6", "hp9", "fid", "sca")} == {
+        "pid": PID, "field": image["field"], "hp6": hp6, "hp9": hp9, "fid": KEY["fid"], "sca": KEY["sca"]}
+    assert meta["nsexcatsources"] == d["sfft_source_counts"]["sextractor"]["positive"]
+    residual = d["registration_residual"]
+    assert [meta[k] for k in ("scalefacref", "dxrmsfin", "dyrmsfin", "dxmedianfin", "dymedianfin")] == \
+        pytest.approx([d["scalefacref"], residual["x_rms"], residual["y_rms"], residual["x_median"],
+                       residual["y_median"]], rel=1e-6)
+    assert meta["n_xsources_read_positive"] == metrics["n_xsources_read_positive"]
+    assert meta["n_xsources_prefiltered"] == d["xsources"]["kept"]["positive"]
+    assert meta["n_xsources_snr_gt20"] == metrics["n_xsources_snr_gt20"]
+    assert meta["usable_fraction"] == pytest.approx(metrics["usable_fraction"], rel=1e-6)
+    # The fake finds no stars: the residuals and the registration offset are not computed.
+    assert (meta["core_fraction"], meta["ring_fraction"], meta["registration_offset"]) == (None, None, None)
+
+
+def test_diffimmeta_row_takes_the_registration_offset_and_leaves_what_was_not_computed_null():
+    metrics = {"registration_dx_px": 0.3, "registration_dy_px": -0.4, "usable_fraction": 0.99,
+               "core_fraction": 0.01, "ring_fraction": -0.005, "n_xsources_read_positive": 150,
+               "n_xsources_snr_gt20": 12}
+    row = difference.diffimmeta_row(pid=1, key=KEY, field=FIELD_AT_RA_ZERO, nsexcatsources=150,
+                                    scalefacref=1.1, gain_match=(0.05, 0.06, 0.01, -0.02),
+                                    prefiltered=80, metrics=metrics)
+    assert row["registration_offset"] == [pytest.approx(0.5)]
+    assert (row["n_xsources_prefiltered"], row["n_xsources_snr_gt20"], row["core_fraction"]) == ([80], [12], [0.01])
+    bare = difference.diffimmeta_row(pid=1, key=KEY, field=FIELD_AT_RA_ZERO, nsexcatsources=0, scalefacref=1.0,
+                                     gain_match=(0, 0, 0, 0), prefiltered=None,
+                                     metrics={"registration_dx_px": 0.3})
+    assert all(bare[k] == [None] for k in ("n_xsources_read_positive", "n_xsources_prefiltered",
+                                            "n_xsources_snr_gt20", "usable_fraction", "registration_offset",
+                                            "core_fraction", "ring_fraction"))
+    pa.table(row, schema=difference.DIFFIMMETA_SCHEMA)
+    pa.table(bare, schema=difference.DIFFIMMETA_SCHEMA)
+
+
+def test_diffimmeta_s_healpix_indexes_are_of_a_field_centre_across_ra_zero():
+    ra, dec = field_center(FIELD_AT_RA_ZERO)
+    assert ra < 1.0 or ra > 359.0                   # the field straddles RA 0
+    row = difference.diffimmeta_row(pid=1, key=KEY, field=FIELD_AT_RA_ZERO, nsexcatsources=0, scalefacref=1.0,
+                                    gain_match=(0, 0, 0, 0), prefiltered=None, metrics={})
+    assert (row["hp6"][0], row["hp9"][0]) == healpix_indexes(ra % 360.0, dec) == healpix_indexes(ra - 360.0, dec)
 
 
 def test_zero_point_override_wins_over_the_reference_header(tmp_path, files, fakes):

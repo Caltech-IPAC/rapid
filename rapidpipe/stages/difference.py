@@ -141,7 +141,9 @@ publisher reconciles under the touched fields' locks against those founded
 since the read, :mod:`rapidpipe.foundation.catalog`), and
 ``xobjects`` and ``xmemberships`` (:func:`xassociate`, `dev`'s
 crossMatchXSources: the same over the xsources, reconciled the same way
-under the manifest's ``xcatalog``).
+under the manifest's ``xcatalog``), and
+``diffimmeta`` (one row, `dev`'s DiffImMeta columns with the quality gate's
+numbers beside them: :func:`diffimmeta_row`, rapid_docs decision-diffimmeta).
 The manifest records `dev`'s gain-matching and
 catalog measurements under ``difference``, the reference PSF's
 measurement under ``difference.refpsf``, and ``metrics``, one flat dict of
@@ -274,7 +276,8 @@ from rapidpipe.science.difference.fitsops import scale_image_data
 from rapidpipe.science.difference.tools import ToolRunner
 from rapidpipe.science.intake import gzip_file
 from rapidpipe.science.load.catalogs import source_set, sources_prefilter
-from rapidpipe.science.spatial import field_neighbours, image_centre_and_corners, tessellation_field
+from rapidpipe.science.spatial import (field_center, field_neighbours, healpix_indexes,
+                                       image_centre_and_corners, tessellation_field)
 
 logger = logging.getLogger(__name__)
 
@@ -328,6 +331,16 @@ DIFFIMAGES_SCHEMA = pa.schema([
     *((f"{c}{n}", pa.float64()) for n in range(5) for c in ("ra", "dec")),
     ("infobitssci", pa.int32()), ("infobitsref", pa.int32()), ("filename", pa.string()),
     ("checksum", pa.string()), ("status", pa.int16()),
+])
+#: `dev`'s DiffImMeta columns and types (``rapidOpsTables.sql``), then the quality gate's numbers.
+DIFFIMMETA_SCHEMA = pa.schema([
+    ("pid", pa.int32()), ("nsexcatsources", pa.int32()), ("scalefacref", pa.float32()),
+    ("dxrmsfin", pa.float32()), ("dyrmsfin", pa.float32()), ("dxmedianfin", pa.float32()),
+    ("dymedianfin", pa.float32()), ("field", pa.int32()), ("hp6", pa.int32()), ("hp9", pa.int32()),
+    ("fid", pa.int16()), ("sca", pa.int16()), ("n_xsources_read_positive", pa.int32()),
+    ("n_xsources_prefiltered", pa.int32()), ("n_xsources_snr_gt20", pa.int32()),
+    ("usable_fraction", pa.float32()), ("registration_offset", pa.float32()),
+    ("core_fraction", pa.float32()), ("ring_fraction", pa.float32()),
 ])
 
 
@@ -1170,6 +1183,13 @@ def run(job: JobContext) -> None:
     logger.info("difference: expid %s -> pid %s, %d of %d positive and %d of %d negative sources kept",
                 key["expid"], inputs.pid, sources.num_rows, candidates, negative_sources.num_rows,
                 negative_candidates)
+    pq.write_table(pa.table(diffimmeta_row(
+        pid=inputs.pid, key=key, field=diffimage["field"],
+        nsexcatsources=published_catalogs.sextractor["positive"], scalefacref=scalefacref,
+        gain_match=(dxrmsfin_measured, dyrmsfin_measured, dxmedianfin, dymedianfin),
+        prefiltered=xsources_record["kept"]["positive"] if xsources_record else None, metrics=metrics),
+        schema=DIFFIMMETA_SCHEMA), job.path / "diffimmeta.parquet")
+    outputs.append(("diffimmeta", "diffimmeta.parquet"))
     with step("associate"):
         reads, catalog, association = associate(job, loaded_sources, diffimage["field"])
     metrics.update(n_objects_read=association["objects_read"],
@@ -1216,6 +1236,63 @@ def run(job: JobContext) -> None:
                 "infobits_science_l2": inputs.infobits_science,
                 "refpsf": refpsf_record, "residual_stars": residual_stars, "published": published},
             metrics=metrics)
+
+
+def diffimmeta_row(*, pid: int, key: dict, field: int, nsexcatsources: int, scalefacref: float,
+                   gain_match: tuple[float, float, float, float], prefiltered: int | None,
+                   metrics: dict[str, float]) -> dict[str, list]:
+    """The difference's one ``diffimmeta`` row: `dev`'s DiffImMeta columns and the quality gate's numbers.
+
+    `dev`'s columns are filled as ``registerCompletedJobsInDB.py`` fills them, except
+    ``dxrmsfin`` and ``dyrmsfin``, the gain match's measured RMS where `dev` registers
+    0.0 (rapid_docs decision-diffimmeta).
+
+    Parameters
+    ----------
+    pid : int
+        The difference's ``diffimages`` id.
+    key : dict
+        The difference's ``fid`` and ``sca`` (with its ``dataset`` and ``expid``).
+    field : int
+        The difference image's Roman tessellation field, whose centre gives ``hp6``
+        and ``hp9`` as `dev`'s sky tile's ``ra0`` and ``dec0`` do; ``healpix_indexes``
+        takes its RA modulo 360.
+    nsexcatsources : int
+        Rows of SFFT's positive SExtractor catalog.
+    scalefacref : float
+        The gain match's scale applied to the reference.
+    gain_match : tuple of float
+        The gain match's ``(dxrmsfin, dyrmsfin, dxmedianfin, dymedianfin)`` [pixels].
+    prefiltered : int or None
+        Positive xsources kept after the edge cut and the prefilter; None when no
+        xsources were made.
+    metrics : dict
+        The job's metrics, from which ``n_xsources_read_positive``,
+        ``n_xsources_snr_gt20``, ``usable_fraction``, ``core_fraction``,
+        ``ring_fraction`` and the registration offset are read.
+
+    Returns
+    -------
+    dict of str to list
+        One-element columns under :data:`DIFFIMMETA_SCHEMA`'s names; a value the
+        job could not compute is ``None``, as is ``registration_offset`` unless both
+        ``registration_dx_px`` and ``registration_dy_px`` were measured.
+    """
+    ra, dec = field_center(field)
+    hp6, hp9 = healpix_indexes(ra, dec)
+    dxrmsfin, dyrmsfin, dxmedianfin, dymedianfin = (float(v) for v in gain_match)
+    dx, dy = metrics.get("registration_dx_px"), metrics.get("registration_dy_px")
+    row = {"pid": pid, "nsexcatsources": int(nsexcatsources), "scalefacref": float(scalefacref),
+           "dxrmsfin": dxrmsfin, "dyrmsfin": dyrmsfin, "dxmedianfin": dxmedianfin,
+           "dymedianfin": dymedianfin, "field": field, "hp6": hp6, "hp9": hp9,
+           "fid": int(key["fid"]), "sca": int(key["sca"]),
+           "n_xsources_read_positive": metrics.get("n_xsources_read_positive"),
+           "n_xsources_prefiltered": prefiltered,
+           "n_xsources_snr_gt20": metrics.get("n_xsources_snr_gt20"),
+           "usable_fraction": metrics.get("usable_fraction"),
+           "registration_offset": math.hypot(dx, dy) if dx is not None and dy is not None else None,
+           "core_fraction": metrics.get("core_fraction"), "ring_fraction": metrics.get("ring_fraction")}
+    return {name: [value] for name, value in row.items()}
 
 
 def associate(job: JobContext, sources: pa.Table, image_field: int) -> tuple[list, dict, dict]:

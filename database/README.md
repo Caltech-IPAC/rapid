@@ -110,6 +110,9 @@ the pipeline imports.
   `rapid_rebuild_pipeline` to `rapid_pipeline` in the adoption window (and
   its rehearsal), dropping the retired login of that name; its header is the
   whole procedure, the secret's commands and the test login included.
+  `2026-12-04-diffimmeta.sql` follows (the `diffimmeta` table and
+  `diffimmeta_official`, which the difference stage writes; no row
+  backfilled).
 
   Applying one is one command, run by whoever merges the pull request that
   adds it, from an Operator host, with no database login of their own: in a

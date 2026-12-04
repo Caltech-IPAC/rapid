@@ -23,7 +23,7 @@ BOOKKEEPING = ("datasets", "runs", "jobs", "job_inputs", "official", "exposure_i
 STATIC = ("filters", "scas", "surveys", "fields")
 PRODUCT_TABLES = (
     "exposures", "l2files", "refimages", "refimimages", "refimcatalogs", "refimmeta",
-    "diffimages", "psfs", "sources", "xsources", "objects", "memberships", "packets",
+    "diffimages", "diffimmeta", "psfs", "sources", "xsources", "objects", "memberships", "packets",
     "forced", "external", "catalogs",
 )
 VIEWS = tuple(f"{t}_official" for t in PRODUCT_TABLES) + ("job_metrics",)
