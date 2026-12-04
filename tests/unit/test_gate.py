@@ -66,7 +66,8 @@ def test_the_defaults_are_the_shipped_gate_table():
 
 
 class Cursor:
-    """Answers the three reads in order: the sources input, the metrics, the run's count and median."""
+    """Answers the four reads in order: the sets' sources inputs, the differences' runs, their metrics,
+    the runs' count and median."""
 
     def __init__(self, answers):
         self.answers, self.sql = list(answers), []
@@ -83,9 +84,6 @@ class Cursor:
     def execute(self, sql, params):
         self.sql.append((sql, params))
 
-    def fetchone(self):
-        return self.answers.pop(0)
-
     def fetchall(self):
         return self.answers.pop(0)
 
@@ -94,20 +92,37 @@ class Cursor:
 
 
 def test_decide_reads_the_difference_job_the_set_names_and_its_runs_median():
-    conn = Cursor([(77,), [("n_sources_snr_gt20", 90.0), ("core_fraction", 0.001)], (6, 20.0)])
+    conn = Cursor([[(99, 77)], [(77, 5)], [(77, "n_sources_snr_gt20", 90.0), (77, "core_fraction", 0.001)],
+                   [(5, 6, 20.0)]])
     answer = gate.decide(conn, 99, {"snr_gt20_factor": 3.0})
     assert answer["difference_job"] == 77 and not answer["send"] and answer["metric"] == "n_sources_snr_gt20"
-    assert conn.sql[0][1] == (99,) and conn.sql[1][1] == (77,) and conn.sql[2][1] == (77,)
 
 
 def test_decide_names_a_set_without_a_sources_input():
     with pytest.raises(LookupError):
-        gate.decide(Cursor([None]), 99)
+        gate.decide(Cursor([[], [], [], []]), 99)
 
 
 def test_decide_reads_coverage_and_registration_from_the_difference_job_the_set_names():
-    conn = Cursor([(21837,), [("n_sources_snr_gt20", 20.0), ("usable_fraction", 0.7044),
-                              ("registration_dx_px", -0.0721), ("registration_dy_px", 0.1429)], (162, 20.0)])
+    conn = Cursor([[(99, 21837)], [(21837, 5)],
+                   [(21837, "n_sources_snr_gt20", 20.0), (21837, "usable_fraction", 0.7044),
+                    (21837, "registration_dx_px", -0.0721), (21837, "registration_dy_px", 0.1429)],
+                   [(5, 162, 20.0)]])
     answer = gate.decide(conn, 99)
     assert answer["difference_job"] == 21837 and not answer["send"] and answer["metric"] == "usable_fraction"
-    assert conn.sql[1][1] == (21837,)
+
+
+def test_decide_all_reads_any_number_of_sets_in_four_statements_and_judges_each_against_its_runs_median():
+    conn = Cursor([[(1, 11), (2, 12), (3, 13)], [(11, 5), (12, 5), (13, 5)],
+                   [(11, "n_sources_snr_gt20", 90.0), (12, "n_sources_snr_gt20", 20.0),
+                    (13, "usable_fraction", 0.5)],
+                   [(5, 6, 20.0)]])
+    answers = gate.decide_all(conn, [1, 2, 3, 4])
+    assert len(conn.sql) == 4
+    assert {job: (a["send"], a["difference_job"]) for job, a in answers.items()} == {
+        1: (False, 11), 2: (True, 12), 3: (False, 13)}
+
+
+def test_a_run_with_too_few_published_epochs_sends_every_set():
+    conn = Cursor([[(1, 11)], [(11, 5)], [(11, "usable_fraction", 0.1)], []])
+    assert gate.decide_all(conn, [1])[1]["send"]
