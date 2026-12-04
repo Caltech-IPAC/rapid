@@ -136,8 +136,8 @@ def test_the_report_holds_a_row_per_reference_real_beside_possible_and_writes_ea
     assert [(r["outcome"], r["n_possible"], r["real_fraction"]) for r in records] == [
         ("bound", 2, 0.5), ("failed", 1, None)]
     assert records[0]["possible_fraction"] == 1.0 and 0.0 < records[1]["possible_fraction"] < 0.5
-    assert [p.name for p in figures] == [f"ref-{made['field']}-W146-7.png", f"ref-{failed['field']}-W146-8.png",
-                                         "overview-run-3-W146.png"]
+    assert [p.name for p in figures] == [f"ref-run-3-{made['field']}-W146-j7.png",
+                                         f"ref-run-3-{failed['field']}-W146-j8.png", "overview-run-3-W146.png"]
     assert all(p.stat().st_size > 5000 for p in figures)
     text = rc.table(records, missing, "References of run 3")
     assert text.startswith("# References of run 3\n") and "| bound |" in text and "measured / coverage" in text
@@ -159,7 +159,7 @@ def test_max_maps_reads_and_draws_only_the_first_references(tmp_path):
     records, _, figures = rc.build([first, second], [frame(1, 150.0, 2.0, 1.0)], {8: "W146"}, None, None, tmp_path,
                                    True, "run-3", max_maps=1)
     assert [r["real_fraction"] for r in records] == [1.0, None]
-    assert [p.name for p in figures] == [f"ref-{first['field']}-W146-7.png", "overview-run-3-W146.png"]
+    assert [p.name for p in figures] == [f"ref-run-3-{first['field']}-W146-j7.png", "overview-run-3-W146.png"]
 
 
 @pytest.mark.parametrize("argv", [["--out", "x"], ["--out", "x", "--run", "1", "--max-maps", "-1"],

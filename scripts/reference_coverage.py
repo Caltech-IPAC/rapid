@@ -28,7 +28,7 @@ the report. ``--json`` prints the same records on stdout.
 fraction from its manifest's ``reference.coverage.measured``, blank when
 the manifest has none.
 
-``DIR/ref-<field>-<filter>-<job>.png`` is one reference: its real coverage
+``DIR/ref-run-<run>-<field>-<filter>-j<job>.png`` is one reference: its real coverage
 map (awaicgen's, read from beside the mosaic) and its full possible depth
 side by side on one depth scale. The possible depth replays the loop's
 candidate pool from the ``l2files`` corners
@@ -666,8 +666,8 @@ def build(references: list[dict], l2: list[dict], filters: dict[int, str], overr
                       else ("mosaic x from centre [arcmin]", "mosaic y from centre [arcmin]"))
             extent = ((-half_x, half_x, -half_y, half_y) if on_sky
                       else (-abs(half_x), abs(half_x), -abs(half_y), abs(half_y)))
-            figures.append(reference_figure(record, real, possible, extent, labels,
-                                            out / f"ref-{record['field']}-{record['filter']}-{record['job']}.png"))
+            name = f"ref-run-{record['run']}-{record['field']}-{record['filter']}-j{record['job']}.png"
+            figures.append(reference_figure(record, real, possible, extent, labels, out / name))
     bound_text = "any date (no bound)" if overview_bound is None else f"MJD {overview_bound:g}"
     for fid in sorted({r["fid"] for r in l2} | set(outlines)):
         corners = [r["corners"] for r in l2
