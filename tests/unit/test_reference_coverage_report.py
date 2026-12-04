@@ -132,12 +132,12 @@ def test_the_report_holds_a_row_per_reference_real_beside_possible_and_writes_ea
     made = reference(150.0, 2.0, filename=(tmp_path / "mosaic.fits").as_uri())
     failed = reference(150.05, 2.0, job=8, state="failed", bound=False, refusal="measured | coverage")
     l2 = [frame(1, 150.0, 2.0, 1.0, size=0.08), frame(2, 150.0, 2.0, 2.0, size=0.03)]
-    records, missing, figures = rc.build([made, failed], l2, {8: "W146"}, None, None, tmp_path, True)
+    records, missing, figures = rc.build([made, failed], l2, {8: "W146"}, None, None, tmp_path, True, "run-3")
     assert [(r["outcome"], r["n_possible"], r["real_fraction"]) for r in records] == [
         ("bound", 2, 0.5), ("failed", 1, None)]
     assert records[0]["possible_fraction"] == 1.0 and 0.0 < records[1]["possible_fraction"] < 0.5
     assert [p.name for p in figures] == [f"ref-{made['field']}-W146-7.png", f"ref-{failed['field']}-W146-8.png",
-                                         "overview-W146.png"]
+                                         "overview-run-3-W146.png"]
     assert all(p.stat().st_size > 5000 for p in figures)
     text = rc.table(records, missing, "References of run 3")
     assert text.startswith("# References of run 3\n") and "| bound |" in text and "measured / coverage" in text
@@ -147,8 +147,9 @@ def test_the_report_holds_a_row_per_reference_real_beside_possible_and_writes_ea
 def test_no_maps_reads_no_file_and_draws_only_the_overview(tmp_path):
     made = reference(150.0, 2.0, filename="file:///nowhere/mosaic.fits",
                      manifest={"coverage": {"measured": 0.75, "skipped": []}})
-    records, _, figures = rc.build([made], [frame(1, 150.0, 2.0, 1.0)], {8: "W146"}, None, None, tmp_path, False)
-    assert records[0]["real_fraction"] == 0.75 and [p.name for p in figures] == ["overview-W146.png"]
+    records, _, figures = rc.build([made], [frame(1, 150.0, 2.0, 1.0)], {8: "W146"}, None, None, tmp_path, False,
+                                   "run-3")
+    assert records[0]["real_fraction"] == 0.75 and [p.name for p in figures] == ["overview-run-3-W146.png"]
 
 
 @pytest.mark.parametrize("argv", [["--out", "x"], ["--out", "x", "--run", "1", "--dataset", "D"],

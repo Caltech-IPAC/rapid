@@ -119,10 +119,12 @@ def test_the_command_writes_the_report_and_prints_its_records(connect, tmp_path,
     printed = json.loads(capsys.readouterr().out)
     assert [(r["job"], r["outcome"], r["n_possible"], r["possible_fraction"]) for r in printed["references"]] == [
         (made, "bound", 2, 1.0), (failed, "failed", 2, printed["references"][1]["possible_fraction"])]
-    assert printed["missing"] == [] and printed["figures"] == [str(out / "overview-W146.png")]
-    assert (out / "overview-W146.png").stat().st_size > 5000
+    assert printed["missing"] == [] and printed["figures"] == [str(out / f"overview-run-{run}-W146.png")]
+    assert (out / f"overview-run-{run}-W146.png").stat().st_size > 5000
     assert f"| {FIELD} | W146 | {made} | {run} | bound |" in (out / "references.md").read_text()
     assert rc.main(["--run", str(run + 1000), "--out", str(out), "--no-maps"]) == 65
+    assert rc.main(["--dataset", DATASET, "--program", "7", "--out", str(out), "--no-maps"]) == 0
+    assert (out / f"overview-dataset-{DATASET}-program-7-W146.png").exists()
 
 
 def test_a_filter_is_named_in_the_rapid_or_the_roman_spelling(connect, tmp_path, capsys):

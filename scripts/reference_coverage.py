@@ -36,7 +36,8 @@ rows official today, does not replay the loop's ``--programs``, ``--stems``
 or ``--mjd`` selection (``--program`` narrows it), counts a masked pixel as
 covered and is sampled every ``COVERAGE_GRID_STEP`` pixels.
 
-``DIR/overview-<filter>.png`` is the scope on the sky: the depth of every
+``DIR/overview-<scope>-<filter>.png``, its scope ``run-<id>``, ``dataset-<name>`` or
+``dataset-<name>-program-<id>``, is the scope on the sky: the depth of every
 L2 footprint before the bound, from the corners, with each reference's
 mosaic outlined by outcome. It is drawn on the tangent plane about the
 scope's centre, the mean of the positions' unit vectors, so a scope across
@@ -51,6 +52,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import re
 import sys
 from pathlib import Path
 
@@ -570,7 +572,8 @@ def coverage_map_url(reference: dict) -> str | None:
 
 
 def build(references: list[dict], l2: list[dict], filters: dict[int, str], override: float | None,
-          overview_bound: float | None, out: Path, maps: bool) -> tuple[list[dict], list[dict], list[Path]]:
+          overview_bound: float | None, out: Path, maps: bool,
+          tag: str) -> tuple[list[dict], list[dict], list[Path]]:
     """Measure every reference, draw the figures and return the report's records.
 
     Parameters
@@ -589,6 +592,8 @@ def build(references: list[dict], l2: list[dict], filters: dict[int, str], overr
         The directory the figures go under.
     maps : bool
         Whether to read the coverage maps and draw the per-reference figures.
+    tag : str
+        The scope as the overviews' file names carry it, ``run-<id>`` or ``dataset-<name>``.
 
     Returns
     -------
@@ -651,7 +656,7 @@ def build(references: list[dict], l2: list[dict], filters: dict[int, str], overr
         if dropped:
             logger.warning("filter %s: %d L2 frames more than 90 degrees from the centre left out", name, dropped)
         title = f"{name}: {len(corners) - dropped} L2 frames before {bound_text}, {len(marked)} references"
-        figures.append(overview_figure(depth, w, marked, title, out / f"overview-{name}.png"))
+        figures.append(overview_figure(depth, w, marked, title, out / f"overview-{tag}-{name}.png"))
     missing = [{**m, "filter": filters.get(m["fid"], str(m["fid"]))}
                for m in missing_references(l2, references, overview_bound)]
     return records, missing, figures
@@ -694,11 +699,14 @@ def main(argv: list[str] | None = None) -> int:
         references = [r for r in references if r["fid"] in wanted]
         l2 = [r for r in l2 if r["fid"] in wanted]
     overview_bound = args.before_mjd if args.before_mjd is not None else bound
-    args.out.mkdir(parents=True, exist_ok=True)
-    records, missing, figures = build(references, l2, filters, args.before_mjd, overview_bound, args.out,
-                                      not args.no_maps)
     scope = f"run {args.run}" if args.run is not None else (
         f"dataset {dataset}" + (f", program {args.program}" if args.program is not None else ""))
+    tag = f"run-{args.run}" if args.run is not None else (
+        "dataset-" + re.sub(r"[^A-Za-z0-9._-]+", "_", dataset)
+        + (f"-program-{args.program}" if args.program is not None else ""))
+    args.out.mkdir(parents=True, exist_ok=True)
+    records, missing, figures = build(references, l2, filters, args.before_mjd, overview_bound, args.out,
+                                      not args.no_maps, tag)
     report = args.out / "references.md"
     report.write_text(table(records, missing, f"References of {scope}"))
     if args.json:
