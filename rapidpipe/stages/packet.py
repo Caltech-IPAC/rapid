@@ -556,10 +556,14 @@ REUSE_SETS_SQL = ("WITH sharing AS MATERIALIZED (SELECT DISTINCT i.job FROM job_
 REUSE_HELD_SQL = ("(SELECT 1 FROM {child} f WHERE f.job = s.job"
                   " AND f.pid = ANY(%(pids)s::integer[]) LIMIT 1)")
 
-#: Window images whose files are fetched ahead of the one being measured (``measure_forced``):
-#: measured on run 277's job 160585 (83 window images) at 0, 1, 2 and 4, the smallest within 5 % of
-#: the fastest's wall time (packet-window-lean). Each image staged is about 191 MiB decompressed.
-LOOKAHEAD = 1
+#: Window images whose files are fetched ahead of the one being measured (``measure_forced``), each
+#: by its own fetch thread. 1 was the smallest within 5 % of the fastest at 0, 1, 2 and 4 on run 277's
+#: job 160585 (83 window images; packet-window-lean), while the science image's error array made the
+#: measuring the slower side. Once that error was computed only about the positions (rapid 689) the
+#: fetch was the slower side: on run 298's job 234033 replayed on one CPU, its first 150 window images'
+#: forced step took 635 s at 1 and 479 s at 2, the rows byte-equal (forced-step-profile). Each image
+#: staged is about 200 MiB decompressed.
+LOOKAHEAD = 2
 
 
 @dataclasses.dataclass
