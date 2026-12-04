@@ -165,7 +165,8 @@ median second-moment sigma of the registration stars on the
 background-subtracted science image, and ``sci_star_psf_sigma_ratio``, it
 over ``sci_psf_sigma_px``; and the
 uncapped catalog's ``n_sources_near_bright_px`` and
-``n_sources_ring_snr_gt20``, defined there; the job's seconds by step,
+``n_sources_ring_snr_gt20``, and the xsources' ``n_xsources_read_positive``
+and ``n_xsources_snr_gt20``, which the quality gate reads, defined there; the job's seconds by step,
 wall clock: ``refpsf_s``, the reference PSF's measurement (or the science
 PSF's or the set's copy); ``pixel_columns_s``, the
 pixel columns of both SFFT catalogs; ``rb_s``, the real/bogus calls on both
@@ -1154,6 +1155,9 @@ def run(job: JobContext) -> None:
                        n_xsources_read=sum(xsources_record["read"].values()),
                        n_xsources_fitted=sum(xsources_record["fitted"].values()),
                        xsources_s=xsources_record["seconds"])
+        metrics.update(quality.xsource_counts(
+            xsources_record["read"]["positive"], xsources_rows.column("isdiffpos").to_numpy(zero_copy_only=False),
+            xsources_rows.column("snrfit").to_numpy(zero_copy_only=False)))
     with step("quality_metrics"):
         residual_stars = _quality_metrics(
             metrics, found, thresh=thresh, candidates=candidates, sources=sources,

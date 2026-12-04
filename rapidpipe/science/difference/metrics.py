@@ -41,6 +41,12 @@ SExtractor catalog mapped onto the science grid, the registration stars
   sources within :data:`ON_STAR_PX` of a reference mosaic catalog source
   mapped onto the science grid through the two WCSs (run 17 pass 4: 74%
   against the finder's list).
+- :func:`xsource_counts`: ``n_xsources_read_positive``, the rows of the
+  positive SExtractor catalog before the edge cut and the prefilter, and
+  ``n_xsources_snr_gt20``, the kept positive xsources whose PSF-fit S/N
+  (``snrfit``, ``flux_fit / flux_err``) is above :data:`BRIGHT_SNR`; the
+  quality gate holds on their ratio (rapid_docs
+  decision-gate-xsources-fraction).
 - :func:`bright_footprint` and :func:`footprint_counts`: the sources within
   a bright reference source's footprint (below), flagged by the stage and
   counted as ``n_in_bright_footprint`` (all kept sources) and
@@ -189,6 +195,30 @@ def source_counts(x: np.ndarray, y: np.ndarray, flux: np.ndarray, flux_err: np.n
         dist, _ = cKDTree(catalog_xy).query(np.column_stack([x, y]))
         out["on_reference_star_fraction"] = float(np.mean(dist <= ON_STAR_PX))
     return out
+
+
+def xsource_counts(read_positive: int, isdiffpos: np.ndarray, snrfit: np.ndarray) -> dict[str, int]:
+    """The positive SExtractor catalog's rows read and its kept xsources above S/N :data:`BRIGHT_SNR`.
+
+    Parameters
+    ----------
+    read_positive : int
+        Rows read from the positive catalog, before the edge cut and the prefilter.
+    isdiffpos : numpy.ndarray of bool
+        Each kept xsource's sign, true for the positive catalog.
+    snrfit : numpy.ndarray of float
+        Each kept xsource's PSF-fit S/N, NaN where the fit gave none.
+
+    Returns
+    -------
+    dict
+        ``n_xsources_read_positive`` and ``n_xsources_snr_gt20``; a NaN S/N is not counted.
+    """
+    isdiffpos = np.asarray(isdiffpos, dtype=bool)
+    snrfit = np.asarray(snrfit, dtype=float)
+    with np.errstate(invalid="ignore"):
+        bright = isdiffpos & (snrfit > BRIGHT_SNR)
+    return {"n_xsources_read_positive": int(read_positive), "n_xsources_snr_gt20": int(np.sum(bright))}
 
 
 def footprint_radii(flux: np.ndarray, zero_point: float) -> np.ndarray:

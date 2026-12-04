@@ -795,6 +795,18 @@ def test_the_negative_psf_fit_catalog_loads_into_sources_scored_and_associated(t
     assert {s["sid"] for s in negatives} <= members
 
 
+def test_the_manifest_records_the_xsources_counts_the_gate_reads(tmp_path, files, fakes):
+    """n_xsources_read_positive is the positive SExtractor catalog's rows before the cuts and
+    n_xsources_snr_gt20 the kept positive xsources above PSF-fit S/N 20 (decision-gate-xsources-fraction)."""
+    prefix = run_difference(tmp_path, files)
+    recorded = manifest(prefix)
+    metrics, xsources = recorded["metrics"], read(prefix, "xsources")
+    assert metrics["n_xsources_read_positive"] == recorded["difference"]["xsources"]["read"]["positive"]
+    assert metrics["n_xsources_read_positive"] >= sum(1 for x in xsources if x["isdiffpos"])
+    assert metrics["n_xsources_snr_gt20"] == sum(
+        1 for x in xsources if x["isdiffpos"] and x["snrfit"] is not None and x["snrfit"] > 20)
+
+
 def test_zero_point_override_wins_over_the_reference_header(tmp_path, files, fakes):
     prefix = run_difference(tmp_path, files, body=settings(awaicgen={"zprefimg": 26.5}))
     assert manifest(prefix)["difference"]["zero_point"] == {"value": 26.5, "source": "override"}
