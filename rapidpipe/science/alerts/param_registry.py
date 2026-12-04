@@ -975,7 +975,7 @@ ALERT_PARAMS = (
                         IMPLEMENTED, "produce.assemble_alert()"),
     Param("prvDiaForcedSources", ["null", {"type": "array", "items": "@diaForcedSource"}],
                                  "Forced photometry history at the object position",
-                        STUB, _FP),
+                        IMPLEMENTED, _FP),
 
     # --- Solar system -----------------------------------------------------------
     Param("ssMatches",          ["null", {"type": "array", "items": "@ssMatch"}],
