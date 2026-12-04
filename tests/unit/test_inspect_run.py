@@ -24,9 +24,10 @@ inspect_run = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(inspect_run)
 
 
-def row(job, stage, metric, value, expid=None, field=None, file=None, jd=None):
+def row(job, stage, metric, value, expid=None, field=None, file=None, jd=None, image=None):
     return {"job": job, "stage": stage, "expid": expid, "sca": 8 if expid and not file else None, "fid": 8,
-            "field": field, "file": file, "metric": metric, "value": value, "jd": jd}
+            "field": field, "file": file, "metric": metric, "value": value, "jd": jd,
+            "image": image or (f"s3://b/{job}/diffimage.fits" if jd else None)}
 
 
 # The ids are serials that carry no meaning: the latest epoch (jd) has the lowest id.
@@ -58,6 +59,13 @@ def test_one_table_per_stage_with_the_median_and_each_rows_deviation():
 def test_the_gallery_samples_first_last_and_bright_epochs_by_jd():
     assert inspect_run.sample(ROWS) == [1, 3, 4]        # first and last by jd (jobs 1 and 4), the outlier 3
     assert inspect_run.sample([r for r in ROWS if r["stage"] != "difference"]) == []
+
+
+def test_the_gallery_never_samples_a_failed_difference_without_an_image():
+    # A failed job's manifest carries metrics but it has no diffimages row, so no jd and no image
+    # (runs 288 and 289: such a job sorted first and gallery() crashed on its missing row).
+    failed = [row(9, "difference", "n_sources_snr_gt20", 99, expid=100)]
+    assert inspect_run.sample(ROWS + failed) == [1, 3, 4]
 
 
 def test_the_thumbnail_keeps_each_blocks_largest_magnitude_pixel():

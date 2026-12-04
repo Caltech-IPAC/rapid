@@ -20,7 +20,7 @@ shown at ±:data:`FLUX_STRETCH` per pixel, so every star's residual
 pattern is seen at the scale the core and ring fractions measure it. The sample is the first and last epoch of the run by
 ``mjdobs`` (the difference's ``jd``; the ``expid`` is a serial that carries no meaning)
 and every epoch whose ``n_sources_snr_gt20`` is more than twice the run's
-median: run 17's hand-made pictures (rapid_docs measurements.md) made by code, not every job.
+median, of the jobs that published a difference image: run 17's hand-made pictures (rapid_docs measurements.md) made by code, not every job.
 A difference job's row is labelled by its epoch's id and SCA, the gallery's title by the id and
 the exposure's name beside it; an intake job's by its file.
 
@@ -46,7 +46,8 @@ FLUX_STRETCH = 3e-3
 #: Files beside a difference image that the gallery reads.
 SCIENCE, REFERENCE = "bkg_subbed_science_image.fits.gz", "awaicgen_output_mosaic_image_resampled_gainmatched.fits.gz"
 
-QUERY = ("SELECT m.job, m.stage, m.expid, m.sca, m.fid, m.field, m.file, m.metric, m.value, d.jd FROM job_metrics m"
+QUERY = ("SELECT m.job, m.stage, m.expid, m.sca, m.fid, m.field, m.file, m.metric, m.value, d.jd,"
+         " d.filename AS image FROM job_metrics m"
          " LEFT JOIN diffimages d ON d.job = m.job WHERE m.run = %s ORDER BY m.stage, m.job, m.metric")
 
 
@@ -92,10 +93,10 @@ def tables(rows: list[dict]) -> dict[str, str]:
 
 def sample(rows: list[dict]) -> list[int]:
     """The difference jobs the gallery renders: first and last by ``jd`` (the difference's epoch), and the
-    bright outliers."""
+    bright outliers, among those with a difference image (a failed job's manifest has metrics and no image)."""
     diffs = {}
     for r in rows:
-        if r["stage"] == "difference":
+        if r["stage"] == "difference" and r.get("image"):
             diffs.setdefault(r["job"], {"jd": r.get("jd")})
             diffs[r["job"]][r["metric"]] = r["value"]
     if not diffs:
