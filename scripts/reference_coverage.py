@@ -8,7 +8,9 @@ each reference's published coverage map, and writes only under ``DIR``.
 
 The references are a run's reference jobs in every state (``--run``), or a
 dataset's official references (``--dataset``), with ``--program`` those of
-them that coadded an L2 row of that program. The bound is ``--before-mjd``
+them that coadded an L2 row of that program. ``--filter`` takes a filter's
+RAPID name or its Roman one (``R062`` or ``F062``); the report's names are
+the RAPID ones, as the ``filters`` table has them. The bound is ``--before-mjd``
 when given, else a reference's own run's ``[reference.selection]
 before_mjd``; the overview's is the run's, or under ``--dataset`` the
 dataset's live run's. With no bound every epoch counts.
@@ -56,6 +58,7 @@ import numpy as np
 
 from rapidpipe.exitcodes import ArgumentParser, ExitCode
 from rapidpipe.products import coverage
+from rapidpipe.products.filters import rapid_filter_name
 
 logger = logging.getLogger("reference_coverage")
 
@@ -660,7 +663,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dataset", help="report this dataset's official references")
     parser.add_argument("--program", type=int, help="with --dataset: the references and L2 rows of this program")
     parser.add_argument("--out", type=Path, required=True, help="the directory the report is written under")
-    parser.add_argument("--filter", action="append", default=[], help="a filter's name; repeat for more (default: all)")
+    parser.add_argument("--filter", action="append", default=[],
+                        help="a filter's RAPID or Roman name (R062 or F062); repeat for more (default: all)")
     parser.add_argument("--before-mjd", type=float, help="the bound, over the runs' own before_mjd")
     parser.add_argument("--no-maps", action="store_true", help="read no coverage map and draw no per-reference figure")
     parser.add_argument("--json", action="store_true", help="print the records as JSON on stdout")
@@ -681,11 +685,12 @@ def main(argv: list[str] | None = None) -> int:
             return int(ExitCode.INPUT_REJECTED)
         filters = {int(r["fid"]): r["filter"] for r in _dicts(cur, "SELECT fid, filter FROM filters")}
         l2 = read_l2(cur, dataset, args.program)
-    unknown = sorted(set(args.filter) - set(filters.values()))
+    named = {rapid_filter_name(name) for name in args.filter}
+    unknown = sorted(named - set(filters.values()))
     if unknown:
-        parser.error(f"--filter {unknown}: not one of {sorted(filters.values())}")
-    if args.filter:
-        wanted = {fid for fid, name in filters.items() if name in args.filter}
+        parser.error(f"--filter {unknown}: not one of {sorted(filters.values())}, in the RAPID or the Roman spelling")
+    if named:
+        wanted = {fid for fid, name in filters.items() if name in named}
         references = [r for r in references if r["fid"] in wanted]
         l2 = [r for r in l2 if r["fid"] in wanted]
     overview_bound = args.before_mjd if args.before_mjd is not None else bound

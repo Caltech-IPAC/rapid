@@ -14,6 +14,8 @@ import json
 from datetime import datetime
 from pathlib import Path
 
+import pytest
+
 from rapidpipe.foundation import change, create_job, create_run, publish
 from rapidpipe.products.coverage import make_refimage_wcs
 from rapidpipe.products.spatial import overlapping_fields, tessellation_field
@@ -121,3 +123,19 @@ def test_the_command_writes_the_report_and_prints_its_records(connect, tmp_path,
     assert (out / "overview-W146.png").stat().st_size > 5000
     assert f"| {FIELD} | W146 | {made} | {run} | bound |" in (out / "references.md").read_text()
     assert rc.main(["--run", str(run + 1000), "--out", str(out), "--no-maps"]) == 65
+
+
+def test_a_filter_is_named_in_the_rapid_or_the_roman_spelling(connect, tmp_path, capsys):
+    conn = connect()
+    run, made, failed = seed(conn, tmp_path)
+
+    def jobs(*names: str) -> list[int]:
+        argv = ["--run", str(run), "--out", str(tmp_path / "report"), "--no-maps", "--json"]
+        assert rc.main(argv + [a for name in names for a in ("--filter", name)]) == 0
+        return [r["job"] for r in json.loads(capsys.readouterr().out)["references"]]
+
+    assert jobs("F146") == jobs("W146") == jobs("f146") == [made, failed]
+    assert jobs("F062") == jobs("R062") == []
+    with pytest.raises(SystemExit) as exit_:
+        rc.main(["--run", str(run), "--out", str(tmp_path / "report"), "--no-maps", "--filter", "F999"])
+    assert exit_.value.code == 64
