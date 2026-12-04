@@ -14,12 +14,12 @@ or whose stamped sets hold no packet, produced nothing and fails.
 from __future__ import annotations
 
 import importlib.util
-import io
 import types
 from pathlib import Path
 
 import fastavro
 import kafka
+import rapid_alert_packet
 
 _SPEC = importlib.util.spec_from_file_location(
     "consume_packets", Path(__file__).resolve().parents[2] / "scripts" / "consume_packets.py")
@@ -29,14 +29,13 @@ _SPEC.loader.exec_module(consume_packets)
 SCHEMA = {"type": "record", "name": "P", "fields": [{"name": "sid", "type": "long"}]}
 
 
-def _write(sid: int) -> bytes:
-    stream = io.BytesIO()
-    fastavro.writer(stream, fastavro.parse_schema(SCHEMA), [{"sid": sid}])
-    return stream.getvalue()
+#: The test's one-field schema, registered as version 00.06 (id 6).
+REGISTRY = rapid_alert_packet.SchemaRegistry()
+REGISTRY.register_schema(rapid_alert_packet.Schema(fastavro.parse_schema(SCHEMA), "00.06"))
 
-
-#: One container per packet, written once: a container's sync marker is random.
-CONTAINERS = {sid: _write(sid) for sid in (70, 71, 80, 81)}
+#: One message value per packet: the wire header and the record.
+CONTAINERS = {sid: rapid_alert_packet.serialize_alert({"sid": sid}, REGISTRY.get_by_id(6))
+              for sid in (70, 71, 80, 81)}
 
 
 def _message(job: int, sid: int, key: bytes | None = None, value: bytes | None = None):
@@ -46,6 +45,8 @@ def _message(job: int, sid: int, key: bytes | None = None, value: bytes | None =
 
 def _check(monkeypatch, messages, sampled=(7,), loads=None):
     monkeypatch.setattr(consume_packets, "load_schema", lambda version: SCHEMA)
+    monkeypatch.setattr(consume_packets, "deserialize_alert",
+                        lambda value: rapid_alert_packet.deserialize_alert(value, REGISTRY))
     sets = {7: {"sids": {70, 71}, "sampled": 7 in sampled},
             8: {"sids": {80, 81}, "sampled": 8 in sampled}}
 

@@ -1,6 +1,6 @@
 """The packet stage's assembly (``write_set``) on a synthetic object set and two small images.
 
-Contracts: every record is valid 00.08; a member detected after the
+Contracts: every record is valid 00.09; a member detected after the
 trigger is not a previous detection and is not counted in nDiaSources;
 each index row's offset and length hold exactly its record; the three
 cutouts are (2 half width + 1) pixels square with off-chip pixels zero;
@@ -361,7 +361,7 @@ def test_cutouts_are_full_size_with_off_chip_pixels_zero(tmp_path):
     # of the chip and rows above it are off-chip; the reference is 3.0 on-chip.
     reference = fits.getdata(io.BytesIO(records[2]["cutoutReference"]))
     assert np.all(reference[:, :64 - 19] == 0.0) and np.all(reference[64 + 21:, :] == 0.0)
-    assert np.all(reference[64 - 19:64 + 21, 64 - 19:] == 3.0)
+    assert np.allclose(reference[64 - 19:64 + 21, 64 - 19:], 3.0, atol=0.3)   # quantized (00.09)
 
 
 def test_forced_rows_a_predecessor_holds_are_reused_not_measured(tmp_path):

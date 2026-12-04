@@ -51,7 +51,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Callable, TypeAlias
 
-VERSION = "00.08"
+VERSION = "00.09"
 
 # Keep for type checking and function hints
 AvroType: TypeAlias = str | list["AvroType"] | dict[str, Any]
@@ -1029,11 +1029,17 @@ ALERT_PARAMS = (
                         IMPLEMENTED, "produce.assemble_alert() via provider.get_gaia_matches()"),
 
     # --- Image cutouts ----------------------------------------------------------
-    Param("cutoutDifference",   ["null", "bytes"],   "FITS cutout of difference image",
+    Param("cutoutDifference",   ["null", "bytes"],   "RICE-compressed FITS cutout of difference image: an empty primary HDU and the image as a "
+                                                     "tile-compressed extension (HDU 1), as fpack writes; lossy, pixels quantized to a "
+                                                     "quarter of the background noise",
                         IMPLEMENTED, "provider get_cutouts()"),
-    Param("cutoutScience",      ["null", "bytes"],   "FITS cutout of science image",
+    Param("cutoutScience",      ["null", "bytes"],   "RICE-compressed FITS cutout of science image: an empty primary HDU and the image as a "
+                                                     "tile-compressed extension (HDU 1), as fpack writes; lossy, pixels quantized to a "
+                                                     "quarter of the background noise",
                         IMPLEMENTED, "provider get_cutouts()"),
-    Param("cutoutReference",     ["null", "bytes"],   "FITS cutout of reference image",
+    Param("cutoutReference",     ["null", "bytes"],   "RICE-compressed FITS cutout of reference image: an empty primary HDU and the image as a "
+                                                     "tile-compressed extension (HDU 1), as fpack writes; lossy, pixels quantized to a "
+                                                     "quarter of the background noise",
                         IMPLEMENTED, "provider get_cutouts()"),
 
     # --- Observation metadata (all stubs) ----------------------------------------

@@ -13,10 +13,12 @@ by the message key (the set's job id) and the ``rapid-set`` and
 partition, so a range's length is not a count. For every set it checks
 that each of its index's packets was read in its range and no message
 names a packet the index lacks; for a sample of one set per field (the
-latest stamped of the field), it also checks that each message decodes as
-a one-record Avro container whose record validates against the schema
-version its index row names (``read_packets.py``'s check) and that its
-bytes equal the outbox's (the container header and the packet's block).
+latest stamped of the field), it also checks that each message decodes
+(``rapid_alert_packet.deserialize_alert``) to a record that validates
+against the schema version its index row names (``read_packets.py``'s
+check) and that its bytes equal the outbox's (the wire header and the
+record the packet's block holds; a set sent before 2026-12 was a
+container and fails here).
 That is the per-run contract: the acknowledgements, every set counted,
 and the sample compared byte for byte (byte equality of every packet was
 milestone 8's proof). A stamped set without recorded offsets (stamped
@@ -44,7 +46,6 @@ by default the shipped ``foundation-thin.toml``).
 from __future__ import annotations
 
 import argparse
-import io
 import sys
 import time
 import tomllib
@@ -53,6 +54,7 @@ from typing import Callable, Iterable, Iterator
 
 import fastavro
 import fastavro.validation
+from rapid_alert_packet import deserialize_alert
 
 from rapidpipe.db.connection import connect
 from rapidpipe.foundation import publish_kafka
@@ -140,7 +142,7 @@ def check(messages: Iterable[tuple[bytes, list, bytes]], sets: dict[int, dict],
             held[job] = load(job)
         values, versions = held[job]
         try:
-            records = list(fastavro.reader(io.BytesIO(value)))
+            records = [deserialize_alert(value)]
         except Exception as error:  # noqa: BLE001 - an undecodable message is the failure reported
             failures.append(f"{job}:{sid}: does not decode ({error})")
             records = []

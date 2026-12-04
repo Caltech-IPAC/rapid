@@ -31,10 +31,20 @@ downloaded again) and sent as one message:
   a run then filled one partition and loaded one leader);
 - headers ``rapid-set`` (the packet set's job id) and ``rapid-sid`` (the
   packet's ``sid``), the foundation's packet identity, as decimal ASCII;
-- value the container's header (its schema included) followed by the
-  packet's one block, exactly the bytes ``scripts/read_packets.py``
-  decodes for that index row: a one-record Avro object container, no
-  registry.
+- value the alert in the Confluent wire format, as Rubin's alerts are
+  sent: five bytes, a zero and the schema version's id as a big-endian
+  integer (``00.09`` is 9), then the packet's Avro record without its
+  schema, the bytes its block of the outbox container inflates to.
+  ``rapid_alert_packet.deserialize_alert`` reads it, finding the schema by
+  the id among the files that package ships; there is no registry
+  service. Until 2026-12 the value was the container's header, the whole
+  schema again in every message (37,650 of a mean 218,120 bytes, measured
+  on the topic 2026-12-04), followed by the packet's block; such a value
+  begins ``Obj\x01`` and is an Avro container on its own.
+
+The producer compresses its batches with gzip, which the brokers store and
+every client undoes unasked: the cutouts are FITS files, whose headers and
+padding are most of a record that the pixels' own compression leaves.
 
 A set's messages are produced, the producer flushed, every acknowledgement
 read, and only then is the set stamped: ``kafka_published_at`` with the
@@ -65,7 +75,6 @@ values. The cluster's auth is IAM (``SASL_SSL``/``OAUTHBEARER`` with
 
 from __future__ import annotations
 
-import io
 import logging
 import os
 import time
@@ -73,6 +82,7 @@ from typing import Any, Callable
 
 import fastavro
 import psycopg2.extras
+from rapid_alert_packet import schema_id, wire
 
 from rapidpipe.foundation import gate
 from rapidpipe.foundation.prefix import get, is_staged
@@ -87,7 +97,7 @@ ACK_TIMEOUT_S = 1800
 #: Seconds after a packet job ended during which the sweep leaves its set to the job's own send:
 #: the endpoint read and the connection, one flush and its acknowledgements, with a margin.
 SETTLE_S = 2 * ACK_TIMEOUT_S + 60
-#: The producer's batch size in bytes, about twenty packets, and how long it waits to fill one.
+#: The producer's batch size in bytes, about 45 packets, and how long it waits to fill one.
 BATCH_BYTES = 4 * 1024 * 1024
 LINGER_MS = 20
 
@@ -136,11 +146,11 @@ def late_sets(conn, run: int, settle_s: float = SETTLE_S) -> int:
 
 
 def set_index(conn, job: int) -> list[dict]:
-    """One packet set's index rows: ``sid``, ``filename``, ``byte_offset``, ``byte_length``.
+    """One packet set's index rows: ``sid``, ``filename``, ``byte_offset``, ``byte_length``, ``schema_version``.
 
     Read from the children of ``packets`` the set was filed in (``packets_of``), never the parent.
     """
-    return _query(conn, "SELECT sid, filename, byte_offset, byte_length"
+    return _query(conn, "SELECT sid, filename, byte_offset, byte_length, schema_version"
                         " FROM packets_of(ARRAY[%s]::bigint[]) ORDER BY sid", (job,))
 
 
@@ -176,20 +186,22 @@ def identity(message_headers) -> tuple[int, int] | None:
 def messages(index: list[dict]) -> list[tuple[int, bytes]]:
     """``(sid, value)`` for every packet of a set, in the index's order.
 
+    A value is the wire header of the row's ``schema_version`` and the record its block holds.
+
     An Avro packet file downloaded into the cache is removed once read, so a long-lived sweep's disk does not grow.
     """
-    containers: dict[str, tuple[bytes, int]] = {}
+    containers: dict[str, dict[int, bytes]] = {}
     out = []
     for row in index:
         if row["filename"] not in containers:
             path = get(row["filename"])
-            data = path.read_bytes()
+            with path.open("rb") as stream:     # each block's record, inflated, by the block's offset
+                containers[row["filename"]] = {block.offset: block.bytes_.getvalue()
+                                               for block in fastavro.block_reader(stream)}
             if is_staged(path):
                 path.unlink()
-            containers[row["filename"]] = (data, next(fastavro.block_reader(io.BytesIO(data))).offset)
-        data, header_end = containers[row["filename"]]
-        start = row["byte_offset"]
-        out.append((row["sid"], data[:header_end] + data[start:start + row["byte_length"]]))
+        out.append((row["sid"], wire.header(schema_id(row["schema_version"]))
+                    + containers[row["filename"]][row["byte_offset"]]))
     return out
 
 
@@ -344,11 +356,12 @@ def producer(bootstrap_servers: list[str], max_request_bytes: int):
     A message is given :data:`ACK_TIMEOUT_S` to be acknowledged, the wait
     :func:`deliver` gives its flush. Messages go in batches of up to
     :data:`BATCH_BYTES` after a :data:`LINGER_MS` wait: the client's
-    16 KiB default is smaller than one packet (about 193 kB), so every
-    packet was a request of its own.
+    16 KiB default is smaller than one packet (about 90 kB), so every
+    packet was a request of its own. The batches are gzipped (module docstring).
     """
     from kafka import KafkaProducer
     return KafkaProducer(acks="all", enable_idempotence=True, max_request_size=max_request_bytes,
                          delivery_timeout_ms=ACK_TIMEOUT_S * 1000,
                          batch_size=min(BATCH_BYTES, max_request_bytes), linger_ms=LINGER_MS,
+                         compression_type="gzip",
                          **client_config(bootstrap_servers))

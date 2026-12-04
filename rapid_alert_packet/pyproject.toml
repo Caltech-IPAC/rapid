@@ -1,0 +1,22 @@
+# The reader package on its own, without the pipeline:
+#   pip install "git+https://github.com/Caltech-IPAC/rapid#subdirectory=rapid_alert_packet"
+# The pipeline's own install (the repository's pyproject.toml) carries the same package.
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rapid-alert-packet"
+version = "0.1.0"
+description = "Read RAPID (Roman) alert packets: schemas, Kafka message framing, cutouts"
+requires-python = ">=3.11"
+license = {text = "BSD-3-Clause"}
+dependencies = ["fastavro", "astropy", "numpy"]
+
+[tool.setuptools]
+packages = ["rapid_alert_packet"]
+package-dir = {"rapid_alert_packet" = "."}
+
+[tool.setuptools.package-data]
+rapid_alert_packet = ["schema/*/*/*.avsc"]
