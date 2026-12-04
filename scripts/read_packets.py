@@ -50,6 +50,7 @@ import fastavro
 import fastavro.validation
 import numpy as np
 import psycopg2.extras
+from rapid_alert_packet import read_cutout
 from astropy.io import fits
 
 from rapidpipe.db.connection import connect
@@ -124,8 +125,7 @@ def check_cutout(blob: bytes | None, size: int, col: int, row: int,
     if blob is None:
         return "missing", False
     try:
-        with fits.open(io.BytesIO(blob)) as hdul:
-            data = np.asarray(hdul[0].data)
+        data, _ = read_cutout(blob)
     except Exception as error:  # noqa: BLE001 - any unreadable stamp is the failure reported
         return f"does not open as FITS ({error})", False
     if data.shape != (size, size):

@@ -32,16 +32,18 @@ rapidpipe = "rapidpipe.cli.main:main"
 # __init__.py) holding the helpers rapidpipe imports:
 # modules.rubrat (science/difference/realbogus.py) and
 # database.modules.utils.roman_tessellation_db (science/spatial.py).
-packages.find = {include = ["rapidpipe*", "modules*", "database*"]}
+packages.find = {include = ["rapidpipe*", "rapid_alert_packet*", "modules*", "database*"]}
 
 [tool.setuptools.package-data]
 # rapidpipe/settings/ holds non-Python settings data (foundation-thin.toml
 # and the dataset overlays under datasets/), not an importable subpackage,
 # so it needs an explicit package-data entry rather than being picked up by
 # packages.find above.
-# rapidpipe/science/alerts/schema/ holds the alert schema's .avsc files
-# (dev's alerts/schema/<major>/<minor>/), read by rapidpipe.science.alerts.
-rapidpipe = ["settings/*.toml", "settings/datasets/*.toml", "science/alerts/schema/*/*/*.avsc"]
+rapidpipe = ["settings/*.toml", "settings/datasets/*.toml"]
+# rapid_alert_packet/ is the alert reader, installable on its own from its
+# own pyproject.toml; its schema/ holds the alert schema's .avsc files
+# (dev's alerts/schema/<major>/<minor>/), which rapidpipe.science.alerts writes and reads.
+rapid_alert_packet = ["schema/*/*/*.avsc"]
 
 [tool.pytest.ini_options]
 # The test directories are not named after the import package: tests/unit

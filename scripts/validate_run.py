@@ -93,7 +93,7 @@ import fastavro
 import numpy as np
 import psycopg2.extras
 import pyarrow.parquet as pq
-from astropy.io import fits
+from rapid_alert_packet import read_cutout
 
 from rapidpipe.db.connection import connect
 from rapidpipe.foundation.prefix import get
@@ -503,8 +503,7 @@ def packet_set_failures(job: int) -> tuple[list[str], Counter]:
                        f" before the trigger {n_expected}")
         for name in rpk.CUTOUTS:
             try:
-                with fits.open(io.BytesIO(record[name])) as hdul:
-                    shape = np.asarray(hdul[0].data).shape
+                shape = read_cutout(record[name])[0].shape
                 if shape != (size, size):
                     bad.append(f"{where}: {name} shape {shape}")
             except Exception as error:  # noqa: BLE001 - an unreadable stamp is the failure reported

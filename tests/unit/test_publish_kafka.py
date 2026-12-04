@@ -2,7 +2,8 @@
 
 Contracts: only the run's sets with a null stamp are sent; every packet of
 every set is sent, keyed by its set's job id, its set and sid in its
-headers, the container header and its block as the value, then flushed and
+headers, the wire header of its schema version and its record as the
+value, then flushed and
 stamped with the partition and the first and last acknowledged offsets
 before the next set is sent; one connection serves the pass; a failed
 acknowledgement leaves its set's stamp null, the other sets stamped, and
@@ -28,6 +29,8 @@ import fastavro
 import kafka
 import pytest
 
+import rapid_alert_packet
+
 from rapidpipe.cli import main as cli
 from rapidpipe.exitcodes import ExitCode
 from rapidpipe.foundation import prefix, publish_kafka
@@ -42,14 +45,14 @@ def _outbox(tmp_path, job: int, sids: list[int]) -> list[dict]:
     """A one-record-per-block container under ``tmp_path`` and its index rows."""
     path = tmp_path / f"{job}.avro"
     with path.open("wb") as stream:
-        writer = fastavro.write.Writer(stream, SCHEMA)
+        writer = fastavro.write.Writer(stream, SCHEMA, codec="deflate")  # the outbox's codec
         for sid in sids:
             writer.write({"sid": sid})
             writer.flush()
     with path.open("rb") as stream:
         blocks = list(fastavro.block_reader(stream))
-    return [{"sid": sid, "filename": path.as_uri(), "byte_offset": b.offset, "byte_length": b.size}
-            for sid, b in zip(sids, blocks)]
+    return [{"sid": sid, "filename": path.as_uri(), "byte_offset": b.offset, "byte_length": b.size,
+             "schema_version": "00.09"} for sid, b in zip(sids, blocks)]
 
 
 class Future:
@@ -153,12 +156,14 @@ def test_a_flush_that_times_out_stops_the_pass_with_that_set_and_the_later_ones_
     assert ("send", b"9:90") not in outbox
 
 
-def test_each_message_is_a_one_record_container_of_its_packet(outbox):
+def test_each_message_is_the_wire_header_of_its_schema_version_and_its_packets_record(outbox):
     producer = Producer(outbox)
     publish_kafka.publish(_connect, 3, producer, "topic")
+    registry = rapid_alert_packet.SchemaRegistry()
+    registry.register_schema(rapid_alert_packet.Schema(SCHEMA, "00.09"))
     for _, _, value, packet in producer.sent:
-        (record,) = fastavro.reader(io.BytesIO(value))
-        assert packet.decode().endswith(f":{record['sid']}")
+        assert value[:5] == b"\x00\x00\x00\x00\x09"
+        assert packet.decode().endswith(f":{rapid_alert_packet.deserialize_alert(value, registry)['sid']}")
 
 
 def test_a_downloaded_packet_file_is_removed_once_read_and_a_file_url_packet_file_is_kept(tmp_path, monkeypatch):

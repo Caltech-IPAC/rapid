@@ -13,11 +13,23 @@ and writes FITS through astropy only). The geometry is `dev`'s, unchanged:
 - a stamp that would not overlap the chip at all is ``None``;
 - the stamp carries the parent's WCS cards (:data:`WCS_CARD_PREFIXES`) with
   CRPIX shifted to the stamp frame;
-- pixels are float32.
+- pixels are float32, stored RICE-compressed (not `dev`'s: schema 00.09).
 
-`dev` round-trips each stamp through a temporary file because cfitsio only
-writes to paths; astropy writes to a buffer, so no temporary file is made.
-The bytes are a complete FITS file either way.
+The bytes are a complete FITS file in ``fpack``'s layout, an empty primary
+HDU and the image as a tile-compressed extension, which astropy, cfitsio
+and ``funpack`` read as an image; ``rapid_alert_packet.read_cutout`` gives
+it back. The
+compression is lossy: the pixels are quantized to a quarter of the stamp's
+measured background noise (``fpack``'s default level, 4), which adds 0.07
+sigma rms to a pixel and at most 0.14 sigma (measured on 609 stamps of the
+alert topic, 2026-12-04), for a stamp about a fifth the size. The whole
+stamp is one tile, so one noise estimate sets the step everywhere (row
+tiles, the format's default, gave steps of up to 3.7 sigma on rows crossing
+a bright source). The dither is the method that keeps exact zeros
+(``SUBTRACTIVE_DITHER_2``: off-chip fill stays :data:`STAMP_FILL_VALUE`) and
+its seed is the data's checksum, so the same pixels give the same bytes.
+NaN pixels stay NaN. `dev` round-trips each stamp through a temporary file
+because cfitsio only writes to paths; astropy writes to a buffer.
 
 No database; files only through the path the caller gives.
 """
@@ -30,6 +42,7 @@ from pathlib import Path
 
 import numpy as np
 from astropy.io import fits
+from astropy.io.fits.hdu.compressed import DITHER_SEED_CHECKSUM, SUBTRACTIVE_DITHER_2
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +50,9 @@ STAMP_HALF_WIDTH = 64  # stamps are 2*64+1 = 129x129 pixels
 
 # Value for stamp pixels that fall outside the chip (edge clips).
 STAMP_FILL_VALUE = 0.0
+
+#: The stamp's compression (module docstring): the noise is divided into this many steps.
+STAMP_QUANTIZE_LEVEL = 4
 
 # The three cutout images all come from the difference image's pipeline job
 # directory and share one pixel grid (the template is the mosaic already
@@ -85,7 +101,7 @@ def load_fits_image(path: str | Path | None) -> tuple[np.ndarray | None, fits.He
 def extract_stamp(image_data: np.ndarray | None, x: float | None, y: float | None,
                   header: fits.Header | None = None,
                   half_width: int = STAMP_HALF_WIDTH) -> bytes | None:
-    """Cut a square stamp around a 1-based FITS pixel position, as FITS-file bytes."""
+    """Cut a square stamp around a 1-based FITS pixel position, as RICE-compressed FITS-file bytes."""
     if image_data is None or x is None or y is None:
         return None
     # FITS pixel coordinates are 1-based; numpy indexing is 0-based
@@ -119,5 +135,9 @@ def extract_stamp(image_data: np.ndarray | None, x: float | None, y: float | Non
             stamp_header[name] = (value, card.comment)
 
     buffer = io.BytesIO()
-    fits.PrimaryHDU(data=stamp, header=stamp_header).writeto(buffer)
+    fits.HDUList([fits.PrimaryHDU(), fits.CompImageHDU(
+        data=stamp, header=stamp_header, compression_type="RICE_1", tile_shape=stamp.shape,
+        quantize_level=STAMP_QUANTIZE_LEVEL, quantize_method=SUBTRACTIVE_DITHER_2,
+        dither_seed=DITHER_SEED_CHECKSUM)]).writeto(buffer)
     return buffer.getvalue()
+

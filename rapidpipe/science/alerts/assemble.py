@@ -11,13 +11,13 @@ functions over plain records instead of methods over a live provider:
   `dev`'s stamping of ``rb_threshold`` and ``rb_version`` (883e3876) passed
   in as ``reliability``, stamped only on a scored trigger (``source.rb``
   not null), where `dev` stamps every trigger;
-- :func:`load_schema`: the packaged ``schema/<major>/<minor>/*.avsc``,
+- :func:`load_schema`: the reader package's ``schema/<major>/<minor>/*.avsc``,
   checked against the registry first (:func:`schema_problems`, `dev`'s
   ``gen_schema.schema_problems``);
 - :func:`serialize_alert` and :class:`BatchStats`, unchanged apart from the
   flagged-source tally below;
 - :class:`AlertContainer`: `dev`'s ``open_alert_archive`` (a fastavro
-  object container, codec deflate, compression level 1, fastavro's default
+  object container, codec deflate (at level 6, `dev`'s is 1), fastavro's default
   block size), with a caller-given sync marker so the bytes are
   reproducible; :func:`locate_records` reads a closed container back and
   gives every record's block (see below);
@@ -32,14 +32,14 @@ given the header. :func:`locate_records` reads the closed container with
 ``fastavro.block_reader`` and returns, per record in container order, its
 block's byte offset and size (sync marker included) and its index within
 the block, with the decoded ``diaSourceId`` so the caller can check it. An
-alert with three 129x129 float32 cutouts (about 251 kB) fills a block alone;
+alert with three 129x129 cutouts (about 90 kB; 251 kB before 00.09 compressed them) fills a block alone;
 smaller alerts share one.
 
 Reproducible bytes. Given the same records in the same order, the same
 schema, codec, level and sync marker, fastavro writes the same bytes: the
 header carries only the schema (key-sorted by :func:`load_schema`, since
 fastavro's own key order follows the process's hash seed) and the codec,
-deflate is deterministic, and the FITS cutouts carry no date. The one clock value in an alert is
+deflate is deterministic, and the FITS cutouts carry no date and take their dither's seed from the pixels. The one clock value in an alert is
 ``timeProcessedMjd``; :func:`batch_produce` stamps one value, given by the
 caller, on every alert of the container (`dev` stamps each alert with its
 own ``Time.now()``), so a rerun that reuses it reproduces the container.
@@ -67,6 +67,7 @@ from typing import Any, BinaryIO, Callable, Sequence
 
 import fastavro
 import fastavro.schema
+import rapid_alert_packet
 import fastavro.write
 from astropy.time import Time
 
@@ -84,15 +85,19 @@ from rapidpipe.science.statistics.lightcurve import flux_statistics
 
 logger = logging.getLogger(__name__)
 
-#: The packaged ``.avsc`` files: ``schema/<major>/<minor>/rapid.v<major>_<minor>.<record>.avsc``.
-SCHEMA_ROOT = Path(__file__).resolve().parent / "schema"
+#: The packaged ``.avsc`` files, in the reader package: ``<major>/<minor>/rapid.v<major>_<minor>.<record>.avsc``.
+SCHEMA_ROOT = rapid_alert_packet.get_schema_root()
 
 #: The alert schema version this port produces (`dev`'s ``param_registry.VERSION``).
 SCHEMA_VERSION = VERSION
 
-#: `dev`'s archive defaults (``open_alert_archive``): "part of the MAST delivery contract".
+#: `dev`'s archive codec (``open_alert_archive``): "part of the MAST delivery contract". The level
+#: is not part of the format (any reader inflates any level): `dev`'s 1 suited float pixels that
+#: do not deflate; 6 takes 5 % more off a record of RICE-compressed cutouts, whose FITS headers
+#: and padding are what deflates (36,923 to 34,941 bytes mean over 203 topic alerts, 2026-12-04),
+#: and 9 no more.
 DEFAULT_CODEC = "deflate"
-DEFAULT_COMPRESSION_LEVEL = 1
+DEFAULT_COMPRESSION_LEVEL = 6
 
 # Which normalized record each schema record is built from. The top-level
 # alert record is not listed because assemble_alert() fills it directly.

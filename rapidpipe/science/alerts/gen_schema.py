@@ -3,7 +3,8 @@
 
 `dev`'s ``alerts/gen_schema.py``, unchanged in what it writes: one
 ``rapid.v<major>_<minor>.<record>.avsc`` per registry record under
-``schema/<major>/<minor>/``, each a record of the registry's non-NOT_USED
+``rapid_alert_packet/schema/<major>/<minor>/`` (the reader package ships
+them, as Rubin's ``lsst.alert.packet`` does its own), each a record of the registry's non-NOT_USED
 params in declaration order, nullable ones defaulting to null, ``@name``
 type references qualified by the namespace. The files are never edited
 by hand; :func:`rapidpipe.science.alerts.assemble.load_schema` refuses a
@@ -28,12 +29,14 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import rapid_alert_packet
+
 from rapidpipe.exitcodes import ArgumentParser, ExitCode
 from rapidpipe.science.alerts.param_registry import (
     RECORDS, VERSION, AvroType, Record, Status, is_nullable)
 
-#: The packaged ``.avsc`` files: ``schema/<major>/<minor>/rapid.v<major>_<minor>.<record>.avsc``.
-SCHEMA_ROOT = Path(__file__).resolve().parent / "schema"
+#: The packaged ``.avsc`` files, in the reader package: ``<major>/<minor>/rapid.v<major>_<minor>.<record>.avsc``.
+SCHEMA_ROOT = rapid_alert_packet.get_schema_root()
 
 
 def namespace_for(version: str) -> str:

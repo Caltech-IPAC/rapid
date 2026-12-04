@@ -15,6 +15,8 @@ import numpy as np
 import pytest
 from astropy.io import fits
 
+from rapid_alert_packet import read_cutout
+
 from rapidpipe.science.alerts import assemble, crossmatch, cutouts, gen_schema
 from rapidpipe.science.alerts.param_registry import (
     ALERT_PARAMS, DIA_SOURCE_JOB_BITS, DIA_SOURCE_XSID_BITS, NOT_USED, VERSION, dia_source_id,
@@ -55,9 +57,9 @@ def _object_row(object_id, sid, **overrides):
 
 def test_packaged_schema_matches_the_registry():
     assert assemble.schema_problems() == []
-    assert assemble.SCHEMA_VERSION == VERSION == "00.08"
+    assert assemble.SCHEMA_VERSION == VERSION == "00.09"
     schema = assemble.load_schema()
-    assert schema["name"] == "rapid.v00_08.alert"
+    assert schema["name"] == "rapid.v00_09.alert"
 
 
 def test_schema_problems_names_a_drifted_file(tmp_path):
@@ -66,7 +68,7 @@ def test_schema_problems_names_a_drifted_file(tmp_path):
         target = root / path.relative_to(assemble.SCHEMA_ROOT)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(path.read_text())
-    alert = root / "00" / "08" / "rapid.v00_08.alert.avsc"
+    alert = root / "00" / "09" / "rapid.v00_09.alert.avsc"
     data = json.loads(alert.read_text())
     data["fields"] = data["fields"][:-1]
     alert.write_text(json.dumps(data))
@@ -83,7 +85,7 @@ def _copy_packaged_schema(root):
 
 
 def test_gen_schema_reproduces_the_packaged_files_byte_for_byte(tmp_path):
-    """The checked-in 00.08 files are exactly what the writer makes from the registry."""
+    """The checked-in 00.09 files are exactly what the writer makes from the registry."""
     assert gen_schema.generate(schema_root=tmp_path, out=io.StringIO()) is True
     for path in assemble.schema_paths():
         written = tmp_path / path.relative_to(assemble.SCHEMA_ROOT)
@@ -95,15 +97,15 @@ def test_gen_schema_check_flags_a_type_change(tmp_path):
     root = tmp_path / "schema"
     _copy_packaged_schema(root)
     assert gen_schema.main(["--check", "--schema-root", str(root)]) == 0
-    source = root / "00" / "08" / "rapid.v00_08.diaSource.avsc"
+    source = root / "00" / "09" / "rapid.v00_09.diaSource.avsc"
     data = json.loads(source.read_text())
     field = next(f for f in data["fields"] if f["name"] == "ra")
     field["type"] = "float"
     source.write_text(json.dumps(data))
-    assert assemble.schema_problems(root) == ["rapid.v00_08.diaSource.avsc differs from the registry"]
+    assert assemble.schema_problems(root) == ["rapid.v00_09.diaSource.avsc differs from the registry"]
     out = io.StringIO()
     assert gen_schema.generate(schema_root=root, check=True, out=out) is False
-    assert "DIFFERS  rapid.v00_08.diaSource.avsc" in out.getvalue()
+    assert "DIFFERS  rapid.v00_09.diaSource.avsc" in out.getvalue()
     assert '-      "type": "float"' in out.getvalue()
     assert gen_schema.main(["--check", "--schema-root", str(root)]) == 1
 
@@ -134,8 +136,9 @@ def test_extract_stamp_is_devs_geometry_with_shifted_crpix():
     header["OBJECT"] = "not copied"
     stamp = cutouts.extract_stamp(image, 101.0, 101.0, header=header)
     with fits.open(io.BytesIO(stamp)) as hdus:
-        data, out = hdus[0].data, hdus[0].header
-    assert data.shape == (129, 129) and data.dtype == np.dtype(">f4")
+        assert hdus[0].data is None and isinstance(hdus[1], fits.CompImageHDU)   # fpack's layout
+    data, out = read_cutout(stamp)
+    assert data.shape == (129, 129) and data.dtype == np.float32
     # 1-based (101, 101) is numpy [100, 100], the stamp's centre
     assert data[64, 64] == image[100, 100]
     assert out["CRPIX1"] == pytest.approx(100.5 - (100 - 64))
@@ -146,12 +149,29 @@ def test_extract_stamp_is_devs_geometry_with_shifted_crpix():
 def test_extract_stamp_fills_off_chip_pixels_and_refuses_no_overlap():
     image = np.ones((50, 50), dtype=np.float32)
     stamp = cutouts.extract_stamp(image, 1.0, 1.0)
-    with fits.open(io.BytesIO(stamp)) as hdus:
-        data = hdus[0].data
+    data, _ = read_cutout(stamp)
     assert data.shape == (129, 129)
-    assert data[0, 0] == cutouts.STAMP_FILL_VALUE and data[64, 64] == 1.0
+    assert data[0, 0] == cutouts.STAMP_FILL_VALUE and data[64, 64] == pytest.approx(1.0, abs=0.1)
     assert cutouts.extract_stamp(image, 500.0, 500.0) is None
     assert cutouts.extract_stamp(None, 1.0, 1.0) is None
+
+
+def test_a_stamp_is_quantized_to_a_quarter_of_its_noise_keeps_zeros_and_nans_and_repeats_its_bytes():
+    rng = np.random.default_rng(7)
+    image = rng.normal(0.0, 2.0, (300, 300)).astype(np.float32)
+    image[150, 60] = np.nan                                         # inside the stamp, on the chip
+    stamp = cutouts.extract_stamp(image, 21.0, 151.0)              # 44 columns off the chip
+    data, _ = read_cutout(stamp)
+    cut = image[86:215, 0:85]
+    assert np.all(data[:, :44] == cutouts.STAMP_FILL_VALUE) and not np.any(data[:, 44:] == 0.0)
+    assert np.array_equal(np.isnan(data[:, 44:]), np.isnan(cut))
+    error = (data[:, 44:] - cut)[np.isfinite(cut)]
+    assert np.abs(error).max() < 2.0 / 4 and 0.0 < error.std() < 2.0 / 8   # the step is noise / 4
+    assert len(stamp) < 129 * 129 * 4 / 2                                 # under half the float32 pixels
+    assert cutouts.extract_stamp(image, 21.0, 151.0) == stamp
+    plain = io.BytesIO()
+    fits.PrimaryHDU(cut).writeto(plain)
+    assert np.array_equal(read_cutout(plain.getvalue())[0], cut, equal_nan=True)   # a 00.08 stamp still reads
 
 
 def test_load_fits_image_reads_the_first_image_hdu(tmp_path):
@@ -175,7 +195,7 @@ def test_assemble_alert_is_devs_packet():
     earlier = _source(2, mjdobs=61200.0, aid=900)
     alert = _alert(prv=[earlier], cutout=b"FITS")
     assert set(alert) == {p.name for p in ALERT_PARAMS if p.status is not NOT_USED}
-    assert alert["schemaVersion"] == "00.08"
+    assert alert["schemaVersion"] == "00.09"
     assert alert["diaSource"]["diaObjectId"] == 900
     assert alert["diaSource"]["isNegative"] is False
     assert alert["diaSource"]["isSSCandidate"] is None
