@@ -41,6 +41,7 @@ STATIC = ["filters", "scas", "surveys", "fields"]
 #: Sets whose child rows share one official binding (schema.sql's views).
 GROUPS = {
     "refimages": ["refimages", "refimimages", "refimcatalogs", "refimmeta"],
+    "diffimages": ["diffimages", "diffimmeta"],
     "sources": ["sources", "xsources", "memberships", "objects", "xmemberships", "xobjects"],
     "packets": ["packets", "forced", "external"],
 }

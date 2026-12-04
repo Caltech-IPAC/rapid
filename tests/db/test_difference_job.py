@@ -5,7 +5,8 @@ Contract: under a live run, a difference job whose inputs are a published
 science ``psfs`` row differences them (fake tools, the reference PSF
 measured by the job); its ``diffimages`` row and ``sources`` set bind to
 the job's expected keys, and the official views show the row and its
-sources under the one ``pid`` the database drew.
+sources under the one ``pid`` the database drew, with its one ``diffimmeta``
+row official through the difference image's binding (decision-diffimmeta).
 """
 
 from __future__ import annotations
@@ -95,3 +96,8 @@ def test_job_local_publishes_a_bound_difference_image_and_source_set(connect, tm
     assert (job, rid, rfid) == (result["job"], 7001, 90011)
     counts = query(conn, "SELECT count(*), count(DISTINCT pid), min(pid) FROM sources_official")
     assert counts[0][0] >= 1 and counts[0][1:] == (1, pid)
+    ((meta_job, meta_pid, binding, field, nsexcatsources),) = query(
+        conn, "SELECT m.job, m.pid, m.binding, m.field, m.nsexcatsources FROM diffimmeta_official m")
+    (diff_binding, diff_field), = query(conn, "SELECT binding, field FROM diffimages_official")
+    assert (meta_job, meta_pid, binding, field) == (result["job"], pid, diff_binding, diff_field)
+    assert nsexcatsources >= 0
