@@ -4,7 +4,9 @@ The difference job's: a difference with no residual has core and ring 0
 and a mismatched PSF leaves a positive core inside a negative ring; a
 known shift is the registration offset; a defect pixel is not a residual
 star; the usable fraction counts finite covered pixels; a source within 3
-px of a catalog position is on a reference star. The reference job's: the
+px of a catalog position is on a reference star; the xsource counts are
+the positive catalog's rows read and its kept positive xsources above S/N 20,
+a NaN S/N uncounted. The reference job's: the
 stars' width is theirs, the wider galaxies set aside; the coverage histogram is over the
 covered pixels; nothing is zero that could not be measured.
 """
@@ -161,3 +163,12 @@ def test_the_star_sigma_is_the_stars_own_width():
     assert metrics.star_sigma(image, np.array(STARS)) > metrics.star_sigma(
         gaussians(STARS, 1.0), np.array(STARS))
     assert metrics.star_sigma(image, np.empty((0, 2))) is None
+
+
+def test_xsource_counts_take_the_positive_rows_read_and_the_kept_positives_above_snr_20():
+    isdiffpos = np.array([True, True, True, True, False, False])
+    snrfit = np.array([25.0, 20.0, np.nan, 300.0, 50.0, np.nan])
+    assert metrics.xsource_counts(140, isdiffpos, snrfit) == {
+        "n_xsources_read_positive": 140, "n_xsources_snr_gt20": 2}
+    assert metrics.xsource_counts(0, np.array([], dtype=bool), np.array([])) == {
+        "n_xsources_read_positive": 0, "n_xsources_snr_gt20": 0}

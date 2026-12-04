@@ -5,7 +5,9 @@ exposure and SCA, the ``sources`` input keyed by its scope, however many
 other source sets it names (a packet job records the source sets of the
 objects it associated with as ``sources`` inputs too: run 247's 132913 was
 held on another exposure's coverage); a set naming one source set is judged
-on it.
+on it; a run's first difference is judged, with no other published, and
+another difference's metrics never move the answer
+(decision-gate-xsources-fraction).
 """
 
 from __future__ import annotations
@@ -14,8 +16,6 @@ from psycopg2.extras import Json
 
 from rapidpipe.foundation import gate
 from tests.db.foundation_helpers import register_datasets
-
-GATE = {"min_epochs": 1}
 
 
 def _job(cur, run: int, stage: str, scope: dict, metrics: dict | None = None) -> int:
@@ -45,7 +45,28 @@ def test_a_set_is_judged_on_its_own_difference_whichever_source_set_it_names_fir
         _sources(cur, two, mine, own)
         _sources(cur, one, theirs, other)
     conn.commit()
-    answer = gate.decide(conn, two, GATE)
+    answer = gate.decide(conn, two)
     assert answer["difference_job"] == mine and answer["send"]
-    answer = gate.decide(conn, one, GATE)
+    answer = gate.decide(conn, one)
     assert answer["difference_job"] == theirs and answer["metric"] == "usable_fraction"
+
+
+def test_a_runs_first_difference_is_judged_on_its_own_xsources(connect):
+    conn = connect()
+    scope = {"expid": 2020101, "sca": 4, "fid": 2}
+    with conn.cursor() as cur:
+        register_datasets(cur, "D")
+        cur.execute("INSERT INTO runs (who, why, revision, settings, survey, dataset)"
+                    " VALUES ('t', 't', 'r', '{}', 'S', 'D') RETURNING id")
+        run = cur.fetchone()[0]
+        bright = _job(cur, run, "difference", scope, {"n_xsources_read_positive": 400, "n_xsources_snr_gt20": 250})
+        packet = _job(cur, run, "packet", scope)
+        _sources(cur, packet, bright, scope)
+    conn.commit()
+    answer = gate.decide(conn, packet)
+    assert not answer["send"] and answer["metric"] == "n_xsources_snr_gt20" and answer["bound"] == 200.0
+    with conn.cursor() as cur:                     # a brighter neighbour moves nothing
+        _job(cur, run, "difference", {**scope, "expid": 2020102},
+             {"n_xsources_read_positive": 400, "n_xsources_snr_gt20": 4000})
+    conn.commit()
+    assert gate.decide(conn, packet)["bound"] == 200.0
