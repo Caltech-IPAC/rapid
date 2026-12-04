@@ -47,37 +47,50 @@ LABEL org.opencontainers.image.title="rapid-pipeline" \
       org.opencontainers.image.revision="${RAPID_SOURCE_REVISION}" \
       org.opencontainers.image.created="${RAPID_BUILD_DATE}"
 
-# The filtered source tree that build.sh's `git archive` assembles into
-# ./src (a sibling of this Containerfile, inside the build context) --
-# see build.sh's header for the explicit include list and why each entry
-# is included. One layer, no RUN rm/exclude logic and no multi-stage build,
-# by design: all filtering happens in build.sh's archive step, not here.
-COPY src/ /code/
-
-# Install the distribution from the copied source. --no-deps: the base
-# environment supplies every runtime dependency (numpy, astropy, healpy,
-# psycopg2, ...); this step installs only rapidpipe itself.
-RUN ${RAPID_PYTHON} -m pip install --no-cache-dir --no-deps /code
-
-# CI-only: install requirements.txt into a stand-in base that has no
-# science stack, so the steps below can prove the recipe's mechanics on a
-# runner with no access to the real base image. Never set for a release
-# build -- a release's base environment is already locked to satisfy
-# requirements.txt, and installing over it here would hide a base that
-# had silently drifted rather than failing the build on it.
-RUN if [ "$RAPID_INSTALL_REQUIREMENTS" = "1" ]; then \
-      ${RAPID_PYTHON} -m pip install --no-cache-dir -r /code/requirements.txt; \
+# build.sh's `git archive` of the commit's chosen paths is ./src, a
+# sibling of this Containerfile (see build.sh's header for the include
+# list). It is mounted at /code for the install, never copied whole: the
+# image runs rapidpipe, modules and database from site-packages. Mounted
+# at /code, not elsewhere, so pip's record of where it installed from is
+# the one earlier images carry. rw: setuptools writes its build/ and
+# egg-info beside the source, and those writes go with the mount.
+# --no-deps: the base environment supplies every runtime dependency
+# (numpy, astropy, healpy, psycopg2, ...); this step installs only
+# rapidpipe itself. PIP_NO_CACHE_DIR rather than --no-cache-dir: the
+# build-isolation pip that fetches setuptools reads the environment, not
+# the flag, and left its download cache under /root.
+#
+# CI-only, RAPID_INSTALL_REQUIREMENTS=1: install requirements.txt into a
+# stand-in base that has no science stack, so the steps below can prove
+# the recipe's mechanics on a runner with no access to the real base
+# image. Never set for a release build -- a release's base environment is
+# already locked to satisfy requirements.txt, and installing over it here
+# would hide a base that had silently drifted rather than failing the
+# build on it.
+RUN --mount=type=bind,source=src,target=/code,rw \
+    export PIP_NO_CACHE_DIR=1 && \
+    ${RAPID_PYTHON} -m pip install --no-deps /code && \
+    if [ "$RAPID_INSTALL_REQUIREMENTS" = "1" ]; then \
+      ${RAPID_PYTHON} -m pip install -r /code/requirements.txt; \
     fi
+
+# What the stages run by path stays under /code (settings `cfg_path`,
+# `zogy_code`, `sfft_code`; sfft_rapid_crowded.py imports its sibling
+# sfft_lowmem.py from its own directory).
+COPY src/cdf/ /code/cdf/
+COPY src/modules/zogy/ /code/modules/zogy/
+COPY src/modules/sfft/ /code/modules/sfft/
 
 # Import gate: a base environment missing a runtime dependency fails here,
 # at build time, rather than surfacing later as a failed Batch job. The
 # module list is `import-gate.py`, kept in step with requirements.txt --
-# see that file's header for why it is not hard-coded here. The build
-# context is this directory (containers/rapid-pipeline), so the path
-# below is relative to it, alongside this Containerfile.
-COPY import-gate.py /tmp/import-gate.py
-RUN ${RAPID_PYTHON} /tmp/import-gate.py && rm -f /tmp/import-gate.py
-RUN ${RAPID_PYTHON} -m rapidpipe.cli.main --version
+# see that file's header for why it is not hard-coded here. Both files are
+# mounted for the step; what the imports leave (matplotlib's font list,
+# onnxruntime's device id) is the runtime cache a job would otherwise make.
+RUN --mount=type=bind,source=import-gate.py,target=/tmp/import-gate.py \
+    --mount=type=bind,source=src/requirements.txt,target=/tmp/requirements.txt \
+    ${RAPID_PYTHON} /tmp/import-gate.py /tmp/requirements.txt && \
+    ${RAPID_PYTHON} -m rapidpipe.cli.main --version
 
 ENV PYTHONUNBUFFERED=1 \
     RAPID_SOURCE_REVISION=${RAPID_SOURCE_REVISION}

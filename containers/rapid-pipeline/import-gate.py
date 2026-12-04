@@ -12,21 +12,16 @@ built before that dependency was added (or on the CI stand-in base, which
 never installs it) -- see containers/rapid-pipeline/build.sh and
 .github/workflows/container.yml for where each base comes from.
 
-Run as: <python> import-gate.py [requirements.txt]
+Run as: <python> import-gate.py REQUIREMENTS
 
-The Containerfile copies this file to /tmp and runs it after the source
-tree has already landed at /code, so the requirements file defaults to
-/code/requirements.txt; pass a path explicitly to check a different one
-(as build.sh's own local `--python`/dry-run use never does today, but a
-future caller might).
+The Containerfile mounts this file and the commit's requirements.txt for
+the one step that runs it, and passes the requirements path.
 """
 
 from __future__ import annotations
 
 import pathlib
 import sys
-
-DEFAULT_REQUIREMENTS_PATH = pathlib.Path("/code/requirements.txt")
 
 #: Always required, regardless of requirements.txt: the package under
 #: build and its command-line entrypoint.
@@ -81,9 +76,7 @@ def modules_to_check(requirements_path: pathlib.Path) -> list[str]:
 
 
 def main() -> int:
-    requirements_path = (
-        pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_REQUIREMENTS_PATH
-    )
+    requirements_path = pathlib.Path(sys.argv[1])
     modules = modules_to_check(requirements_path)
     failures = []
     for module in modules:

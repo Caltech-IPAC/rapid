@@ -1,7 +1,8 @@
 # Containers
 
 `rapid-pipeline/` holds the recipe for the pipeline application image:
-`Containerfile`, `build.sh` and the `import-gate.py` helper it bakes in.
+`Containerfile`, `build.sh` and the `import-gate.py` helper it runs at build
+time.
 
 ## Building locally
 
