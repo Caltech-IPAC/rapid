@@ -28,7 +28,8 @@ reason to hold. Nothing is deleted or unbound: a held set stays official and
 unsent, and a later pass whose answer is send sends it (the run's median
 moves as epochs arrive); there is no release verb.
 
-:func:`judge` is the rule on numbers alone; :func:`decide` reads them.
+:func:`judge` is the rule on numbers alone; :func:`decide_all` reads them for many
+sets at once (the sweep's pass), :func:`decide` for one (the packet job's own send).
 """
 
 from __future__ import annotations
@@ -79,30 +80,46 @@ def judge(metrics: dict[str, float], median: float | None, epochs: int,
 
 
 def decide(conn, packet_job: int, settings: dict[str, Any] | None = None) -> dict:
-    """:func:`judge` for the packet set ``packet_job``, read from ``job_metrics`` in one transaction.
+    """:func:`decide_all` for the one packet set ``packet_job``.
 
-    ``settings`` is the run's ``[gate]`` table (its defaults when absent). Adds
-    ``difference_job`` to the answer. The difference judged is the set's own: of the
-    ``sources`` inputs it names (its own, and the source sets of the objects it
-    associated with), the one keyed by its scope's ``expid``, ``sca`` and ``fid``;
-    ``NotFound`` when it names no such input.
+    ``NotFound`` when it names no ``sources`` input of its own exposure and SCA.
     """
+    answers = decide_all(conn, [packet_job], settings)
+    if packet_job not in answers:
+        raise NotFound(f"packet set {packet_job} names no sources input of its own exposure and SCA")
+    return answers[packet_job]
+
+
+def decide_all(conn, packet_jobs: list[int], settings: dict[str, Any] | None = None) -> dict[int, dict]:
+    """:func:`judge` for each packet set of ``packet_jobs``, read from ``job_metrics`` in one transaction.
+
+    ``settings`` is the sets' run's ``[gate]`` table (its defaults when absent). Each
+    answer adds ``difference_job``. The difference judged is the set's own: of the
+    ``sources`` inputs it names (its own, and the source sets of the objects it
+    associated with), the one keyed by its scope's ``expid``, ``sca`` and ``fid``; a set
+    naming no such input has no answer. The run's median is read once per call, not once
+    per set: one read costs about half a second, and a sweep that read it for each of
+    run 298's 6,512 held sets took 55 minutes (2026-12-03). Nothing is kept between
+    calls, since the median moves as epochs arrive.
+    """
+    if not packet_jobs:
+        return {}
     with conn.cursor() as cur:
-        cur.execute("SELECT DISTINCT i.source_job FROM job_inputs i JOIN jobs p ON p.id = i.job"
-                    " WHERE i.job = %s AND i.kind = 'input' AND i.product = 'sources'"
+        cur.execute("SELECT DISTINCT ON (i.job) i.job, i.source_job FROM job_inputs i JOIN jobs p ON p.id = i.job"
+                    " WHERE i.job = ANY(%s) AND i.kind = 'input' AND i.product = 'sources'"
                     " AND i.key -> 'expid' = p.scope -> 'expid' AND i.key -> 'sca' = p.scope -> 'sca'"
-                    " AND i.key -> 'fid' = p.scope -> 'fid'", (packet_job,))
-        row = cur.fetchone()
-        if row is None:
-            conn.commit()
-            raise NotFound(f"packet set {packet_job} names no sources input of its own exposure and SCA")
-        difference = row[0]
-        cur.execute("SELECT metric, value FROM job_metrics WHERE job = %s", (difference,))
-        metrics = dict(cur.fetchall())
-        cur.execute("SELECT count(*), percentile_cont(0.5) WITHIN GROUP (ORDER BY m.value)"
-                    " FROM job_metrics m JOIN jobs d ON d.run = m.run WHERE d.id = %s"
-                    " AND m.stage = 'difference' AND m.state = 'published'"
-                    " AND m.metric = 'n_sources_snr_gt20'", (difference,))
-        epochs, median = cur.fetchone()
+                    " AND i.key -> 'fid' = p.scope -> 'fid' ORDER BY i.job, i.source_job", (list(packet_jobs),))
+        difference = dict(cur.fetchall())
+        cur.execute("SELECT id, run FROM jobs WHERE id = ANY(%s)", (sorted(set(difference.values())),))
+        run_of = dict(cur.fetchall())
+        metrics: dict[int, dict[str, float]] = {job: {} for job in run_of}
+        cur.execute("SELECT job, metric, value FROM job_metrics WHERE job = ANY(%s)", (list(run_of),))
+        for job, metric, value in cur.fetchall():
+            metrics[job][metric] = value
+        cur.execute("SELECT run, count(*), percentile_cont(0.5) WITHIN GROUP (ORDER BY value)"
+                    " FROM job_metrics WHERE run = ANY(%s) AND stage = 'difference' AND state = 'published'"
+                    " AND metric = 'n_sources_snr_gt20' GROUP BY run", (sorted(set(run_of.values())),))
+        scale = {run: (median, int(epochs)) for run, epochs, median in cur.fetchall()}
     conn.commit()
-    return {**judge(metrics, median, int(epochs), settings), "difference_job": difference}
+    return {job: {**judge(metrics[d], *scale.get(run_of[d], (None, 0)), settings), "difference_job": d}
+            for job, d in difference.items()}

@@ -12,7 +12,7 @@ that set and the later ones unstamped; a packet job that publishes and
 binds sends its own set, a failure to send it leaves the job exit 0 and the
 set unstamped, and a job that did not bind sends nothing; a set the
 quality gate holds is neither sent nor stamped, by the sweep or by its own
-packet job, and the others are; the producer waits for every replica and
+packet job, and the others are; a sweep's pass asks the gate once for all its sets; the producer waits for every replica and
 is idempotent; an Avro packet file downloaded from ``s3://`` is removed
 from the download cache once read, and a ``file://`` URL's own Avro packet
 file is kept.
@@ -92,14 +92,19 @@ def outbox(tmp_path, monkeypatch):
     monkeypatch.setattr(publish_kafka, "late_sets", lambda conn, run: 2 if run == 3 else 0)
     monkeypatch.setattr(publish_kafka, "set_index", lambda conn, job: index[job])
     monkeypatch.setattr(publish_kafka, "set_gate", lambda conn, job: None)
-    monkeypatch.setattr(publish_kafka.gate, "decide", lambda conn, job, settings: {
-        "send": job not in HELD, "reason": "n_sources_snr_gt20 off-scale"})
+    monkeypatch.setattr(publish_kafka.gate, "decide", lambda conn, job, settings: _answer(job))
+    monkeypatch.setattr(publish_kafka.gate, "decide_all", lambda conn, jobs, settings: {
+        job: _answer(job) for job in jobs})
     monkeypatch.setattr(publish_kafka, "stamp", lambda conn, job, *coordinates: events.append(("stamp", job, *coordinates)))
     return events
 
 
 #: The packet sets the faked quality gate holds.
 HELD: set[int] = set()
+
+
+def _answer(job: int) -> dict:
+    return {"send": job not in HELD, "reason": "n_sources_snr_gt20 off-scale"}
 
 
 @pytest.fixture()
@@ -235,6 +240,16 @@ def test_a_held_set_is_neither_sent_nor_stamped_by_the_sweep_and_the_others_are(
     result = publish_kafka.publish(_connect, 3, producer, "topic")
     assert (result["sets"], result["held"]) == ([9], [7])
     assert [e[:2] for e in outbox if e[0] in ("send", "stamp")] == [("send", b"9:90"), ("stamp", 9)]
+
+
+def test_a_sweeps_pass_asks_the_gate_once_for_all_its_sets(outbox, held, monkeypatch):
+    asked = []
+    monkeypatch.setattr(publish_kafka.gate, "decide", lambda *a: asked.append("one") or {})
+    monkeypatch.setattr(publish_kafka.gate, "decide_all",
+                        lambda conn, jobs, settings: asked.append(list(jobs)) or {j: _answer(j) for j in jobs})
+    held.add(9)
+    result = publish_kafka.publish(_connect, 3, Producer(outbox), "topic")
+    assert asked == [[7, 9]] and (result["sets"], result["held"]) == ([7], [9])
 
 
 def test_a_held_set_is_not_sent_by_its_own_packet_job(packet_job, outbox, held, monkeypatch):

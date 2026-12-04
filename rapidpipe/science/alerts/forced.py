@@ -249,7 +249,48 @@ def open_image(path, uncert_path=None):
     return ChipImage(path=str(path), data=data, header=header, wcs=wcs, mask=mask, error=error)
 
 
-def error_array(data, product, gain=None, mask=None, box_size=ERROR_BOX_PX):
+def _windows(shape, x, y, half):
+    """``(y0, y1, x0, x1)`` boxes of side ``2 half + 1`` about each 1-based pixel position, on the image."""
+    ny, nx = shape
+    xi = np.rint(np.asarray(x, dtype=float) - 1.0).astype(int)
+    yi = np.rint(np.asarray(y, dtype=float) - 1.0).astype(int)
+    return [(max(0, j - half), min(ny, j + half + 1), max(0, i - half), min(nx, i + half + 1))
+            for i, j in zip(xi, yi)]
+
+
+def _mesh_at(mesh, box_size, windows, dtype):
+    """Background2D's full-size image of ``mesh`` (``background`` or ``background_rms``), evaluated
+    on ``windows`` only: ``{window: array}``.
+
+    The same values, bit for bit, as photutils' own ``scipy.ndimage.zoom`` of the mesh
+    (``grid_mode=True``, cubic, ``reflect``) cropped and clipped to the mesh's range: the spline
+    prefilter once on the mesh, then ``affine_transform`` over each window with zoom's coordinate
+    mapping, which is how photutils evaluates the zoom in row bands when given threads (its
+    ``_BkgZoomInterpolator._threaded_zoom``). A constant mesh is that constant, as photutils
+    returns it. Each full-size zoom is about 0.55 s on a 4089 px image; a window, about 30 us.
+    """
+    from scipy.ndimage import affine_transform, spline_filter
+
+    mesh = np.asarray(mesh)
+    lo, hi = np.min(mesh), np.max(mesh)
+    if lo == hi:
+        return {w: np.full((w[1] - w[0], w[3] - w[2]), lo, dtype=dtype) for w in windows}
+    ratio = 1.0 / np.array([box_size, box_size], dtype=float)
+    offset = 0.5 * ratio - 0.5
+    filtered = spline_filter(mesh, 3, output=np.float64, mode="reflect")
+    out = {}
+    for w in windows:
+        if w in out:
+            continue
+        values = np.empty((w[1] - w[0], w[3] - w[2]), dtype=mesh.dtype)
+        affine_transform(filtered, ratio, offset=(w[0] * ratio[0] + offset[0], w[2] * ratio[1] + offset[1]),
+                         output_shape=values.shape, output=values, order=3, mode="reflect",
+                         prefilter=False)
+        out[w] = np.clip(values, lo, hi, out=values)
+    return out
+
+
+def error_array(data, product, gain=None, mask=None, box_size=ERROR_BOX_PX, at=None):
     """Fallback per-pixel uncertainty for an image whose pipeline
     uncertainty product (PrevImage.diff_uncert / sci_uncert) is missing.
 
@@ -275,11 +316,18 @@ def error_array(data, product, gain=None, mask=None, box_size=ERROR_BOX_PX):
         are always left out). Masked pixels get NaN error.
     box_size : int
         Side of the boxes the background and rms are estimated in.
+    at : tuple of array_like, optional
+        ``(x, y)``, 1-based pixel positions: the error is computed only
+        within :data:`STAMP_MARGIN_PX` of each (every pixel a fit there
+        reads) and is NaN elsewhere. The values are the whole image's, bit
+        for bit (:func:`_mesh_at`): the box statistics still cover the whole
+        image; only their interpolation back to pixels is skipped.
 
     Returns
     -------
     numpy.ndarray of float32, same shape as ``data``
-        Positive error per pixel, NaN where masked.
+        Positive error per pixel, NaN where masked (and, with ``at``,
+        outside its windows).
 
     Notes
     -----
@@ -293,6 +341,10 @@ def error_array(data, product, gain=None, mask=None, box_size=ERROR_BOX_PX):
     bad = ~np.isfinite(data)
     if mask is not None:
         bad |= np.asarray(mask, dtype=bool)
+    poisson = product == "science" and gain is not None    # the background is read only for it
+    if product == "science" and gain is None:
+        logger.warning("error_array: science image without gain; Poisson term skipped")
+    windows = None if at is None else _windows(data.shape, at[0], at[1], STAMP_MARGIN_PX)
     try:
         # No sigma clipping: photutils counts clipped pixels towards a box's
         # exclusion, and a difference image's heavy tails clip >10% of every
@@ -304,8 +356,6 @@ def error_array(data, product, gain=None, mask=None, box_size=ERROR_BOX_PX):
                            sigma_clip=None,
                            bkg_estimator=MedianBackground(),
                            bkg_rms_estimator=MADStdBackgroundRMS())
-        background = bkg.background.astype(np.float64)
-        variance = bkg.background_rms.astype(np.float64) ** 2
     except ValueError as exc:
         # e.g. an image too small or too masked for any box: one global
         # robust level and rms, which still gives sane fit weights. With no
@@ -321,11 +371,22 @@ def error_array(data, product, gain=None, mask=None, box_size=ERROR_BOX_PX):
                        str(exc).split("(")[0].strip(), level, rms)
         background = np.full(data.shape, level)
         variance = np.full(data.shape, rms ** 2)
-    if product == "science":
-        if gain is None:
-            logger.warning("error_array: science image without gain; Poisson term skipped")
+    else:
+        if windows is None:
+            background = bkg.background.astype(np.float64) if poisson else None
+            variance = bkg.background_rms.astype(np.float64) ** 2
         else:
-            variance += np.clip(data - background, 0.0, None) / float(gain)
+            box = int(np.atleast_1d(bkg.box_size)[0])
+            rms_at = _mesh_at(bkg.background_rms_mesh, box, windows, data.dtype)
+            bkg_at = _mesh_at(bkg.background_mesh, box, windows, data.dtype) if poisson else {}
+            variance = np.full(data.shape, np.nan)
+            background = np.full(data.shape, np.nan) if poisson else None
+            for w, values in rms_at.items():
+                variance[w[0]:w[1], w[2]:w[3]] = values.astype(np.float64) ** 2
+                if poisson:
+                    background[w[0]:w[1], w[2]:w[3]] = bkg_at[w].astype(np.float64)
+    if poisson:
+        variance += np.clip(data - background, 0.0, None) / float(gain)
     error = np.sqrt(variance).astype(np.float32)
     error[bad] = np.nan
     return error
@@ -483,16 +544,16 @@ def forced_photometry(image_path, psf_path, positions, rid, product, uncert_path
     """
     positions = list(positions)
     image = open_image(image_path, uncert_path=uncert_path)
-    error = image.error
-    if error is None:
-        if gain is None:
-            gain = image.header.get("GAIN")
-        error = error_array(image.data, product, gain=gain, mask=image.mask)
     x, y, on_chip = project_positions(image.wcs, image.shape, positions, margin=margin)
     idx = np.flatnonzero(on_chip)
     if len(idx) == 0:
         logger.info("forced_photometry: rid=%s none of %d positions on %s", rid, len(positions), image_path)
         return []
+    error = image.error
+    if error is None:            # computed only about the positions, all a fit reads (error_array)
+        if gain is None:
+            gain = image.header.get("GAIN")
+        error = error_array(image.data, product, gain=gain, mask=image.mask, at=(x[idx], y[idx]))
     psf = load_psf(psf_path)
     flux, fluxerr, flags = psfphot(image.data, error, image.mask, psf, x[idx], y[idx], fit_shape=fit_shape)
     rows = [Measurement(pos_id=positions[i].pos_id, rid=int(rid), x=float(x[i]), y=float(y[i]),

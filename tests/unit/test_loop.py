@@ -871,6 +871,7 @@ def test_a_batch_loop_sends_nothing_and_drains_with_a_set_unsent(monkeypatch, ca
     for name in ("unpublished_sets", "settling_sets", "late_sets", "endpoint", "producer", "publish"):
         patch(cli.publish_kafka, name, refuse)
     patch(cli.gate, "decide", refuse)
+    patch(cli.gate, "decide_all", refuse)
     code = cli.main(["loop", "--run", "12", "--filters", "F146", "--scas", "8", "--pointings", "001_0001",
                      "--job-definition", "jd", "--interval", "0"])
     line = json.loads(capsys.readouterr().out.splitlines()[-1])

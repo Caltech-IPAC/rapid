@@ -193,17 +193,20 @@ def messages(index: list[dict]) -> list[tuple[int, bytes]]:
     return out
 
 
-def deliver(conn, job: int, producer: Any, topic: str) -> dict[str, Any]:
+def deliver(conn, job: int, producer: Any, topic: str, answer: dict | None = None) -> dict[str, Any]:
     """Unless the quality gate holds it, send packet set ``job``, flush, read every
     acknowledgement and stamp the set.
 
+    ``answer`` is the gate's answer for the set when the caller read it already
+    (:func:`publish`, for a pass's sets at once); without one the gate is asked here.
     Returns the set's ``packets``, ``bytes``, ``largest`` message,
     ``partition``, ``first`` and ``last`` offsets; for a held set, nothing
     sent, ``held`` with the gate's answer. A flush that does not
     finish raises :class:`FlushStalled`, and a failed acknowledgement its
     own error, with nothing stamped.
     """
-    answer = gate.decide(conn, job, set_gate(conn, job))
+    if answer is None:
+        answer = gate.decide(conn, job, set_gate(conn, job))
     if not answer["send"]:
         logger.warning("packet set %d: held by the quality gate (%s); not sent", job, answer["reason"])
         return {"job": job, "held": answer}
@@ -242,15 +245,19 @@ def publish(connect: Callable[[], Any], run: int, producer: Any, topic: str) -> 
     (:func:`late_sets`, this pass's sends included) and the wall time. A set with a failed
     acknowledgement is left unstamped and the next set is tried; a flush
     that times out leaves its set and every later one unstamped; then
-    :class:`PublishError` names the sets that failed.
+    :class:`PublishError` names the sets that failed. The gate is read for the
+    pass's sets at once (:func:`rapidpipe.foundation.gate.decide_all`), never kept
+    from an earlier pass.
     """
     started = time.monotonic()
     sets, held, failed, packets, total, largest = [], [], {}, 0, 0, 0
     with connect() as conn:
         waiting = settling_sets(conn, run)
-        for job in unpublished_sets(conn, run):
+        due = unpublished_sets(conn, run)
+        answers = gate.decide_all(conn, due, set_gate(conn, due[0])) if due else {}
+        for job in due:
             try:
-                sent = deliver(conn, job, producer, topic)
+                sent = deliver(conn, job, producer, topic, answers.get(job))
             except FlushStalled as error:
                 failed[job] = error
                 logger.error("%s; the pass stops here", error)
