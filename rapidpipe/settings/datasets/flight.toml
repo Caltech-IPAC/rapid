@@ -107,6 +107,12 @@ sharphi = "1.8"
 # false; a flight run can turn it off with --set
 # reference.awaicgen.use_nominal_zptmag=false.
 use_nominal_zptmag = true
+# The pixel area [sr] in the nominal ZPTMAGs above, each the median over 18
+# SCAs of -2.5 log10(conversion_megajanskys * 1e6 * pixel_area / 3631): the
+# median meta.photometry.pixel_area over the 18 SCAs, whose areas fall in
+# three groups near 2.63, 2.72 and 2.80e-13 sr (program 1049, romancal
+# 1.2.0, Jacob, 2026-12-03; decision reference-surface-brightness).
+nominal_pixel_area = 2.7185e-13
 
 # [psf] fit_model: flight's PSF fits are to use commissioning's oversampled
 # (os3) ePSF stamp, imported beside the phase-averaged science PSF

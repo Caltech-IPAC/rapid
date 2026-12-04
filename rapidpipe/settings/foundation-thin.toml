@@ -453,7 +453,13 @@ awaicgen_pixelscale_absolute = 0.11
 awaicgen_mos_cellsize_factor = 0.5
 awaicgen_drizzle_factor = 1.0
 awaicgen_inv_var_weight_flag = 0
-awaicgen_pixelflux_scale_flag = 1
+# 0 where `dev` passes 1: the inputs already carry the mosaic pixel's area
+# (prep scales each to surface brightness per mosaic pixel), and awaicgen's
+# 1 multiplied the coadd by (0.11")^2 over the FIRST input's CDELT1 *
+# CDELT2 only, 1.015 to 1.081 across flight SCAs, so the reference's level
+# followed its input order (rapid_docs decision
+# reference-surface-brightness, Jacob, 2026-12-03).
+awaicgen_pixelflux_scale_flag = 0
 awaicgen_simple_coadd_flag = 1
 awaicgen_num_threads = 2
 awaicgen_unc_sigfigs_retained = 1
@@ -479,7 +485,14 @@ zprefimg = 17.0
 # Commissioning 8a4a172d: true scales each input frame by its filter's
 # [intake.nominal_zptmag] value instead of its own ZPTMAG; zptmag_rms still
 # reads the header. Off, as commissioning ships it; flight turns it on.
+# Either way the factor also takes ZPTMAG's pixel area out and the mosaic
+# pixel's in (rapidpipe.science.reference.prep).
 use_nominal_zptmag = false
+# The pixel area [sr] the nominal ZPTMAG refers to, which the nominal factor
+# takes out: the 0.11 arcsec mosaic pixel's here, (0.11 / 206264.806)^2, so
+# a dataset whose nominal zero points are for 0.11 arcsec pixels scales as
+# before (rapid_docs decision reference-surface-brightness).
+nominal_pixel_area = 2.8440e-13
 
 [reference.psfcat]
 # [PSFCAT_REFIMAGE]: the mosaic's Photutils PSF-fit catalog, made with the reference PSF [difference] reference_psf chooses and grading InfoBits 5, 6, 7 and 16; off in the base, so the simulations' references make none (Azalee, 2026-11-10).

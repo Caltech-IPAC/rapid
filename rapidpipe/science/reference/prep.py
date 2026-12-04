@@ -11,11 +11,24 @@ HDU 1's header. The uncertainty image is `dev`'s simple model,
 written with the reformatted file's header. The arithmetic below is
 `dev`'s, operation for operation, so the float32 results are the same.
 
-Commissioning's ``use_nominal_zptmag`` (687c93b2, 8a4a172d) is the one
+Commissioning's ``use_nominal_zptmag`` (687c93b2, 8a4a172d) is one
 addition: given the per-filter nominal zero point table, each frame is
 scaled by its filter's nominal ZPTMAG in place of its header ``ZPTMAG``,
 so every frame of a filter gets the same scale factor; the header value is
 still what :class:`PreparedFrame` records for the ``zptmag_rms`` grade.
+
+The other departs from `dev` (rapid_docs decision
+reference-surface-brightness): every frame is scaled to one surface
+brightness unit, flux in a mosaic pixel, by ``10 ** (0.4 * (zprefimg -
+ZPTMAG)) * A_mosaic / A``. ``ZPTMAG`` is a point-source zero point and
+carries a pixel area ``A``: the frame's own WCS pixel area for its header
+``ZPTMAG``, the run's ``[reference.awaicgen] nominal_pixel_area`` for the
+nominal one.
+`dev`'s factor leaves the area in, and awaicgen's simple coadd averages
+its inputs as intensities, so each SCA's pixel area was counted twice;
+``A_mosaic``, the square of ``awaicgen_pixelscale_absolute``, puts the
+mosaic pixel's area in instead, and awaicgen runs with
+``awaicgen_pixelflux_scale_flag`` 0.
 
 `dev` also accumulates the JD range and the total exposure time; the
 caller does that from :class:`PreparedFrame`.
@@ -100,22 +113,53 @@ def gunzip(path: Path) -> Path:
     return target
 
 
+def pixel_area_deg2(hdr: fits.Header) -> float:
+    """A frame's pixel solid angle at its reference pixel [deg^2]: ``|det CD|`` of its celestial WCS.
+
+    ``CD`` is the header's ``CDi_j``, or ``PCi_j`` times ``CDELTi`` (``PC`` the identity when
+    absent). On Roman L2 files this equals ``meta.photometry.pixel_area`` to 0.02% (the area in
+    the file's ``ZPTMAG``). :class:`ValueError` when ``CTYPE1``/``CTYPE2`` name no celestial axes
+    or the determinant is not positive.
+    """
+    ctypes = (str(hdr.get("CTYPE1", "")), str(hdr.get("CTYPE2", "")))
+    if not (ctypes[0].startswith(("RA", "GLON", "ELON")) and ctypes[1].startswith(("DEC", "GLAT", "ELAT"))):
+        raise ValueError(f"no celestial WCS: CTYPE1, CTYPE2 = {ctypes}")
+    if "CD1_1" in hdr or "CD2_2" in hdr:
+        cd11, cd12 = float(hdr.get("CD1_1", 0.0)), float(hdr.get("CD1_2", 0.0))
+        cd21, cd22 = float(hdr.get("CD2_1", 0.0)), float(hdr.get("CD2_2", 0.0))
+    else:
+        c1, c2 = float(hdr.get("CDELT1", 1.0)), float(hdr.get("CDELT2", 1.0))
+        cd11, cd12 = c1 * float(hdr.get("PC1_1", 1.0)), c1 * float(hdr.get("PC1_2", 0.0))
+        cd21, cd22 = c2 * float(hdr.get("PC2_1", 0.0)), c2 * float(hdr.get("PC2_2", 1.0))
+    area = abs(cd11 * cd22 - cd12 * cd21)
+    if not area > 0.0:
+        raise ValueError(f"WCS pixel area {area} deg^2 is not positive")
+    return area
+
+
+def mosaic_pixel_area_deg2(awaicgen_dict: Mapping[str, Any]) -> float:
+    """The mosaic pixel's solid angle [deg^2]: ``awaicgen_pixelscale_absolute`` [arcsec] squared."""
+    scale = float(awaicgen_dict["awaicgen_pixelscale_absolute"]) / 3600.0
+    return scale * scale
+
+
 @dataclass(frozen=True)
 class FrameHeader:
-    """The HDU 1 keywords `dev` reads from each input frame."""
+    """The HDU 1 keywords `dev` reads from each input frame, and its WCS pixel area."""
 
     exptime: float
     zptmag: float
     mjdobs: float
     filter: str | None
+    pixel_area: float         # [deg^2], :func:`pixel_area_deg2`
 
 
 def read_frame_header(path: Path) -> FrameHeader:
-    """HDU 1's ``EXPTIME``, ``ZPTMAG``, ``MJD-OBS`` and ``FILTER`` (gzipped or not).
+    """HDU 1's ``EXPTIME``, ``ZPTMAG``, ``MJD-OBS``, ``FILTER`` and WCS pixel area (gzipped or not).
 
-    Raises :class:`KeyError` for a missing keyword and ``OSError``/
-    ``IndexError`` for a file that is not a two-HDU FITS file; the stage
-    maps these to input rejection.
+    Raises :class:`KeyError` for a missing keyword, :class:`ValueError` for a header with no
+    celestial WCS, and ``OSError``/``IndexError`` for a file that is not a two-HDU FITS file;
+    the stage maps these to input rejection.
     """
     with fits.open(path) as hdul:
         hdr = hdul[1].header
@@ -124,6 +168,7 @@ def read_frame_header(path: Path) -> FrameHeader:
             zptmag=float(hdr["ZPTMAG"]),
             mjdobs=float(hdr["MJD-OBS"]),
             filter=hdr.get("FILTER"),
+            pixel_area=pixel_area_deg2(hdr),
         )
 
 
@@ -140,6 +185,7 @@ class PreparedFrame:
     zptmag: float             # the header ZPTMAG, whatever scaled the frame
     flux_scale_factor: float
     zptmag_source: str = "header"
+    pixel_area: float = float("nan")   # [deg^2], the A in the scale factor
 
 
 def nominal_zptmag_for(nominal_zptmag: Mapping[str, float], filter_name: str | None) -> float:
@@ -167,7 +213,9 @@ def nominal_zptmag_for(nominal_zptmag: Mapping[str, float], filter_name: str | N
 
 def reformat_frame(work_dir: Path, input_filename: str, awaicgen_dict: Mapping[str, Any],
                    sca_gain: float, sca_readout_noise: float, *,
-                   nominal_zptmag: Mapping[str, float] | None = None) -> PreparedFrame:
+                   nominal_zptmag: Mapping[str, float] | None = None,
+                   reference_pixel_area: float | None = None,
+                   surface_brightness: bool = True) -> PreparedFrame:
     """`dev`'s per-frame block: reformat, normalise, scale, and the uncertainty image.
 
     ``input_filename`` is the delivered ``.fits.gz`` (or ``.fits``) in
@@ -175,7 +223,14 @@ def reformat_frame(work_dir: Path, input_filename: str, awaicgen_dict: Mapping[s
     as `dev` removes it "to save disk space". Output names are `dev`'s:
     ``<name>_reformatted.fits`` and ``<name>_reformatted_unc.fits``.
     Given ``nominal_zptmag`` (commissioning's ``use_nominal_zptmag``), the
-    frame is scaled by its filter's nominal ZPTMAG, not its header's.
+    frame is scaled by its filter's nominal ZPTMAG, not its header's, and
+    ``reference_pixel_area`` [deg^2], the area in that nominal ZPTMAG (the
+    run's ``nominal_pixel_area``), is the ``A`` in the factor; otherwise
+    ``A`` is the frame's own WCS pixel area. The factor is ``10 ** (0.4 *
+    (zprefimg - ZPTMAG)) * A_mosaic / A`` (module docstring).
+    ``surface_brightness`` false drops ``A_mosaic / A`` and gives `dev`'s
+    factor, for a run body stored before ``nominal_pixel_area`` existed
+    (whose awaicgen still runs with ``-sf 1``).
     """
     refimage_input_filename = input_filename
     fname_input = str(gunzip(work_dir / refimage_input_filename))
@@ -203,11 +258,21 @@ def reformat_frame(work_dir: Path, input_filename: str, awaicgen_dict: Mapping[s
     zptmag = hdr["ZPTMAG"]
     if nominal_zptmag is None:
         zptmag_source, scale_zptmag = "header", zptmag
+        pixel_area = pixel_area_deg2(hdr)
     else:
         zptmag_source, scale_zptmag = "nominal", nominal_zptmag_for(nominal_zptmag, hdr.get("FILTER"))
-    flux_scale_factor = 10 ** (0.4 * (zprefimg - scale_zptmag))
-    logger.info("For zptmag = %s (%s; header ZPTMAG %s): flux_scale_factor = %s; ZPREFIMG = %s",
-                scale_zptmag, zptmag_source, zptmag, flux_scale_factor, zprefimg)
+        if not surface_brightness:
+            reference_pixel_area = mosaic_pixel_area_deg2(awaicgen_dict)  # unused below: factor 1
+        if reference_pixel_area is None or not reference_pixel_area > 0.0:
+            raise ValueError(f"the nominal ZPTMAG needs one positive reference_pixel_area for the coadd, "
+                             f"got {reference_pixel_area!r}")
+        pixel_area = float(reference_pixel_area)
+    # Surface brightness per mosaic pixel: ZPTMAG's pixel area out, the mosaic pixel's in.
+    area_factor = mosaic_pixel_area_deg2(awaicgen_dict) / pixel_area if surface_brightness else 1.0
+    flux_scale_factor = 10 ** (0.4 * (zprefimg - scale_zptmag)) * area_factor
+    logger.info("For zptmag = %s (%s; header ZPTMAG %s), pixel area %.6e deg^2 (A_mosaic / A = %s): "
+                "flux_scale_factor = %s; ZPREFIMG = %s",
+                scale_zptmag, zptmag_source, zptmag, pixel_area, area_factor, flux_scale_factor, zprefimg)
 
     data_scaled = data_norm * flux_scale_factor
 
@@ -242,7 +307,7 @@ def reformat_frame(work_dir: Path, input_filename: str, awaicgen_dict: Mapping[s
         reformatted=fname_output, reformatted_unc=fname_output_unc,
         exptime=float(exptime), jd=float(jd), mjdobs=mjdobs, zprefimg=float(zprefimg),
         zptmag=float(zptmag), flux_scale_factor=float(flux_scale_factor),
-        zptmag_source=zptmag_source)
+        zptmag_source=zptmag_source, pixel_area=float(pixel_area))
 
 
 def write_list_files(work_dir: Path, awaicgen_dict: Mapping[str, Any],
