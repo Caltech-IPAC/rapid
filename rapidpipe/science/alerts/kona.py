@@ -230,9 +230,10 @@ def ingest_day(dest: str, day: str, cache_dir: str | None = None) -> dict:
 
     `dev`'s ``kona(mpc_save=..., median_jd=...)``. ``dest`` is the ``ss``
     root (``s3://bucket/ss`` or a directory). A day already written is
-    left as it is and its record returned: the catalogs bucket denies
-    deletes and seals releases create-once, and a packet's read of a day
-    must stay reconstructible. ``cache_dir`` points kete's download cache
+    left as it is and its record returned, and its files are written by
+    conditional creates: a packet's read of a day must stay
+    reconstructible (the catalogs bucket denies deletes and keeps every
+    version of an overwritten key). ``cache_dir`` points kete's download cache
     (SPICE kernels, the orbit table) somewhere other than ``~/.kete``.
     Returns the record.
     """
@@ -255,8 +256,8 @@ def ingest_day(dest: str, day: str, cache_dir: str | None = None) -> dict:
     with tempfile.TemporaryDirectory(prefix="kona-") as tmp:
         local = Path(tmp) / STATES_NAME
         k.SimultaneousStates(moved).save_parquet(str(local))
-        # Conditional creates: the catalogs bucket is sealed create-once (its policy denies an
-        # unconditional put), and a day is written once by design.
+        # Conditional creates: a day is written once by design. The catalogs bucket does not
+        # enforce it (it denies deletes and keeps every version), so the write asks for it.
         store.put_bytes(f"{day}/{STATES_NAME}", local.read_bytes(), create_once=True)
         hg = pa.table({"desig": pa.array([str(d) for d in orbits.desig]),
                        "h": pa.array([float(h) for h in orbits.H], pa.float64()),

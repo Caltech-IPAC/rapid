@@ -6,8 +6,9 @@ only (no GRISM or PRISM) and guided exposures only unless ``--unguided``, cut
 by the optional filter, detector, pass, segment, visit and MJD terms. Each
 file, ``<fileSetName>_cal.asdf``, is streamed from MAST's presigned URL to
 ``<source-root><file>``, the key ``rapidpipe loop`` lists, by one
-conditional PUT (``If-None-Match: *``), the create-once write a sealed
-inputs bucket requires: an object is never overwritten. A file already
+conditional PUT (``If-None-Match: *``), so an object is never
+overwritten (the inputs bucket does not require it: it denies deletes
+and keeps every version). A file already
 under the source root is skipped, and one that appears there meanwhile (the
 PUT's 412) counts as present, not failed; ``--dryrun`` queries and lists
 but copies nothing. The MAST token is read from ``MAST_API_TOKEN``.
