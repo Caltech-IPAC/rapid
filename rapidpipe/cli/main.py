@@ -826,8 +826,10 @@ def _loop(args: argparse.Namespace) -> int:
 
     def unsent_sets() -> list[dict]:      # --local only: on Batch the gate is asked off the submission path
         with connect_loop() as conn:
-            answers = [{"job": job, **gate.decide(conn, job, settings.get("gate"))}
-                       for job in publish_kafka.unpublished_sets(conn, args.run)]
+            due = publish_kafka.unpublished_sets(conn, args.run)
+            found = gate.decide_all(conn, due, settings.get("gate"))
+            answers = [{"job": job, **found[job]} if job in found
+                       else {"job": job, **gate.decide(conn, job, settings.get("gate"))} for job in due]
         return [{k: a[k] for k in ("job", "difference_job", "metric", "value", "bound", "reason", "send")}
                 for a in answers]
 
