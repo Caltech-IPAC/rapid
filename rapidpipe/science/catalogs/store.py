@@ -284,10 +284,10 @@ class Store:
         """Store ``data`` under ``rel``; returns its md5.
 
         ``create_once`` makes the write a conditional create: on S3 the
-        request carries ``If-None-Match: *``, which the catalogs bucket's
-        sealed policy requires of every put (an unconditional put is denied
-        once a release is sealed, and an existing object is never
-        overwritten); locally an existing file raises ``FileExistsError``.
+        request carries ``If-None-Match: *``, so an existing object is never
+        overwritten (the bucket does not require it: the catalogs bucket
+        denies deletes and keeps every version); locally an existing file
+        raises ``FileExistsError``.
         """
         md5 = hashlib.md5(data).hexdigest()
         if self.is_s3:
