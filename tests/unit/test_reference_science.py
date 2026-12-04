@@ -90,8 +90,12 @@ def test_mjd_to_jd():
 
 
 def _frame(path: Path, data: np.ndarray, *, exptime=140.0, zptmag=26.84, mjd=61679.086,
-           filt="W146", gz=True) -> str:
+           filt="W146", gz=True, pixel_scale=0.11) -> str:
     sci = fits.ImageHDU(data=data, name="SCI")
+    sci.header["CTYPE1"], sci.header["CTYPE2"] = "RA---TAN", "DEC--TAN"
+    sci.header["CRVAL1"], sci.header["CRVAL2"] = 150.0, 2.0
+    sci.header["CD1_1"], sci.header["CD2_2"] = -pixel_scale / 3600.0, pixel_scale / 3600.0
+    sci.header["CD1_2"], sci.header["CD2_1"] = 0.0, 0.0
     sci.header["EXPTIME"] = exptime
     sci.header["ZPTMAG"] = zptmag
     sci.header["MJD-OBS"] = mjd
@@ -104,17 +108,25 @@ def _frame(path: Path, data: np.ndarray, *, exptime=140.0, zptmag=26.84, mjd=616
     return path.name
 
 
+def _area_factor(path: Path) -> float:
+    """A_mosaic / A as prep computes it, from the frame's CD as written (the card keeps ~15 digits)."""
+    hdr = fits.getheader(path, 1)
+    return ((0.11 / 3600.0) * (0.11 / 3600.0)) / abs(hdr["CD1_1"] * hdr["CD2_2"] - hdr["CD1_2"] * hdr["CD2_1"])
+
+
 def test_reformat_frame_matches_devs_formulas(tmp_path):
     rng = np.random.default_rng(1)
     data = rng.normal(1000.0, 50.0, size=(16, 12)).astype(np.float32)
     data[3, 4] = -200.0  # a negative pixel: dev takes |data_norm|
     name = _frame(tmp_path / "frame_a.fits.gz", data)
     gain, rn = 2.0, 9.4
+    area_factor = _area_factor(tmp_path / name)
 
     result = prep.reformat_frame(tmp_path, name, AWAICGEN, gain, rn)
 
+    # dev's arithmetic, with the pixel-area factor of decision reference-surface-brightness (~1 here)
     exptime, zptmag, zp = 140.0, 26.84, 26.8630336165
-    scale = 10 ** (0.4 * (zp - zptmag))
+    scale = 10 ** (0.4 * (zp - zptmag)) * area_factor
     norm = np.array(data) / exptime
     expected = norm * scale
     expected_unc = (np.sqrt(np.abs(norm) * exptime / gain + rn ** 2) / exptime) * scale
@@ -148,11 +160,11 @@ NOMINAL = {"F146": 27.01, "F184": 25.34}
 
 def test_without_the_override_each_frame_is_scaled_by_its_own_zptmag(tmp_path):
     data = np.ones((4, 4), np.float32)
-    results = [prep.reformat_frame(tmp_path, _frame(tmp_path / f"own_{i}.fits.gz", data, zptmag=zptmag),
-                                   AWAICGEN, 2.0, 9.4)
-               for i, zptmag in enumerate((26.84, 26.88))]
+    names = [_frame(tmp_path / f"own_{i}.fits.gz", data, zptmag=zptmag) for i, zptmag in enumerate((26.84, 26.88))]
+    factors = [_area_factor(tmp_path / n) for n in names]
+    results = [prep.reformat_frame(tmp_path, n, AWAICGEN, 2.0, 9.4) for n in names]
     assert [r.flux_scale_factor for r in results] == [
-        10 ** (0.4 * (26.8630336165 - zptmag)) for zptmag in (26.84, 26.88)]
+        10 ** (0.4 * (26.8630336165 - zptmag)) * f for zptmag, f in zip((26.84, 26.88), factors)]
     assert {r.zptmag_source for r in results} == {"header"}
 
 
@@ -160,8 +172,10 @@ def test_without_the_override_each_frame_is_scaled_by_its_own_zptmag(tmp_path):
 def test_under_the_override_frames_of_a_filter_share_the_nominal_scale_factor(tmp_path, filt):
     """Commissioning 8a4a172d: the filter's nominal ZPTMAG, not the header's, sets the scale."""
     data = np.ones((4, 4), np.float32)
+    area = (0.11 / 3600.0) ** 2
     results = [prep.reformat_frame(tmp_path, _frame(tmp_path / f"nom_{i}.fits.gz", data, zptmag=zptmag,
-                                                    filt=filt), AWAICGEN, 2.0, 9.4, nominal_zptmag=NOMINAL)
+                                                    filt=filt), AWAICGEN, 2.0, 9.4, nominal_zptmag=NOMINAL,
+                                   reference_pixel_area=area)
                for i, zptmag in enumerate((26.84, 26.88))]
     scale = 10 ** (0.4 * (26.8630336165 - 27.01))
     assert [r.flux_scale_factor for r in results] == [scale, scale]
@@ -174,7 +188,45 @@ def test_under_the_override_frames_of_a_filter_share_the_nominal_scale_factor(tm
 def test_under_the_override_a_filter_without_a_nominal_zptmag_fails(tmp_path):
     name = _frame(tmp_path / "h158.fits.gz", np.ones((4, 4), np.float32), filt="H158")
     with pytest.raises(KeyError, match="no nominal ZPTMAG for FILTER = H158"):
+        prep.reformat_frame(tmp_path, name, AWAICGEN, 2.0, 9.4, nominal_zptmag=NOMINAL,
+                            reference_pixel_area=(0.11 / 3600.0) ** 2)
+
+
+def test_the_header_zptmag_pixel_area_is_replaced_by_the_mosaic_pixel(tmp_path):
+    """Decision reference-surface-brightness: ZPTMAG's area (the frame's WCS pixel) out, the
+    0.11 arcsec mosaic pixel's in, so two frames differing only in pixel size get the same
+    surface brightness scale once their ZPTMAG carries that size."""
+    data = np.ones((4, 4), np.float32)
+    zp = 26.8630336165
+    results = []
+    for i, scale in enumerate((0.11, 0.10)):
+        zptmag = 26.84 - 2.5 * np.log10(scale ** 2 / 0.11 ** 2)  # ZPTMAG = -2.5 log10(photmjsr x area), photmjsr fixed
+        results.append(prep.reformat_frame(tmp_path, _frame(tmp_path / f"sb_{i}.fits.gz", data, zptmag=zptmag,
+                                                            pixel_scale=scale), AWAICGEN, 2.0, 9.4))
+    assert results[0].flux_scale_factor == pytest.approx(10 ** (0.4 * (zp - 26.84)), rel=1e-12)
+    assert results[1].flux_scale_factor == pytest.approx(results[0].flux_scale_factor, rel=1e-12)
+    assert results[1].pixel_area == pytest.approx((0.10 / 3600.0) ** 2, rel=1e-12)
+
+
+def test_the_nominal_zptmag_needs_the_coadds_one_pixel_area(tmp_path):
+    name = _frame(tmp_path / "noarea.fits.gz", np.ones((4, 4), np.float32), filt="F146")
+    with pytest.raises(ValueError, match="reference_pixel_area"):
         prep.reformat_frame(tmp_path, name, AWAICGEN, 2.0, 9.4, nominal_zptmag=NOMINAL)
+
+
+def test_a_run_body_from_before_nominal_pixel_area_keeps_devs_factor(tmp_path):
+    name = _frame(tmp_path / "legacy.fits.gz", np.ones((4, 4), np.float32), pixel_scale=0.10)
+    result = prep.reformat_frame(tmp_path, name, AWAICGEN, 2.0, 9.4, surface_brightness=False)
+    assert result.flux_scale_factor == 10 ** (0.4 * (26.8630336165 - 26.84))
+
+
+def test_pixel_area_reads_cd_or_cdelt_and_refuses_a_header_without_sky_axes():
+    hdr = fits.Header({"CTYPE1": "RA---TAN-SIP", "CTYPE2": "DEC--TAN-SIP", "CDELT1": -2e-5, "CDELT2": 3e-5})
+    assert prep.pixel_area_deg2(hdr) == pytest.approx(6e-10)
+    hdr.update({"CD1_1": -1e-5, "CD1_2": 1e-6, "CD2_1": 2e-6, "CD2_2": 1e-5})
+    assert prep.pixel_area_deg2(hdr) == pytest.approx(abs(-1e-5 * 1e-5 - 1e-6 * 2e-6))
+    with pytest.raises(ValueError, match="no celestial WCS"):
+        prep.pixel_area_deg2(fits.Header({"CTYPE1": "LINEAR", "CTYPE2": "LINEAR"}))
 
 
 def test_list_files_stop_at_max(tmp_path):

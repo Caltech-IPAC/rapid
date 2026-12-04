@@ -119,6 +119,11 @@ Departures from `dev` (reference page):
   run's ``[intake.nominal_zptmag]`` table instead of its header's, and the
   stamp's ``ZPSOURCE`` and the manifest's ``zptmag_source`` say
   ``nominal``; ``zptmag_rms`` still reads the header values.
+- Every frame is scaled to surface brightness per mosaic pixel, with
+  ``ZPTMAG``'s pixel area taken out (its WCS pixel area, or under the
+  nominal ZPTMAG ``[awaicgen] nominal_pixel_area``), and awaicgen runs
+  with ``awaicgen_pixelflux_scale_flag`` 0 where `dev` passes 1
+  (rapid_docs decision reference-surface-brightness).
 - `dev` never checks a tool's exit code; this stage fails when awaicgen
   or SExtractor leaves no output, and when the catalog has no source
   with a usable FWHM (`dev`'s ``nanmin`` raises there).
@@ -135,6 +140,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
 import os
 import shutil
 import tempfile
@@ -268,6 +274,7 @@ class _Checked:
     infobits: dict[str, Any]
     use_nominal_zptmag: bool
     selection_type: str
+    nominal_pixel_area: float | None = None          # [sr]; None: a body from before it, `dev`'s scaling
     min_coverage_depth: float | None = None          # the coverage keys: set only under "coverage"
     min_coverage_fraction: float | None = None
     max_coverage_depth: float | None = None
@@ -349,6 +356,15 @@ def check_settings(settings: dict[str, Any]) -> _Checked:
     if not isinstance(use_nominal_zptmag, bool):
         raise ValueError(f"[reference.awaicgen] use_nominal_zptmag must be true or false, "
                          f"got {use_nominal_zptmag!r}")
+    # Decision reference-surface-brightness: the area in the nominal ZPTMAG. A run body stored
+    # before the key has none and keeps `dev`'s scaling, with the -sf 1 it stored.
+    nominal_pixel_area = settings["awaicgen"].get("nominal_pixel_area")
+    if nominal_pixel_area is not None:
+        if isinstance(nominal_pixel_area, bool) or not isinstance(nominal_pixel_area, (int, float)) \
+                or not nominal_pixel_area > 0.0:
+            raise ValueError(f"[reference.awaicgen] nominal_pixel_area must be a positive number [sr], "
+                             f"got {nominal_pixel_area!r}")
+        nominal_pixel_area = float(nominal_pixel_area)
     if "image.fits" not in settings["awaicgen"]["awaicgen_output_mosaic_image_file"]:
         raise ValueError(
             "[reference.awaicgen] awaicgen_output_mosaic_image_file must contain 'image.fits' "
@@ -363,7 +379,7 @@ def check_settings(settings: dict[str, Any]) -> _Checked:
         sca_readout_noise=_number(settings, "instrument", "sca_readout_noise"),
         seed=seed if seed >= 0 else None,
         infobits=infobits.check_params(settings["infobits"]),
-        use_nominal_zptmag=use_nominal_zptmag,
+        use_nominal_zptmag=use_nominal_zptmag, nominal_pixel_area=nominal_pixel_area,
         selection_type=selection_type, psfcat=enabled, **covering)
 
 
@@ -561,7 +577,7 @@ def read_frames(rows: list[tuple[int, str, float, float]], unit_filter: str, che
             frame_header = prep.read_frame_header(path)
         except Exception as exc:  # noqa: BLE001 -- astropy raises several types
             raise ValueError(f"l2files rid {rid} ({filename}) is not a readable two-HDU FITS "
-                             f"file with EXPTIME, ZPTMAG and MJD-OBS: {exc!r}") from exc
+                             f"file with EXPTIME, ZPTMAG, MJD-OBS and a celestial WCS: {exc!r}") from exc
         if (frame_header.filter is None
                 or prep.rapid_filter_name(frame_header.filter) != unit_filter):
             raise ValueError(f"l2files rid {rid}: FILTER {frame_header.filter!r} is not "
@@ -914,12 +930,21 @@ def run(job: JobContext) -> None:
         # Per-frame preparation (dev: refimage_generation subdirectory).
         prepared: list[prep.PreparedFrame] = []
         jdstart, jdend, total_exptime = 999999999.0, 0.0, 0.0
+        # Surface brightness per mosaic pixel (decision reference-surface-brightness); under the
+        # nominal ZPTMAG the area in it is the run's nominal_pixel_area [sr], here in deg^2.
+        surface_brightness = checked.nominal_pixel_area is not None
+        if not surface_brightness:
+            logger.warning("reference: the run body has no [reference.awaicgen] nominal_pixel_area; "
+                           "scaling the inputs as `dev` does")
+        reference_pixel_area = (checked.nominal_pixel_area * (180.0 / math.pi) ** 2
+                                if surface_brightness and nominal_zptmag is not None else None)
         with step("prepare"):
             for frame in coadded:
                 shutil.copyfile(frame.path, scratch / frame.name)
                 result = prep.reformat_frame(
                     scratch, frame.name, awaicgen_dict, checked.sca_gain, checked.sca_readout_noise,
-                    nominal_zptmag=nominal_zptmag)
+                    nominal_zptmag=nominal_zptmag, reference_pixel_area=reference_pixel_area,
+                    surface_brightness=surface_brightness)
                 total_exptime += result.exptime
                 jdstart, jdend = min(jdstart, result.jd), max(jdend, result.jd)
                 prepared.append(result)
