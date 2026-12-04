@@ -389,3 +389,22 @@ def test_an_image_with_no_good_pixel_has_no_error_array(masked):
     mask = None if masked == "non-finite" else np.ones((16, 16), dtype=bool)
     with pytest.raises(ValueError, match="no good pixel"):
         forced.error_array(data, "diff", mask=mask, box_size=8)
+
+
+@pytest.mark.parametrize("product, gain", [("diff", None), ("science", None), ("science", 2.0)])
+def test_the_error_about_positions_is_the_whole_images_error_bit_for_bit(product, gain):
+    """Computed only about the positions, the error there is the whole image's, byte for byte."""
+    from rapidpipe.science.alerts import forced
+
+    rng = np.random.default_rng(3)
+    yy, xx = np.mgrid[0:100, 0:90]                       # not a multiple of the box: padded, cropped
+    data = 5.0 + 0.02 * xx + 0.01 * yy + rng.normal(0.0, 1.0 + xx / 90.0, (100, 90))
+    data[40, 40] = np.nan
+    mask = np.zeros(data.shape, dtype=bool)
+    mask[60:63, 10:12] = True
+    x, y = np.array([3.0, 41.2, 88.6, 30.0]), np.array([2.0, 40.7, 99.4, 61.5])   # 1-based, edges too
+    whole = forced.error_array(data, product, gain=gain, mask=mask, box_size=8)
+    near = forced.error_array(data, product, gain=gain, mask=mask, box_size=8, at=(x, y))
+    for y0, y1, x0, x1 in forced._windows(data.shape, x, y, forced.STAMP_MARGIN_PX):
+        assert near[y0:y1, x0:x1].tobytes() == whole[y0:y1, x0:x1].tobytes()
+    assert np.isnan(near[20, 70]) and np.isfinite(whole[20, 70])   # outside every window: not computed
