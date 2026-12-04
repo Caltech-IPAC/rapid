@@ -813,7 +813,7 @@ def test_the_manifest_records_the_xsources_counts_the_gate_reads(tmp_path, files
 
 
 def test_a_job_writes_dev_s_diffimmeta_row_with_the_gates_numbers(tmp_path, files, fakes):
-    """diffimmeta carries dev's DiffImMeta columns from the job's gain match and SExtractor count,
+    """diffimmeta carries dev's DiffImMeta columns from the job's gain match and both signs' SExtractor rows,
     of the image's field and that field's centre, and the gate's numbers from its metrics
     (decision-diffimmeta)."""
     prefix = run_difference(tmp_path, files)
@@ -824,7 +824,9 @@ def test_a_job_writes_dev_s_diffimmeta_row_with_the_gates_numbers(tmp_path, file
     hp6, hp9 = healpix_indexes(*field_center(image["field"]))
     assert {k: meta[k] for k in ("pid", "field", "hp6", "hp9", "fid", "sca")} == {
         "pid": PID, "field": image["field"], "hp6": hp6, "hp9": hp9, "fid": KEY["fid"], "sca": KEY["sca"]}
-    assert meta["nsexcatsources"] == d["sfft_source_counts"]["sextractor"]["positive"]
+    counts = d["sfft_source_counts"]["sextractor"]
+    assert meta["nsexcatsources"] == counts["positive"] + counts["negative"]
+    assert meta["nsexcatsources"] >= meta["n_xsources_read_positive"]
     residual = d["registration_residual"]
     assert [meta[k] for k in ("scalefacref", "dxrmsfin", "dyrmsfin", "dxmedianfin", "dymedianfin")] == \
         pytest.approx([d["scalefacref"], residual["x_rms"], residual["y_rms"], residual["x_median"],

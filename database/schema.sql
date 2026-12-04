@@ -473,12 +473,14 @@ CREATE INDEX diffimages_jd_idx ON diffimages (jd);
 -- dev's DiffImMeta: a difference's quality measurements, dev's columns by name
 -- and type (child of diffimages; rapid_docs decision-diffimmeta), with the
 -- quality gate's numbers beside them, null when the job could not compute
--- them. hp6 and hp9 are of the field's centre; dxrmsfin and dyrmsfin are the
--- gain match's measured RMS, where dev registers 0.0.
+-- them. hp6 and hp9 are of the field's centre; nsexcatsources counts both
+-- signs' SExtractor catalogs, where dev counts the positive one; dxrmsfin and
+-- dyrmsfin are the gain match's measured RMS, where dev's code since 3ed9514b
+-- registers 0.0.
 CREATE TABLE diffimmeta (
     pid integer PRIMARY KEY REFERENCES diffimages (pid),
     job bigint NOT NULL REFERENCES jobs (id),        -- the difference's job
-    nsexcatsources integer NOT NULL,                 -- rows of the SFFT positive SExtractor catalog
+    nsexcatsources integer NOT NULL,                 -- rows of both SFFT SExtractor catalogs, before the prefilter
     scalefacref real NOT NULL,                       -- gain-matching scale factor for the reference image
     dxrmsfin real NOT NULL,                          -- gain-matching x astrometric uncertainty (final), measured
     dyrmsfin real NOT NULL,                          -- gain-matching y astrometric uncertainty (final), measured

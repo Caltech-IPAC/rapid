@@ -1185,7 +1185,7 @@ def run(job: JobContext) -> None:
                 negative_candidates)
     pq.write_table(pa.table(diffimmeta_row(
         pid=inputs.pid, key=key, field=diffimage["field"],
-        nsexcatsources=published_catalogs.sextractor["positive"], scalefacref=scalefacref,
+        nsexcatsources=sum(published_catalogs.sextractor.values()), scalefacref=scalefacref,
         gain_match=(dxrmsfin_measured, dyrmsfin_measured, dxmedianfin, dymedianfin),
         prefiltered=xsources_record["kept"]["positive"] if xsources_record else None, metrics=metrics),
         schema=DIFFIMMETA_SCHEMA), job.path / "diffimmeta.parquet")
@@ -1244,8 +1244,9 @@ def diffimmeta_row(*, pid: int, key: dict, field: int, nsexcatsources: int, scal
     """The difference's one ``diffimmeta`` row: `dev`'s DiffImMeta columns and the quality gate's numbers.
 
     `dev`'s columns are filled as ``registerCompletedJobsInDB.py`` fills them, except
-    ``dxrmsfin`` and ``dyrmsfin``, the gain match's measured RMS where `dev` registers
-    0.0 (rapid_docs decision-diffimmeta).
+    ``nsexcatsources``, both signs' SExtractor rows where `dev` counts the positive
+    catalog's, and ``dxrmsfin`` and ``dyrmsfin``, the gain match's measured RMS where
+    `dev`'s code since 3ed9514b registers 0.0 (rapid_docs decision-diffimmeta).
 
     Parameters
     ----------
@@ -1258,7 +1259,8 @@ def diffimmeta_row(*, pid: int, key: dict, field: int, nsexcatsources: int, scal
         and ``hp9`` as `dev`'s sky tile's ``ra0`` and ``dec0`` do; ``healpix_indexes``
         takes its RA modulo 360.
     nsexcatsources : int
-        Rows of SFFT's positive SExtractor catalog.
+        Rows of SFFT's positive and negative SExtractor catalogs together, before the
+        edge cut and the prefilter.
     scalefacref : float
         The gain match's scale applied to the reference.
     gain_match : tuple of float
