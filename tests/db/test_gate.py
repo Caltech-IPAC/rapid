@@ -64,9 +64,9 @@ def test_a_runs_first_difference_is_judged_on_its_own_xsources(connect):
         _sources(cur, packet, bright, scope)
     conn.commit()
     answer = gate.decide(conn, packet)
-    assert not answer["send"] and answer["metric"] == "n_xsources_snr_gt20" and answer["bound"] == 200.0
+    assert not answer["send"] and answer["metric"] == "n_xsources_snr_gt20" and answer["bound"] == 128.0
     with conn.cursor() as cur:                     # a brighter neighbour moves nothing
         _job(cur, run, "difference", {**scope, "expid": 2020102},
              {"n_xsources_read_positive": 400, "n_xsources_snr_gt20": 4000})
     conn.commit()
-    assert gate.decide(conn, packet)["bound"] == 200.0
+    assert gate.decide(conn, packet)["bound"] == 128.0

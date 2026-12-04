@@ -27,7 +27,7 @@ HEALTHY = {"n_xsources_read_positive": 400.0, "n_xsources_snr_gt20": 19.0,
 
 
 @pytest.mark.parametrize("metric, inside, beyond", [
-    ("n_xsources_snr_gt20", 200.0, 201.0),       # 0.5 of the 400 rows read
+    ("n_xsources_snr_gt20", 128.0, 129.0),       # 0.32 of the 400 rows read
     ("core_fraction", -0.025, -0.0251),
     ("ring_fraction", 0.015, 0.0151),
     ("usable_fraction", 0.9, 0.8999),            # run 72 SCA 9's reference from another SCA: 0.704
@@ -40,8 +40,8 @@ def test_each_bound_sends_inside_and_holds_beyond(metric, inside, beyond):
 
 
 def test_the_bright_count_is_judged_against_its_own_catalog_from_the_minimum_read():
-    held = gate.judge({**HEALTHY, "n_xsources_read_positive": 100.0, "n_xsources_snr_gt20": 51.0})
-    assert not held["send"] and held["bound"] == 50.0 and "100 rows" in held["reason"]
+    held = gate.judge({**HEALTHY, "n_xsources_read_positive": 100.0, "n_xsources_snr_gt20": 33.0})
+    assert not held["send"] and held["bound"] == 32.0 and "100 rows" in held["reason"]
     # Below 100 rows read the ratio is noise and is not judged.
     assert gate.judge({**HEALTHY, "n_xsources_read_positive": 99.0, "n_xsources_snr_gt20": 99.0})["send"]
     # The run's settings move both.

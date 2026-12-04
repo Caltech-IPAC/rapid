@@ -41,7 +41,7 @@ from typing import Any
 from rapidpipe.foundation.official import NotFound
 
 #: The ``[gate]`` table's defaults, for a run whose body predates it.
-DEFAULTS = {"snr_gt20_fraction_max": 0.5, "snr_gt20_min_read": 100, "core_fraction_max_abs": 0.025,
+DEFAULTS = {"snr_gt20_fraction_max": 0.32, "snr_gt20_min_read": 100, "core_fraction_max_abs": 0.025,
             "ring_fraction_max_abs": 0.015, "usable_fraction_min": 0.9, "registration_max_px": 0.25}
 
 

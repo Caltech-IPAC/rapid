@@ -219,9 +219,12 @@ first attempt.
 | 10 docs | rapid_docs' foundation statement and amendment, the gate, Spot, the datasets page | rapid_docs 98 |
 
 The gate (`rapidpipe.foundation.gate`, `[gate]`) holds a packet set when
-its difference's `n_sources_snr_gt20` is above 3.0 times the run's
-median or `|core_fraction|` above 0.025 or `|ring_fraction|` above
-0.015, from `min_epochs` = 5 published differences on; part 13's
+its difference's `n_xsources_snr_gt20` is above 0.32 times its
+`n_xsources_read_positive` or `|core_fraction|` above 0.025 or
+`|ring_fraction|` above 0.015, from a run's first difference (rapid_docs
+decision-gate-xsources-fraction; until 2026-12-04 the count was
+`n_sources_snr_gt20` against 3.0 times the run's median, from
+`min_epochs` = 5 published differences on); part 13's
 gate-metrics added lost sky and misregistration.
 
 ## Part 12: the day
@@ -493,10 +496,11 @@ a run whose every set the gate held reads FAIL). The Kafka topic keeps 7
 days; a consumer check holds only inside them.
 
 **The gate.** `[gate]` holds a packet set at the send boundary when its
-difference's `n_sources_snr_gt20` exceeds 3.0 times the run's median,
+difference's `n_xsources_snr_gt20` exceeds 0.32 times its
+`n_xsources_read_positive` (a catalog of at least 100 rows),
 `|core_fraction|` 0.025, `|ring_fraction|` 0.015, the registration
-offset 0.25 px, or `usable_fraction` falls below 0.9, once the run has 5
-published differences; a run of fewer epochs sends every set unjudged.
+offset 0.25 px, or `usable_fraction` falls below 0.9; every check reads
+the set's own difference, so a run's first epoch is judged as its last.
 
 **The exit codes.** `loop`: 0 drained clean; 1 drained around failed or
 refused jobs, each named in the last pass's `failed` (read the row's

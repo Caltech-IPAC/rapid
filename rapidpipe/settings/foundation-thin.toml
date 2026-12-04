@@ -313,8 +313,11 @@ packet = 1
 # job's, so a run's first epoch is judged as its last is (rapid_docs
 # decision-gate-xsources-fraction, Russ Laher, 2026-12-04, which retired
 # snr_gt20_factor, the count against the run's median of n_sources_snr_gt20,
-# and min_epochs). 0.5 and 100 are the ruling's values, not yet measured
-# against recorded epochs. Core and ring are part 10's healthy ranges
+# and min_epochs). 0.32 is read on 3,794 recorded differences (runs 264 to
+# 306, 2026-12-04): the fraction is at most 0.288 but for two epochs, at
+# 0.352 and 0.401, whose n_sources_snr_gt20 was 13 and 33 times their run's
+# median. 100 is the ruling's value: no recorded catalog read fewer than 291
+# rows. Core and ring are part 10's healthy ranges
 # (runbook, Results of part 10) read across runs 46 to 54: core 0.0224 at
 # worst (run 46 SCA 5, above part 10's SCA 8 edge of 0.011), F213's known
 # flux-scale residual 0.031 to 0.037 beyond it; ring within 0.015 (F213
@@ -345,7 +348,7 @@ packet = 1
 # block is its bright-star residual, a failure the bounds hold, never a
 # healthy range; under the OpenUniverse [difference.sfft] block (run 113)
 # core -0.0002 to +0.0004, ring -0.0092 to -0.0069, inside both.
-snr_gt20_fraction_max = 0.5
+snr_gt20_fraction_max = 0.32
 snr_gt20_min_read = 100
 core_fraction_max_abs = 0.025
 ring_fraction_max_abs = 0.015
