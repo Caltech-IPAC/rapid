@@ -278,18 +278,6 @@ def test_jitter_is_on_by_default_so_a_burst_of_callers_desynchronizes(monkeypatc
     assert clock.sleeps == [0 + 4.0]
 
 
-def test_jitter_true_samples_within_zero_and_delay(monkeypatch):
-    _clear_pg_env(monkeypatch)
-    clock = _Clock()
-
-    with _connect_with(_recording_connect_fn([], fail_times=1), clock,
-                       backoff_initial=4.0, jitter=True,
-                       random_func=lambda lo, hi: lo + hi):  # deterministic stand-in: lo + hi
-        pass
-
-    assert clock.sleeps == [0 + 4.0]
-
-
 def test_non_operational_error_is_not_retried(monkeypatch):
     _clear_pg_env(monkeypatch)
     calls = []

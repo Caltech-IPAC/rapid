@@ -90,12 +90,14 @@ jobs:
           python-version: "3.12"
 
       - name: install rapidpipe's dependencies and pytest
+        # uv, as in unit-tests.yml: pip took 50 s of every run here.
         run: |
-          pip install -e . --no-deps
-          pip install -r requirements.txt pytest
+          pip install uv
+          uv pip install --system -e . --no-deps
+          uv pip install --system -r requirements.txt pytest
 
       - name: run the foundation tests against this database
         env:
           PGDATABASE: rapid
         run: |
-          python -m pytest tests/db tests/cli -q -rs
+          python -m pytest tests/db tests/cli -q -rs --durations=25

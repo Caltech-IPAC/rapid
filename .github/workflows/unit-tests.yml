@@ -37,14 +37,15 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: install rapidpipe
-        run: pip install -e . --no-deps
-
       # requirements.txt is the one dependency authority (pyproject.toml
       # reads it); installing from it here keeps this list from drifting
-      # from foundation.yml's.
-      - name: install the runtime dependencies (requirements.txt) and pytest
-        run: pip install -r requirements.txt pytest
+      # from foundation.yml's. uv does the install: pip took 50 to 60 s
+      # of every run on these two dozen packages (2026-12-05).
+      - name: install rapidpipe, its runtime dependencies (requirements.txt) and pytest
+        run: |
+          pip install uv
+          uv pip install --system -e . --no-deps
+          uv pip install --system -r requirements.txt pytest
 
       - name: run rapidpipe unit tests
-        run: python -m pytest tests/unit -q
+        run: python -m pytest tests/unit -q --durations=25

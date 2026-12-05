@@ -14,7 +14,10 @@ import sfft_lowmem  # noqa: E402
 from sfft.sfftcore.SFFTConfigure import SingleSFFTConfigure  # noqa: E402
 
 
-@pytest.mark.parametrize("shape", [(64, 64), (72, 56)])
+# Not square: the pass builds its weights by row and by column, and only an
+# unequal pair of sides shows the two exchanged. One shape, since each pays
+# sfft's own compilation (7 s).
+@pytest.mark.parametrize("shape", [(72, 56)])
 def test_subtraction_pass_equals_the_librarys_bit_for_bit(shape):
     rng = np.random.default_rng(7)
     config = SingleSFFTConfigure.SSC(NX=shape[0], NY=shape[1], KerHW=4, KerPolyOrder=0, BGPolyOrder=0,
