@@ -86,6 +86,20 @@ under ``"measured"`` expects the 18 keys of its own measured set, each
 naming the binding it replaces; a missing science row plans one psf job
 from the reference's stem and holds the reference, and a missing set row
 stops the pass; with the catalog off a reference names no PSF.
+The drain on request (SIGUSR1): a pass never asked returns what it returns
+without the question; once asked, between two submissions, no later psf,
+intake, reference or difference submission starts while the packets still
+go, and a pass asked before it plans submits its packets whatever the cap
+the other stages would have taken; the work left is counted by stage, the
+deferred differences with it; a dead difference or packet job is rerun and
+a dead psf, intake or reference job is left failed; a Batch loop sent the
+signal (twice) carries a difference that publishes passes later to its
+packet, reports ``draining`` in every pass from the signal and in none
+before, and exits 2 once nothing is pending, or 1 with a failed job, its
+last stderr line the drain and its counts; a ``--local`` loop asked
+mid-job runs the pass's packet and nothing else; ``--once``, ``--stage``
+and ``--dry-run`` take no drain, and no loop touches SIGTERM or SIGINT;
+the help describes the drain and no send.
 """
 
 from __future__ import annotations
@@ -93,6 +107,8 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import json
+import os
+import signal
 import tomllib
 
 import pytest
@@ -1587,3 +1603,201 @@ def test_a_reference_whose_runs_set_has_no_official_row_stops_the_pass_and_says_
                                             " for fid 8 sca 8"):
         loop.plan(snap(settings=psfcat_settings("precomputed", REFERENCE_SET), l2=two_rows(),
                        psfs={(8, 8, "science", None): (10, 100)}), [], SEL)
+
+
+# The drain on request (SIGUSR1): the cut at the submission, the packets carried, the exit.
+
+def _due(*, pending: list[dict] = (), packet_due: bool = True, **kw) -> loop.Snapshot:
+    """A pass's tables: a reference ready for field 9 (two L2 rows, no reference), and when ``packet_due``
+    one official source set of field 7 awaiting its packet; ``kw`` replaces any of them."""
+    k1 = (expid(1, 1, 1), 8, 8)
+    tables = {"l2": {(expid(1, 1, 2), 8, 8): l2row(9, 1.0, 21), (expid(2, 1, 2), 8, 8): l2row(9, 1.1, 22)},
+              "refs": {(7, 8): 30}, "diffs": {}, "sources": {}, "jobs": list(pending)}
+    if packet_due:
+        tables["l2"][k1] = l2row(7, 1.0, 20)
+        tables.update(diffs={k1: 41}, sources={k1: 41})
+    return snap(**{**tables, **kw})
+
+
+def test_a_drain_asked_between_two_submissions_starts_no_later_one_but_the_packets():
+    stems = [stem(3, 1, 1), stem(4, 1, 1)]
+    asked, submitted = [], []
+
+    def submit(item):
+        submitted.append(item["stage"])
+        asked.append(True)                       # the request arrives once the first submission returns
+        return len(submitted)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(loop, "snapshot", lambda conn, run: _due())
+        mp.setattr(loop, "exposure_ids", lambda conn, dataset, names: resolved(*stems))
+        plain = loop.run_pass(lambda: contextlib.nullcontext(None), 12, SEL, stems, lambda item: 0)
+        summary = loop.run_pass(lambda: contextlib.nullcontext(None), 12, SEL, stems, submit,
+                                draining=lambda: bool(asked))
+    assert [s for s in plain["submitted"] if plain["submitted"][s]] == ["intake", "reference", "packet"]
+    assert "draining" not in plain and "left" not in plain
+    assert submitted == ["intake", "packet"]               # the second intake and the reference never start
+    assert summary["draining"] is True and summary["submitted"]["intake"] == 1
+    assert summary["left"] == {"psf": 0, "intake": 1, "reference": 1, "difference": 0}
+    assert not summary["drained"]                          # it submitted a packet: not done
+
+
+def test_a_pass_never_asked_to_drain_returns_what_it_returns_without_the_question(monkeypatch):
+    stems = [stem(3, 1, 1)]
+    monkeypatch.setattr(loop, "snapshot", lambda conn, run: _due())
+    monkeypatch.setattr(loop, "exposure_ids", lambda conn, dataset, names: resolved(*stems))
+    without = loop.run_pass(lambda: contextlib.nullcontext(None), 12, SEL, stems, lambda item: 0)
+    asked = loop.run_pass(lambda: contextlib.nullcontext(None), 12, SEL, stems, lambda item: 0,
+                          draining=lambda: False)
+    assert json.dumps(asked, sort_keys=True) == json.dumps(without, sort_keys=True)
+
+
+def test_a_draining_pass_submits_the_packets_whatever_the_other_stages_would_take_of_the_cap(monkeypatch):
+    stems = [stem(3, 1, 1), stem(4, 1, 1)]
+    settings = {**SETTINGS, "batch": {"max_submissions_per_pass": 1}}
+    monkeypatch.setattr(loop, "snapshot", lambda conn, run: _due(settings=settings))
+    monkeypatch.setattr(loop, "exposure_ids", lambda conn, dataset, names: resolved(*stems))
+    submitted = []
+    summary = loop.run_pass(lambda: contextlib.nullcontext(None), 12, SEL, stems,
+                            lambda item: submitted.append(item["stage"]), draining=lambda: True)
+    assert submitted == ["packet"] and summary["deferred"] == 0
+    assert summary["left"] == {"psf": 0, "intake": 2, "reference": 1, "difference": 0}
+
+
+def test_a_draining_pass_counts_the_deferred_differences_as_left_and_submits_none():
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(loop, "snapshot", lambda conn, run: differences_ready(5, in_flight=2, settings=capped(4)))
+        submitted = []
+        summary = loop.run_pass(lambda: contextlib.nullcontext(None), 12, SEL, [],
+                                lambda item: submitted.append(item["stage"]), draining=lambda: True)
+    assert submitted == ["packet"]
+    assert summary["left"]["difference"] == 5              # two planned and withheld, three deferred
+    assert summary["pending"]["difference"] == 2 and not summary["drained"]
+
+
+def test_a_draining_pass_reruns_a_dead_difference_or_packet_and_leaves_a_dead_intake_failed(monkeypatch):
+    died = [{"job": 81, "stage": "difference"}, {"job": 82, "stage": "packet"}, {"job": 83, "stage": "intake"},
+            {"job": 84, "stage": "reference"}, {"job": 85, "stage": "psf"}]
+    k1 = (expid(1, 1, 1), 8, 8)
+    jobs = [{"id": d["job"], "stage": d["stage"], "state": "failed", "scope": {"expid": k1[0], "sca": 8, "fid": 8,
+                                                                               "file": stem(1, 1, 1),
+                                                                               "field": 9, "fid": 8}}
+            for d in died]
+    monkeypatch.setattr(loop, "snapshot", lambda conn, run: snap(jobs=[dict(j) for j in jobs]))
+    monkeypatch.setattr(loop, "reconcile", lambda *a, **k: {"retrying": [], "rerun": died})
+    monkeypatch.setattr(loop.attempts, "run_entries", lambda conn, run: [])
+    reruns = []
+    summary = loop.run_pass(lambda: contextlib.nullcontext(None), 12, SEL, [], lambda item: None,
+                            batch=Batch({}), rerun=lambda j, s: reruns.append(j), draining=lambda: True)
+    assert reruns == [81, 82] and summary["rerun"] == [81, 82]
+    assert sorted(f["job"] for f in summary["failed"]) == [83, 84, 85]
+
+
+def _drain_patches(monkeypatch, passes: list[loop.Snapshot], listed: list[str]) -> list[str]:
+    """A Batch loop over ``passes``, one a pass, listing ``listed``; returns the stages it submits."""
+    seen, submitted = iter(passes), []
+    monkeypatch.setattr(loop, "snapshot", lambda conn, run: next(seen))
+    monkeypatch.setattr(loop, "exposure_ids", lambda conn, dataset, names: resolved(*listed))
+    monkeypatch.setattr(cli, "connect", lambda **kw: contextlib.nullcontext(None))
+    monkeypatch.setattr(cli.foundation, "run_show", lambda conn, run: {"settings": SETTINGS})
+    monkeypatch.setattr(cli.foundation, "create_job",
+                        lambda conn, run, stage, *a: submitted.append(stage) or 100 + len(submitted))
+    monkeypatch.setattr(cli.launch, "submit", lambda *a, **kw: "batch-x")
+    monkeypatch.setattr(cli.launch, "job_environment", lambda settings: {})
+    monkeypatch.setattr(cli.storage, "s3_client", lambda unsigned=False: Pages([s + "_cal.asdf" for s in listed]))
+    monkeypatch.setattr(cli.launch, "batch_client", lambda: Batch({}))
+    monkeypatch.setattr(loop, "reconcile", lambda conn, run, client, *a: {"retrying": [], "rerun": []})
+    monkeypatch.setattr(loop.attempts, "run_entries", lambda conn, run: [])
+    return submitted
+
+
+@pytest.fixture
+def usr1():
+    """SIGUSR1 at its default before the test and after it, whatever the loop installed."""
+    signal.signal(signal.SIGUSR1, signal.SIG_DFL)
+    yield
+    signal.signal(signal.SIGUSR1, signal.SIG_DFL)
+
+
+@pytest.mark.parametrize("failed, code", [(False, ExitCode.INCOMPLETE), (True, ExitCode.FAILURE)],
+                         ids=["drained-2", "a-job-failed-1"])
+def test_a_loop_sent_sigusr1_carries_a_difference_publishing_passes_later_to_its_packet_and_exits(
+        monkeypatch, capsys, usr1, failed, code):
+    k2 = (expid(2, 1, 1), 8, 8)
+    new = stem(5, 1, 1)                                      # listed and never taken in
+    in_flight = {"id": 60, "stage": "difference", "state": "running", "scope": {"expid": k2[0], "sca": 8, "fid": 8}}
+    broken = [{"id": 61, "stage": "difference", "state": "failed", "refusal": None,
+               "scope": {"expid": expid(6, 1, 1), "sca": 8, "fid": 8}}] if failed else []
+    row2 = {k2: l2row(7, 1.1, 22)}
+    passes = [_due(pending=[in_flight, *broken], packet_due=False),          # before the request
+              _due(pending=[in_flight, *broken], packet_due=False),          # draining: the difference runs on
+              _due(pending=[{**in_flight, "state": "published"}, *broken], packet_due=False,
+                   sources={k2: 60}, diffs={k2: 60}),                         # it published: its packet goes
+              _due(pending=[{**in_flight, "state": "published"}, *broken,
+                            {"id": 90, "stage": "packet", "state": "running",
+                             "scope": {"expid": k2[0], "sca": 8, "fid": 8}}], packet_due=False,
+                   sources={k2: 60}, diffs={k2: 60}),
+              _due(pending=[{**in_flight, "state": "published"}, *broken], packet_due=False,
+                   sources={k2: 60}, diffs={k2: 60}, packets={k2: 90})]
+    for i, p in enumerate(passes):
+        p.l2.update(row2)
+        if i:                                                 # pass 1's intake published
+            p.published_stems.add(new)
+    submitted = _drain_patches(monkeypatch, passes, [new])
+    sent = []
+
+    def between_passes(seconds):                             # the request, twice, while the loop sleeps
+        if not sent:
+            os.kill(os.getpid(), signal.SIGUSR1)
+            os.kill(os.getpid(), signal.SIGUSR1)
+            sent.append(True)
+    monkeypatch.setattr(cli.time, "sleep", between_passes)
+    got = cli.main(["loop", "--run", "12", "--filters", "F146", "--scas", "8", "--job-definition", "jd",
+                    "--interval", "0"])
+    out = capsys.readouterr()
+    lines = [json.loads(line) for line in out.out.splitlines()]
+    assert got == code and len(lines) == 5
+    assert "draining" not in lines[0] and all(line["draining"] for line in lines[1:])
+    assert submitted == ["intake", "reference", "packet"]        # pass 1's; then the packet alone
+    assert [line["submitted"]["packet"] for line in lines] == [0, 0, 1, 0, 0]
+    assert lines[-1]["drained"] and lines[-1]["left"] == {"psf": 0, "intake": 0, "reference": 1, "difference": 0}
+    assert out.err.splitlines()[-1] == ("rapidpipe loop: run 12 drained on request; left unsubmitted: 0 stems not "
+                                        "taken in, 0 psf, 1 reference and 0 difference jobs")
+
+
+def test_a_local_loop_sent_sigusr1_mid_job_runs_the_passs_packet_and_nothing_else(monkeypatch, capsys, usr1):
+    listed = [stem(3, 1, 1)]
+    _local_patches(monkeypatch, [_due(), _due(packets={(expid(1, 1, 1), 8, 8): 90})], listed)
+    monkeypatch.setenv("RAPIDPIPE_OUTPUTS_ROOT", "file:///tmp/out")
+    ran = []
+    monkeypatch.setattr(cli.foundation, "create_job", lambda conn, run, stage, scope, inputs, expects:
+                        ran.append(stage) or len(ran))
+    monkeypatch.setattr(cli, "_stage_run", lambda stage: stage)
+    monkeypatch.setattr(cli, "_send_own_set", lambda connect, job: {"sent": True})
+
+    def run_job(connect, job, root, stage_run, exit_code):
+        if stage_run == "intake":
+            os.kill(os.getpid(), signal.SIGUSR1)          # asked while the intake runs here
+        return {"job": job, "published": True, "group": 5, "refusal": None, "live": True}
+    monkeypatch.setattr(cli.foundation, "run_job", run_job)
+    assert cli.main(["loop", "--run", "12", "--local"]) == ExitCode.INCOMPLETE
+    assert ran == ["intake", "packet"]                    # the reference planned after it never runs
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [line["draining"] for line in lines] == [True, True] and lines[-1]["drained"]
+
+
+@pytest.mark.parametrize("mode", [["--once", "--job-definition", "jd"], ["--stage", "packet", "--job-definition", "jd"],
+                                  ["--dry-run"]])
+def test_once_stage_and_dry_run_take_no_drain_and_no_loop_touches_sigterm_or_sigint(monkeypatch, capsys, usr1, mode):
+    listed = [stem(3, 1, 1)]
+    _drain_patches(monkeypatch, [_due()], listed)
+    monkeypatch.setattr(loop, "known_exposure_ids", lambda conn, dataset, names: dict.fromkeys(names))
+    term, intr = signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT)
+    assert cli.main(["loop", "--run", "12", *mode]) == ExitCode.SUCCESS
+    assert signal.getsignal(signal.SIGUSR1) is signal.SIG_DFL
+    assert (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT)) == (term, intr)
+
+
+def test_the_loops_help_describes_the_drain_and_no_send():
+    text = cli._build_parser()._subparsers._group_actions[0].choices["loop"].description
+    assert "SIGUSR1" in text and "--kill-whom=main" in text and "exits 2" in text
+    assert "producing" not in text and "newly official packet sets" not in loop.__doc__

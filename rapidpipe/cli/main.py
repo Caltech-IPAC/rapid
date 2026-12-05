@@ -87,7 +87,16 @@ The foundation verbs (foundation plan v5, milestone 0, and those added since) wr
   max_differences_in_flight`` (the rest ``deferred_differences``, planned
   again next pass); a pass sends nothing to the topic: a packet job sends
   its own set and ``publish --run`` beside the loop sends what a job could
-  not; a ``--local`` pass reports ``held_sets``,
+  not; sent SIGUSR1, a loop that repeats passes (``--local`` included) drains
+  on request: it submits no further psf, intake, reference or difference job
+  and reruns none of theirs, keeps submitting the packet job of every
+  difference that publishes and rerunning a dead difference or packet job,
+  reports ``"draining": true`` and the work ``left`` by stage in every pass
+  from then, and once a pass finds nothing pending and no packet job to
+  submit exits 2 (1 with a failed or refused job), its last stderr line
+  saying it drained on request with the counts left; ``--once``, ``--stage``
+  and ``--dry-run`` do not take the signal as a drain;
+  a ``--local`` pass reports ``held_sets``,
   the run's unsent official packet sets the quality gate holds
   (``rapidpipe.foundation.gate``), with the metric and value; ``--job-queue``
   names the prompt queue, and a run whose ``[batch.spot]`` names a Spot queue
@@ -156,7 +165,9 @@ import importlib
 import json
 import logging
 import os
+import signal
 import sys
+import threading
 import time
 import tomllib
 from pathlib import Path
@@ -325,8 +336,7 @@ def _build_parser() -> argparse.ArgumentParser:
     loop_parser = subparsers.add_parser(
         "loop", help="Carry a selection one stage forward per pass.",
         description="Admit what is new under the run's [intake] source_root for the selection "
-                    "and submit every ready job one stage forward on Batch, never waiting; end "
-                    "each pass by producing the run's newly official packet sets to the topic. "
+                    "and submit every ready job one stage forward on Batch, never waiting. "
                     "Repeat every --interval seconds until a pass finds nothing new, pending or "
                     "to submit: exit 0, or 1 when a job of the run has failed or was published "
                     "with its binding refused; the work that does not depend on it drains first. "
@@ -340,7 +350,20 @@ def _build_parser() -> argparse.ArgumentParser:
                     "Exit 64 when the first pass admits nothing, naming the term that admits no "
                     "file. With --local each planned job runs here instead, as 'job local' "
                     "runs one, passes repeating at once until one drains; with --dry-run one pass's "
-                    "plan is printed and nothing is done.")
+                    "plan is printed and nothing is done. "
+                    "Sent SIGUSR1, the loop drains on request: from that moment it submits no psf, intake, "
+                    "reference or difference job (the rest of a pass under way included) and does not "
+                    "rerun one whose container died, while every difference already submitted still gets "
+                    "its packet job when it publishes and a difference or packet job whose container died "
+                    "is still rerun once; each pass from then reports \"draining\": true and, under "
+                    "\"left\", the work left out by stage; once a pass finds nothing pending and no packet "
+                    "job to submit it exits 2, or 1 when a job of the run failed or was refused, its last "
+                    "line on stderr saying it drained on request with the counts left unsubmitted. Started "
+                    "again on the run, the loop takes up what was left. A second SIGUSR1 changes nothing; "
+                    "SIGTERM and SIGINT end the loop at once, and 'run stop' ends the run's work on Batch. "
+                    "Under systemd send it to the loop's process alone: systemctl kill --kill-whom=main "
+                    "--signal=USR1 UNIT. With --once, --stage or --dry-run the loop makes one pass and "
+                    "SIGUSR1 is not taken as a drain.")
     loop_parser.add_argument("--run", required=True, type=int)
     terms = loop_parser.add_argument_group(
         "selection",
@@ -842,16 +865,21 @@ def _loop(args: argparse.Namespace) -> int:
         return [{k: a[k] for k in ("job", "difference_job", "metric", "value", "bound", "reason", "send")}
                 for a in answers]
 
+    asked = threading.Event()               # SIGUSR1: drain on request (rapidpipe.foundation.loop)
+    if not once:
+        signal.signal(signal.SIGUSR1, lambda signum, frame: asked.set())
     first = True
     while True:
         started = time.monotonic()
         stems = loop.list_stems(s3, intake["source_root"], selection)
         if args.local:                  # no Batch, no rerun
             summary = loop.run_pass(connect_loop, args.run, selection, stems, submit_local,
-                                    args.max_intake, unsent_sets=unsent_sets, stage=args.stage, queue="local")
+                                    args.max_intake, unsent_sets=unsent_sets, stage=args.stage, queue="local",
+                                    draining=asked.is_set)
         else:
             summary = loop.run_pass(connect_loop, args.run, selection, stems, submit,
-                                    args.max_intake, batch, rerun, spot=spot, stage=args.stage)
+                                    args.max_intake, batch, rerun, spot=spot, stage=args.stage,
+                                    draining=asked.is_set)
         summary["seconds"] = round(time.monotonic() - started, 1)
         summary["at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         print(json.dumps(summary, sort_keys=True), flush=True)
@@ -862,6 +890,12 @@ def _loop(args: argparse.Namespace) -> int:
             if summary["failed"]:
                 sys.stderr.write(f"rapidpipe loop: failed or refused jobs of run {args.run}: "
                                  f"{', '.join(str(f['job']) for f in summary['failed'])}\n")
+            if summary.get("draining"):
+                left = summary["left"]
+                sys.stderr.write(f"rapidpipe loop: run {args.run} drained on request; left unsubmitted: "
+                                 f"{left['intake']} stems not taken in, {left['psf']} psf, "
+                                 f"{left['reference']} reference and {left['difference']} difference jobs\n")
+                return int(ExitCode.FAILURE if summary["failed"] else ExitCode.INCOMPLETE)
             return int(ExitCode.FAILURE if summary["failed"] else ExitCode.SUCCESS)
         if not args.local:              # locally nothing is pending between passes: the next starts at once
             time.sleep(max(0.0, args.interval - (time.monotonic() - started)))

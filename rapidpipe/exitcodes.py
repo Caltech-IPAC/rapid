@@ -49,7 +49,9 @@ class ExitCode(IntEnum):
 
     INCOMPLETE = 2
     """Not yet terminal: the run is still running (``rapid run status``
-    without ``--watch``). Caller's action: poll again later."""
+    without ``--watch``), or a ``rapidpipe loop`` drained on request
+    (SIGUSR1) with its selection unfinished. Caller's action: poll again
+    later, or start the loop again to take up what it left."""
 
     USAGE = 64
     """Bad arguments, invalid settings or configuration, missing

@@ -9,9 +9,23 @@ selected filters' observations (:func:`list_stems`) and one snapshot of the
 tables (:func:`snapshot`), resolves the exposure ids of the new stems' names
 (:func:`exposure_ids`, committed before anything is submitted), decides every
 submission from them (:func:`plan`, pure), submits each through the caller's ``submit``
-without waiting, and ends by producing the run's newly official packet sets
-to the Kafka topic. The verb repeats passes until one finds nothing new,
+without waiting. The verb repeats passes until one finds nothing new,
 nothing pending and nothing to submit (drained).
+
+A loop asked to drain (``draining``, which the verb answers true once its
+process has received SIGUSR1) takes nothing more in and finishes what it
+has: from the moment of the request no ``psf``, ``intake``, ``reference``
+or ``difference`` job is submitted, the rest of a pass part-way through its
+submissions included, while every difference already submitted still gets
+its packet job when it publishes, however many passes later, and a
+difference or packet job whose container died is still rerun once; a
+``psf``, ``intake`` or ``reference`` job whose container died is not, and
+is reported failed. Each pass from the request on reports ``"draining":
+true`` and, under ``left``, the work the request left out by stage: the
+stems not taken in, and the psf, reference and difference jobs planned and
+not submitted (with the differences deferred). The drain is done, and the
+pass reports ``drained``, once a draining pass finds nothing pending and no
+packet job to submit.
 
 The selection (filters, SCAs, pointings, passes) is the operator's instruction for
 this invocation, recorded in every pass's summary; it is not part of the
@@ -1339,7 +1353,8 @@ def run_pass(conn_factory: Callable[[], Any], run: int, selection: Selection, st
              max_intake: int = 100, batch: Any = None,
              rerun: Callable[[int, str], Any] | None = None,
              unsent_sets: Callable[[], list[dict]] | None = None, spot: dict | None = None,
-             stage: str | None = None, queue: str = "prompt") -> dict:
+             stage: str | None = None, queue: str = "prompt",
+             draining: Callable[[], bool] = lambda: False) -> dict:
     """One pass: reconcile with ``batch`` (a Batch client) when given, rerun once through ``rerun``
     (``(job, stage)``, on the prompt queue) each job whose container died for a reason not the
     code's, or whose Spot submission ended unpublished or was hedged (``spot``, the run's
@@ -1353,7 +1368,10 @@ def run_pass(conn_factory: Callable[[], Any], run: int, selection: Selection, st
     those the quality gate holds, and ``sets_unsent``, the jobs of the rest: sets a send failed
     to deliver. ``stage`` submits one stage's alone (:func:`cut_to_stage`); such a
     pass never drains. ``queue`` names, under ``queues``, the submissions no Spot queue took
-    (``local`` for the loop's ``--local``, whose jobs run here)."""
+    (``local`` for the loop's ``--local``, whose jobs run here). ``draining`` is asked before each
+    rerun and each submission: once it answers true, the pass submits and reruns as the module's
+    drain paragraph says, and its summary carries ``draining`` and ``left``, and ``drained`` the
+    drain's end; a pass it never answers true for returns what it would without it."""
     with conn_factory() as conn:
         if batch is not None:
             medians = median_seconds(conn, run) if spot and spot.get("hedge_factor") else None
@@ -1365,20 +1383,38 @@ def run_pass(conn_factory: Callable[[], Any], run: int, selection: Selection, st
     rerunning = set()
     if checked and rerun is not None:
         for died in checked.get("rerun", []):
+            if died["stage"] not in ("difference", "packet") and draining():
+                continue                                # stays failed, as a job the code failed
             rerun(died["job"], died["stage"])
             rerunning.add(died["job"])
     for job in snap.jobs:
         if checked and job["id"] in checked["retrying"] or job["id"] in rerunning:
             job["state"] = "running"            # Batch's retry or the rerun in flight: pending, not failed
     cap = snap.settings.get("batch", {}).get("max_submissions_per_pass")
-    submissions, counts = plan(snap, stems, selection, max_intake, cap, ids)
+    asked = draining()
+    submissions, counts = plan(snap, stems, selection, max_intake, None if asked else cap, ids)
     submissions = cut_to_stage(submissions, counts, stage)
-    queues = defaultdict(list)
+    if asked and cap is not None:                       # the cap is the packets' alone
+        over = {id(s) for s in [s for s in submissions if s["stage"] == "packet"][cap:]}
+        submissions = [s for s in submissions if id(s) not in over]
+        counts["deferred"] = len(over)
+    queues, made = defaultdict(list), dict.fromkeys(STAGES, 0)
     for item in submissions:
+        if item["stage"] != "packet" and draining():
+            continue
         queues[item.get("queue") or queue].append(submit(item))
+        made[item["stage"]] += 1
     counts["queues"] = dict(queues)
-    counts["drained"] = (counts["new"] == 0 and not submissions and not counts.get("cut")
-                         and not any(counts["pending"].values()))
+    if draining():
+        left = {s: counts["submitted"][s] - made[s] for s in ("psf", "reference", "difference")}
+        left["intake"] = counts["new"] - made["intake"]
+        left["difference"] += counts["deferred_differences"]
+        counts.update(submitted=made, draining=True, left=left,
+                      drained=not any(made.values()) and not counts["deferred"]
+                      and not any(counts["pending"].values()))
+    else:
+        counts["drained"] = (counts["new"] == 0 and not submissions and not counts.get("cut")
+                             and not any(counts["pending"].values()))
     if unsent_sets is not None:
         unsent = unsent_sets()
         counts["held_sets"] = [{k: v for k, v in a.items() if k != "send"} for a in unsent if not a["send"]]
