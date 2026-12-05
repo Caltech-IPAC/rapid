@@ -47,3 +47,54 @@ def test_a_declared_verb_prints_its_help(argv, capsys):
 ], ids=" ".join)
 def test_an_invocation_that_cannot_be_meant_is_a_usage_error(argv):
     assert cli.main(argv) == ExitCode.USAGE
+
+
+@pytest.fixture
+def vpo(monkeypatch, capsys):
+    """``vpo run --hold --once`` against a faked run row; returns (exit code, the summary line)."""
+    import contextlib
+    import json
+
+    from rapidpipe import foundation
+    from rapidpipe.cli import operations
+
+    def run(row, lock="free"):
+        monkeypatch.setattr(operations, "connect", lambda **_: contextlib.nullcontext())
+        monkeypatch.setattr(operations, "maintenance_lock_holder", lambda: lock)
+        if isinstance(row, Exception):
+            def run_show(conn, run_id):
+                raise row
+        else:
+            def run_show(conn, run_id):
+                return {"survey": "S", "dataset": "flight", "stopped": None, "live": 7, **row}
+        monkeypatch.setattr(foundation, "run_show", run_show)
+        code = cli.main(["vpo", "run", "--run", "3", "--hold", "--once", "--patience", "0"])
+        out = capsys.readouterr().out
+        return code, json.loads(out) if out else None
+    return run
+
+
+def test_a_held_pass_reaches_the_database_and_submits_nothing(vpo):
+    code, summary = vpo({})
+    assert code == ExitCode.SUCCESS
+    assert (summary["held"], summary["admitted"], summary["submitted"]) == ("--hold", 0, 0)
+    assert summary["maintenance"] == "free" and "unreachable" not in summary
+
+
+def test_the_vpo_refuses_a_run_that_is_not_live(vpo):
+    assert vpo({"live": None})[0] == ExitCode.USAGE
+
+
+def test_the_vpo_refuses_a_stopped_run(vpo):
+    import datetime
+    stopped = {"stopped": datetime.datetime(2026, 12, 5), "stopped_by": "a", "stopped_why": "b"}
+    assert vpo(stopped)[0] == ExitCode.FAILURE
+
+
+def test_a_database_unreachable_past_patience_exits_75(vpo, monkeypatch):
+    import time
+
+    from rapidpipe.db.connection import ConnectionUnavailable
+    ticks = iter(range(0, 1000, 10))
+    monkeypatch.setattr(time, "monotonic", lambda: next(ticks))
+    assert vpo(ConnectionUnavailable("no route"))[0] == ExitCode.TRANSIENT_FAILURE

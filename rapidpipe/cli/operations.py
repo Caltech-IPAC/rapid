@@ -2,7 +2,8 @@
 
 A first draft of the command surface (2026-12-05): every verb here is
 declared with its arguments and its whole help text, parses, and exits 69
-(``ExitCode.NOT_IMPLEMENTED``) saying it is not built. The help text is the
+(``ExitCode.NOT_IMPLEMENTED``) saying it is not built, but ``vpo run --hold``,
+the resident command with admission off (:func:`vpo_run`). The help text is the
 specification the behaviour is then written to; ``rapidpipe <verb> --help``
 is complete enough to need no other page.
 
@@ -47,9 +48,18 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import json
+import signal
+import threading
+import time
 from typing import Any
 
+import psycopg2
+
+from rapidpipe import foundation
+from rapidpipe.db.connection import ConnectionUnavailable, connect, maintenance_lock_holder
 from rapidpipe.exitcodes import CommandExit, ExitCode
+from rapidpipe.foundation.bookkeeping import stopped_message
 
 #: The top-level commands this module declares; ``rapidpipe.cli.main`` routes them here.
 COMMANDS = ("arrival", "vpo", "status", "logs", "report")
@@ -193,13 +203,16 @@ def _add_vpo(subparsers: Any) -> None:
                     "pass in hand, submits nothing more and exits 0. A failed job holds only the work "
                     "that depends on it and is named in every summary's 'failed' until a person "
                     "reruns it; the VPO carries on and does not exit for it. While the deployment's "
-                    "maintenance lock is held (RAPIDPIPE_MAINTENANCE_LOCK names the parameter) a pass "
-                    "writes notices to the table and submits nothing, and the first pass after the "
-                    "lock is free starts from the oldest arrival. The run must be its survey and "
-                    "dataset's live run, and a second 'vpo run' on the same run is refused, exit 1, "
-                    "naming the first: both through one database lock held for the command's life. "
-                    "Exit 64 when the run is not live or is stopped, 75 when the database or Batch "
-                    "stays unreachable past --patience, so the service restarts it.")
+                    "maintenance lock is held (the parameter under RAPID_MAINTENANCE_SSM_ROOT), or "
+                    "under --hold, a pass writes notices to the table, admits and submits nothing and "
+                    "says why in its summary's 'held'; the first pass after a hold starts from the "
+                    "oldest arrival. A lock that cannot be read holds too. The run must be its survey "
+                    "and dataset's live run. One process per run: the deployment's service is the one "
+                    "thing that starts it. Exit 64 when the run does not exist or is not live, 1 when "
+                    "it is stopped, 75 when the database stays unreachable past --patience, so the "
+                    "service restarts it. Built so far: the held pass. Without --hold, and with the "
+                    "lock free, the command exits 69 before its first pass, since admission is not "
+                    "built.")
     run.add_argument("--run", required=True, type=int, help="The live run to carry forward.")
     mode = run.add_mutually_exclusive_group()
     mode.add_argument("--once", action="store_true",
@@ -210,9 +223,13 @@ def _add_vpo(subparsers: Any) -> None:
                       help="Print one pass's plan (the arrivals it would admit, in order, and its "
                            "submissions) as JSON and exit 0; nothing is recorded, claimed, submitted or "
                            "taken from the queue.")
+    run.add_argument("--hold", action="store_true",
+                     help="Admit and submit nothing, as under the maintenance lock, until the command "
+                          "is started again without it: the service running, reporting and reaching "
+                          "the database, with intake off. Needs no --job-definition.")
     run.add_argument("--job-definition",
                      help="The Batch job definition the run's revision is registered as: name, "
-                          "name:revision or ARN (required without --dry-run).")
+                          "name:revision or ARN (required without --dry-run or --hold).")
     run.add_argument("--job-queue",
                      help="The prompt Batch job queue (default RAPIDPIPE_BATCH_JOB_QUEUE).")
     run.add_argument("--max-intake", type=int, default=100,
@@ -332,7 +349,7 @@ def _add_report(subparsers: Any) -> None:
 
 
 def command(args: argparse.Namespace) -> int:
-    """Run one operations verb. In this draft every verb is declared and none is built: exit 69."""
+    """Run one operations verb: ``vpo run --hold`` is built, and every other is declared and exits 69."""
     verb = getattr(args, "verb", None)
     name = " ".join(filter(None, (args.command, verb)))
     if args.command in ("arrival", "vpo") and verb is None:
@@ -344,7 +361,50 @@ def command(args: argparse.Namespace) -> int:
         raise CommandExit(int(ExitCode.USAGE), "--collect takes a new snapshot: not with AREA or --at")
     if args.command == "status" and args.collect:
         name = "status --collect"
+    if args.command == "vpo" and args.hold and not args.dry_run:
+        return vpo_run(args)
     if args.command == "vpo" and not args.dry_run and not args.job_definition:
-        raise CommandExit(int(ExitCode.USAGE), "--job-definition is required without --dry-run")
+        raise CommandExit(int(ExitCode.USAGE), "--job-definition is required without --dry-run or --hold")
     raise CommandExit(int(ExitCode.NOT_IMPLEMENTED),
                       f"'{name}' is declared and not built yet: its --help is its specification")
+
+
+def vpo_run(args: argparse.Namespace, stop: threading.Event | None = None) -> int:
+    """``vpo run --hold``: held passes until SIGTERM or SIGINT (or ``stop``, a test's), or one with ``--once``.
+
+    A pass reads the run (so it proves the database is reached, and sees a stop of the run), reads
+    the maintenance lock, and prints one summary line of JSON: ``pass``, ``run``, ``at``,
+    ``seconds``, ``held`` (``--hold`` here, with the lock's phrase beside it as ``maintenance``),
+    ``admitted`` and ``submitted``, both 0 while held. A pass the database refuses is printed with
+    ``unreachable`` and tried again after ``--interval``, until ``--patience`` seconds have passed
+    since the last pass that reached it: exit 75 then.
+    """
+    stop = stop or threading.Event()
+    if threading.current_thread() is threading.main_thread():
+        for number in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(number, lambda *_: stop.set())
+    count, reached = 0, time.monotonic()
+    while True:
+        started, count = time.monotonic(), count + 1
+        summary: dict[str, Any] = {"pass": count, "run": args.run, "held": "--hold", "admitted": 0, "submitted": 0}
+        try:
+            with connect(application_name="rapidpipe-vpo") as conn:
+                run = foundation.run_show(conn, args.run)
+            if run.get("stopped") is not None:
+                raise foundation.Stopped(stopped_message(args.run, run["stopped"], run["stopped_by"],
+                                                         run["stopped_why"]))
+            if run["live"] is None:
+                raise CommandExit(int(ExitCode.USAGE),
+                                  f"run {args.run} is not the live run of {run['survey']} and {run['dataset']}: "
+                                  "the VPO carries the live run only ('rapidpipe run list --live')")
+            reached = time.monotonic()
+            summary["maintenance"] = maintenance_lock_holder()
+        except (ConnectionUnavailable, psycopg2.OperationalError) as exc:
+            summary["unreachable"] = str(exc).strip().splitlines()[0] if str(exc).strip() else type(exc).__name__
+            if time.monotonic() - reached > args.patience:
+                raise
+        summary["seconds"] = round(time.monotonic() - started, 1)
+        summary["at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        print(json.dumps(summary, sort_keys=True), flush=True)
+        if args.once or stop.wait(max(0.0, args.interval - (time.monotonic() - started))):
+            return int(ExitCode.SUCCESS)
