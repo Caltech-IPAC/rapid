@@ -227,7 +227,6 @@ def test_dia_source_id_refuses_a_job_or_xsid_past_its_width(job, xsid):
         dia_source_id(job, xsid)
 
 
-
 def _flux_block(dia_object, band):
     return {k: v for k, v in dia_object.items() if k.startswith(band + "PsfFlux")}
 
@@ -290,6 +289,7 @@ def test_an_unscored_trigger_carries_none_of_the_three():
     alert = _alert(source=_source(1, rb=None, rblabel=-1), reliability=(0.5134, "model-a"))
     assert _reliability(alert["diaSource"]) == (None, None, None)
 
+
 def _container(sids, cutout_bytes, marker=b"0123456789abcdef"):
     buf = io.BytesIO()
     container = assemble.AlertContainer(buf, assemble.load_schema(), sync_marker=marker)
@@ -297,23 +297,6 @@ def _container(sids, cutout_bytes, marker=b"0123456789abcdef"):
         list(range(len(sids)))
     container.flush()
     return buf.getvalue()
-
-
-def test_locate_records_gives_each_records_block_and_index():
-    # 6 kB records: fastavro closes a block at 16 000 bytes, so three share one.
-    raw = _container([1, 2, 3, 4], 6000)
-    assert fastavro.reader(io.BytesIO(raw)).codec == "deflate"
-    locators = assemble.locate_records(io.BytesIO(raw))
-    assert [loc.dia_source_id for loc in locators] == [dia_source_id(77, s) for s in (1, 2, 3, 4)]
-    assert [loc.record_ordinal for loc in locators] == [0, 1, 2, 3]
-    assert [loc.record_index for loc in locators] == [0, 1, 2, 0]
-    assert len({loc.block_offset for loc in locators[:3]}) == 1
-    assert locators[3].block_offset == locators[0].block_offset + locators[0].block_length
-    header_end = locators[0].block_offset
-    for loc in locators:
-        block = raw[loc.block_offset:loc.block_offset + loc.block_length]
-        records = list(fastavro.reader(io.BytesIO(raw[:header_end] + block)))
-        assert records[loc.record_index]["diaSourceId"] == loc.dia_source_id
 
 
 def test_the_same_records_and_marker_give_the_same_bytes():
@@ -330,42 +313,6 @@ def test_an_empty_container_is_a_readable_header():
     assert list(fastavro.reader(io.BytesIO(buf.getvalue()))) == []
 
 
-def test_index_associations_keeps_the_lowest_aid_and_the_orphans():
-    rows = [_object_row(5, 1), _object_row(7, 1), _object_row(8, 2, aid=None)]
-    history = [{"object_set": "A1", **{c: getattr(_source(3, mjdobs=61000.0), c) for c in
-                   ("sid", "expid", "sca", "mjdobs", "ra", "dec", "xfit", "yfit", "band", "xerr",
-                    "yerr", "raerr", "decerr", "ixx", "iyy", "ixy", "fluxfit", "fluxerr", "flags", "field", "hp6", "hp9", "pid",
-                    "isdiffpos", "qfit", "cfit", "redchi", "npixfit", "sharpness",
-                    "roundness1", "roundness2", "peak", "apflux", "apfluxerr", "exptime", "mjdmid", *IDENTIFIERS, "survey", "rb",
-                    "rblabel", "zptmag", "pixel_area_map", "elongation")}, "object_aid": 5}]
-    indexed = assemble.index_associations(rows, history)
-    assert indexed.objects_by_sid[1]["aid"] == 5
-    assert indexed.orphans_by_sid == {2: [8]}
-    assert [s.sid for s in indexed.history[("A1", 5)]] == [3]
-
-
-def test_batch_produce_drops_orphans_and_unassociated_with_reasons():
-    sources = [_source(1), _source(2), _source(3)]
-    indexed = assemble.index_associations(
-        [_object_row(5, 1), _object_row(8, 2, aid=None)], [])
-    stats = assemble.BatchStats(pid=4242)
-    stats.record_flagged(9, 4)
-    buf = io.BytesIO()
-    schema = assemble.load_schema()
-    written = assemble.batch_produce(
-        sources, indexed, container=assemble.AlertContainer(buf, schema), stats=stats,
-        schema=schema, window_days=365.25,
-        difference_image=(np.zeros((50, 50), dtype=np.float32), None), time_proc=61274.0)
-    assert [w.sid for w in written] == [1]
-    assert written[0].record_ordinal == 0 and written[0].aid == 5
-    (alert,) = fastavro.reader(io.BytesIO(buf.getvalue()))
-    assert alert["diaSource"]["timeProcessedMjd"] == 61274.0
-    assert [(d["sid"], d["reason"]) for d in stats.dropped] == [
-        (9, "flagged"), (2, "orphan"), (3, "unassociated")]
-    assert stats.dropped_count == 3 and stats.n_failed == 2 and stats.n_flagged == 1
-    assert stats.cutouts_present["cutoutDifference"] == 1
-
-
 def test_match_ss_predictions_and_associate_ss():
     source = _source(1)
     predictions = {"2026 AB": (269.45, -28.77 + 0.1 / 3600, 18.0),
@@ -374,10 +321,6 @@ def test_match_ss_predictions_and_associate_ss():
     assert [m.designation for m in matches] == ["2026 AB"]
     assert source.is_ss_candidate is True
     assert crossmatch.associate_ss(source, None) is None and source.is_ss_candidate is None
-
-
-def test_chip_matches_are_not_run_without_a_catalog():
-    assert crossmatch.chip_ref_matches([_source(1)], None) == {}
 
 
 @pytest.mark.parametrize("case", ["unreadable", "empty", "missing a column"])

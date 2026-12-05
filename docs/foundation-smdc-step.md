@@ -732,8 +732,8 @@ items no later part closed; each names where its numbers are.
   132, 133 (PR 458) and 26, 66, 67 (PR 459); the reference's
   MAGZP-missing check and import's PSFKIND mismatch still exit 70, not 65
   (PR 459).
-- **Code with no caller outside tests** remains: `db/ids.py` (`new_ulid`)
-  and `products/ids.py`, the latter not tested (PR 467).
+- **Code with no caller outside tests** remains: `products/ids.py`, not
+  tested (PR 467); `db/ids.py` (`new_ulid`) was removed on 2026-12-05.
 - **A one-epoch packet-equality acceptance depends on placement**:
   nothing pins the instance type (PRs 469, 471).
 - **The licence purge and statements** (licence-audit): the purge set, 28 paths and one rapid_systems edit, runs at the switch to `rebuild`; `awaicgen`, `py_zogy.py` and `modules/rubrat` need licence statements from their authors, and SExtractor's eight `cdf` configuration files a third-party notice (rapid_docs 178).
