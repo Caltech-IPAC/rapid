@@ -125,6 +125,11 @@ The foundation verbs (foundation plan v5, milestone 0, and those added since) wr
   registered twice exits 1); ``dataset list`` prints the registered
   datasets as JSON;
 
+The operations verbs (``arrival scan``, ``arrival list``, ``arrival show``,
+``vpo run``, ``status``, ``status --collect``, ``run list``, ``job list``,
+``logs`` and ``report``) are declared in ``rapidpipe.cli.operations``, whose
+docstring lists them.
+
 A refused change group, or a job published but refused its automatic
 binding, exits 1 (``ExitCode.FAILURE``) with the binding named on stderr;
 a job published under a run that is not live exits 0 with the refusal on
@@ -161,6 +166,7 @@ import psycopg2
 from rapidpipe import __version__
 from rapidpipe import foundation, launch
 from rapidpipe import log as rapidpipe_log
+from rapidpipe.cli import operations
 from rapidpipe.db.connection import ConnectionConfigError, ConnectionUnavailable, connect
 from rapidpipe.foundation import gate, layers, loop, publish_kafka, reprocess
 from rapidpipe.foundation import stop as run_stop
@@ -461,6 +467,8 @@ def _build_parser() -> argparse.ArgumentParser:
     dataset_create.add_argument("--description", required=True, help="What the dataset is.")
     dataset_subparsers.add_parser("list", help="Print the registered datasets as JSON.",
                                   description="Print every registered dataset as JSON, ordered by name.")
+
+    operations.add_parsers(subparsers, run_subparsers, job_subparsers)
 
     return parser
 
@@ -1003,6 +1011,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     # traceback and exits 75 or 70. SystemExit and KeyboardInterrupt are not
     # Exception subclasses and pass through.
     try:
+        if args.command in operations.COMMANDS or (args.command, getattr(args, "verb", None)) in operations.ADDED_VERBS:
+            return operations.command(args)
         if args.command in ("run", "job", "official", "publish", "loop", "reprocess", "exposure", "dataset"):
             return _foundation_command(args)
     except Exception as exc:  # noqa: BLE001 - the classified-error boundary
