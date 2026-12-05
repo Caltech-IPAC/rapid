@@ -14,7 +14,7 @@ stage reads the rows and files and passes plain records in.
 - ``cutouts``: `dev`'s stamp extraction, on ``astropy.io.fits``.
 - ``crossmatch``: KONA, reference-catalog, NED and Gaia matching.
 - ``forced``: `dev`'s forced PSF photometry at fixed positions.
-- ``assemble``: builders, alert assembly, the Avro container, BatchStats.
+- ``assemble``: builders, alert assembly, the Avro container.
 - ``schema/00/07/*.avsc``: `dev`'s schema files, verbatim, package data (00.06 kept beside).
 
 ``fastavro`` is imported at module scope here (the pipeline image's conda

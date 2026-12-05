@@ -14,41 +14,32 @@ functions over plain records instead of methods over a live provider:
 - :func:`load_schema`: the reader package's ``schema/<major>/<minor>/*.avsc``,
   checked against the registry first (:func:`schema_problems`, `dev`'s
   ``gen_schema.schema_problems``);
-- :func:`serialize_alert` and :class:`BatchStats`, unchanged apart from the
-  flagged-source tally below;
+- :func:`serialize_alert`, unchanged;
 - :class:`AlertContainer`: `dev`'s ``open_alert_archive`` (a fastavro
   object container, codec deflate (at level 6, `dev`'s is 1), fastavro's default
   block size), with a caller-given sync marker so the bytes are
-  reproducible; :func:`locate_records` reads a closed container back and
-  gives every record's block (see below);
-- :func:`batch_produce`: `dev`'s ``batch_produce`` plus the provider's
-  per-chip prefetch lookups (``_prefetch_chip``, ``get_object_for_source``,
-  ``get_prv_detections``, ``get_cutouts``), over rows the stage read.
+  reproducible.
 
-Locating a record. fastavro writes a container as a header followed by
-sync-marked blocks, packing records into a block until it reaches the sync
-interval (16 000 bytes, `dev`'s default, kept); a block decodes on its own
-given the header. :func:`locate_records` reads the closed container with
-``fastavro.block_reader`` and returns, per record in container order, its
-block's byte offset and size (sync marker included) and its index within
-the block, with the decoded ``diaSourceId`` so the caller can check it. An
-alert with three 129x129 cutouts (about 90 kB; 251 kB before 00.09 compressed them) fills a block alone;
-smaller alerts share one.
+`dev`'s ``batch_produce``, its ``BatchStats`` and the read-back of a closed
+container's blocks (``locate_records``) were ported here and had no caller
+after the foundation's verbs replaced the run model (2026-10-20): the packet
+stage (``rapidpipe/stages/packet.py``) assembles each alert itself. The port
+is in this file's history.
+
+Blocks. fastavro writes a container as a header followed by sync-marked
+blocks, packing records into a block until it reaches the sync interval
+(16 000 bytes, `dev`'s default, kept); a block decodes on its own given the
+header. An alert with three 129x129 cutouts (about 90 kB; 251 kB before
+00.09 compressed them) fills a block alone; smaller alerts share one.
 
 Reproducible bytes. Given the same records in the same order, the same
 schema, codec, level and sync marker, fastavro writes the same bytes: the
 header carries only the schema (key-sorted by :func:`load_schema`, since
 fastavro's own key order follows the process's hash seed) and the codec,
 deflate is deterministic, and the FITS cutouts carry no date and take their dither's seed from the pixels. The one clock value in an alert is
-``timeProcessedMjd``; :func:`batch_produce` stamps one value, given by the
-caller, on every alert of the container (`dev` stamps each alert with its
-own ``Time.now()``), so a rerun that reuses it reproduces the container.
-
-Flagged sources. `dev` counts the image's ``flags <> 0`` sources and logs
-them, never builds an alert (``ALERTABLE_FLAGS``). :class:`BatchStats` keeps
-`dev`'s fields and adds ``n_flagged`` and ``flagged`` (one entry per flagged
-sid) and ``dropped`` (every source that produced no alert, flagged or
-unassociated, with a reason), so the summary names every dropped source.
+``timeProcessedMjd``; the caller gives :func:`assemble_alert` one value for
+every alert of the container (`dev` stamps each alert with its own
+``Time.now()``), so a rerun that reuses it reproduces the container.
 
 Kafka. `dev`'s ``publish_alert`` is not ported: publication is off in this
 build (``[publish] kafka``), and nothing here imports a Kafka client.
@@ -63,7 +54,7 @@ import hashlib
 import io
 import logging
 from pathlib import Path
-from typing import Any, BinaryIO, Callable, Sequence
+from typing import Any, BinaryIO, Sequence
 
 import fastavro
 import fastavro.schema
@@ -72,14 +63,12 @@ import fastavro.write
 from astropy.time import Time
 
 from rapidpipe.science.alerts import gen_schema
-from rapidpipe.science.alerts.crossmatch import associate_ss
-from rapidpipe.science.alerts.cutouts import STAMP_HALF_WIDTH, extract_stamp
 from rapidpipe.science.alerts.param_registry import (
     ALERT_PARAMS, DIA_FORCED_SOURCE_PARAMS, DIA_OBJECT_PARAMS, DIA_SOURCE_PARAMS,
     GAIA_MATCH_PARAMS, LVS_MATCH_PARAMS, NED_MATCH_PARAMS, NOT_USED, RECORDS,
     REF_MATCH_PARAMS, SS_MATCH_PARAMS, VERSION, Param, Status, dia_source_id, is_nullable)
 from rapidpipe.science.alerts.records import (
-    AssociationError, Cutouts, ForcedPhot, GaiaMatch, LvsMatch, NedMatch, ObjectRecord,
+    Cutouts, ForcedPhot, GaiaMatch, LvsMatch, NedMatch, ObjectRecord,
     RefMatch, Source, SSMatch)
 from rapidpipe.science.statistics.lightcurve import flux_statistics
 
@@ -407,257 +396,3 @@ class AlertContainer:
 
     def flush(self) -> None:
         self._writer.flush()
-
-
-@dataclasses.dataclass(frozen=True)
-class Locator:
-    """Where one record sits in a closed container."""
-
-    record_ordinal: int      # 0-based within the container
-    block_offset: int        # byte offset of its block
-    block_length: int        # the block's size in bytes, sync marker included
-    record_index: int        # 0-based within the block
-    dia_source_id: int       # the decoded record's diaSourceId
-
-
-def locate_records(fo: BinaryIO) -> list[Locator]:
-    """Every record's block and position, read back with ``fastavro.block_reader``."""
-    locators: list[Locator] = []
-    for block in fastavro.block_reader(fo):
-        for index, record in enumerate(block):
-            locators.append(Locator(record_ordinal=len(locators), block_offset=int(block.offset),
-                                    block_length=int(block.size), record_index=index,
-                                    dia_source_id=int(record["diaSourceId"])))
-    return locators
-
-
-# The alert-level lists whose three states (null = could not run, empty =
-# ran and found nothing, populated) BatchStats tallies, and the cutouts it
-# counts as present.
-MATCH_FIELDS = ("ssMatches", "refStarMatches", "refGalaxyMatches",
-                "nedMatches", "lvsMatches", "gaiaMatches")
-CUTOUT_FIELDS = ("cutoutDifference", "cutoutScience", "cutoutReference")
-
-
-@dataclasses.dataclass
-class BatchStats:
-    """What went into one image's container, plus what was dropped (`dev`, extended).
-
-    `dev`'s fields unchanged; ``n_flagged``/``flagged`` and ``dropped`` are
-    the port's (module docstring, "Flagged sources").
-    """
-
-    pid: int | None = None
-    n_alerts: int = 0
-    n_failed: int = 0
-    n_bytes: int = 0
-    n_with_prv: int = 0          # alerts carrying >= 1 prior detection
-    n_prv_total: int = 0         # prior detections summed over alerts
-    max_prv: int = 0
-    n_with_forced: int = 0       # alerts carrying forced photometry
-    match_states: dict[str, dict[str, int]] = dataclasses.field(
-        default_factory=lambda: {f: {"null": 0, "empty": 0, "matched": 0}
-                                 for f in MATCH_FIELDS})
-    cutouts_present: dict[str, int] = dataclasses.field(
-        default_factory=lambda: {f: 0 for f in CUTOUT_FIELDS})
-    failures: list[dict[str, Any]] = dataclasses.field(default_factory=list)
-    n_flagged: int = 0
-    flagged: list[dict[str, Any]] = dataclasses.field(default_factory=list)
-    dropped: list[dict[str, Any]] = dataclasses.field(default_factory=list)
-
-    def record(self, alert: dict[str, Any], n_bytes: int) -> None:
-        self.n_alerts += 1
-        self.n_bytes += n_bytes
-        prv = alert.get("prvDiaSources")
-        if prv:
-            self.n_with_prv += 1
-            self.n_prv_total += len(prv)
-            self.max_prv = max(self.max_prv, len(prv))
-        if alert.get("prvDiaForcedSources"):
-            self.n_with_forced += 1
-        for field in MATCH_FIELDS:
-            value = alert.get(field)
-            state = ("null" if value is None
-                     else "empty" if len(value) == 0 else "matched")
-            self.match_states[field][state] += 1
-        for field in CUTOUT_FIELDS:
-            if alert.get(field) is not None:
-                self.cutouts_present[field] += 1
-
-    def record_failure(self, sid: int, exc: BaseException, reason: str) -> None:
-        """Note one alertable source that produced no alert (`dev`'s, plus a reason code)."""
-        self.n_failed += 1
-        entry = {"sid": sid, "error": type(exc).__name__, "message": str(exc)}
-        self.failures.append(entry)
-        self.dropped.append({**entry, "reason": reason})
-
-    def record_flagged(self, sid: int, flags: int) -> None:
-        self.n_flagged += 1
-        entry = {"sid": sid, "error": "FlaggedSource",
-                 "message": f"sid={sid} has PSF-fit flags={flags}: the cross-match associates "
-                            "only flags = 0 sources, so no alert is produced for it"}
-        self.flagged.append(entry)
-        self.dropped.append({**entry, "reason": "flagged"})
-
-    @property
-    def dropped_count(self) -> int:
-        return self.n_failed + self.n_flagged
-
-    def as_dict(self) -> dict[str, Any]:
-        return dataclasses.asdict(self)
-
-    def summary_lines(self) -> list[str]:
-        mean_prv = (self.n_prv_total / self.n_with_prv if self.n_with_prv else 0.0)
-        lines = [
-            f"pid={self.pid}: {self.n_alerts} alerts archived, "
-            f"{self.n_failed} sources dropped, {self.n_flagged} flagged, {self.n_bytes} bytes",
-            f"  history: {self.n_with_prv} alerts with prior detections "
-            f"(mean {mean_prv:.1f}, max {self.max_prv}); "
-            f"{self.n_with_forced} with forced photometry",
-        ]
-        for field in MATCH_FIELDS:
-            s = self.match_states[field]
-            lines.append(f"  {field}: {s['matched']} matched, "
-                         f"{s['empty']} empty, {s['null']} null")
-        lines.append("  cutouts present: " + ", ".join(
-            f"{f}={n}" for f, n in self.cutouts_present.items()))
-        return lines
-
-    def log(self, level: int = logging.INFO) -> None:
-        for line in self.summary_lines():
-            logger.log(level, "%s", line)
-
-
-# ---------------------------------------------------------------------------
-# The per-image batch: dev's batch_produce over the provider's prefetch
-# ---------------------------------------------------------------------------
-
-@dataclasses.dataclass
-class Associations:
-    """`dev`'s per-chip prefetch (``_prefetch_chip``): objects, orphans and histories."""
-
-    objects_by_sid: dict[int, dict[str, Any]]      # sid -> object row (lowest aid)
-    orphans_by_sid: dict[int, list[int]]           # sid -> merges aids with no object row
-    history: dict[tuple[str, int], list[Source]]   # (association set, aid) -> sources, oldest first
-
-
-def index_associations(object_rows: Sequence[dict[str, Any]],
-                       history_rows: Sequence[dict[str, Any]]) -> Associations:
-    """Index the association and history rows the way `dev`'s prefetch does.
-
-    ``object_rows``: one per (sid, merges aid, association set), ordered by
-    sid then aid, with ``sid``, ``merges_aid``, ``association_set`` and the
-    object's ``aid``/``ra0``/``dec0``/``stdevra``/``stdevdec``/``nsources``
-    (``aid`` None for an orphan). An image may span several fields, hence
-    several association sets; an object is identified by (set, aid).
-    ``history_rows``: ``sources`` rows (with ``band``, ``exptime``) plus
-    ``object_set`` and ``object_aid``, ordered by mjdobs.
-    """
-    objects_by_sid: dict[int, dict[str, Any]] = {}
-    orphans_by_sid: dict[int, list[int]] = {}
-    duplicated = set()
-    for row in object_rows:
-        sid = row["sid"]
-        if row["aid"] is None:
-            orphans_by_sid.setdefault(sid, []).append(row["merges_aid"])
-            continue
-        if sid in objects_by_sid:
-            duplicated.add(sid)      # keep the first (lowest aid)
-            continue
-        objects_by_sid[sid] = row
-    if duplicated:
-        logger.warning("%d sources have more than one merges row (several aids each); "
-                       "the lowest aid is used", len(duplicated))
-    history: dict[tuple[str, int], list[Source]] = {}
-    for row in history_rows:
-        row = dict(row)
-        row["aid"] = row["object_aid"]
-        history.setdefault((row["object_set"], row["aid"]), []).append(
-            Source.from_row(row, strict=True))
-    return Associations(objects_by_sid, orphans_by_sid, history)
-
-
-def association_failure(detection: Source, orphan_aids: list[int]) -> tuple[str, str]:
-    """`dev`'s ``_association_failure`` text, and the port's reason code."""
-    if orphan_aids:
-        aids = ", ".join(str(a) for a in orphan_aids)
-        return "orphan", (f"sid={detection.sid}: merges row points at aid={aids}, which has no "
-                          f"astroobjects row in the association set: the object was deleted "
-                          f"after cross-matching")
-    return "unassociated", (f"sid={detection.sid} has no merges row in the association set: "
-                            f"source cross-matching missed it")
-
-
-@dataclasses.dataclass(frozen=True)
-class Written:
-    """One alert written to the container: what its outbox row records."""
-
-    sid: int
-    aid: int
-    pid: int
-    first_seen_mjd: float
-    ra: float
-    dec: float
-    record_ordinal: int
-
-
-def batch_produce(sources: Sequence[Source], associations: Associations, *,
-                  container: AlertContainer, stats: BatchStats, schema: Any,
-                  window_days: float,
-                  difference_image: tuple[Any, Any],
-                  stamp_half_width: int = STAMP_HALF_WIDTH,
-                  ss_lookup: Callable[[int], Any] | None = None,
-                  ref_matches_by_sid: dict[int, Any] | None = None,
-                  ned_matches_by_sid: dict[int, Any] | None = None,
-                  time_proc: float) -> list[Written]:
-    """`dev`'s ``batch_produce`` for one image, answering the provider's calls from memory.
-
-    ``sources`` are the image's alertable (``flags = 0``) detections in sid
-    order. ``difference_image`` is ``(pixels, header)`` of the difference
-    image; the science and reference stamps are None (their files are not
-    input-set members in this port). ``ss_lookup`` is ``expid -> predictions
-    or None`` (None: association not run). ``ref_matches_by_sid``/
-    ``ned_matches_by_sid`` are None when that cross-match is off; a sid
-    missing from a given dict means "not run" for that source, as in `dev`.
-    ``time_proc`` is the one ``timeProcessedMjd`` of every alert (module
-    docstring, "Reproducible bytes").
-    """
-    pixels, header = difference_image
-    written: list[Written] = []
-
-    for source in sources:
-        row = associations.objects_by_sid.get(source.sid)
-        if row is None:
-            reason, message = association_failure(
-                source, associations.orphans_by_sid.get(source.sid, []))
-            exc = AssociationError(message)
-            stats.record_failure(source.sid, exc, reason)
-            logger.warning("pid=%s sid=%s: no alert produced (%s: %s)",
-                           source.pid, source.sid, type(exc).__name__, exc)
-            continue
-        obj = ObjectRecord.from_row(row, strict=True)
-        cutoff = source.mjdobs - window_days
-        prv = [s for s in associations.history.get((row["association_set"], obj.aid), [])
-               if s.sid != source.sid and s.mjdobs >= cutoff]
-        ss_matches = associate_ss(source, ss_lookup(source.expid) if ss_lookup else None)
-        ref_matches = (None if ref_matches_by_sid is None
-                       else ref_matches_by_sid.get(source.sid))
-        ned_matches = (None if ned_matches_by_sid is None
-                       else ned_matches_by_sid.get(source.sid))
-        cutouts = Cutouts(
-            difference=extract_stamp(pixels, source.xfit + 1.0, source.yfit + 1.0,
-                                     header=header, half_width=stamp_half_width),
-            science=None, template=None)
-        alert = assemble_alert(source, obj, prv, ss_matches=ss_matches,
-                               ref_matches=ref_matches, ned_matches=ned_matches,
-                               cutouts=cutouts, time_proc=time_proc)
-        n_bytes = len(serialize_alert(alert, schema=schema))
-        ordinal = container.write(alert)
-        stats.record(alert, n_bytes)
-        written.append(Written(
-            sid=source.sid, aid=obj.aid, pid=source.pid,
-            first_seen_mjd=float(obj.first_mjd), ra=float(source.ra), dec=float(source.dec),
-            record_ordinal=ordinal))
-    container.flush()
-    stats.log()
-    return written

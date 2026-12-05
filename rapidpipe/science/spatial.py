@@ -8,21 +8,23 @@ can use them without importing this package (stage-contract.md
 §The package); they are re-exported here, so
 ``rapidpipe.science.spatial.<name>`` keeps naming every one of them.
 
-``radec_index``/``index_to_radec``, ``compute_angular_separation``, and the
-``field_neighbours``/``field_center``/``field_corners`` tessellation
+``radec_index``/``index_to_radec`` and the
+``field_neighbours``/``field_center`` tessellation
 wrappers below are `crossmatch`'s science helpers (crossmatch page),
 ported here rather than imported because their only home in this tree
 (``modules/utils/rapid_pipeline_subs.py``) imports boto3 and scipy at
-module scope. Like ``tessellation_field``, the three wrappers go through
+module scope. Like ``tessellation_field``, the two wrappers go through
 ``RomanTessellationClosedForm`` and so need no SQLite tessellation
 database and no ``ROMANTESSELLATIONDBNAME`` env var -- unlike the legacy
 ``crossMatchSources.py`` stage 2, which still opens the deprecated
-``RomanTessellationNSIDE512`` for the same three queries.
+``RomanTessellationNSIDE512`` for the same queries. `dev`'s
+``compute_angular_separation`` and the tile-corner wrapper were ported
+here too and had no caller after the foundation's verbs replaced the run
+model (2026-10-20); they are in this file's history.
 """
 
 from __future__ import annotations
 
-import math
 
 import numpy as np
 
@@ -44,12 +46,11 @@ def _closed_form() -> RomanTessellationClosedForm:
     """The module's lazily-created, shared `RomanTessellationClosedForm`.
 
     Created on first use and reused after: the class holds no connection
-    or open file (module docstring), and the two methods below that write
-    their answer onto instance attributes (`get_center_sky_position`,
-    `get_corner_sky_positions`) are read back before this module makes
-    another call through the same instance, so sharing it across calls to
-    :func:`field_neighbours`/:func:`field_center`/:func:`field_corners`
-    costs nothing.
+    or open file (module docstring), and the method below that writes
+    its answer onto instance attributes (`get_center_sky_position`) is
+    read back before this module makes another call through the same
+    instance, so sharing it across calls to
+    :func:`field_neighbours`/:func:`field_center` costs nothing.
     """
     global _closed_form_tessellation
     if _closed_form_tessellation is None:
@@ -84,27 +85,6 @@ def field_center(rtid: int) -> tuple[float, float]:
     tessellation = _closed_form()
     tessellation.get_center_sky_position(int(rtid))
     return tessellation.ra0, tessellation.dec0
-
-
-def field_corners(rtid: int) -> list[tuple[float, float]]:
-    """Tile ``rtid``'s four corners as ``[(ra, dec), ...]`` in degrees.
-
-    Thin wrapper over ``RomanTessellationClosedForm.get_corner_sky_positions``,
-    which sets ``self.ra1``/``self.dec1`` .. ``self.ra4``/``self.dec4``
-    rather than returning them; this reads them back in the same order,
-    starting from the low corner going round the box (that method's own
-    docstring). Crossmatch stage 2 measures the angular separation from
-    the field centre to each of these four corners to size its inclusion
-    cone (dev: ``roman_tessellation_db.get_corner_sky_positions``).
-    """
-    tessellation = _closed_form()
-    tessellation.get_corner_sky_positions(int(rtid))
-    return [
-        (tessellation.ra1, tessellation.dec1),
-        (tessellation.ra2, tessellation.dec2),
-        (tessellation.ra3, tessellation.dec3),
-        (tessellation.ra4, tessellation.dec4),
-    ]
 
 
 #: Packing constants for `radec_index`/`index_to_radec` (legacy
@@ -145,26 +125,6 @@ def index_to_radec(idx):
     dec_units = idx % _DEC_MODULUS
     ra_units = idx // _DEC_MODULUS
     return ra_units / _RADEC_UNITS_PER_DEG, dec_units / _RADEC_UNITS_PER_DEG - 90.0
-
-
-def compute_angular_separation(ra1: float, dec1: float, ra2: float, dec2: float) -> float:
-    """Great-circle separation, in degrees, between two sky positions.
-
-    Ported verbatim (in effect) from
-    ``modules/utils/rapid_pipeline_subs.py:766-801``
-    (``util.compute_angular_separation``/``compute_xyz``): the chord
-    length between the two positions' unit vectors, converted to an angle
-    via ``2 * asin(chord / 2)`` (a haversine-style formula). Reuses
-    :func:`unit_vector`, already in this module, in place of dev's
-    separate ``compute_xyz`` helper -- the same formula (see
-    :func:`unit_vector`'s docstring) -- rather than duplicating it; dev's
-    module-level ``rtd = 180.0 / math.pi`` scale factor is exactly
-    ``math.degrees``.
-    """
-    ax, ay, az = unit_vector(ra1, dec1)
-    bx, by, bz = unit_vector(ra2, dec2)
-    dx, dy, dz = bx - ax, by - ay, bz - az
-    return math.degrees(2.0 * math.asin(0.5 * math.sqrt(dx * dx + dy * dy + dz * dz)))
 
 
 def image_centre_and_corners(wcs, naxis1: int, naxis2: int) -> tuple[dict[str, float], list[list[float]]]:
