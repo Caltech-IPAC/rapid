@@ -5,8 +5,8 @@ Foundation plan, the amendment of 2026-10-24: each membership carries its
 source's offsets from the object's founding position and its flux, and an
 object's count and sums and sums of squares of RA, Dec and flux are the
 sums over its official memberships (``objects_official``), additive and so
-order-free; the light-curve statistics of
-:mod:`rapidpipe.science.statistics.lightcurve` follow from the sums alone.
+order-free; `dev`'s per-object statistics
+(``computeStatisticsForAstroObjects.py``) follow from the sums alone.
 
 The position sums are of offsets from the object's founding position
 ``(ra0, dec0)``, in degrees, the RA offset wrapped into [-180, 180): the
@@ -18,7 +18,7 @@ spread of an object's positions is about 1e-5 degrees and its RA about
 From the sums: ``meanra = ra0 + sumra / n``, ``meandec = dec0 + sumdec / n``,
 ``meanflux = sumflux / n``, and each standard deviation is the population
 one, ``sqrt(sum2 / n - (sum / n)²)``, as ``np.std`` computes it; RA's is
-scaled by ``cos(meandec)`` as ``compute_radec_statistics`` scales by each
+scaled by ``cos(meandec)`` as `dev`'s ``compute_radec_statistics`` scales by each
 member's ``cos(dec)``. The means agree with `dev`'s unit-vector mean and
 the standard deviations with ``np.std`` to floating point for objects a
 match radius across; RA's spread to the relative size of the members'

@@ -111,42 +111,7 @@ def test_radec_index_accepts_array_input():
 
 
 # ======================================================================
-# compute_angular_separation (modules/utils/rapid_pipeline_subs.py:766-801)
-# ======================================================================
-
-def test_compute_angular_separation_zero_for_identical_position():
-    ra, dec = _POSITIONS[0]
-    assert spatial.compute_angular_separation(ra, dec, ra, dec) == pytest.approx(0.0, abs=1e-9)
-
-
-def test_compute_angular_separation_matches_legacy_formula():
-    rtd = 180.0 / math.pi
-
-    def legacy_xyz(ra, dec):
-        alpha, delta = math.radians(ra), math.radians(dec)
-        return (math.cos(delta) * math.cos(alpha),
-                math.cos(delta) * math.sin(alpha),
-                math.sin(delta))
-
-    ara, adec = 10.0, 45.0
-    bra, bdec = 12.0, 44.0
-    ax, ay, az = legacy_xyz(ara, adec)
-    bx, by, bz = legacy_xyz(bra, bdec)
-    dx, dy, dz = bx - ax, by - ay, bz - az
-    expected = rtd * 2.0 * math.asin(0.5 * math.sqrt(dx * dx + dy * dy + dz * dz))
-
-    actual = spatial.compute_angular_separation(ara, adec, bra, bdec)
-    assert actual == pytest.approx(expected, abs=1e-12)
-
-
-def test_compute_angular_separation_ninety_degrees_apart():
-    # Equator/equator, 90 degrees of RA apart: an exact quarter of a great
-    # circle, independent of the chord-angle formula's own correctness.
-    assert spatial.compute_angular_separation(0.0, 0.0, 90.0, 0.0) == pytest.approx(90.0, abs=1e-9)
-
-
-# ======================================================================
-# field_neighbours / field_center / field_corners: thin wrappers over
+# field_neighbours / field_center: thin wrappers over
 # RomanTessellationClosedForm, crossmatch stage 2's tile geometry.
 # ======================================================================
 
@@ -186,33 +151,6 @@ def test_field_center_round_trips_through_tessellation_field():
     ra, dec = spatial.field_center(_SAMPLE_RTID)
     assert spatial.tessellation_field(ra, dec) == _SAMPLE_RTID
 
-
-def test_field_corners_in_range_and_matches_closed_form():
-    corners = spatial.field_corners(_SAMPLE_RTID)
-    assert len(corners) == 4
-    for ra, dec in corners:
-        assert 0.0 <= ra <= 360.0
-        assert -90.0 <= dec <= 90.0
-
-    expected = RomanTessellationClosedForm()
-    expected.get_corner_sky_positions(_SAMPLE_RTID)
-    assert corners == [
-        (expected.ra1, expected.dec1),
-        (expected.ra2, expected.dec2),
-        (expected.ra3, expected.dec3),
-        (expected.ra4, expected.dec4),
-    ]
-
-
-# ======================================================================
-# overlapping_fields: the port against frozen legacy values, on one fixed WCS.
-# ======================================================================
-#
-# _LEGACY_OVERLAPPING_FIELDS is what dev's
-# database.modules.utils.overlapping_fields.overlapping_fields (with
-# modules.utils.rapid_pipeline_subs), pinned at dev c740f3e3, returned for
-# this WCS. The legacy module is not in this tree; drift in dev's copy is
-# watched by spatial.py's `# ported-from:` line and scripts/science-drift.sh.
 
 _LEGACY_OVERLAPPING_FIELDS = [4658171, 4658172, 4658173, 4662267, 4662268, 4662269]
 

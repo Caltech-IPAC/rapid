@@ -1032,16 +1032,3 @@ def associate_ss(detection: Any, predictions: "dict[str, tuple] | None") -> "lis
     detection.is_ss_candidate = bool(
         matches and matches[0].sep <= SS_CANDIDATE_SEP_ARCSEC)
     return matches
-
-
-def chip_ref_matches(sources: "list[Any]", catalog: "RefCatalog | None",
-                     ) -> "dict[int, tuple[list[RefMatch], list[RefMatch]]]":
-    """`dev`'s ``_match_chip_refcat`` (L2208-2231): one vectorized pass, per-sid results.
-
-    Empty when there is no catalog, so every source's matches are "not run".
-    """
-    if catalog is None or not sources:
-        return {}
-    results = match_refcat(np.array([s.ra for s in sources]),
-                           np.array([s.dec for s in sources]), catalog)
-    return dict(zip((s.sid for s in sources), results))
