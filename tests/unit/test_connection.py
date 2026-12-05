@@ -1,8 +1,7 @@
 """Unit tests for rapidpipe.db.connection: psycopg2 mocked, no network, no database.
 
 Covers the explicit endpoint/credentials interface, environment fallback,
-the Secrets Manager resolver, retry with backoff inside a time budget, the
-maintenance lock named once on a refused connect, and that
+the Secrets Manager resolver, retry with backoff inside a time budget, and that
 application_name/connect_timeout/keepalive parameters reach the driver.
 """
 
@@ -183,21 +182,7 @@ class _Clock:
         self.now += seconds
 
 
-class _FakeSsm:
-    def __init__(self, value=None, error_code=None):
-        self.value, self.error_code, self.names = value, error_code, []
-
-    def get_parameter(self, Name):
-        self.names.append(Name)
-        if self.error_code:
-            exc = RuntimeError(self.error_code)
-            exc.response = {"Error": {"Code": self.error_code}}
-            raise exc
-        return {"Parameter": {"Value": self.value}}
-
-
 def _connect_with(connect_fn, clock, **kwargs):
-    kwargs.setdefault("ssm_client", _FakeSsm(error_code="ParameterNotFound"))
     kwargs.setdefault("jitter", False)  # exact waits; the default is asserted by its own test
     return conn_mod.connect(
         endpoint=conn_mod.Endpoint("h", "5432", "d"),
@@ -271,7 +256,6 @@ def test_jitter_is_on_by_default_so_a_burst_of_callers_desynchronizes(monkeypatc
                           credentials=conn_mod.Credentials("u", "p"),
                           connect_fn=_recording_connect_fn([], fail_times=1),
                           sleep=clock.sleep, clock=clock, backoff_initial=4.0,
-                          ssm_client=_FakeSsm(error_code="ParameterNotFound"),
                           random_func=lambda lo, hi: lo + hi):  # deterministic stand-in: lo + hi
         pass
 
@@ -298,42 +282,6 @@ def test_a_negative_budget_is_rejected(monkeypatch):
     with pytest.raises(ValueError):
         with _connect_with(_recording_connect_fn([]), _Clock(), retry_seconds=-1):
             pass
-
-
-def test_a_refused_connect_logs_the_maintenance_lock_run_id_once(monkeypatch, caplog):
-    _clear_pg_env(monkeypatch)
-    monkeypatch.delenv("RAPID_MAINTENANCE_SSM_ROOT", raising=False)
-    ssm = _FakeSsm(value="5c03b987-run held 2026-11-05T19:01:38Z db rapid-db")
-
-    with caplog.at_level("WARNING", logger=conn_mod.logger.name):
-        with _connect_with(_recording_connect_fn([], fail_times=4), _Clock(), ssm_client=ssm):
-            pass
-
-    named = [r.getMessage() for r in caplog.records if "maintenance lock" in r.getMessage()]
-    assert len(named) == 1
-    assert "held by run 5c03b987-run" in named[0]
-    assert ssm.names == ["/rapid/maintenance/lock"]
-
-
-def test_an_unreadable_lock_never_stops_the_retry(monkeypatch, caplog):
-    _clear_pg_env(monkeypatch)
-    calls = []
-
-    with caplog.at_level("WARNING", logger=conn_mod.logger.name):
-        with _connect_with(_recording_connect_fn(calls, fail_times=2), _Clock(),
-                           ssm_client=_FakeSsm(error_code="AccessDeniedException")):
-            pass
-
-    assert len(calls) == 3
-    assert any("maintenance lock unreadable (AccessDeniedException)" in r.getMessage()
-               for r in caplog.records)
-
-
-def test_a_free_lock_reads_free_under_its_named_root(monkeypatch):
-    monkeypatch.setenv("RAPID_MAINTENANCE_SSM_ROOT", "/rehearsal/")
-    ssm = _FakeSsm(error_code="ParameterNotFound")
-    assert conn_mod.maintenance_lock_holder(ssm) == "free"
-    assert ssm.names == ["/rehearsal/lock"]
 
 
 # ======================================================================
