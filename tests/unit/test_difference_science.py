@@ -54,6 +54,8 @@ def _read(path: Path) -> np.ndarray:
 
 def test_clip_correction_is_seedable_and_near_devs_value():
     a = statistics.compute_clip_corr(3.0, seed=7)
+    # The seeded result is kept per process; a fresh draw gives the same.
+    statistics._seeded_clip_corr.cache_clear()
     b = statistics.compute_clip_corr(3.0, seed=7)
     assert a == b
     # The variance of a 3-sigma-clipped unit normal is ~0.973.

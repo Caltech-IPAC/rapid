@@ -15,6 +15,7 @@ difference.
 
 from __future__ import annotations
 
+import functools
 from typing import Any
 
 import numpy as np
@@ -29,7 +30,24 @@ def _random_source(seed: int | None) -> Any:
 
 
 def compute_clip_corr(n_sigma: float, seed: int | None = None) -> float:
-    """`dev` ``compute_clip_corr``: variance re-inflation for n-sigma clipping."""
+    """`dev` ``compute_clip_corr``: variance re-inflation for n-sigma clipping.
+
+    A seeded call is a pure function of its arguments, ten million draws
+    and 0.4 s each time, and a stage makes several per job with the same
+    two values, so the seeded result is computed once per process. An
+    unseeded call draws afresh every time, as `dev` does.
+    """
+    if seed is None or seed < 0:
+        return _clip_corr(n_sigma, seed)
+    return _seeded_clip_corr(float(n_sigma), int(seed))
+
+
+@functools.lru_cache(maxsize=None)
+def _seeded_clip_corr(n_sigma: float, seed: int) -> float:
+    return _clip_corr(n_sigma, seed)
+
+
+def _clip_corr(n_sigma: float, seed: int | None) -> float:
     random = _random_source(seed)
     var_trials = []
     for _ in range(0, 10):
