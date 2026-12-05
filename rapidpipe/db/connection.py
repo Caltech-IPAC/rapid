@@ -94,11 +94,6 @@ DEFAULT_BACKOFF_CAP_S = 16.0
 # placed seconds apart, could all fall inside one reboot.
 DEFAULT_CONNECT_RETRY_S = 900.0
 
-# The maintenance lock a refused connect names in its log, once per connect():
-# an SSM String parameter, `<run_id> <state> <expires> <step> <target>`,
-# absent when no window holds it. RAPID_MAINTENANCE_SSM_ROOT names its tree,
-# as the window's own on-host read does.
-MAINTENANCE_SSM_ROOT = "/rapid/maintenance"
 
 # TCP keepalives. The incident this closes (condensed from the smdc
 # branch's pooler_client_idle_timeout.rst / rapid_db_connect.py
@@ -391,35 +386,6 @@ def _resolve_credentials(
     return _credentials_from_environment()
 
 
-def maintenance_lock_holder(ssm_client: Any = None) -> str:
-    """The maintenance lock as one phrase for a log line, never raising.
-
-    ``held by run <run_id> (<state>, step <step>, target <target>, expires
-    <expires>)``, ``free`` when the parameter does not exist, or
-    ``unreadable (<reason>)``: the read only explains a refusal and never
-    stands between a connect and its retry.
-    """
-    name = os.environ.get("RAPID_MAINTENANCE_SSM_ROOT", MAINTENANCE_SSM_ROOT).rstrip("/") + "/lock"
-    try:
-        if ssm_client is None:
-            import boto3
-            from botocore.config import Config
-
-            ssm_client = boto3.client("ssm", config=Config(
-                connect_timeout=2, read_timeout=2, retries={"mode": "standard", "max_attempts": 2}))
-        value = ssm_client.get_parameter(Name=name)["Parameter"]["Value"]
-    except Exception as exc:  # noqa: BLE001 - a log line's input, never a failure
-        code = getattr(exc, "response", {}).get("Error", {}).get("Code")
-        if code == "ParameterNotFound":
-            return "free"
-        return f"unreadable ({code or type(exc).__name__})"
-    fields = value.split()
-    if len(fields) != 5:
-        return f"held ({value!r})"
-    run_id, state, expires, step, target = fields
-    return f"held by run {run_id} ({state}, step {step}, target {target}, expires {expires})"
-
-
 def _connect_with_retry(
     *,
     endpoint: Endpoint,
@@ -440,7 +406,6 @@ def _connect_with_retry(
     clock,
     connect_fn,
     random_func,
-    ssm_client,
 ) -> psycopg2.extensions.connection:
     if retry_seconds < 0:
         raise ValueError(f"retry_seconds must be >= 0; got {retry_seconds}")
@@ -473,9 +438,6 @@ def _connect_with_retry(
             )
         except psycopg2.OperationalError as exc:
             last_exc = exc
-            if attempt == 1:
-                logger.warning("database connect refused (%s); maintenance lock %s",
-                               str(exc).strip(), maintenance_lock_holder(ssm_client))
             wait = random_func(0, delay) if jitter else delay
             elapsed = clock() - start
             if elapsed + wait > retry_seconds:
@@ -551,8 +513,8 @@ def connect(
 
     This is a boundary read, not an in-process transport: nothing in
     this module writes the environment for a downstream reader.
-    ``ssm_client`` is a test injection point for the tree and the
-    maintenance lock (:func:`credentials_from_secret` already covers
+    ``ssm_client`` is a test injection point for the tree
+    (:func:`credentials_from_secret` already covers
     Secrets Manager); nothing in production passes it.
 
     Connecting retries on ``psycopg2.OperationalError`` for up to
@@ -560,9 +522,7 @@ def connect(
     the database outage one attempt is to outlast): no attempt starts once the
     next wait would take it past the budget. The waits back off
     exponentially from ``backoff_initial`` up to ``backoff_cap``,
-    growing by ``backoff_multiplier`` each time. The first refusal of a
-    call logs the maintenance lock once (:func:`maintenance_lock_holder`),
-    so a job's log names the window run that closed the database.
+    growing by ``backoff_multiplier`` each time.
     Jitter is on by default (``jitter=False`` turns it off, for a test
     that asserts exact waits): full jitter, a random duration in
     ``[0, delay]`` in place of ``delay`` itself, so many callers retrying
@@ -606,7 +566,6 @@ def connect(
         clock=clock,
         connect_fn=connect_fn or psycopg2.connect,
         random_func=random_func,
-        ssm_client=ssm_client,
     )
     try:
         conn.autocommit = False
