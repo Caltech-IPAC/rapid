@@ -124,6 +124,12 @@ The foundation verbs (foundation plan v5, milestone 0, and those added since) wr
   (a name not registered exits 64, naming the registered ones; a name
   registered twice exits 1); ``dataset list`` prints the registered
   datasets as JSON;
+- ``vpo run --hold [--once] [--interval S] [--patience S]`` is the resident
+  planner with its work off (``rapidpipe.cli.vpo``): passes that reach the
+  database, admit and submit nothing and print one summary line each, until
+  SIGTERM or SIGINT; exit 75 when no pass has reached the database for
+  ``--patience`` seconds, and 69 without ``--hold``, since admission is not
+  built;
 
 A refused change group, or a job published but refused its automatic
 binding, exits 1 (``ExitCode.FAILURE``) with the binding named on stderr;
@@ -161,6 +167,7 @@ import psycopg2
 from rapidpipe import __version__
 from rapidpipe import foundation, launch
 from rapidpipe import log as rapidpipe_log
+from rapidpipe.cli import vpo
 from rapidpipe.db.connection import ConnectionConfigError, ConnectionUnavailable, connect
 from rapidpipe.foundation import gate, layers, loop, publish_kafka, reprocess
 from rapidpipe.foundation import stop as run_stop
@@ -461,6 +468,8 @@ def _build_parser() -> argparse.ArgumentParser:
     dataset_create.add_argument("--description", required=True, help="What the dataset is.")
     dataset_subparsers.add_parser("list", help="Print the registered datasets as JSON.",
                                   description="Print every registered dataset as JSON, ordered by name.")
+
+    vpo.add_parser(subparsers)
 
     return parser
 
@@ -1003,6 +1012,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     # traceback and exits 75 or 70. SystemExit and KeyboardInterrupt are not
     # Exception subclasses and pass through.
     try:
+        if args.command == "vpo":
+            return vpo.command(args)
         if args.command in ("run", "job", "official", "publish", "loop", "reprocess", "exposure", "dataset"):
             return _foundation_command(args)
     except Exception as exc:  # noqa: BLE001 - the classified-error boundary
