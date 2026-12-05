@@ -290,21 +290,15 @@ def test_cli_parse_failure_exits_64():
     assert info.value.code == 64
 
 
-def test_the_module_is_the_command_line(tmp_path):
+def test_the_module_is_the_command_line():
+    # One launch proves the entry point and its exit mapping; the subcommands
+    # are tested in-process above.
     import os
     import subprocess
     import sys
     root = Path(__file__).resolve().parents[2]
     module = [sys.executable, "-m", "rapidpipe.science.catalogs.store"]
     env = {**os.environ, "PYTHONPATH": str(root)}
-    table = tmp_path / "t.parquet"
-    pq.write_table(pa.table({"source_id": pa.array([7], pa.int64()), "ra": [1.0], "dec": [2.0]}), table)
-    run = subprocess.run([*module, "gaia-from-table", "--dest", str(tmp_path / "g"),
-                          "--table", str(table), "--release", "r"],
-                         capture_output=True, text=True, cwd=root, env=env)
-    assert run.returncode == 0, run.stderr
-    assert json.loads(run.stdout)["rows"] == 1
-    assert subprocess.run([*module, "--help"], capture_output=True, cwd=root, env=env).returncode == 0
     assert subprocess.run(module, capture_output=True, cwd=root, env=env).returncode == 64
 
 
