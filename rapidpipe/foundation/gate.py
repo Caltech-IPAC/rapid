@@ -1,93 +1,155 @@
-"""The quality gate's query: should a packet set go to the topic, or be held?
+"""The quality gate: a difference's ``infobitssci`` graded, and whether its packet set goes to the topic.
 
-Plan v9 Part 7, second iteration: an epoch whose difference fails a bound is
-held, not sent, and reported each pass as ``held`` fields are. The gate
+Plan v9 Part 7, second iteration, as rapid_docs decision-infobitssci-gate
+(2026-12-06) has it: the difference job grades its difference with
+:func:`grade` into ``diffimages.infobitssci`` before it writes that row, and
+an epoch whose ``infobitssci & [gate] fatal_infobitssci_bit_mask`` is nonzero
+is held, not sent, and reported each pass as ``held`` fields are. The gate
 itself sits at the send boundary (the packet job's own send and the loop's
 recovery sweep, ``rapidpipe.foundation.publish_kafka``); this module only
-answers. Given a packet set (its job), :func:`decide` reads the metrics of
-the difference job of the set's own exposure and SCA (``job_metrics``) and holds it
-when any of:
+answers. Given a packet set (its job), :func:`decide` reads ``infobitssci``
+from the ``diffimages`` row of the difference job of the set's own exposure
+and SCA. The bits :func:`grade` sets are those of
+:data:`rapidpipe.products.diffimage.INFOBITSSCI_BITS` from 6 on (0 to 5 are
+the catalogs' outcomes, which the difference job sets itself); the shipped
+mask, 253952, is bits 13 to 17, the five checks the gate made on
+``job_metrics`` before:
 
-- ``usable_fraction`` below ``[gate] usable_fraction_min`` (lost sky: a
+- 13: ``usable_fraction`` below ``usable_fraction_min`` (lost sky: a
   reference that covers part of the SCA, non-finite difference pixels);
-- the registration offset, ``hypot(registration_dx_px,
-  registration_dy_px)``, above ``[gate] registration_max_px`` (a WCS
-  offset like HLWAS's 1 px before its overlay's ``crpix_shift``);
-- ``n_xsources_snr_gt20``, the kept positive xsources above PSF-fit S/N 20,
-  above ``[gate] snr_gt20_fraction_max`` times ``n_xsources_read_positive``,
-  the positive SExtractor catalog's rows before the edge cut and the
-  prefilter, when that catalog read at least ``[gate] snr_gt20_min_read``
-  rows (a smaller catalog makes the ratio noise);
-- ``core_fraction`` or ``ring_fraction`` beyond ``[gate]
-  core_fraction_max_abs`` or ``ring_fraction_max_abs`` in absolute value;
+- 14: ``registration_px``, ``hypot(registration_dx_px,
+  registration_dy_px)``, above ``registration_max_px`` (a WCS offset like
+  HLWAS's 1 px before its overlay's ``crpix_shift``);
+- 15: ``n_xsources_snr_gt20``, the kept positive xsources above PSF-fit S/N
+  20, above ``snr_gt20_fraction_max`` times ``n_xsources_read_positive``, the
+  positive SExtractor catalog's rows before the edge cut and the prefilter,
+  when that catalog read at least ``snr_gt20_min_read`` rows (a smaller
+  catalog makes the ratio noise);
+- 16, 17: ``core_fraction`` or ``ring_fraction`` beyond
+  ``core_fraction_max_abs`` or ``ring_fraction_max_abs`` in absolute value.
 
-the first two named first, since lost sky or a misregistration inflates the
-count and the residuals after it. Every bound is the difference's own, read
-against no other job, so a run's first epoch is judged as its last is
-(rapid_docs decision-gate-xsources-fraction, which retired the run-median
-count and ``min_epochs``). A metric the difference job could not compute is
-not a reason to hold. Nothing is deleted or unbound: a held set stays
-official and unsent; there is no release verb.
+Every bound is the difference's own, read against no other job, so a run's
+first epoch is judged as its last is (decision-gate-xsources-fraction). A
+number the difference job could not compute sets no bit. Nothing is deleted
+or unbound: a held set stays official and unsent; there is no release verb.
 
-:func:`judge` is the rule on numbers alone; :func:`decide_all` reads them for many
-sets at once (the sweep's pass), :func:`decide` for one (the packet job's own send).
+:func:`judge` is the rule on one ``infobitssci``; :func:`decide_all` reads it
+for many sets at once (the sweep's pass), :func:`decide` for one (the packet
+job's own send).
 """
 
 from __future__ import annotations
 
-import math
 from typing import Any
 
 from rapidpipe.foundation.official import NotFound
+from rapidpipe.products.diffimage import INFOBITSSCI_BITS
 
-#: The ``[gate]`` table's defaults, for a run whose body predates it.
-DEFAULTS = {"snr_gt20_fraction_max": 0.32, "snr_gt20_min_read": 100, "core_fraction_max_abs": 0.025,
-            "ring_fraction_max_abs": 0.015, "usable_fraction_min": 0.9, "registration_max_px": 0.25}
+#: The ``[gate]`` table's defaults, for a run whose body predates a key.
+DEFAULTS = {"fatal_infobitssci_bit_mask": 253952,
+            "sciimage_gmedian_max": 1.0, "sciimage_gdatascale_max": 0.1, "sciimage_percentpixsat_max": 10.0,
+            "sciimage_fwhm_max": 5.0, "maglim_min": 22.0, "sfft_n_pos_sxcat_sources_min": 1000,
+            "usable_fraction_min": 0.9, "registration_max_px": 0.25,
+            "snr_gt20_fraction_max": 0.32, "snr_gt20_min_read": 100,
+            "core_fraction_max_abs": 0.025, "ring_fraction_max_abs": 0.015}
 
 
-def judge(metrics: dict[str, float], settings: dict[str, Any] | None = None) -> dict:
-    """Judge one difference job's metrics against the ``[gate]`` bounds, which read no other job.
+def thresholds(settings: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The run's ``[gate]`` table with :data:`DEFAULTS` filling what it lacks.
 
     Parameters
     ----------
-    metrics : dict
-        The difference job's ``job_metrics``, metric name to value.
     settings : dict, optional
-        The run's ``[gate]`` table; :data:`DEFAULTS` fill what it lacks, and a key it
-        holds that the gate no longer reads (a run body stored before
-        decision-gate-xsources-fraction) is ignored.
+        The run's ``[gate]`` table; a key it holds that the gate no longer reads
+        is kept and ignored.
 
     Returns
     -------
     dict
-        ``{"send", "metric", "value", "bound", "reason"}``: a send has ``metric``,
-        ``value``, ``bound`` and ``reason`` ``None``; a hold names the first metric
-        beyond its bound.
+        Every :data:`DEFAULTS` key, the run's value where it has one.
     """
-    s = {**DEFAULTS, **(settings or {})}
-    send = {"send": True, "metric": None, "value": None, "bound": None, "reason": None}
-    usable, bound = metrics.get("usable_fraction"), float(s["usable_fraction_min"])
-    if usable is not None and usable < bound:
-        return {"send": False, "metric": "usable_fraction", "value": usable, "bound": bound,
-                "reason": f"usable_fraction {usable:.4f} below {bound:g}"}
-    dx, dy = metrics.get("registration_dx_px"), metrics.get("registration_dy_px")
-    if dx is not None and dy is not None and math.hypot(dx, dy) > float(s["registration_max_px"]):
-        offset, bound = math.hypot(dx, dy), float(s["registration_max_px"])
-        return {"send": False, "metric": "registration", "value": offset, "bound": bound,
-                "reason": f"registration offset {offset:.3f} px ({dx:+.3f}, {dy:+.3f}) above {bound:g} px"}
-    count, read = metrics.get("n_xsources_snr_gt20"), metrics.get("n_xsources_read_positive")
-    if count is not None and read is not None and read >= float(s["snr_gt20_min_read"]):
-        bound = float(s["snr_gt20_fraction_max"]) * read
-        if count > bound:
-            return {"send": False, "metric": "n_xsources_snr_gt20", "value": count, "bound": bound,
-                    "reason": f"n_xsources_snr_gt20 {count:g} above {s['snr_gt20_fraction_max']:g} times"
-                              f" the {read:g} rows of the positive SExtractor catalog"}
-    for name in ("core_fraction", "ring_fraction"):
-        value, bound = metrics.get(name), float(s[f"{name}_max_abs"])
-        if value is not None and abs(value) > bound:
-            return {"send": False, "metric": name, "value": value, "bound": bound,
-                    "reason": f"{name} {value:+.4f} beyond ±{bound:g}"}
-    return send
+    return {**DEFAULTS, **(settings or {})}
+
+
+def grade(measured: dict[str, Any], settings: dict[str, Any] | None = None) -> int:
+    """The ``infobitssci`` bits 6 to 17 of one difference, each set when its condition holds.
+
+    Parameters
+    ----------
+    measured : dict
+        The difference's numbers: ``sciimage_gmedian``, ``sciimage_gdatascale``
+        [DN/s], ``sciimage_percentpixsat`` [per cent], ``sciimage_fwhm``
+        [arcsec], ``sciimage_maglim`` [mag], ``sfft_n_pos_sxcat_sources``,
+        ``refpsf_failed`` (bool), ``usable_fraction``, ``registration_px``
+        [pixels], ``n_xsources_read_positive``, ``n_xsources_snr_gt20``,
+        ``core_fraction`` and ``ring_fraction``. A number absent or None sets
+        no bit.
+    settings : dict, optional
+        The run's ``[gate]`` table (:func:`thresholds`).
+
+    Returns
+    -------
+    int
+        The bits set, as a mask; bits 0 to 5 are never set here.
+    """
+    t = thresholds(settings)
+    m = {k: v for k, v in measured.items() if v is not None}
+
+    def above(name, key):
+        return name in m and m[name] > float(t[key])
+
+    def below(name, key):
+        return name in m and m[name] < float(t[key])
+
+    read, count = m.get("n_xsources_read_positive"), m.get("n_xsources_snr_gt20")
+    conditions = {
+        6: above("sciimage_gmedian", "sciimage_gmedian_max"),
+        7: above("sciimage_gdatascale", "sciimage_gdatascale_max"),
+        8: above("sciimage_percentpixsat", "sciimage_percentpixsat_max"),
+        9: above("sciimage_fwhm", "sciimage_fwhm_max"),
+        10: below("sciimage_maglim", "maglim_min"),
+        11: below("sfft_n_pos_sxcat_sources", "sfft_n_pos_sxcat_sources_min"),
+        12: bool(m.get("refpsf_failed")),
+        13: below("usable_fraction", "usable_fraction_min"),
+        14: above("registration_px", "registration_max_px"),
+        15: (read is not None and count is not None and read >= float(t["snr_gt20_min_read"])
+             and count > float(t["snr_gt20_fraction_max"]) * read),
+        16: "core_fraction" in m and abs(m["core_fraction"]) > float(t["core_fraction_max_abs"]),
+        17: "ring_fraction" in m and abs(m["ring_fraction"]) > float(t["ring_fraction_max_abs"]),
+    }
+    return sum(1 << bit for bit, holds in conditions.items() if holds)
+
+
+def judge(infobitssci: int | None, settings: dict[str, Any] | None = None) -> dict:
+    """Judge one difference's ``infobitssci`` against ``[gate] fatal_infobitssci_bit_mask``.
+
+    Parameters
+    ----------
+    infobitssci : int or None
+        The difference's ``diffimages.infobitssci``; None (no row) holds nothing.
+    settings : dict, optional
+        The run's ``[gate]`` table (:func:`thresholds`).
+
+    Returns
+    -------
+    dict
+        ``{"send", "metric", "value", "bound", "reason", "bits"}``: a send has
+        ``metric``, ``value``, ``bound`` and ``reason`` None and ``bits`` empty; a
+        hold has ``metric`` ``"infobitssci"``, ``value`` the bits, ``bound`` the
+        mask, ``bits`` the fatal bits set and ``reason`` naming each.
+    """
+    t = thresholds(settings)
+    mask = int(t["fatal_infobitssci_bit_mask"])
+    fatal = 0 if infobitssci is None else int(infobitssci) & mask
+    if not fatal:
+        return {"send": True, "metric": None, "value": None, "bound": None, "reason": None, "bits": []}
+    bits = [bit for bit in range(fatal.bit_length()) if fatal >> bit & 1]
+    named = []
+    for bit in bits:
+        text, key = INFOBITSSCI_BITS.get(bit, (f"BIT {bit}", None))
+        named.append(f"bit {bit} ({text.format(f'{t[key]:g}') if key else text})")
+    return {"send": False, "metric": "infobitssci", "value": int(infobitssci), "bound": mask, "bits": bits,
+            "reason": f"infobitssci {int(infobitssci)} & fatal_infobitssci_bit_mask {mask}: {', '.join(named)}"}
 
 
 def decide(conn, packet_job: int, settings: dict[str, Any] | None = None) -> dict:
@@ -102,7 +164,7 @@ def decide(conn, packet_job: int, settings: dict[str, Any] | None = None) -> dic
 
 
 def decide_all(conn, packet_jobs: list[int], settings: dict[str, Any] | None = None) -> dict[int, dict]:
-    """:func:`judge` for each packet set of ``packet_jobs``, read from ``job_metrics`` in one transaction.
+    """:func:`judge` for each packet set of ``packet_jobs``, read from ``diffimages`` in one transaction.
 
     The difference judged is the set's own: of the ``sources`` inputs it names (its
     own, and the source sets of the objects it associated with), the one keyed by its
@@ -132,10 +194,10 @@ def decide_all(conn, packet_jobs: list[int], settings: dict[str, Any] | None = N
                     " AND i.key -> 'expid' = p.scope -> 'expid' AND i.key -> 'sca' = p.scope -> 'sca'"
                     " AND i.key -> 'fid' = p.scope -> 'fid' ORDER BY i.job, i.source_job", (list(packet_jobs),))
         difference = dict(cur.fetchall())
-        metrics: dict[int, dict[str, float]] = {job: {} for job in set(difference.values())}
-        if metrics:
-            cur.execute("SELECT job, metric, value FROM job_metrics WHERE job = ANY(%s)", (sorted(metrics),))
-            for job, metric, value in cur.fetchall():
-                metrics[job][metric] = value
+        infobits: dict[int, int] = {}
+        if difference:
+            cur.execute("SELECT job, infobitssci FROM diffimages WHERE job = ANY(%s)",
+                        (sorted(set(difference.values())),))
+            infobits = dict(cur.fetchall())
     conn.commit()
-    return {job: {**judge(metrics[d], settings), "difference_job": d} for job, d in difference.items()}
+    return {job: {**judge(infobits.get(d), settings), "difference_job": d} for job, d in difference.items()}

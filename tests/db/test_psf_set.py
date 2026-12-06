@@ -202,7 +202,7 @@ def test_a_precomputed_difference_job_reads_its_bound_row_and_records_its_psfid(
                      "--expects", json.dumps(diff["expects"])])
     result = json.loads(capsys.readouterr().out)
     assert code == 0 and result["published"] and result["refusal"] is None
-    assert refpsf.calls == []
+    assert len(refpsf.calls) == 1                   # measured for infobitssci bit 12 only
 
     ((psfid, filename),) = query(conn, "SELECT psfid, filename FROM psfs_official WHERE psf_set = 'S1'"
                                        " AND fid = %s AND sca = %s", (FID, SCA))

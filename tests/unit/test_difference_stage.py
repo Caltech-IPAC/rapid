@@ -20,17 +20,22 @@ science); the reference
 zero point is the reference's ``MAGZP`` unless overridden; the reference
 PSF is measured on the resampled, background-subtracted reference over the
 covered pixels and is the one ZOGY gets, published and
-recorded in the manifest's ``metrics``; too few stars stops the job with
-exit 65 and the reason, before a manifest; ``[difference] reference_psf =
-"science"`` measures nothing and gives ZOGY the science PSF for both
-images, the manifest saying so; ``"precomputed"`` gives ZOGY the bound
+recorded in the manifest's ``metrics``; with no set named, any measurement
+error falls back to the science PSF and sets ``infobitssci`` bit 12;
+``[difference] reference_psf = "science"`` gives ZOGY the science PSF for
+both images, measuring the reference's only for bit 12, the manifest saying
+so; ``"precomputed"`` gives ZOGY the bound
 set's row, checked (MD5, an odd square the science PSF's size) and
 normalised, and ``"measured"`` with a set named falls back to it on any
 measurement error, a fallback that fails its checks failing the job with
 both errors; a reference ``psfs`` input the settings do not call for
 fails; SFFT and naive catalogs take their detection
-overrides; the naive subtraction makes no PSF-fit catalog and so sets no
-naive catalog-outcome bit; the science and every difference catalog take the science
+overrides; a SExtractor catalog not made sets its differencer and sign's
+``infobitssci`` bit and the job goes on, an SFFT sign with no catalog
+reading no xsources; ``infobitssci`` is the catalog bits and the grade of
+the job's own numbers, written in the published image's header with
+``DBPID``, ``JOBID`` and the ``BITnnVAL`` cards (decision-infobitssci-gate);
+the science and every difference catalog take the science
 ``ZPTMAG`` as ``MAG_ZEROPOINT`` and the gain-match runs 0, the run's body unchanged;
 the SFFT image is coverage-masked; every bad input fails the
 job before a manifest is written; the shipped ``[difference]`` table is
@@ -483,10 +488,10 @@ def test_run_sfft_false_fails_the_settings_check(tmp_path, files, fakes):
 
 def test_run_zogy_false_skips_zogy_and_publishes_the_same_sfft_rows(tmp_path, files, fakes):
     """dev's [ZOGY] run_zogy = False (f8cda2ee): no ZOGY command, file or catalog, no ZOGY bit
-    even where its catalogs would fail, and SFFT's rows as with ZOGY run."""
+    even where its SExtractor catalogs would fail, and SFFT's rows as with ZOGY run."""
     runner, catalog = fakes
     zogy_labels = ("positive zogy difference image", "negative zogy difference image")
-    catalog.fail = zogy_labels
+    runner.sextractor_fail = ("zogy_diffimage",)
     (tmp_path / "with").mkdir()
     (tmp_path / "without").mkdir()
     with_zogy = run_difference(tmp_path / "with", files)
@@ -502,6 +507,7 @@ def test_run_zogy_false_skips_zogy_and_publishes_the_same_sfft_rows(tmp_path, fi
     zogy_bits = catalog_outcome_bit("zogy", "positive") | catalog_outcome_bit("zogy", "negative")
     (with_row,) = read(with_zogy, "diffimages")
     assert with_row["infobitssci"] & zogy_bits == zogy_bits and row["infobitssci"] & zogy_bits == 0
+    assert with_row["infobitssci"] & ~zogy_bits == row["infobitssci"]
     assert row["filename"].endswith("/diff/sfftdiffimage_masked.fits.gz")
     for table in ("sources", "xsources", "objects", "memberships", "xobjects", "xmemberships"):
         assert read(prefix, table) == read(with_zogy, table), table
@@ -836,24 +842,29 @@ def test_a_job_writes_dev_s_diffimmeta_row_with_the_gates_numbers(tmp_path, file
     assert meta["n_xsources_snr_gt20"] == metrics["n_xsources_snr_gt20"]
     assert meta["usable_fraction"] == pytest.approx(metrics["usable_fraction"], rel=1e-6)
     # The fake finds no stars: the residuals and the registration offset are not computed.
-    assert (meta["core_fraction"], meta["ring_fraction"], meta["registration_offset"]) == (None, None, None)
+    assert (meta["core_fraction"], meta["ring_fraction"], meta["registration_px"]) == (None, None, None)
+    for name in ("sciimage_gmedian", "sciimage_gdatascale", "sciimage_percentpixsat", "sciimage_fwhm"):
+        assert meta[name] == pytest.approx(metrics[name], rel=1e-6), name
 
 
 def test_diffimmeta_row_takes_the_registration_offset_and_leaves_what_was_not_computed_null():
     metrics = {"registration_dx_px": 0.3, "registration_dy_px": -0.4, "usable_fraction": 0.99,
                "core_fraction": 0.01, "ring_fraction": -0.005, "n_xsources_read_positive": 150,
-               "n_xsources_snr_gt20": 12}
+               "n_xsources_snr_gt20": 12, "sciimage_gmedian": 0.5, "sciimage_gdatascale": 0.04,
+               "sciimage_percentpixsat": 0.2, "sciimage_fwhm": 0.31}
     row = difference.diffimmeta_row(pid=1, key=KEY, field=FIELD_AT_RA_ZERO, nsexcatsources=150,
                                     scalefacref=1.1, gain_match=(0.05, 0.06, 0.01, -0.02),
                                     prefiltered=80, metrics=metrics)
-    assert row["registration_offset"] == [pytest.approx(0.5)]
+    assert row["registration_px"] == [pytest.approx(0.5)]
     assert (row["n_xsources_prefiltered"], row["n_xsources_snr_gt20"], row["core_fraction"]) == ([80], [12], [0.01])
+    assert (row["sciimage_gmedian"], row["sciimage_percentpixsat"], row["sciimage_fwhm"]) == ([0.5], [0.2], [0.31])
     bare = difference.diffimmeta_row(pid=1, key=KEY, field=FIELD_AT_RA_ZERO, nsexcatsources=0, scalefacref=1.0,
                                      gain_match=(0, 0, 0, 0), prefiltered=None,
                                      metrics={"registration_dx_px": 0.3})
     assert all(bare[k] == [None] for k in ("n_xsources_read_positive", "n_xsources_prefiltered",
-                                            "n_xsources_snr_gt20", "usable_fraction", "registration_offset",
-                                            "core_fraction", "ring_fraction"))
+                                            "n_xsources_snr_gt20", "usable_fraction", "registration_px",
+                                            "core_fraction", "ring_fraction", "sciimage_gmedian",
+                                            "sciimage_gdatascale", "sciimage_percentpixsat", "sciimage_fwhm"))
     pa.table(row, schema=difference.DIFFIMMETA_SCHEMA)
     pa.table(bare, schema=difference.DIFFIMMETA_SCHEMA)
 
@@ -864,6 +875,91 @@ def test_diffimmeta_s_healpix_indexes_are_of_a_field_centre_across_ra_zero():
     row = difference.diffimmeta_row(pid=1, key=KEY, field=FIELD_AT_RA_ZERO, nsexcatsources=0, scalefacref=1.0,
                                     gain_match=(0, 0, 0, 0), prefiltered=None, metrics={})
     assert (row["hp6"][0], row["hp9"][0]) == healpix_indexes(ra % 360.0, dec) == healpix_indexes(ra - 360.0, dec)
+
+
+def _grade_inputs(recorded: dict) -> dict:
+    """The numbers the job graded, read back from its manifest."""
+    metrics = recorded["metrics"]
+    return {**{k: metrics.get(k) for k in (
+        "sciimage_gmedian", "sciimage_gdatascale", "sciimage_percentpixsat", "sciimage_fwhm", "sciimage_maglim",
+        "usable_fraction", "registration_px", "n_xsources_read_positive", "n_xsources_snr_gt20",
+        "core_fraction", "ring_fraction")},
+        "sfft_n_pos_sxcat_sources": recorded["difference"]["sfft_source_counts"]["sextractor"]["positive"],
+        "refpsf_failed": recorded["difference"]["refpsf"]["measure_error"] is not None}
+
+
+def test_infobitssci_is_the_grade_of_the_jobs_numbers_and_is_written_in_the_published_header(
+        tmp_path, files, fakes):
+    """decision-infobitssci-gate: the bits are set before the row is written and stamped before the gzip."""
+    from rapidpipe.foundation import gate
+
+    prefix = run_difference(tmp_path, files)
+    recorded = manifest(prefix)
+    (row,) = read(prefix, "diffimages")
+    assert row["infobitssci"] == recorded["metrics"]["infobitssci"] == gate.grade(_grade_inputs(recorded))
+    # The fake's epoch: a bright sky, a shallow image and a sparse catalog, nothing fatal.
+    assert row["infobitssci"] == (1 << 6) | (1 << 10) | (1 << 11)
+    published = prefix / "diff" / "sfftdiffimage_masked.fits.gz"
+    header = fits.getheader(published)
+    assert (header["INFOBITS"], header["DBPID"], header["JOBID"]) == (row["infobitssci"], PID, 9)
+    assert [header[f"BIT{b:02d}VAL"] for b in range(18)] == [1 << b for b in range(18)]
+    assert header.comments["BIT10VAL"] == "SCIIMG MAGLIM is < 22 mag"
+    assert list(header).index("BIT00VAL") == list(header).index("JOBID") + 1
+    import hashlib
+    assert row["checksum"] == hashlib.md5(published.read_bytes()).hexdigest()
+
+
+def test_the_runs_gate_thresholds_move_the_bits_and_the_header_comments(tmp_path, files, fakes):
+    body = settings()
+    body["gate"] = {"sciimage_gmedian_max": 1.0e6, "maglim_min": 5.0, "sfft_n_pos_sxcat_sources_min": 0}
+    prefix = run_difference(tmp_path, files, body=body)
+    (row,) = read(prefix, "diffimages")
+    assert row["infobitssci"] == 0
+    header = fits.getheader(prefix / "diff" / "sfftdiffimage_masked.fits.gz")
+    assert header.comments["BIT06VAL"] == "SCIIMG GMEDIAN > 1e+06 DN/S"
+    assert header.comments["BIT10VAL"] == "SCIIMG MAGLIM is < 5 mag"
+
+
+@pytest.mark.parametrize("sign, catalog_name", [("positive", "sfftdiffimage_masked.txt"),
+                                                 ("negative", "sfftdiffimage_masked_negative.txt")])
+def test_an_sfft_sign_with_no_sextractor_catalog_sets_its_bit_and_reads_no_xsources(tmp_path, files, fakes,
+                                                                                  sign, catalog_name):
+    runner, _ = fakes
+    runner.sextractor_fail = (catalog_name,)        # the other sign's name does not contain it
+    prefix = run_difference(tmp_path, files)
+    recorded = manifest(prefix)
+    other = {"positive": "negative", "negative": "positive"}[sign]
+    (row,) = read(prefix, "diffimages")
+    assert row["infobitssci"] & catalog_outcome_bit("sfft", sign)
+    assert not row["infobitssci"] & catalog_outcome_bit("sfft", other)
+    counts = recorded["difference"]["sfft_source_counts"]["sextractor"]
+    assert counts[sign] is None and counts[other] is not None
+    assert recorded["difference"]["xsources"]["read"][sign] == 0
+    assert not [x for x in read(prefix, "xsources") if x["isdiffpos"] == (sign == "positive")]
+    (meta,) = read(prefix, "diffimmeta")
+    assert meta["nsexcatsources"] == counts[other]
+    assert not (prefix / "diff" / catalog_name).exists()
+    if sign == "positive":                  # bit 11 is not judged on a catalog not made
+        assert not row["infobitssci"] & (1 << 11)
+    else:
+        assert read(prefix, "xsources") and row["infobitssci"] & (1 << 11)
+
+
+def test_a_naive_sign_with_no_sextractor_catalog_sets_its_bits_and_the_job_goes_on(tmp_path, files, fakes):
+    runner, _ = fakes
+    runner.sextractor_fail = ("naive_diffimage_masked",)
+    prefix = run_difference(tmp_path, files)
+    (row,) = read(prefix, "diffimages")
+    naive_bits = catalog_outcome_bit("naive", "positive") | catalog_outcome_bit("naive", "negative")
+    assert row["infobitssci"] & naive_bits == naive_bits
+    assert not list((prefix / "diff").glob("naive_diffimage_masked*.txt"))
+
+
+def test_science_image_numbers_are_in_dn_per_second_over_the_finite_pixels():
+    stats = {"gmed": 140.0, "gsigma": 7.0, "satcount": 3, "pixcount": 400, "nancount": 100}
+    assert difference.science_image_numbers(stats, 140.0) == {
+        "sciimage_gmedian": 1.0, "sciimage_gdatascale": 0.05, "sciimage_percentpixsat": 1.0}
+    assert difference.science_image_numbers({**stats, "nancount": 400}, 140.0)["sciimage_percentpixsat"] is None
 
 
 def test_zero_point_override_wins_over_the_reference_header(tmp_path, files, fakes):
@@ -883,13 +979,21 @@ def test_a_reference_without_magzp_and_no_override_fails(tmp_path, fakes):
     assert not (tmp_path / "prefix" / "manifest.json").exists()
 
 
-def test_too_few_reference_stars_stop_the_job_with_exit_65_and_the_reason(tmp_path, files, fakes,
-                                                                         refpsf):
-    refpsf.stars = 7
-    with pytest.raises(CommandExit, match=r"^refpsf: 7 stars, 10 needed$") as stopped:
-        run_difference(tmp_path, files)
-    assert stopped.value.code == 65
-    assert not (tmp_path / "prefix" / "manifest.json").exists()
+@pytest.mark.parametrize("error", [None, ValueError("refpsf: centroid still off")])
+def test_measured_without_a_set_falls_back_to_the_science_psf_and_sets_bit_12(tmp_path, files, fakes,
+                                                                              refpsf, error):
+    """Too few stars, or any other error, no longer stops the job (decision-infobitssci-gate)."""
+    refpsf.stars, refpsf.error = 7, error
+    prefix = run_difference(tmp_path, files)
+    record = manifest(prefix)["difference"]["refpsf"]
+    assert (record["mode"], record["fallback"], record["fallback_psf"]) == ("measured", True, "science")
+    assert record["measure_error"] == str(error or "refpsf: 7 stars, 10 needed")
+    stamp = fits.getdata(prefix / "diff" / "refimage_psf.fits.gz")
+    science = fits.getdata(files["science_psf"]).astype(float)
+    assert stamp == pytest.approx(science / science.sum(), abs=1e-6)
+    (row,) = read(prefix, "diffimages")
+    assert row["infobitssci"] & (1 << 12)
+    assert "refpsf_stars" not in manifest(prefix)["metrics"]
 
 
 @pytest.mark.parametrize("inputs, message", [
@@ -949,21 +1053,30 @@ def test_the_bright_footprint_flag_is_set_beside_the_fit_bits_and_drops_nothing(
     assert flagged.schema == sources.schema
 
 
-def test_reference_psf_science_measures_nothing_and_gives_zogy_the_science_psf_for_both(
-        tmp_path, files, fakes, refpsf):
+@pytest.mark.parametrize("stars", [40, 7])
+def test_reference_psf_science_gives_zogy_the_science_psf_for_both_and_measures_only_for_bit_12(
+        tmp_path, files, fakes, refpsf, stars):
     body = settings()
     body["difference"]["reference_psf"] = "science"
     runner, _ = fakes
+    refpsf.stars = stars
     prefix = run_difference(tmp_path, files, body=body)
-    assert refpsf.calls == []
+    assert len(refpsf.calls) == 1
     zogy = next(a for a in runner.calls if a[1].endswith("py_zogy.py"))
     assert zogy[4:6] == ["sciimage_psf_f184_sca07_normalized.fits", "refimage_psf.fits"]
     stamp = fits.getdata(prefix / "diff" / "refimage_psf.fits.gz")
     science = fits.getdata(files["science_psf"]).astype(float)
     assert stamp == pytest.approx(science / science.sum(), abs=1e-6)
     recorded = manifest(prefix)
-    assert recorded["difference"]["refpsf"]["mode"] == "science"
+    record = recorded["difference"]["refpsf"]
+    assert record["mode"] == "science"
     assert not {"refpsf_stars", "refpsf_sigma_px", "ref_sci_sigma_ratio"} & set(recorded["metrics"])
+    (row,) = read(prefix, "diffimages")
+    if stars < 10:
+        assert record["measure_error"] == "refpsf: 7 stars, 10 needed" and row["infobitssci"] & (1 << 12)
+    else:
+        assert (record["measure_error"], record["measured_stars"]) == (None, stars)
+        assert record["measured_sigma_px"] == refpsf.sigma and not row["infobitssci"] & (1 << 12)
 
 
 def test_reference_psf_science_takes_the_metrics_stars_from_the_reference_catalog(tmp_path):
@@ -1057,7 +1170,7 @@ def test_precomputed_gives_zogy_the_bound_sets_row_checked_and_normalised(tmp_pa
     files, queries = with_set(files, tmp_path), []
     prefix = run_difference(tmp_path, files, body=set_body("precomputed"),
                             inputs=named_inputs(refpsf=reference_input()), queries=queries)
-    assert refpsf.calls == []
+    assert len(refpsf.calls) == 1               # measured for bit 12 only
     zogy = next(a for a in runner.calls if a[1].endswith("py_zogy.py"))
     assert zogy[4:6] == ["sciimage_psf_f184_sca07_normalized.fits", "refimage_psf.fits"]
     stamp = fits.getdata(prefix / "diff" / "refimage_psf.fits.gz")
@@ -1069,6 +1182,7 @@ def test_precomputed_gives_zogy_the_bound_sets_row_checked_and_normalised(tmp_pa
     assert params == (21, "D", PSF_SET, 1, 7)
     record = manifest(prefix)["difference"]["refpsf"]
     assert record["mode"] == "precomputed" and record["psf_set"] == PSF_SET
+    assert (record["measure_error"], record["measured_stars"]) == (None, refpsf.stars)
     assert record["psfs"] == {"psfid": PSFID, "filename": files["reference_psf_row"][1],
                               "checksum": files["reference_psf_row"][2]}
     assert "refpsf_stars" not in manifest(prefix)["metrics"]
@@ -1098,14 +1212,6 @@ def test_measured_with_a_set_uses_the_measurement_when_it_succeeds(tmp_path, fil
     assert (record["fallback"], record["measure_error"], record["stars"]) == (False, None, refpsf.stars)
     assert "psfs" not in record
     assert fits.getdata(prefix / "diff" / "refimage_psf.fits.gz").shape == (61, 61)   # the fake's
-
-
-def test_measured_without_a_set_fails_as_before_on_another_measurement_error(tmp_path, files, fakes,
-                                                                           refpsf):
-    refpsf.error = ValueError("refpsf: centroid still off")
-    with pytest.raises(ValueError, match="centroid still off"):
-        run_difference(tmp_path, files)
-    assert not (tmp_path / "prefix" / "manifest.json").exists()
 
 
 @pytest.mark.parametrize("change, message", [

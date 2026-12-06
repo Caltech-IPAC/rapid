@@ -1,8 +1,11 @@
 """`dev`'s difference-image bits, as code.
 
-- `catalog_outcome_bit` is `dev`'s six-bit mask (one bit per differencer
-  and sign, set when no Photutils catalog was produced), registered as
-  `diffimages.infobitssci`.
+- :data:`INFOBITSSCI_BITS`, the bits of `diffimages.infobitssci` (rapid_docs
+  decision-infobitssci-gate): bits 0 to 5 one per differencer and sign, set
+  when no SExtractor catalog was made (`catalog_outcome_bit`), and bits 6 to
+  17 the difference's quality checks, each against a ``[gate]`` threshold;
+  :func:`infobitssci_cards` writes them as the difference image's
+  ``BITnnVAL`` cards.
 - :data:`SOURCE_FLAG_BRIGHT_FOOTPRINT` and
   :data:`INFORMATIONAL_SOURCE_FLAGS`: the ``sources.flags`` bit RAPID sets
   and the bits that do not reject a source.
@@ -18,9 +21,10 @@ class DifferenceImageRegistrationError(ValueError):
     """No catalog-outcome bit for a (differencer, sign)."""
 
 
-#: `dev`'s catalog-outcome bits, kept (products page, "`infobitssci`'s six
-#: bits"): one bit per differencer and sign, set when no Photutils catalog
-#: was produced for that difference image and sign.
+#: The catalog-outcome bits: one bit per differencer and sign, set when no
+#: SExtractor catalog was made for that difference image and sign. `dev`'s
+#: six bits by position, which flag its Photutils catalogs instead
+#: (decision-infobitssci-gate).
 CATALOG_OUTCOME_BITS: dict[tuple[str, str], int] = {
     ("zogy", "positive"): 0,
     ("zogy", "negative"): 1,
@@ -28,6 +32,29 @@ CATALOG_OUTCOME_BITS: dict[tuple[str, str], int] = {
     ("sfft", "negative"): 3,
     ("naive", "positive"): 4,
     ("naive", "negative"): 5,
+}
+
+#: Every ``infobitssci`` bit: its number to the ``BITnnVAL`` card's comment and
+#: the ``[gate]`` threshold key whose value fills its ``{}`` (None for none).
+INFOBITSSCI_BITS: dict[int, tuple[str, str | None]] = {
+    0: ("ZOGY POS SXCATALOG NOT MADE", None),
+    1: ("ZOGY NEG SXCATALOG NOT MADE", None),
+    2: ("SFFT POS SXCATALOG NOT MADE", None),
+    3: ("SFFT NEG SXCATALOG NOT MADE", None),
+    4: ("NAIVE POS SXCATALOG NOT MADE", None),
+    5: ("NAIVE NEG SXCATALOG NOT MADE", None),
+    6: ("SCIIMG GMEDIAN > {} DN/S", "sciimage_gmedian_max"),
+    7: ("SCIIMG GDATASCALE > {} DN/S", "sciimage_gdatascale_max"),
+    8: ("SCIIMG PERCENT SATURATED PIXELS > {}%", "sciimage_percentpixsat_max"),
+    9: ("SCIIMG IMAGE FWHM is > {} arcsec", "sciimage_fwhm_max"),
+    10: ("SCIIMG MAGLIM is < {} mag", "maglim_min"),
+    11: ("SFFTDIFFIMG NUMBER POS SXCAT SOURCES < {}", "sfft_n_pos_sxcat_sources_min"),
+    12: ("RESAMP REFIMG PSF CANNOT BE COMPUTED", None),
+    13: ("SFFTDIFFIMG USABLE FRACTION < {}", "usable_fraction_min"),
+    14: ("SFFTDIFFIMG REGISTRATION OFFSET > {} pix", "registration_max_px"),
+    15: ("FRAC_POS_XSOURCES_SNR_GT20 > {}", "snr_gt20_fraction_max"),
+    16: ("|CORE_FRACTION| > {}", "core_fraction_max_abs"),
+    17: ("|RING_FRACTION| > {}", "ring_fraction_max_abs"),
 }
 
 
@@ -45,10 +72,28 @@ INFORMATIONAL_SOURCE_FLAGS = SOURCE_FLAG_BRIGHT_FOOTPRINT
 
 
 def catalog_outcome_bit(differencer: str, sign: str) -> int:
-    """The mask value (``2**bit``) for no Photutils catalog on (differencer, sign)."""
+    """The mask value (``2**bit``) for no SExtractor catalog on (differencer, sign)."""
     try:
         return 1 << CATALOG_OUTCOME_BITS[(differencer, sign)]
     except KeyError as exc:
         raise DifferenceImageRegistrationError(
             f"no catalog-outcome bit for differencer {differencer!r}, "
             f"sign {sign!r}") from exc
+
+
+def infobitssci_cards(thresholds: dict) -> list[tuple[str, int, str]]:
+    """The difference image's ``BITnnVAL`` cards, each bit's value with its condition and threshold.
+
+    Parameters
+    ----------
+    thresholds : dict
+        The run's ``[gate]`` table, holding every key :data:`INFOBITSSCI_BITS` names.
+
+    Returns
+    -------
+    list of tuple
+        ``(keyword, value, comment)`` per bit, in bit order: ``BIT06VAL``, 64,
+        ``SCIIMG GMEDIAN > 1 DN/S``.
+    """
+    return [(f"BIT{bit:02d}VAL", 1 << bit, text.format(f"{thresholds[key]:g}") if key else text)
+            for bit, (text, key) in INFOBITSSCI_BITS.items()]

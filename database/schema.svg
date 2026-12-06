@@ -432,55 +432,63 @@
 <!-- diffimmeta -->
 <g id="node16" class="node">
 <title>diffimmeta</title>
-<polygon fill="none" stroke="#9aa8b8" points="828,-3592.62 828,-3988.38 1034,-3988.38 1034,-3592.62 828,-3592.62"/>
-<polygon fill="#dfe6ee" stroke="none" points="829,-3968.62 829,-3987.38 1033,-3987.38 1033,-3968.62 829,-3968.62"/>
-<text xml:space="preserve" text-anchor="start" x="832" y="-3975.88" font-family="Menlo" font-weight="bold" font-size="10.00">diffimmeta</text>
-<text xml:space="preserve" text-anchor="start" x="832" y="-3957.12" font-family="Menlo" font-weight="bold" font-size="10.00">pid</text>
-<text xml:space="preserve" text-anchor="start" x="850" y="-3957.12" font-family="Menlo" font-size="10.00" fill="#c2410c"> PK</text>
-<text xml:space="preserve" text-anchor="start" x="982" y="-3955.88" font-family="Menlo" font-size="10.00" fill="#6b7785">int</text>
-<text xml:space="preserve" text-anchor="start" x="832" y="-3937.12" font-family="Menlo" font-size="10.00">job</text>
-<text xml:space="preserve" text-anchor="start" x="982" y="-3937.12" font-family="Menlo" font-size="10.00" fill="#6b7785">bigint</text>
-<text xml:space="preserve" text-anchor="start" x="832" y="-3918.38" font-family="Menlo" font-size="10.00">nsexcatsources</text>
-<text xml:space="preserve" text-anchor="start" x="982" y="-3918.38" font-family="Menlo" font-size="10.00" fill="#6b7785">int</text>
-<text xml:space="preserve" text-anchor="start" x="832" y="-3899.62" font-family="Menlo" font-size="10.00">scalefacref</text>
-<text xml:space="preserve" text-anchor="start" x="982" y="-3899.62" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
-<text xml:space="preserve" text-anchor="start" x="832" y="-3880.88" font-family="Menlo" font-size="10.00">dxrmsfin</text>
-<text xml:space="preserve" text-anchor="start" x="982" y="-3880.88" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
-<text xml:space="preserve" text-anchor="start" x="832" y="-3862.12" font-family="Menlo" font-size="10.00">dyrmsfin</text>
-<text xml:space="preserve" text-anchor="start" x="982" y="-3862.12" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
-<text xml:space="preserve" text-anchor="start" x="832" y="-3843.38" font-family="Menlo" font-size="10.00">dxmedianfin</text>
-<text xml:space="preserve" text-anchor="start" x="982" y="-3843.38" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
-<text xml:space="preserve" text-anchor="start" x="832" y="-3824.62" font-family="Menlo" font-size="10.00">dymedianfin</text>
-<text xml:space="preserve" text-anchor="start" x="982" y="-3824.62" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
-<text xml:space="preserve" text-anchor="start" x="832" y="-3805.88" font-family="Menlo" font-size="10.00">field</text>
-<text xml:space="preserve" text-anchor="start" x="982" y="-3805.88" font-family="Menlo" font-size="10.00" fill="#6b7785">int</text>
-<text xml:space="preserve" text-anchor="start" x="832" y="-3787.12" font-family="Menlo" font-size="10.00">hp6</text>
-<text xml:space="preserve" text-anchor="start" x="982" y="-3787.12" font-family="Menlo" font-size="10.00" fill="#6b7785">int</text>
-<text xml:space="preserve" text-anchor="start" x="832" y="-3768.38" font-family="Menlo" font-size="10.00">hp9</text>
-<text xml:space="preserve" text-anchor="start" x="982" y="-3768.38" font-family="Menlo" font-size="10.00" fill="#6b7785">int</text>
-<text xml:space="preserve" text-anchor="start" x="832" y="-3749.62" font-family="Menlo" font-size="10.00">fid</text>
-<text xml:space="preserve" text-anchor="start" x="982" y="-3749.62" font-family="Menlo" font-size="10.00" fill="#6b7785">smallint</text>
-<text xml:space="preserve" text-anchor="start" x="832" y="-3730.88" font-family="Menlo" font-size="10.00">sca</text>
-<text xml:space="preserve" text-anchor="start" x="982" y="-3730.88" font-family="Menlo" font-size="10.00" fill="#6b7785">smallint</text>
-<text xml:space="preserve" text-anchor="start" x="832" y="-3712.12" font-family="Menlo" font-size="10.00">n_xsources_read_positive</text>
-<text xml:space="preserve" text-anchor="start" x="982" y="-3712.12" font-family="Menlo" font-size="10.00" fill="#6b7785">int</text>
-<text xml:space="preserve" text-anchor="start" x="832" y="-3693.38" font-family="Menlo" font-size="10.00">n_xsources_prefiltered</text>
-<text xml:space="preserve" text-anchor="start" x="982" y="-3693.38" font-family="Menlo" font-size="10.00" fill="#6b7785">int</text>
-<text xml:space="preserve" text-anchor="start" x="832" y="-3674.62" font-family="Menlo" font-size="10.00">n_xsources_snr_gt20</text>
-<text xml:space="preserve" text-anchor="start" x="982" y="-3674.62" font-family="Menlo" font-size="10.00" fill="#6b7785">int</text>
-<text xml:space="preserve" text-anchor="start" x="832" y="-3655.88" font-family="Menlo" font-size="10.00">usable_fraction</text>
-<text xml:space="preserve" text-anchor="start" x="982" y="-3655.88" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
-<text xml:space="preserve" text-anchor="start" x="832" y="-3637.12" font-family="Menlo" font-size="10.00">registration_offset</text>
-<text xml:space="preserve" text-anchor="start" x="982" y="-3637.12" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
-<text xml:space="preserve" text-anchor="start" x="832" y="-3618.38" font-family="Menlo" font-size="10.00">core_fraction</text>
-<text xml:space="preserve" text-anchor="start" x="982" y="-3618.38" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
-<text xml:space="preserve" text-anchor="start" x="832" y="-3599.62" font-family="Menlo" font-size="10.00">ring_fraction</text>
-<text xml:space="preserve" text-anchor="start" x="982" y="-3599.62" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
+<polygon fill="none" stroke="#9aa8b8" points="828,-3518.12 828,-3988.88 1034,-3988.88 1034,-3518.12 828,-3518.12"/>
+<polygon fill="#dfe6ee" stroke="none" points="829,-3969.12 829,-3987.88 1033,-3987.88 1033,-3969.12 829,-3969.12"/>
+<text xml:space="preserve" text-anchor="start" x="832" y="-3976.38" font-family="Menlo" font-weight="bold" font-size="10.00">diffimmeta</text>
+<text xml:space="preserve" text-anchor="start" x="832" y="-3957.62" font-family="Menlo" font-weight="bold" font-size="10.00">pid</text>
+<text xml:space="preserve" text-anchor="start" x="850" y="-3957.62" font-family="Menlo" font-size="10.00" fill="#c2410c"> PK</text>
+<text xml:space="preserve" text-anchor="start" x="982" y="-3956.38" font-family="Menlo" font-size="10.00" fill="#6b7785">int</text>
+<text xml:space="preserve" text-anchor="start" x="832" y="-3937.62" font-family="Menlo" font-size="10.00">job</text>
+<text xml:space="preserve" text-anchor="start" x="982" y="-3937.62" font-family="Menlo" font-size="10.00" fill="#6b7785">bigint</text>
+<text xml:space="preserve" text-anchor="start" x="832" y="-3918.88" font-family="Menlo" font-size="10.00">nsexcatsources</text>
+<text xml:space="preserve" text-anchor="start" x="982" y="-3918.88" font-family="Menlo" font-size="10.00" fill="#6b7785">int</text>
+<text xml:space="preserve" text-anchor="start" x="832" y="-3900.12" font-family="Menlo" font-size="10.00">scalefacref</text>
+<text xml:space="preserve" text-anchor="start" x="982" y="-3900.12" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
+<text xml:space="preserve" text-anchor="start" x="832" y="-3881.38" font-family="Menlo" font-size="10.00">dxrmsfin</text>
+<text xml:space="preserve" text-anchor="start" x="982" y="-3881.38" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
+<text xml:space="preserve" text-anchor="start" x="832" y="-3862.62" font-family="Menlo" font-size="10.00">dyrmsfin</text>
+<text xml:space="preserve" text-anchor="start" x="982" y="-3862.62" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
+<text xml:space="preserve" text-anchor="start" x="832" y="-3843.88" font-family="Menlo" font-size="10.00">dxmedianfin</text>
+<text xml:space="preserve" text-anchor="start" x="982" y="-3843.88" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
+<text xml:space="preserve" text-anchor="start" x="832" y="-3825.12" font-family="Menlo" font-size="10.00">dymedianfin</text>
+<text xml:space="preserve" text-anchor="start" x="982" y="-3825.12" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
+<text xml:space="preserve" text-anchor="start" x="832" y="-3806.38" font-family="Menlo" font-size="10.00">field</text>
+<text xml:space="preserve" text-anchor="start" x="982" y="-3806.38" font-family="Menlo" font-size="10.00" fill="#6b7785">int</text>
+<text xml:space="preserve" text-anchor="start" x="832" y="-3787.62" font-family="Menlo" font-size="10.00">hp6</text>
+<text xml:space="preserve" text-anchor="start" x="982" y="-3787.62" font-family="Menlo" font-size="10.00" fill="#6b7785">int</text>
+<text xml:space="preserve" text-anchor="start" x="832" y="-3768.88" font-family="Menlo" font-size="10.00">hp9</text>
+<text xml:space="preserve" text-anchor="start" x="982" y="-3768.88" font-family="Menlo" font-size="10.00" fill="#6b7785">int</text>
+<text xml:space="preserve" text-anchor="start" x="832" y="-3750.12" font-family="Menlo" font-size="10.00">fid</text>
+<text xml:space="preserve" text-anchor="start" x="982" y="-3750.12" font-family="Menlo" font-size="10.00" fill="#6b7785">smallint</text>
+<text xml:space="preserve" text-anchor="start" x="832" y="-3731.38" font-family="Menlo" font-size="10.00">sca</text>
+<text xml:space="preserve" text-anchor="start" x="982" y="-3731.38" font-family="Menlo" font-size="10.00" fill="#6b7785">smallint</text>
+<text xml:space="preserve" text-anchor="start" x="832" y="-3712.62" font-family="Menlo" font-size="10.00">n_xsources_read_positive</text>
+<text xml:space="preserve" text-anchor="start" x="982" y="-3712.62" font-family="Menlo" font-size="10.00" fill="#6b7785">int</text>
+<text xml:space="preserve" text-anchor="start" x="832" y="-3693.88" font-family="Menlo" font-size="10.00">n_xsources_prefiltered</text>
+<text xml:space="preserve" text-anchor="start" x="982" y="-3693.88" font-family="Menlo" font-size="10.00" fill="#6b7785">int</text>
+<text xml:space="preserve" text-anchor="start" x="832" y="-3675.12" font-family="Menlo" font-size="10.00">n_xsources_snr_gt20</text>
+<text xml:space="preserve" text-anchor="start" x="982" y="-3675.12" font-family="Menlo" font-size="10.00" fill="#6b7785">int</text>
+<text xml:space="preserve" text-anchor="start" x="832" y="-3656.38" font-family="Menlo" font-size="10.00">usable_fraction</text>
+<text xml:space="preserve" text-anchor="start" x="982" y="-3656.38" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
+<text xml:space="preserve" text-anchor="start" x="832" y="-3637.62" font-family="Menlo" font-size="10.00">registration_px</text>
+<text xml:space="preserve" text-anchor="start" x="982" y="-3637.62" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
+<text xml:space="preserve" text-anchor="start" x="832" y="-3618.88" font-family="Menlo" font-size="10.00">core_fraction</text>
+<text xml:space="preserve" text-anchor="start" x="982" y="-3618.88" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
+<text xml:space="preserve" text-anchor="start" x="832" y="-3600.12" font-family="Menlo" font-size="10.00">ring_fraction</text>
+<text xml:space="preserve" text-anchor="start" x="982" y="-3600.12" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
+<text xml:space="preserve" text-anchor="start" x="832" y="-3581.38" font-family="Menlo" font-size="10.00">sciimage_gmedian</text>
+<text xml:space="preserve" text-anchor="start" x="982" y="-3581.38" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
+<text xml:space="preserve" text-anchor="start" x="832" y="-3562.62" font-family="Menlo" font-size="10.00">sciimage_gdatascale</text>
+<text xml:space="preserve" text-anchor="start" x="982" y="-3562.62" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
+<text xml:space="preserve" text-anchor="start" x="832" y="-3543.88" font-family="Menlo" font-size="10.00">sciimage_percentpixsat</text>
+<text xml:space="preserve" text-anchor="start" x="982" y="-3543.88" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
+<text xml:space="preserve" text-anchor="start" x="832" y="-3525.12" font-family="Menlo" font-size="10.00">sciimage_fwhm</text>
+<text xml:space="preserve" text-anchor="start" x="982" y="-3525.12" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
 </g>
 <!-- filters&#45;&gt;diffimmeta -->
 <g id="edge16" class="edge">
 <title>filters:e&#45;&gt;diffimmeta:w</title>
-<path fill="none" stroke="#b4bcc6" d="M171.39,-4519.89C223.1,-4525.68 207.31,-4593.42 261,-4615.5 337.46,-4646.94 376.91,-4659.33 447,-4615.5 688.85,-4464.28 618.22,-4301.77 728,-4038.5 779.74,-3914.41 693.55,-3753 828,-3753"/>
+<path fill="none" stroke="#b4bcc6" d="M171.39,-4519.89C223.1,-4525.68 207.31,-4593.42 261,-4615.5 337.46,-4646.94 376.91,-4659.33 447,-4615.5 688.85,-4464.28 618.15,-4301.74 728,-4038.5 779.7,-3914.62 693.76,-3753.5 828,-3753.5"/>
 <polygon fill="#b4bcc6" stroke="#b4bcc6" points="171.61,-4517.8 165.51,-4519.58 171.39,-4522 171.61,-4517.8"/>
 </g>
 <!-- l2files -->
@@ -636,7 +644,7 @@
 <!-- scas&#45;&gt;diffimmeta -->
 <g id="edge17" class="edge">
 <title>scas:e&#45;&gt;diffimmeta:w</title>
-<path fill="none" stroke="#b4bcc6" d="M162.46,-4434.77C358.19,-4415.76 106.68,-3636.34 261,-3498.5 291.83,-3470.97 416.17,-3470.97 447,-3498.5 614.81,-3648.37 336.19,-3851.63 504,-4001.5 578.25,-4067.81 646.19,-4058.24 728,-4001.5 832.21,-3929.23 701.18,-3734.25 828,-3734.25"/>
+<path fill="none" stroke="#b4bcc6" d="M162.46,-4434.77C358.19,-4415.76 106.68,-3636.34 261,-3498.5 291.83,-3470.97 416.17,-3470.97 447,-3498.5 614.81,-3648.37 336.19,-3851.63 504,-4001.5 578.25,-4067.81 646.18,-4058.21 728,-4001.5 832.06,-3929.38 701.39,-3734.75 828,-3734.75"/>
 <polygon fill="#b4bcc6" stroke="#b4bcc6" points="162.41,-4432.67 156.51,-4435.05 162.6,-4436.87 162.41,-4432.67"/>
 </g>
 <!-- scas&#45;&gt;l2files -->
@@ -761,7 +769,7 @@
 <!-- diffimages&#45;&gt;diffimmeta -->
 <g id="edge15" class="edge">
 <title>diffimages:e&#45;&gt;diffimmeta:w</title>
-<path fill="none" stroke="#5d6b7c" d="M700.49,-3959.5C754.37,-3959.48 770.58,-3959.25 828,-3959.25"/>
+<path fill="none" stroke="#5d6b7c" d="M700.49,-3959.5C754.37,-3959.52 770.58,-3959.75 828,-3959.75"/>
 <polygon fill="#5d6b7c" stroke="#5d6b7c" points="700.51,-3957.4 694.51,-3959.5 700.51,-3961.6 700.51,-3957.4"/>
 </g>
 <!-- sources -->
