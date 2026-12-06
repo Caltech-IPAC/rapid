@@ -10,9 +10,36 @@ Two worked examples, in plain commands, each ending in a result you can check: [
 
 ### What you need
 
-- A RAPID workstation (an SMDC login and `rapid_systems`' README, Setup, get you one), with `podman` (or `docker` under the same commands) and this checkout, your shell at its top. Its instance role carries the image pull, the reads of the public buckets and the RuBR-AT model, and, for the flight example, the team's database and Batch.
+- A RAPID workstation ([Connecting from a laptop](#connecting-from-a-laptop) is how you reach yours), with `podman` (or `docker` under the same commands) and this checkout, your shell at its top. Its instance role carries the image pull, the reads of the public buckets and the RuBR-AT model, and, for the flight example, the team's database and Batch.
 - At least 16 GB of memory (the difference peaked at 15.2 GB) and 3 GB of disk beside the image.
 - Network access to the public bucket `s3://stpubdata` (read unsigned) and to `https://roman-crds.stsci.edu` (the PSF stage's reference).
+
+### Connecting from a laptop
+
+A workstation has no port open to the internet. You sign in to SMDC (NASA's single sign-on, with MFA), take a role that is yours alone, and `ssh` runs inside an AWS Systems Manager session to the one workstation that role may reach. `scripts/rapidconnect` does this for you; it is one file and needs no checkout on the laptop. No ssh key of yours is stored on the workstation: at each connection the command hands AWS your public key for 60 seconds (EC2 Instance Connect).
+
+Before you start, an Operator of the team has to have done three things: arranged your SMDC sign-in, added you to the roster (which makes your login and your workstation), and sent you one `rapidconnect setup ...` line. To be added, tell them the login you would like and the address SMDC invited you with.
+
+Once, on your laptop (macOS shown; on Linux install the [AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html) and the [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html) from AWS):
+
+```sh
+brew install awscli session-manager-plugin
+mkdir -p ~/.local/bin
+curl -fsSL -o ~/.local/bin/rapidconnect https://raw.githubusercontent.com/Caltech-IPAC/rapid/main/scripts/rapidconnect
+chmod +x ~/.local/bin/rapidconnect        # ~/.local/bin must be on your PATH
+rapidconnect setup --login ... --account ... --start-url ...    # the line you were sent
+```
+
+`setup` writes two AWS profiles and an ssh block for `rapid-*` hosts, makes an ssh key for RAPID and signs you in through your browser. Then, and every day after:
+
+```sh
+rapidconnect auth        # when the sign-in has lapsed: SMDC asks every 8 to 10 hours
+ssh rapid-<login>        # your workstation; scp, rsync and VS Code Remote-SSH work the same way
+```
+
+A workstation stops by itself when idle, and any connection starts it again, which takes a few minutes. `rapidconnect lab` opens JupyterLab on it, `rapidconnect vscode` VS Code, `rapidconnect rdp` its desktop, and `rapidconnect dev` runs this repository's `scripts/dev.sh` there ([Working on a branch in a container](#working-on-a-branch-in-a-container)); `rapidconnect help` lists the rest. On the workstation, `psql` reaches the team's database with your own read-only login. To take a newer `rapidconnect`, run the `curl` line again.
+
+If `ssh` is refused: `rapidconnect whoami` shows whether you are signed in and as whom; a sign-in that names an address other than the one in the roster cannot take your role, and an Operator corrects the roster.
 
 ### A local test
 
@@ -223,23 +250,23 @@ What it leaves in place: every row the run's jobs wrote (the `*_official` views 
 
 The team's images are in the SMDC account's private registry, repository `rapid-pipeline`, tagged `<sha>-<base8>` for each commit of `main` built for Batch (`rapidctl pipeline build <sha>`; the full sha, then the first eight hex of the base image's digest, so one commit built on two bases has two tags); the image's commit is its `org.opencontainers.image.revision` label, which `scripts/dev.sh image rev` prints. You can build one yourself ([`containers/README.md`](containers/README.md)). The same workstation carries the rapid Python environment at `/opt/rapid/conda/envs/rapid` (`rapid_systems`' README, Python environments).
 
-To run a branch of this checkout, its tests included, in a container of the team's image on your workstation, without building an image: `rapid dev <command>` from your laptop (`rapid_systems`' `bin/rapid`), which syncs the workstation's checkout to the commit your laptop's checkout is on and runs `scripts/dev.sh <command>` there. The commands are dev.sh's (`scripts/dev.sh --help`, or `rapid dev --help`). The container mounts the checkout at `/code` ahead of the `rapidpipe` installed in the image (`PYTHONPATH`), so `rapidpipe`, `python -m pytest` and the stages run the checkout's code on the image's dependencies and tools, and `work/` at `/work`. A branch that changes `requirements.txt` needs a rebuilt image, since the image's libraries are the ones that run. The target is what the container runs against:
+To run a branch of this checkout, its tests included, in a container of the team's image on your workstation, without building an image: `rapidconnect dev <command>` from your laptop (`scripts/rapidconnect`, [Connecting from a laptop](#connecting-from-a-laptop); an Operator's `rapid dev` is the same), which syncs the workstation's checkout to the commit your laptop's checkout is on and runs `scripts/dev.sh <command>` there. The commands are dev.sh's (`scripts/dev.sh --help`, or `rapid dev --help`). The container mounts the checkout at `/code` ahead of the `rapidpipe` installed in the image (`PYTHONPATH`), so `rapidpipe`, `python -m pytest` and the stages run the checkout's code on the image's dependencies and tools, and `work/` at `/work`. A branch that changes `requirements.txt` needs a rebuilt image, since the image's libraries are the ones that run. The target is what the container runs against:
 
 - **`--target local`** (the default): a throwaway PostgreSQL 18 beside the container with `database/schema.sql` applied, `PG*` set to it, products under the work folder's `out/`. For the test suites and scratch runs. The work folder is yours, mounted at `/work`: inputs you hand the container and what you take out, with `out/` inside it as the pipeline's outputs root. It is `RAPID_DEV_WORK`, by default `rapid-work/` beside the checkout; set it once in your shell profile to put it elsewhere (`work/` inside the checkout is git-ignored).
 - **`--target deployed`**: `RAPID_PARAMETER_PATH=/rapid/pipeline`, so the container reaches the deployed database under the workstation's instance role (`rapid_systems`' `docs/workstation-submission.md`), with `RAPIDPIPE_OUTPUTS_ROOT` from your environment. A run there is a real run: use a dataset of your own.
 
 ```sh
-git push                                           # the workstation is synced to this commit
-rapid dev image pull                               # the newest pipeline image; `image pull TAG` for another
-rapid dev db start                                 # the throwaway database (stop, reset, status)
-rapid dev shell                                    # bash in a container, this checkout at /code
-rapid dev run -- python -m pytest tests/unit -q    # one command instead of a shell
-rapid dev run -- python -m pytest tests/db tests/cli -q
-rapid dev run --target deployed -- rapidpipe run show 7
-rapid dev --ref main shell                         # the main branch instead of your commit
+git push                                                  # the workstation is synced to this commit
+rapidconnect dev image pull                               # the newest pipeline image; `image pull TAG` for another
+rapidconnect dev db start                                 # the throwaway database (stop, reset, status)
+rapidconnect dev shell                                    # bash in a container, this checkout at /code
+rapidconnect dev run -- python -m pytest tests/unit -q    # one command instead of a shell
+rapidconnect dev run -- python -m pytest tests/db tests/cli -q
+rapidconnect dev run --target deployed -- rapidpipe run show 7
+rapidconnect dev --ref main shell                         # the main branch instead of your commit
 ```
 
-On the workstation itself the same commands are `scripts/dev.sh image pull`, `scripts/dev.sh db start` and so on, with `scripts/dev.sh sync REF` as the sync `rapid dev` does first. The image carries no git: commit from the workstation, not the container. For a VS Code session in the same container, open the checkout over Remote-SSH (`rapid vscode`), export `RAPID_DEV_IMAGE=$(scripts/dev.sh image pull)` in your login shell, and "Reopen in Container" with `.devcontainer/local` (starts the throwaway database itself) or `.devcontainer/deployed`.
+On the workstation itself the same commands are `scripts/dev.sh image pull`, `scripts/dev.sh db start` and so on, with `scripts/dev.sh sync REF` as the sync `rapidconnect dev` does first. The image carries no git: commit from the workstation, not the container. For a VS Code session in the same container, open the checkout over Remote-SSH (`rapid vscode`), export `RAPID_DEV_IMAGE=$(scripts/dev.sh image pull)` in your login shell, and "Reopen in Container" with `.devcontainer/local` (starts the throwaway database itself) or `.devcontainer/deployed`.
 
 ## Repository rules
 
