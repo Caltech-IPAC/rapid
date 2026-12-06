@@ -1,0 +1,835 @@
+#!/usr/bin/env bash
+# rapidconnect: a User's way from a laptop to their own RAPID workstation.
+# One file, no checkout needed: download it, make it executable, put it on
+# your PATH (README.md, "Connecting from a laptop").
+#
+#   rapidconnect setup --login L --account A --start-url U [--env E] [--region R]
+#                                           once: your AWS profiles, your ssh key, sign in, ssh config
+#   rapidconnect auth                       sign in again (SMDC asks every 8 to 10 hours)
+#   rapidconnect shell                      ssh to your workstation (plain `ssh <env>-<login>` does the same)
+#   rapidconnect ssh-config [--print]       install/update the ssh block for <env>-* hosts (setup does this)
+#   rapidconnect tunnel <host> [L[:R]]      port-forward local L -> your workstation's R over ssh
+#   rapidconnect rdp [host] [port]          forward to your workstation's desktop (local port 3390)
+#   rapidconnect lab                        JupyterLab on your workstation, tunnelled
+#   rapidconnect vscode [role] [path]       VS Code Remote-SSH onto your workstation (default path ~/rapid)
+#   rapidconnect dev [opts] <dev.sh args>   scripts/dev.sh on your workstation's checkout, synced
+#                                           first to your laptop's commit (image pull, db, shell, run)
+#   rapidconnect start                      start your workstation (ssh starts it too)
+#   rapidconnect status                     the environment's hosts (name, state, id, zone)
+#   rapidconnect whoami                     current AWS identity and settings
+#   rapidconnect help [command]             this help, or one command's usage
+#
+# How it reaches the host: no port is open to the internet. You sign in to
+# SMDC (single sign-on with MFA), take the role that is yours alone, and ssh
+# runs inside an AWS Systems Manager session to the one workstation that role
+# may reach. No ssh key of yours is stored on the host: at each connection
+# this command hands AWS your public key for 60 seconds (EC2 Instance
+# Connect), which is long enough to log in and no longer. A workstation
+# stops by itself when idle; any connection starts it again, which takes a
+# few minutes.
+#
+# Settings live in your AWS profile <env>-connect, which setup writes
+# (~/.aws/config): the region, the role, and your login on the hosts.
+# Environment (all optional):
+#   RAPID_ENV         the environment (default: rapid, production)
+#   RAPID_PROFILE     AWS profile (default: <env>-connect)
+#   RAPID_USER        your login on the hosts (default: the profile's rapid_login)
+#   RAPID_SSH_CONFIG  ssh config path (default: $HOME/.ssh/config)
+#   RAPID_SSH_KEY     the key pushed at each connection (default: $HOME/.ssh/id_rapidconnect)
+#
+# Requires: the aws CLI (version 2) and its session-manager-plugin; curl for
+# rapidconnect lab; the `code` CLI for rapidconnect vscode; FreeRDP for the desktop.
+set -euo pipefail
+
+SELF=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
+: "${RAPID_ENV:=rapid}"
+ENV_NAME=$RAPID_ENV
+: "${RAPID_PROFILE:=$ENV_NAME-connect}"
+: "${RAPID_SSH_KEY:=$HOME/.ssh/id_rapidconnect}"
+# SMDC's read-only sign-in, the one a User's role is taken from.
+SIGN_IN_ROLE=Project-Read-Only
+
+die() { echo "rapidconnect: $*" >&2; exit 1; }
+
+# One key of one profile in the AWS config file, read without a call to aws
+# (the ssh proxy runs this file at every connection).
+profile_key() { # <profile> <key>
+  awk -v want="[profile $1]" -v k="$2" '
+    /^\[/ { inside = ($0 == want) }
+    inside && $1 == k { sub(/^[^=]*=[ \t]*/, ""); print; exit }' "${AWS_CONFIG_FILE:-$HOME/.aws/config}" 2>/dev/null || true  # no config file yet: no value
+}
+: "${RAPID_USER:=$(profile_key "$RAPID_PROFILE" rapid_login)}"
+AWS_DEFAULT_REGION=$(profile_key "$RAPID_PROFILE" region)
+export AWS_DEFAULT_REGION
+need_setup() {
+  { [ -n "$RAPID_USER" ] && [ -n "$AWS_DEFAULT_REGION" ]; } ||
+    die "no profile $RAPID_PROFILE with a region and a rapid_login in your AWS config: run the 'rapidconnect setup ...' line you were sent"
+  [ -r "$RAPID_SSH_KEY.pub" ] || die "no ssh key at $RAPID_SSH_KEY: run the 'rapidconnect setup ...' line you were sent"
+}
+
+# ssh's ProxyCommand: this file's proxy verb, with the same environment and
+# profile, quoted for the shell ssh runs it in.
+PROXY="env AWS_PROFILE=$(printf %q "$RAPID_PROFILE") RAPID_PROFILE=$(printf %q "$RAPID_PROFILE") RAPID_ENV=$(printf %q "$RAPID_ENV") RAPID_SSH_KEY=$(printf %q "$RAPID_SSH_KEY") $(printf %q "$SELF") proxy"
+
+qualify() {
+  case "$1" in
+    "$ENV_NAME"-*) echo "$1" ;;
+    *)             echo "$ENV_NAME-$1" ;;
+  esac
+}
+
+# A call that changes state (a start, a session) only with a live sign-in.
+rapid_guard_account() {
+  aws sts get-caller-identity --profile "$RAPID_PROFILE" --query Account --output text >/dev/null 2>&1 ||
+    { echo "rapidconnect: not signed in (the sign-in is missing or has expired): rapidconnect auth" >&2; return 1; }
+}
+
+host_lookup() { # <name> -> "<instance-id>\t<state>" of the one instance of that Name tag and Group=rapid
+  local matches
+  matches=$(aws ec2 describe-instances --profile "$RAPID_PROFILE" \
+    --filters "Name=tag:Name,Values=$1" 'Name=tag:Group,Values=rapid' \
+              'Name=instance-state-name,Values=pending,running,stopping,stopped' \
+    --query 'Reservations[].Instances[].[InstanceId,State.Name]' --output text) ||
+    { echo "rapidconnect: describe-instances failed looking up $1" >&2; return 1; }
+  case $(printf '%s' "$matches" | grep -c .) in
+    1) printf '%s\n' "$matches" ;;
+    0) echo "rapidconnect: no instance is named $1" >&2; return 1 ;;
+    *) echo "rapidconnect: more than one instance is named $1; refusing to guess" >&2; return 1 ;;
+  esac
+}
+
+# A start, retried while the zone has no capacity for the type, for up to
+# RAPID_START_BUDGET seconds (default 600): workstation starts have been
+# refused InsufficientInstanceCapacity for minutes at a time.
+# Any other refusal ends it.
+host_start() { # <instance-id> <name>
+  local budget=${RAPID_START_BUDGET:-600} waited=0 err
+  while ! err=$(aws ec2 start-instances --profile "$RAPID_PROFILE" --instance-ids "$1" 2>&1 >/dev/null); do
+    [[ $err == *InsufficientInstanceCapacity* ]] || { echo "rapidconnect: $2 ($1) could not be started: ${err##*$'\n'}" >&2; return 1; }
+    [ "$waited" -lt "$budget" ] ||
+      { echo "rapidconnect: $2's zone had no capacity for its type for ${waited}s; run it again later" >&2; return 1; }
+    [ "$waited" != 0 ] || echo "rapidconnect: $2's zone has no capacity for its type; trying every 20 s for up to ${budget}s" >&2
+    sleep 20; waited=$((waited + 20))
+  done
+}
+
+host_wake() { # <name> -> its instance id once it runs and its SSM agent is online
+  local found id state ping
+  found=$(host_lookup "$1") || return 1
+  IFS=$'\t' read -r id state <<<"$found"
+  if [ "$state" != running ]; then
+    echo "rapidconnect: $1 ($id) is $state; starting it" >&2
+    [ "$state" != stopping ] || aws ec2 wait instance-stopped --profile "$RAPID_PROFILE" --instance-ids "$id" || true
+    [ "$state" = pending ] || host_start "$id" "$1" || return 1
+    aws ec2 wait instance-running --profile "$RAPID_PROFILE" --instance-ids "$id" ||
+      { echo "rapidconnect: $1 ($id) did not reach running" >&2; return 1; }
+  fi
+  for _ in $(seq 60); do
+    ping=$(aws ssm describe-instance-information --profile "$RAPID_PROFILE" --filters "Key=InstanceIds,Values=$id" \
+      --query 'InstanceInformationList[0].PingStatus' --output text 2>/dev/null) || ping=
+    [ "$ping" = Online ] && { echo "$id"; return 0; }
+    sleep 5
+  done
+  echo "rapidconnect: $1 ($id) runs but its SSM agent has not come online in 5 minutes" >&2; return 1
+}
+
+cmd_proxy() { # <host> <port> [login]: ssh's ProxyCommand (rapidconnect ssh-config), the host woken first
+  local id login=${3:-$RAPID_USER}
+  rapid_guard_account || exit 1
+  id=$(host_wake "${1:?usage: rapidconnect proxy HOST PORT [LOGIN]}") || exit 1
+  # The key for this connection: AWS holds it for this login on this host for
+  # 60 seconds, and sshd reads it there. Pushed after the wake, so the 60
+  # seconds are not spent while the host boots.
+  aws ec2-instance-connect send-ssh-public-key --profile "$RAPID_PROFILE" --instance-id "$id" \
+    --instance-os-user "$login" --ssh-public-key "file://$RAPID_SSH_KEY.pub" >/dev/null ||
+    { echo "rapidconnect: AWS refused your ssh key for $login on $1: is $1 your own workstation?" >&2; exit 1; }
+  exec aws ssm start-session --profile "$RAPID_PROFILE" --target "$id" \
+    --document-name AWS-StartSSHSession --parameters "portNumber=${2:-22}"
+}
+
+host_owner() { # <instance-id> -> the login in its rapid:owner tag (dies if absent/non-unique)
+  # Takes the already-resolved instance ID (from host_lookup), not a
+  # second Name/Group tag query: a second query can return a different
+  # instance count during a replacement's visibility window (a
+  # terminated-but-not-gone old instance alongside its replacement). The RDP
+  # credential belongs to the HOST'S owner, not whoever is driving this
+  # command: `rapidconnect rdp HOST` must print that host's owner and
+  # the owner's secret path. The tag is authoritative — it is what the
+  # host reads to decide whose desktop runs there (owner-desktop). No hostname-suffix fallback: a host with no
+  # rapid:owner tag (the admin and database hosts) is not a personal
+  # workstation, and inventing an owner from the name would print a
+  # plausible but nonexistent username/secret path.
+  local o
+  # shellcheck disable=SC2016  # the backticks are the query's own
+  o=$(aws ec2 describe-instances --profile "$RAPID_PROFILE" \
+        --instance-ids "$1" \
+        --query 'Reservations[].Instances[].Tags[?Key==`rapid:owner`].Value' \
+        --output text 2>/dev/null)
+  case "$o" in
+    "") die "host has no rapid:owner tag — not a personal workstation" ;;
+    *[[:space:]]*) die "host has a non-unique rapid:owner tag: $o" ;;
+    None) die "host has no rapid:owner tag — not a personal workstation" ;;
+    *) printf '%s' "$o" ;;
+  esac
+}
+
+port_arg() { # <value> <default> -> validated numeric local port
+  local p="${1:-$2}"
+  case "$p" in *[!0-9]*|'') echo "rapidconnect: local port must be numeric, got '$p'" >&2; return 1 ;; esac
+  { [ "$p" -ge 1 ] && [ "$p" -le 65535 ]; } || { echo "rapidconnect: local port out of range: $p" >&2; return 1; }
+  printf '%s' "$p"
+}
+
+open_url() { # <url> — best-effort default-browser open; the printed URL is the fallback
+  if command -v open >/dev/null 2>&1; then open "$1" 2>/dev/null || true
+  elif command -v xdg-open >/dev/null 2>&1; then xdg-open "$1" >/dev/null 2>&1 || true
+  fi
+}
+
+# What every ssh this file runs carries: the key the proxy pushes and no
+# other, and no host-key file (see render_ssh_config).
+SSH_OPTS=(-i "$RAPID_SSH_KEY" -o IdentitiesOnly=yes "${SSH_OPTS[@]}")
+
+cmd_auth() {
+  case "${1:-}" in -h|--help) echo "usage: rapidconnect auth   (sign in to SMDC in your browser)"; return 0 ;; esac
+  # The sign-in is the profile this one takes its role from.
+  local from
+  from=$(profile_key "$RAPID_PROFILE" source_profile)
+  aws sso login --profile "${from:-$RAPID_PROFILE}"
+}
+
+cmd_setup() { # --login L --account A --start-url U [--env E] [--region R]
+  local login="" account="" url="" region=us-east-1 env="$ENV_NAME" config session
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --login) login="${2:-}"; shift 2 ;;
+      --account) account="${2:-}"; shift 2 ;;
+      --start-url) url="${2:-}"; shift 2 ;;
+      --region) region="${2:-}"; shift 2 ;;
+      --env) env="${2:-}"; shift 2 ;;
+      -h|--help)
+        cat <<'EOF'
+usage: rapidconnect setup --login L --account A --start-url U [--env E] [--region R]
+
+Run once, with the line an Operator sent you. It
+  1. writes two AWS profiles to ~/.aws/config: <env>-sign-in (SMDC's
+     read-only sign-in) and <env>-connect (the role that is yours alone,
+     with the region and your login on the hosts);
+  2. makes an ssh key for RAPID, ~/.ssh/id_rapidconnect, if there is none.
+     It has no passphrase and needs none: it opens nothing by itself,
+     because no host stores it and only your signed-in role can hand it
+     to AWS, for 60 seconds a connection;
+  3. signs you in to SMDC in your browser;
+  4. writes the ssh block for <env>-* hosts into ~/.ssh/config.
+Then: ssh <env>-<login>. Safe to run again.
+EOF
+        return 0 ;;
+      *) die "setup: unknown argument '$1' (rapidconnect help setup)" ;;
+    esac
+  done
+  { [ -n "$login" ] && [ -n "$account" ] && [ -n "$url" ]; } || die "usage: rapidconnect setup --login L --account A --start-url U [--env E] [--region R]"
+  command -v aws >/dev/null || die "the aws CLI is not installed (README.md, Connecting from a laptop)"
+  command -v session-manager-plugin >/dev/null || die "the AWS session-manager-plugin is not installed (README.md, Connecting from a laptop)"
+  config=${AWS_CONFIG_FILE:-$HOME/.aws/config}
+  session=$env-sso
+  mkdir -p "$(dirname "$config")"
+  # The sign-in session, once: `aws configure set` cannot write this section.
+  if ! grep -qxF "[sso-session $session]" "$config" 2>/dev/null; then
+    printf '\n[sso-session %s]\nsso_start_url = %s\nsso_region = us-east-1\nsso_registration_scopes = sso:account:access\n' "$session" "$url" >> "$config"
+  fi
+  local p
+  p=$env-sign-in
+  aws configure set sso_session "$session" --profile "$p"
+  aws configure set sso_account_id "$account" --profile "$p"
+  aws configure set sso_role_name "$SIGN_IN_ROLE" --profile "$p"
+  aws configure set region "$region" --profile "$p"
+  p=$env-connect
+  aws configure set role_arn "arn:aws:iam::$account:role/$env-user-$login" --profile "$p"
+  aws configure set source_profile "$env-sign-in" --profile "$p"
+  aws configure set region "$region" --profile "$p"
+  aws configure set rapid_login "$login" --profile "$p"
+  echo "rapidconnect: wrote profiles $env-sign-in and $env-connect to $config"
+  if [ ! -r "$RAPID_SSH_KEY.pub" ]; then
+    mkdir -p "$(dirname "$RAPID_SSH_KEY")"; chmod 700 "$(dirname "$RAPID_SSH_KEY")"
+    ssh-keygen -q -t ed25519 -N '' -C "rapidconnect $login" -f "$RAPID_SSH_KEY"
+    echo "rapidconnect: made the ssh key $RAPID_SSH_KEY"
+  fi
+  # The rest runs as the environment just set up.
+  RAPID_ENV=$env RAPID_PROFILE=$env-connect RAPID_USER=$login "$SELF" auth
+  RAPID_ENV=$env RAPID_PROFILE=$env-connect RAPID_USER=$login "$SELF" ssh-config
+  echo "rapidconnect: done. Connect with:  ssh $env-$login"
+}
+
+cmd_shell() { # [host]
+  case "${1:-}" in -h|--help) echo "usage: rapidconnect shell [host]   (default: your workstation; ssh as your login)"; return 0 ;; esac
+  local host
+  host=$(qualify "${1:-$RAPID_USER}")
+  exec ssh -t "${SSH_OPTS[@]}" -o ConnectTimeout=900 -o ProxyCommand="$PROXY %h %p %r" "$RAPID_USER@$host"
+}
+
+# The managed block's markers, one block an environment.
+ssh_config_marker() { # BEGIN|END
+  if [ "$1" = BEGIN ]; then echo "# BEGIN RAPIDCONNECT $ENV_NAME (managed by rapidconnect ssh-config)"
+  else echo "# END RAPIDCONNECT $ENV_NAME"; fi
+}
+
+# ConnectTimeout 900: the whole wake runs inside the ProxyCommand, so the
+# timeout must outlast the start's capacity budget (RAPID_START_BUDGET) plus boot and the SSM-Online wait; a shorter one makes ssh give up
+# at the banner while the proxy is still probing for capacity.
+#
+# IdentityFile and IdentitiesOnly: ssh offers the one key the proxy has just
+# handed to AWS, and no other of yours.
+# The last three lines are one unit: host keys are not an
+# identity check here — the ssh peer is the SSM tunnel, and <env>-* names are
+# reused across releases, and a release gives a host new keys, so a real
+# known_hosts file turns every release into a host-key-changed failure. LogLevel ERROR suppresses the resulting
+# "Permanently added" notice; without it users delete the other two to quiet it.
+render_ssh_config() {
+  printf '%s\n' \
+    "$(ssh_config_marker BEGIN)" \
+    "Host $ENV_NAME-*" \
+    "  User $RAPID_USER" \
+    "  IdentityFile $RAPID_SSH_KEY" \
+    '  IdentitiesOnly yes' \
+    "  ProxyCommand $PROXY %h %p %r" \
+    '  ConnectTimeout 900' \
+    '  ServerAliveInterval 60' \
+    '  UserKnownHostsFile /dev/null' \
+    '  StrictHostKeyChecking no' \
+    '  LogLevel ERROR' \
+    "$(ssh_config_marker END)"
+}
+
+cmd_ssh_config() { # install/update a marked block in ~/.ssh/config
+  case "${1:-}" in
+    -h|--help)
+      echo "usage: rapidconnect ssh-config [--print]   (install/update SSH config, or print the managed block)"
+      return 0
+      ;;
+    --print)
+      [ $# -eq 1 ] || die "usage: rapidconnect ssh-config [--print]"
+      render_ssh_config
+      return 0
+      ;;
+    "") ;;
+    *) die "usage: rapidconnect ssh-config [--print]" ;;
+  esac
+
+  local config ssh_dir tmp begin end
+  config=${RAPID_SSH_CONFIG:-"$HOME/.ssh/config"}
+  ssh_dir=$(dirname "$config")
+  begin=$(ssh_config_marker BEGIN)
+  end=$(ssh_config_marker END)
+
+  if [ ! -d "$ssh_dir" ]; then
+    mkdir -p "$ssh_dir"
+    chmod 700 "$ssh_dir"
+  fi
+  tmp=$(mktemp "$ssh_dir/.rapid-ssh-config.XXXXXX")
+
+  if [ -f "$config" ]; then
+    # Remove only the block previously managed by this command. Store the
+    # retained lines so trailing separators can be normalized before the
+    # replacement block is appended.
+    if ! awk -v begin="$begin" -v end="$end" '
+      $0 == begin {
+        if (skip) exit 2
+        skip = 1
+        next
+      }
+      $0 == end {
+        if (!skip) exit 2
+        skip = 0
+        next
+      }
+      !skip { retained[++count] = $0 }
+      END {
+        if (skip) exit 2
+        while (count > 0 && retained[count] ~ /^[[:space:]]*$/) count--
+        for (i = 1; i <= count; i++) print retained[i]
+      }
+    ' "$config" > "$tmp"; then
+      rm -f "$tmp"
+      die "$config contains an incomplete RAPID managed block; fix it before retrying"
+    fi
+  fi
+
+  [ ! -s "$tmp" ] || printf '\n' >> "$tmp"
+  render_ssh_config >> "$tmp"
+  chmod 600 "$tmp"
+
+  # Preserve a deliberately symlinked config file; otherwise replace
+  # atomically within ~/.ssh.
+  if [ -L "$config" ]; then
+    cp "$tmp" "$config" || { rm -f "$tmp"; die "could not update $config"; }
+    rm -f "$tmp"
+    chmod 600 "$config"
+  else
+    mv "$tmp" "$config" || { rm -f "$tmp"; die "could not update $config"; }
+  fi
+  echo "rapidconnect: updated $config"
+}
+
+cmd_tunnel() { # <host> [local[:remote]] — foreground; ^C to close
+  case "${1:-}" in ""|-h|--help)
+    echo "usage: rapidconnect tunnel <host> [local[:remote]]   (default 15432:6432, the pooler on a host; runs until ^C)"; return 0 ;;
+  esac
+  local host port_l port_r spec="${2:-15432:6432}"
+  host=$(qualify "$1")
+  port_l=${spec%%:*}
+  port_r=${spec#*:}; [ "$port_r" = "$spec" ] && port_r=$port_l
+  echo "rapidconnect: forwarding localhost:$port_l -> $host:$port_r (^C to close)" >&2
+  # ServerAliveInterval: SSM idle-terminates quiet tunnels after ~20 min;
+  # SSH keepalives count as activity, so an idle forwarded connection
+  # (e.g. a psql prompt) survives indefinitely.
+  ssh -N \
+    "${SSH_OPTS[@]}" \
+    -o ServerAliveInterval=60 \
+    -o ProxyCommand="$PROXY %h %p %r" \
+    -L "$port_l:localhost:$port_r" "$RAPID_USER@$host"
+}
+
+cmd_rdp() { # [host] [local-port] — SSM port-forward to the host's headless RDP port
+  case "${1:-}" in -h|--help)
+    echo "usage: rapidconnect rdp [host] [local-port]   (default host: your workstation, local port 3390 = that host owner's headless session; foreground, ^C to close)"; return 0 ;;
+  esac
+  local host id port_l port_r=3390 a args=() state owner found
+  # Headless-only: there is no system GDM/remote-login path.
+  # --headless is still accepted, silently, as a no-op so an existing
+  # habit doesn't break.
+  for a in "$@"; do case "$a" in --headless) ;; *) args+=("$a") ;; esac; done
+  set -- "${args[@]+"${args[@]}"}"
+  port_l=$(port_arg "${2:-}" "$port_r") || exit 1
+  host=$(qualify "${1:-$RAPID_USER}"); rapid_guard_account || exit 1
+  # Capture first, then split: a process substitution would hide the
+  # lookup's rc.
+  found=$(host_lookup "$host") || exit 1
+  IFS=$'\t' read -r id state <<<"$found"
+  # A stopped workstation is the common case, not an error case: the
+  # fleet idle-stops personal boxes, and an attached RDP session does not
+  # count as activity. Without this check the command would print a full
+  # set of plausible connection instructions and then fail inside
+  # start-session with an opaque SSM "not connected" error. Detect it
+  # first and name the exact fix. Deliberately NOT auto-starting: a start
+  # costs money and takes minutes, and it should be the operator's
+  # explicit act.
+  case "$state" in
+    stopped)
+      die "$host is stopped — run: rapidconnect start ${host#"$ENV_NAME"-}   (then retry; SSM needs ~2 min after boot)" ;;
+    stopping)
+      die "$host is stopping — wait for it to reach stopped, then: rapidconnect start ${host#"$ENV_NAME"-}" ;;
+    pending)
+      die "$host is still booting — wait ~2 min for SSM to register, then retry" ;;
+  esac
+  # Resolve the owner BEFORE announcing the forward: host_owner refuses an
+  # ownerless host, and that refusal must land before any text claims a
+  # session is being set up — printing "forwarding ..." and then dying is
+  # confusing (looks like the forward started and then broke).
+  owner=$(host_owner "$id")
+  # Raw SSM port-forwarding has no keepalive mechanism (unlike the SSH
+  # tunnels above): a connection idle ~20 min is terminated by SSM.
+  # Rerun this command to reconnect. Kept raw (not SSH) deliberately —
+  # it needs only SSO, no key setup, and works against hosts without sshd.
+  echo "rapidconnect: forwarding localhost:$port_l -> $host:$port_r over SSM (^C to close)" >&2
+  # Client: FreeRDP (brew install freerdp) — remote-login mode redirects the
+  # client to the session's handover daemon with one-time credentials, and
+  # Microsoft's macOS client (Windows App / Remote Desktop) garbles them
+  # (gnome-remote-desktop#215, open since 2024 → error 0x207 after the
+  # gate password). sdl-freerdp works, Windows App fails (observed 2026-08-16).
+  # Flags: dynamic-resolution follows window resizes, clipboard = text
+  # both ways, auto-reconnect rides out tunnel blips, network:auto lets
+  # FreeRDP pick quality for the measured RTT.
+  # No /gfx codec flag: the server's H264 path is VAAPI-only and EC2 has
+  # no GPU, so it always software-encodes RemoteFX progressive whatever the
+  # client advertises. /cert:ignore because the endpoint is authenticated
+  # by the SSM tunnel, not the self-signed per-host cert.
+  # gnome-remote-desktop-headless
+  # in the owner's lingering session on 3390 — one per-user credential, no
+  # gate password, no GDM, session persists across disconnects. On every
+  # workstation, a User's included (owner-desktop).
+  # The credential is the TARGET host's owner's, never the caller's:
+  # `rapidconnect rdp HOST` must print the owner's username and secret
+  # path, or the printed instructions simply cannot authenticate. (owner
+  # already resolved above, before the forwarding announcement.)
+  echo "rapidconnect: connect with  sdl-freerdp /v:127.0.0.1:$port_l /u:$owner /cert:ignore /dynamic-resolution +clipboard +auto-reconnect /network:auto /title:$host  (FreeRDP, not Windows App — see comment)" >&2
+  # One password, held in Secrets Manager and readable with the same SSO
+  # role this command already used.
+  echo "rapidconnect: RDP password for $owner:  aws secretsmanager get-secret-value --secret-id $ENV_NAME/rdp/user/$owner --query SecretString --output text --profile $RAPID_PROFILE" >&2
+  [ "$owner" = "$RAPID_USER" ] || \
+    echo "rapidconnect: note — that is $host's owner ($owner), not you; you need $owner's password to log in" >&2
+  aws ssm start-session --profile "$RAPID_PROFILE" --target "$id" \
+    --document-name AWS-StartPortForwardingSession \
+    --parameters "{\"portNumber\":[\"$port_r\"],\"localPortNumber\":[\"$port_l\"]}"
+}
+
+cmd_lab() { # [role] — JupyterLab on the caller's own workstation, tunnelled over SSM
+  case "${1:-}" in -h|--help)
+    cat <<'EOF'
+usage: rapidconnect lab [role]   (default role: your own VM; foreground, ^C to close; opens http://lab.localhost:<local-port>/lab)
+
+Starts JupyterLab on a personal RAPID workstation and opens a local
+tunnel to it, both riding ssh-over-SSM (AWS-StartSSHSession, the same
+path as `rapidconnect tunnel`/`rapid psql`) through your own SSH key — never
+AWS-StartInteractiveCommand/Run-As, whose sessions transcript to S3
+. A cold-stopped
+box is started and waited for before the launch.
+
+SECURITY POSTURE: the notebook server runs TOKEN-LESS
+(--ServerApp.token=''), bound to 127.0.0.1 on a single-user box.
+Nothing secret ever appears in a URL, log, or SSM transcript, because
+there is no token to appear: authentication is entirely upstream of
+Jupyter — the ssh key AWS holds for your login alone, plus the SSO-gated SSM session
+authorization. Anyone who can already open this tunnel already has a
+shell on the box, so this grants no new access. Residual risk: exactly
+that population reaches a token-less notebook instead of a token-gated
+one. There is no shared JupyterHub — each person runs JupyterLab on
+their own workstation, which is what makes single-user assumption
+sound.
+
+Local port: 8888, falling back to 8889 if 8888 is already bound
+locally (this command still fails, naming the holder, if 8889 is also
+taken — two concurrent `rapidconnect lab` sessions on one laptop is not a
+supported shape). Remote server PID is tracked in ~/.rapid-lab.pid on
+the host; a second launch while a live server holds that file is
+refused. ^C tears down the local tunnel AND stops the remote server
+(a follow-up ssh kill) — no orphaned process either side.
+
+Idle-stop note: persistent kernel CPU normally defeats the personal
+VM's compute-idle signal, but a notebook sitting open with no running
+cell can still read as idle+empty and re-park the box mid-session
+(its idle-stop alarm) — recorded as acceptable behavior, not a
+bug; just rerun `rapidconnect lab` to reconnect.
+EOF
+    return 0 ;;
+  esac
+  local host id local_port=8888 pid_ssh_pid remote_port=8888
+  host=$(qualify "${1:-$RAPID_USER}")
+  rapid_guard_account || exit 1   # starting a stopped instance mutates AWS state
+
+  # --- Cold start: wait for running + SSM-ready, never sleep-and-hope ---
+  id=$(host_wake "$host") || exit 1
+
+  # --- Local port: deterministic 8888, documented single fallback 8889 ---
+  local holder
+  if lsof -nP -iTCP:"$local_port" -sTCP:LISTEN >/dev/null 2>&1; then
+    if [ "$local_port" = 8888 ] && ! lsof -nP -iTCP:8889 -sTCP:LISTEN >/dev/null 2>&1; then
+      echo "rapidconnect: local port 8888 is in use — falling back to 8889" >&2
+      local_port=8889
+    else
+      holder=$(lsof -nP -iTCP:"$local_port" -sTCP:LISTEN | awk 'NR==2 {print $1"("$2")"}')
+      die "local port $local_port (and its 8889 fallback, if that's what's busy) already held by ${holder:-another process} — close it or pick a quiet laptop"
+    fi
+  fi
+
+  # --- Remote launch, over ssh (AWS-StartSSHSession — never Run-As/
+  # AWS-StartInteractiveCommand: those transcript session content to S3,
+  # and a tokened URL in that transcript would be a secret in a readable
+  # record; token-less Jupyter sidesteps the question, but the launch path
+  # itself is chosen to keep the same guarantee). The remote script:
+  #   - detects a stale PID file (process gone) and cleans it up;
+  #   - refuses a second concurrent launch if a live server holds it;
+  #   - launches jupyter-lab from the rapid-python env by ABSOLUTE PATH
+  #     (/opt/rapid/conda/envs/rapid) rather than relying
+  #     on shell activation — /etc/profile.d only fires for login shells,
+  #     and its auto-`micromamba activate` is gated on an INTERACTIVE
+  #     shell besides (etc/profile.d/rapid-micromamba.sh), neither of which a plain
+  #     `ssh host 'cmd'` is.
+  local envpy=/opt/rapid/conda/envs/rapid/bin
+  local remote_script
+  remote_script=$(cat <<EOF
+set -e
+pidfile="\$HOME/.rapid-lab.pid"
+if [ -f "\$pidfile" ]; then
+  oldpid=\$(cat "\$pidfile" 2>/dev/null || true)
+  if [ -n "\$oldpid" ] && kill -0 "\$oldpid" 2>/dev/null; then
+    echo "RAPID_LAB_ALREADY_RUNNING \$oldpid"
+    exit 0
+  fi
+  echo "rapidconnect: stale PID file (\$oldpid not running) — cleaning up" >&2
+  rm -f "\$pidfile"
+fi
+# local_hostnames: Jupyter's Host-header check (allow_remote_access=False)
+# only trusts localhost/127.0.0.1; the lab.localhost URL we print 403s
+# without this. Bind stays 127.0.0.1 — this widens the accepted name, not
+# the listener.
+nohup $envpy/jupyter-lab --ServerApp.token='' --ip=127.0.0.1 --port=$remote_port \\
+  --ServerApp.local_hostnames="['localhost','lab.localhost']" \\
+  --no-browser >"\$HOME/.rapid-lab.log" 2>&1 &
+newpid=\$!
+echo "\$newpid" > "\$pidfile"
+echo RAPID_LAB_STARTED "\$newpid"
+EOF
+)
+  local script_b64 launch_out
+  script_b64=$(printf '%s' "$remote_script" | base64 | tr -d '\n')
+  echo "rapidconnect: launching JupyterLab on $host..." >&2
+  launch_out=$(ssh \
+    "${SSH_OPTS[@]}" \
+    -o ProxyCommand="$PROXY %h %p %r" \
+    "$RAPID_USER@$host" "echo $script_b64 | base64 -d | bash") \
+    || die "remote launch failed over ssh-over-SSM (does 'ssh $host' work?)"
+  # we_started_server gates cleanup_lab's remote-kill half: an invocation
+  # that only REUSED an already-running server must never kill it on its
+  # own exit: a second session's ^C took down the first session's
+  # still-in-use server (observed 2026-08-01).
+  local we_started_server=""
+  case "$launch_out" in
+    RAPID_LAB_ALREADY_RUNNING*)
+      echo "rapidconnect: a JupyterLab server is already running on $host (${launch_out#RAPID_LAB_ALREADY_RUNNING }) — reusing it" >&2 ;;
+    RAPID_LAB_STARTED*)
+      we_started_server=1
+      echo "rapidconnect: started JupyterLab on $host (pid ${launch_out#RAPID_LAB_STARTED })" >&2 ;;
+    *)
+      # Unrecognized output: the remote script may still have spawned a
+      # server before whatever went wrong — best-effort kill it by PID
+      # file rather than leaving a process this run never tracked.
+      ssh \
+        "${SSH_OPTS[@]}" \
+        -o ConnectTimeout=10 \
+        -o ProxyCommand="$PROXY %h %p %r" \
+        "$RAPID_USER@$host" \
+        'pidfile="$HOME/.rapid-lab.pid"; [ -f "$pidfile" ] && kill "$(cat "$pidfile")" 2>/dev/null; rm -f "$pidfile"' \
+        2>/dev/null || true
+      die "unexpected remote launch output: $launch_out (attempted remote cleanup)"
+      ;;
+  esac
+
+  # --- Tunnel: one ssh process, foreground; its lifetime IS the session ---
+  echo "rapidconnect: tunnelling localhost:$local_port -> $host:127.0.0.1:$remote_port over SSM (^C to close)" >&2
+  ssh -N \
+    "${SSH_OPTS[@]}" \
+    -o ServerAliveInterval=60 \
+    -o ProxyCommand="$PROXY %h %p %r" \
+    -L "$local_port:127.0.0.1:$remote_port" "$RAPID_USER@$host" &
+  pid_ssh_pid=$!
+
+  # Cleanup: kill the local tunnel, then — ONLY if this invocation
+  # started the server (we_started_server; a reusing invocation owns
+  # nothing remote) — a best-effort follow-up ssh to kill the REMOTE
+  # server and drop its PID file. ^C must leave no orphaned remote
+  # process this run created.
+  cleanup_lab() {
+    kill "$pid_ssh_pid" 2>/dev/null || true
+    [ -n "$we_started_server" ] || return 0
+    ssh \
+      "${SSH_OPTS[@]}" \
+      -o ConnectTimeout=10 \
+      -o ProxyCommand="$PROXY %h %p %r" \
+      "$RAPID_USER@$host" \
+      'pidfile="$HOME/.rapid-lab.pid"; [ -f "$pidfile" ] && kill "$(cat "$pidfile")" 2>/dev/null; rm -f "$pidfile"' \
+      2>/dev/null || echo "rapidconnect: WARNING — could not confirm remote JupyterLab was stopped on $host; check by hand: rapidconnect shell $host" >&2
+  }
+  trap cleanup_lab EXIT
+  trap 'exit 130' INT TERM   # untrapped signal would skip the EXIT trap
+
+  # lab.localhost: same trick as cmd_grafana — any *.localhost resolves to
+  # loopback (RFC 6761), so the URL is readable with no hosts edit. The
+  # readiness poll uses the SAME URL the browser gets, so a Host-check
+  # regression (local_hostnames above) fails here, not in the browser.
+  local url="http://lab.localhost:$local_port/lab"
+
+  # Poll the local end until the server actually answers — never print
+  # the URL before the tunnel AND the server behind it are both up.
+  local ready="" code
+  for _ in $(seq 1 30); do
+    code=$(curl -s -o /dev/null -w '%{http_code}' "$url" 2>/dev/null) || code=""
+    case "$code" in 2*|3*) ready=1; break ;; esac
+    sleep 1
+  done
+  [ -n "$ready" ] || die "tunnel came up but JupyterLab never answered at $url (last HTTP code: ${code:-none}) — check $host:~/.rapid-lab.log"
+
+  echo "rapidconnect: $url"
+  open_url "$url"
+  wait "$pid_ssh_pid"
+}
+
+cmd_vscode() { # [role] [path] — VS Code Remote-SSH onto a workstation
+  case "${1:-}" in -h|--help)
+    cat <<'EOF'
+usage: rapidconnect vscode [role] [path]   (default role: your own VM; default path: /home/$RAPID_USER/rapid)
+
+Cold-starts the workstation if needed, waits for SSM-Online, then opens
+VS Code connected to it over Remote-SSH — which rides the same
+ssh-over-SSM path as `rapidconnect shell`/`rapidconnect lab` via the managed
+`Host <env>-*` config block (`rapidconnect setup` writes it). Unlike `rapidconnect lab` there is no
+tunnel, no remote server launch, and no teardown: VS Code owns the
+connection and this command returns as soon as it has launched.
+
+To work inside the pipeline image, connect first, then use the Dev
+Containers extension's "Reopen in Container" on a checkout carrying a
+devcontainer config (podman on the fleet: set dev.containers.dockerPath).
+
+Idle-stop note (same as rapidconnect lab): a connected VS Code window normally
+keeps the box non-idle, but if the box re-parks, reconnect by rerunning
+this command.
+
+Requires the `code` CLI on your laptop (VS Code: "Shell Command:
+Install 'code' command in PATH").
+EOF
+    return 0 ;;
+  esac
+  local host id path
+  host=$(qualify "${1:-$RAPID_USER}")
+  path="${2:-/home/$RAPID_USER/rapid}"
+  command -v code >/dev/null || die "the 'code' CLI is not on PATH (VS Code: Shell Command: Install 'code' command in PATH)"
+  rapid_guard_account || exit 1   # starting a stopped instance mutates AWS state
+
+  # --- Cold start: wait for running + SSM-ready ---
+  id=$(host_wake "$host") || exit 1
+
+  echo "rapidconnect: opening VS Code on $host:$path" >&2
+  code --remote "ssh-remote+$host" "$path"
+}
+
+cmd_dev() { # [--ref REF|--no-sync] [--role ROLE] [--checkout PATH] [--work PATH] <dev.sh args...>
+  case "${1:-}" in ""|-h|--help)
+    cat <<'EOF'
+usage: rapidconnect dev [--ref REF | --no-sync] [--role ROLE] [--checkout PATH] [--work PATH] <dev.sh args...>
+
+Runs rapid's scripts/dev.sh on a workstation's checkout of rapid, over
+the same ssh-over-SSM path as `rapidconnect lab`/`rapidconnect vscode`, after syncing
+that checkout to a pushed commit: by default the commit your CURRENT
+DIRECTORY's rapid checkout is on (so `git push` then `rapidconnect dev shell`
+puts the workstation on what you are looking at), --ref for another
+branch or commit, --no-sync to leave the workstation checkout alone.
+The sync refuses a workstation tree with uncommitted changes and says
+"you forgot to push?" for a commit origin does not have.
+
+  rapidconnect dev image latest                   Print the newest pipeline image tag in the registry.
+  rapidconnect dev image pull [TAG]               Pull the newest pipeline image (or TAG) onto the
+                                           workstation and remember it for shell and run.
+  rapidconnect dev image rev                      The commit the image was built from (what a Batch
+                                           job runs) beside the checkout's (what shell and
+                                           run run: the checkout is mounted over the package).
+  rapidconnect dev db start                       The throwaway database on the workstation; `start`
+                                           keeps one already running, `stop` deletes it,
+                                           data and all, `reset` is both, `status`.
+  rapidconnect dev shell [--target local|deployed]
+                                           An interactive bash session in a container of the
+                                           image, the checkout at /code over the package
+                                           installed in the image. The target is what the container
+                                           runs against: the throwaway database (local, the
+                                           default; started if it is not) or the deployed
+                                           one (deployed).
+  rapidconnect dev run [--target local|deployed] -- CMD [ARGS...]
+                                           Start the container, run one command, exit,
+                                           e.g. rapidconnect dev run -- python -m pytest tests/unit -q
+  rapidconnect dev --ref main shell               Sync the workstation to origin/main instead of
+                                           your commit, then start a shell there.
+
+Defaults: your own VM (--role, as `rapidconnect vscode`), checkout
+/home/$RAPID_USER/rapid (--checkout, or RAPID_DEV_CHECKOUT), and
+dev.sh's own work folder, rapid-work/ beside that checkout on the
+workstation (--work, or RAPID_DEV_WORK; a workstation path, mounted at
+/work in the container, with out/ inside it as the outputs root). Set
+the two variables once in your laptop's shell profile to stop passing
+them. The commands themselves are rapid's (scripts/dev.sh --help there).
+EOF
+    return 0 ;;
+  esac
+  local ref="" sync=1 role="$RAPID_USER" checkout="${RAPID_DEV_CHECKOUT:-/home/$RAPID_USER/rapid}" work="${RAPID_DEV_WORK:-}"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --ref) ref="${2:-}"; [ -n "$ref" ] || die "--ref needs a value"; shift 2 ;;
+      --no-sync) sync=0; shift ;;
+      --role) role="${2:-}"; [ -n "$role" ] || die "--role needs a value"; shift 2 ;;
+      --checkout) checkout="${2:-}"; [ -n "$checkout" ] || die "--checkout needs a value"; shift 2 ;;
+      --work) work="${2:-}"; [ -n "$work" ] || die "--work needs a value"; shift 2 ;;
+      *) break ;;
+    esac
+  done
+  [ $# -gt 0 ] || die "rapidconnect dev: a dev.sh command is required (image, sync, db, shell, run)"
+  if [ "$sync" = 1 ] && [ -z "$ref" ]; then
+    # The laptop's own commit: the current directory must be a rapid checkout
+    # (origin ends in /rapid or /rapid.git), never another repository.
+    local origin
+    origin=$({ git rev-parse --show-toplevel >/dev/null 2>&1 && git remote get-url origin 2>/dev/null; } || true)
+    case "$origin" in
+      */rapid|*/rapid.git) ref=$(git rev-parse HEAD) ;;
+      *) die "rapidconnect dev: run it inside a checkout of Caltech-IPAC/rapid (to sync the workstation to its commit), or pass --ref REF or --no-sync" ;;
+    esac
+  fi
+  local host id
+  host=$(qualify "$role")
+  rapid_guard_account || exit 1   # starting a stopped instance mutates AWS state
+  id=$(host_wake "$host") || exit 1
+
+  # Quote every dev.sh argument for the remote shell; `-t` gives `shell` its terminal.
+  local remote quoted
+  quoted=$(printf '%q ' "$@")
+  remote="cd $(printf '%q' "$checkout") || { echo \"rapidconnect dev: no checkout at $checkout on $host (clone rapid there, or --checkout)\" >&2; exit 1; }"
+  # The work folder is a workstation path; dev.sh reads it from its environment there.
+  [ -n "$work" ] && remote="$remote && export RAPID_DEV_WORK=$(printf '%q' "$work")"
+  # dev.sh's registry is the environment's, in its region.
+  remote="$remote && export AWS_DEFAULT_REGION=$AWS_DEFAULT_REGION RAPID_DEV_REPOSITORY=$ENV_NAME-pipeline"
+  [ "$sync" = 1 ] && remote="$remote && scripts/dev.sh sync $(printf '%q' "$ref")"
+  remote="$remote && exec scripts/dev.sh $quoted"
+  echo "rapidconnect: $host:$checkout$([ -n "$work" ] && echo ", work $work")$([ "$sync" = 1 ] && echo ", syncing to ${ref:0:12}")" >&2
+  exec ssh -t "${SSH_OPTS[@]}" -o ProxyCommand="$PROXY %h %p %r" "$RAPID_USER@$host" "$remote"
+}
+
+cmd_start() { # [host]
+  case "${1:-}" in -h|--help) echo "usage: rapidconnect start [host]   (default: your workstation)"; return 0 ;; esac
+  local host id found
+  host=$(qualify "${1:-$RAPID_USER}"); rapid_guard_account || exit 1
+  found=$(host_lookup "$host") || exit 1
+  IFS=$'\t' read -r id _ <<<"$found"
+  host_start "$id" "$host" || exit 1
+  echo "$id	pending"
+}
+
+cmd_status() {
+  case "${1:-}" in -h|--help) echo "usage: rapidconnect status   (the environment's hosts)"; return 0 ;; esac
+  # shellcheck disable=SC2016  # the backticks are the query's own
+  aws ec2 describe-instances --profile "$RAPID_PROFILE" \
+    --filters "Name=tag:rapid:env,Values=$ENV_NAME" \
+              "Name=tag:Group,Values=rapid" \
+              "Name=instance-state-name,Values=pending,running,stopping,stopped" \
+    --query 'Reservations[].Instances[].[Tags[?Key==`Name`]|[0].Value,State.Name,InstanceId,Placement.AvailabilityZone]' \
+    --output table
+}
+
+cmd_whoami() {
+  case "${1:-}" in -h|--help) echo "usage: rapidconnect whoami"; return 0 ;; esac
+  echo "RAPID_ENV=$RAPID_ENV  RAPID_USER=$RAPID_USER  RAPID_PROFILE=$RAPID_PROFILE  region=$AWS_DEFAULT_REGION"
+  aws sts get-caller-identity --profile "$RAPID_PROFILE" --output table 2>/dev/null \
+    || echo "no live session for '$RAPID_PROFILE' — run: rapidconnect auth"
+}
+
+cmd_help() {
+  if [ $# -ge 1 ] && [ "$1" != "help" ]; then
+    # Per-command usage comes from the command itself.
+    dispatch "$1" --help
+    return
+  fi
+  sed -n '2,/^set -euo pipefail$/p' "$0" |
+    sed '$d; s/^# \{0,1\}//'
+}
+
+dispatch() {
+  local cmd="$1"; shift
+  case "$cmd" in
+    setup)       cmd_setup  "$@"; return ;;
+    help|-h|--help) cmd_help "$@"; return ;;
+    auth)        cmd_auth   "$@"; return ;;
+  esac
+  case "${1:-}" in -h|--help) ;; *) need_setup ;; esac
+  case "$cmd" in
+    shell)       cmd_shell  "$@" ;;
+    ssh-config)  cmd_ssh_config "$@" ;;
+    tunnel)      cmd_tunnel "$@" ;;
+    rdp)         cmd_rdp    "$@" ;;
+    lab)         cmd_lab    "$@" ;;
+    vscode)      cmd_vscode "$@" ;;
+    dev)         cmd_dev    "$@" ;;
+    start)       cmd_start  "$@" ;;
+    status)      cmd_status "$@" ;;
+    whoami)      cmd_whoami "$@" ;;
+    proxy)       cmd_proxy  "$@" ;;
+    stop)        die "a workstation stops by itself when idle; a User's role cannot stop one" ;;
+    *) die "unknown command '$cmd' — try: rapidconnect help" ;;
+  esac
+}
+
+[ $# -ge 1 ] || { cmd_help; exit 2; }
+dispatch "$@"

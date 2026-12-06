@@ -11,7 +11,7 @@
 #                                          this checkout's (what shell and run run).
 #   scripts/dev.sh sync [REF]              Fetch origin and check this checkout out at REF (a
 #                                          branch, tracking origin's; or a commit, detached);
-#                                          refuses a dirty working tree. `rapid dev` runs it
+#                                          refuses a dirty working tree. `rapidconnect dev` runs it
 #                                          first with the laptop's own commit.
 #   scripts/dev.sh db start|stop|reset|status
 #                                          A throwaway PostgreSQL 18 with database/schema.sql
