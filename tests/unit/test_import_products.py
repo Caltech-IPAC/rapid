@@ -100,7 +100,7 @@ def catalog(path: Path, sumrat=None, rb=None, snr=None) -> None:
 SEXTRACTOR = ("NUMBER", "FLAGS", "XWIN_IMAGE", "YWIN_IMAGE", "ALPHAWIN_J2000", "DELTAWIN_J2000",
               "AWIN_WORLD", "BWIN_WORLD", "AWIN_IMAGE", "BWIN_IMAGE", "FWHM_IMAGE")
 EXTRA = ("RB_SCORE", "NNEG", "NBAD", "SUMRAT", "SHARPNESS", "ROUNDNESS1", "ROUNDNESS2", "FLUX_FIT",
-         "SNR_FIT", "REDUCED_CHI2", "N_PIXELS_FIT", "FLAGS_FIT", "CFIT", "RB_LABEL")
+         "SNR_FIT", "REDUCED_CHI2", "N_PIXELS_FIT", "FLAGS_FIT", "CFIT", "RB_LABEL", "X_FIT", "Y_FIT")
 
 
 def sextractor_catalog(path: Path, rows: list[dict], extra: bool = True) -> None:
@@ -130,11 +130,12 @@ def sextractor_catalog(path: Path, rows: list[dict], extra: bool = True) -> None
 
 #: dev's loader's cuts on a 65-pixel image: kept, at the edge, sumrat <= 0.4, rb missing
 #: (-999, never cut), rb <= 0, aperture S/N <= 5.
-XSOURCES_POSITIVE = [{"x": 10.0, "y": 20.0, "snr": 20.0, "SUMRAT": 0.9, "RB_SCORE": 0.8, "RB_LABEL": 1},
+XSOURCES_POSITIVE = [{"x": 10.0, "y": 20.0, "snr": 20.0, "SUMRAT": 0.9, "RB_SCORE": 0.8, "RB_LABEL": 1,
+                      "X_FIT": 9.02, "Y_FIT": 19.03},
                      {"x": 1.5, "y": 20.0, "snr": 20.0, "SUMRAT": 0.9},
                      {"x": 12.0, "y": 20.0, "snr": 20.0, "SUMRAT": 0.2},
                      {"x": 14.0, "y": 20.0, "snr": 20.0, "SUMRAT": 0.9, "RB_SCORE": -999.0,
-                      "RB_LABEL": -1, "FLUX_FIT": -999.0},
+                      "RB_LABEL": -1, "FLUX_FIT": -999.0, "X_FIT": -999.0, "Y_FIT": -999.0},
                      {"x": 16.0, "y": 20.0, "snr": 20.0, "SUMRAT": 0.9, "RB_SCORE": 0.0},
                      {"x": 18.0, "y": 20.0, "snr": 3.0, "SUMRAT": 0.9}]
 XSOURCES_NEGATIVE = [{"x": 30.0, "y": 30.0, "snr": 9.0, "SUMRAT": 0.7, "RB_SCORE": 0.6, "FLAGS_FIT": 4}]
@@ -506,6 +507,8 @@ def test_xsources_are_devs_loaders_rows_with_the_extra_columns_dev_wrote(tmp_pat
         (1, 1, True), (2, 4, True), (3, 1, False)]
     assert (rows[0]["rb"], rows[0]["rblabel"], rows[0]["sumrat"]) == (0.8, 1, 0.9)
     assert rows[1]["rb"] is None and rows[1]["fluxfit"] is None and rows[1]["rblabel"] == -1
+    assert (rows[0]["xfit"], rows[0]["yfit"]) == pytest.approx((9.02, 19.03))   # dev's X_FIT, Y_FIT
+    assert rows[1]["xfit"] is None and rows[1]["yfit"] is None                  # its -999, unfitted
     assert (rows[2]["rb"], rows[2]["flagsfit"], rows[2]["fluxap1"]) == (0.6, 4, 100.0)
     assert {(r["pid"], r["expid"]) for r in rows} == {(EPOCHS[0]["pid"], EPOCHS[0]["expid"])}
     for row in rows:
@@ -522,6 +525,7 @@ def test_a_catalog_without_devs_extra_columns_loads_them_null_and_is_not_cut_on_
     # Only the edge and the aperture S/N cut: rows 1, 3, 4 and 5 stay.
     assert [r["num"] for r in rows] == [1, 3, 4, 5]
     assert all(r["sumrat"] is None and r["rb"] is None for r in rows)
+    assert all(r["xfit"] is None and r["yfit"] is None for r in rows)
 
 
 def test_one_sextractor_catalog_without_the_other_is_rejected_65(tmp_path, source):

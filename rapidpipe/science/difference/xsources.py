@@ -27,7 +27,7 @@
   ones `dev` wrote into its catalogs, read back as the loader reads them
   (:func:`catalog_extra_columns`).
 
-Three things differ from `dev`:
+Five things differ from `dev`:
 
 - A missing value is NaN in memory and null in ``xsources``, where `dev`
   writes ``-999`` into its text catalog and its loader loads NULL. The
@@ -42,6 +42,9 @@ Three things differ from `dev`:
 - The PSF fit masks an uncertainty pixel of 0 or less as it masks a
   non-finite one, where photutils raises on it for the whole catalog in
   `dev` (which then loads none of the extra columns).
+- ``xsources`` keeps the PSF fit's zero-based ``x_fit`` and ``y_fit`` as
+  ``xfit`` and ``yfit``, and not SExtractor's ``AWIN_WORLD`` and
+  ``BWIN_WORLD`` (rapid_docs decision-xsources-xfit).
 """
 
 from __future__ import annotations
@@ -77,8 +80,8 @@ SEXTRACTOR_COLUMNS = (
     ("FLUXERR_APER", "fluxerrap"), ("FLUXERR_APER_1", "fluxerrap1"),
     ("FLUXERR_APER_2", "fluxerrap2"), ("FLUXERR_APER_3", "fluxerrap3"),
     ("FLUXERR_APER_4", "fluxerrap4"), ("FLUXERR_APER_5", "fluxerrap5"),
-    ("AWIN_WORLD", "awinworld"), ("BWIN_WORLD", "bwinworld"), ("AWIN_IMAGE", "awinimage"),
-    ("BWIN_IMAGE", "bwinimage"), ("FWHM_IMAGE", "fwhmimage"), ("CLASS_STAR", "classstar"),
+    ("AWIN_IMAGE", "awinimage"), ("BWIN_IMAGE", "bwinimage"), ("FWHM_IMAGE", "fwhmimage"),
+    ("CLASS_STAR", "classstar"),
     ("FLAGS", "flags"),
 )
 
@@ -105,6 +108,10 @@ EXTRA_COLUMNS = (
     ("reduced_chi2", "redchi", False), ("n_pixels_fit", "npixfit", True),
     ("flags", "flagsfit", True), ("cfit", "cfit", False), ("rb_label", "rblabel", True),
 )
+
+#: The PSF fit's centroid (not in `dev`'s table; rapid_docs decision-xsources-xfit):
+#: extra column, column. Zero-based [pixels], null where the source was not fitted.
+FIT_POSITION_COLUMNS = (("x_fit", "xfit"), ("y_fit", "yfit"))
 
 
 #: `dev`'s fill value for an extra column it could not compute (its ini's four
@@ -615,11 +622,12 @@ def catalog_extra_columns(catalog) -> dict[str, np.ndarray]:
     Returns
     -------
     dict of str to numpy.ndarray
-        Each of :data:`EXTRA_COLUMNS`' computed names, one float per row, NaN
-        where the column is absent, holds :data:`CATALOG_FILL_VALUE` or is not finite.
+        Each of :data:`EXTRA_COLUMNS`' and :data:`FIT_POSITION_COLUMNS`' computed
+        names, one float per row, NaN where the column is absent, holds
+        :data:`CATALOG_FILL_VALUE` or is not finite.
     """
     out = {}
-    for name, _, _ in EXTRA_COLUMNS:
+    for name in [n for n, _, _ in EXTRA_COLUMNS] + [n for n, _ in FIT_POSITION_COLUMNS]:
         source = "FLAGS_FIT" if name == "flags" else name.upper()
         if source not in catalog.colnames:
             out[name] = np.full(len(catalog), np.nan)
@@ -658,7 +666,7 @@ def xsource_rows(catalog, extra: dict[str, np.ndarray], *, isdiffpos: bool, key:
     -------
     tuple
         The columns of :data:`SEXTRACTOR_COLUMNS`, :data:`POSITION_ERROR_COLUMNS`,
-        :data:`MOMENT_COLUMNS` and :data:`EXTRA_COLUMNS` and the set's own (``xsid`` not among them), for the kept rows; and
+        :data:`MOMENT_COLUMNS`, :data:`EXTRA_COLUMNS` and :data:`FIT_POSITION_COLUMNS` and the set's own (``xsid`` not among them), for the kept rows; and
         the number of rows read.
     """
     n = len(catalog)
@@ -673,7 +681,7 @@ def xsource_rows(catalog, extra: dict[str, np.ndarray], *, isdiffpos: bool, key:
         values = (np.asarray(catalog[source], dtype=np.float64)[rows] if source in catalog.colnames
                   else np.full(m, np.nan))
         out[name] = np.where(np.isfinite(values), values, np.nan)
-    for name, column, _ in EXTRA_COLUMNS:
+    for name, column in [(n, c) for n, c, _ in EXTRA_COLUMNS] + list(FIT_POSITION_COLUMNS):
         out[column] = (np.asarray(extra[name], dtype=np.float64)[rows] if name in extra
                        else np.full(m, np.nan))
     ra = np.asarray(out["ra"], dtype=np.float64)
@@ -724,7 +732,7 @@ def xsources_table(parts: Sequence[dict[str, np.ndarray]]):
             table[name] = pa.array(np.round(np.where(finite, values, 0)).astype(np.int16), mask=~finite)
         else:
             table[name] = pa.array(np.where(finite, values, 0.0), mask=~finite)
-    for _, name in POSITION_ERROR_COLUMNS + MOMENT_COLUMNS:
+    for _, name in POSITION_ERROR_COLUMNS + MOMENT_COLUMNS + FIT_POSITION_COLUMNS:
         values = joined(name).astype(np.float64)
         finite = np.isfinite(values)
         table[name] = pa.array(np.where(finite, values, 0.0), mask=~finite)
@@ -732,7 +740,7 @@ def xsources_table(parts: Sequence[dict[str, np.ndarray]]):
 
 
 __all__: Sequence[str] = (
-    "CATALOG_FILL_VALUE", "EDGE_MARGIN", "EXTRA_COLUMNS", "MOMENT_COLUMNS", "PHOTUTILS_COLUMNS", "POSITION_ERROR_COLUMNS",
+    "CATALOG_FILL_VALUE", "EDGE_MARGIN", "EXTRA_COLUMNS", "FIT_POSITION_COLUMNS", "MOMENT_COLUMNS", "PHOTUTILS_COLUMNS", "POSITION_ERROR_COLUMNS",
     "SEXTRACTOR_COLUMNS", "aperture_snr",
     "catalog_extra_columns", "daofind_columns", "extra_columns", "fit_selection", "photutils_columns",
     "positions_within_image", "prefilter", "prefilter_table", "rb_input", "read_catalog", "snap_to_daofind_peak", "threshold",
