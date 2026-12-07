@@ -20,7 +20,7 @@ A workstation has no port open to the internet. You sign in to SMDC (NASA's sing
 
 Before you start, an Operator of the team has to have done three things: arranged your SMDC sign-in, added you to the roster (which makes your login and your workstation), and sent you one `rapidconnect setup ...` line. To be added, tell them the login you would like and the address SMDC invited you with.
 
-Once, on your laptop (macOS shown; on Linux install the [AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html) and the [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html) from AWS):
+Once, on your laptop (macOS shown; on Linux install the [AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html) (2.22 or later) and the [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html) from AWS):
 
 ```sh
 brew install awscli session-manager-plugin
