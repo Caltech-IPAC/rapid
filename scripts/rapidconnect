@@ -188,7 +188,7 @@ open_url() { # <url> — best-effort default-browser open; the printed URL is th
 
 # What every ssh this file runs carries: the key the proxy pushes and no
 # other, and no host-key file (see render_ssh_config).
-SSH_OPTS=(-i "$RAPID_SSH_KEY" -o IdentitiesOnly=yes "${SSH_OPTS[@]}")
+SSH_OPTS=(-i "$RAPID_SSH_KEY" -o IdentitiesOnly=yes)
 
 cmd_auth() {
   case "${1:-}" in -h|--help) echo "usage: rapidconnect auth   (sign in to SMDC in your browser)"; return 0 ;; esac
