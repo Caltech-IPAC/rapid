@@ -245,8 +245,8 @@ DIA_SOURCE_PARAMS = (
                     IMPLEMENTED, "sources.sca",    attr="sca"),
     Param("diaObjectId",   "long",   "Associated diaObject identifier",
                     IMPLEMENTED, "merges_<field>.aid", attr="aid"),
-    Param("ssObjectId",    ["null", "long"],   "Associated solar system object identifier",
-                    NOT_USED, "superseded by top-level ssMatches array (MPC designations are strings)"),
+    # Param("ssObjectId",    ["null", "long"],   "Associated solar system object identifier",
+    #                 NOT_USED, "superseded by top-level ssMatches array (MPC designations are strings)"),
 
     # --- Time ------------------------------------------------------------
     #TODO - make sure final Roman decision is UTC, propagate to other times
@@ -257,8 +257,8 @@ DIA_SOURCE_PARAMS = (
                     IMPLEMENTED, "set at assembly time", attr="time_proc"),
     Param("exposureTime",  ["null", "float"],  "Exposure time [s]",
                     IMPLEMENTED, "exposures.exptime", attr="exptime"),
-    Param("timeWithdrawnMjd",  ["null", "double"],  "Time alert was withdrawn (UTC scale) [MJD]",
-                    NOT_USED, "alert-withdrawal mechanism (not designed)"),
+    # Param("timeWithdrawnMjd",  ["null", "double"],  "Time alert was withdrawn (UTC scale) [MJD]",
+    #                 NOT_USED, "alert-withdrawal mechanism (not designed)"),
 
     # --- Position (sky & pixel) -------------------------------------------
     Param("ra",            "double",           "Right ascension; ICRS [deg]",
@@ -332,7 +332,7 @@ DIA_SOURCE_PARAMS = (
                     IMPLEMENTED, "sources.cfit", attr="cfit"),
     Param("psfRChi2",        ["null", "float"],  "Reduced chi-square of PSF fit",
                     IMPLEMENTED, "sources.redchi", attr="redchi"),
-    Param("psfNdata",       ["null", "int"],    "Number of pixels used in  PSF fit", #TODO: used to be npixfit
+    Param("psfNdata",       ["null", "int"],    "Number of pixels used in PSF fit", #TODO: used to be npixfit
                     IMPLEMENTED, "sources.npixfit", attr="npixfit"),
     # The three below are DAOStarFinder's detection statistics, not PSF-fit results: the
     # difference stage computes them at the peak of the smoothed difference image within one
@@ -373,25 +373,25 @@ DIA_SOURCE_PARAMS = (
 
     # --- Trailed-source fit (all stubs) --------------------------------------
     # Unsure if we will have these in v1
-    Param("trailFlux",     ["null", "float"],  "Trail-fit flux (stub) [nJy]",
-                    NOT_USED, "trailed-source fitting (not run)"),
-    Param("trailFluxErr",  ["null", "float"],  "Uncertainty in trailFlux (stub) [nJy]",
-                    NOT_USED, "trailed-source fitting (not run)"),
-    Param("trailLength",   ["null", "float"],  "Trail length (stub) [arcsec]",
-                    NOT_USED, "trailed-source fitting (not run)"),
-    Param("trailAngle",    ["null", "float"],  "Trail angle (stub) [deg]",
-                    NOT_USED, "trailed-source fitting (not run)"),
+    # Param("trailFlux",     ["null", "float"],  "Trail-fit flux (stub) [nJy]",
+    #                 NOT_USED, "trailed-source fitting (not run)"),
+    # Param("trailFluxErr",  ["null", "float"],  "Uncertainty in trailFlux (stub) [nJy]",
+    #                 NOT_USED, "trailed-source fitting (not run)"),
+    # Param("trailLength",   ["null", "float"],  "Trail length (stub) [arcsec]",
+    #                 NOT_USED, "trailed-source fitting (not run)"),
+    # Param("trailAngle",    ["null", "float"],  "Trail angle (stub) [deg]",
+    #                 NOT_USED, "trailed-source fitting (not run)"),
 
     # --- Dipole fit (all stubs) -----------------------------------------------
     # Unsure if we will have these in v1
-    Param("dipoleMeanFlux", ["null", "float"], "Dipole mean flux (stub) [nJy]",
-                    NOT_USED, "dipole analysis (not run)"),
-    Param("dipoleFluxErr", ["null", "float"],  "Uncertainty in dipoleMeanFlux (stub) [nJy]",
-                    NOT_USED, "dipole analysis (not run)"),
-    Param("dipoleLength",  ["null", "float"],  "Dipole separation (stub) [arcsec]",
-                    NOT_USED, "dipole analysis (not run)"),
-    Param("dipoleAngle",   ["null", "float"],  "Dipole orientation (stub) [deg]",
-                    NOT_USED, "dipole analysis (not run)"),
+    # Param("dipoleMeanFlux", ["null", "float"], "Dipole mean flux (stub) [nJy]",
+    #                 NOT_USED, "dipole analysis (not run)"),
+    # Param("dipoleFluxErr", ["null", "float"],  "Uncertainty in dipoleMeanFlux (stub) [nJy]",
+    #                 NOT_USED, "dipole analysis (not run)"),
+    # Param("dipoleLength",  ["null", "float"],  "Dipole separation (stub) [arcsec]",
+    #                 NOT_USED, "dipole analysis (not run)"),
+    # Param("dipoleAngle",   ["null", "float"],  "Dipole orientation (stub) [deg]",
+    #                 NOT_USED, "dipole analysis (not run)"),
 
     # --- Shape moments ---------------------------------------------------------
     # SExtractor's windowed second moments on the difference image, as stored (rapid_docs
@@ -560,8 +560,8 @@ DIA_FORCED_SOURCE_PARAMS = (
                         "one: mjdobs + exptime / 2", getter=_midpoint),
     Param("timeProcessedMjd", "double",        "Time measurement was processed (UTC scale) [MJD]",
                         IMPLEMENTED, "time the chip's forced-photometry run started", attr="time_proc"),
-    Param("timeWithdrawnMjd", ["null", "double"], "Time measurement was withdrawn (UTC scale) [MJD]",
-                        NOT_USED, "alert-withdrawal mechanism (not designed)"),
+    # Param("timeWithdrawnMjd", ["null", "double"], "Time measurement was withdrawn (UTC scale) [MJD]",
+    #                     NOT_USED, "alert-withdrawal mechanism (not designed)"),
 )
 
 

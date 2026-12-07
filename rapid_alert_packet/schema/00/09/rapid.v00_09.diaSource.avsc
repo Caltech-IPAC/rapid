@@ -260,7 +260,7 @@
                 "int"
             ],
             "default": null,
-            "doc": "Number of pixels used in  PSF fit"
+            "doc": "Number of pixels used in PSF fit"
         },
         {
             "name": "sharpness",
