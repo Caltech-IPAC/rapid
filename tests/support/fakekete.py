@@ -1,21 +1,27 @@
 """A stand-in for kete: the names ``rapidpipe.science.alerts.kona`` calls, with no orbits.
 
-The real kete fetches the MPC orbit table and SPICE kernels and integrates
-n-body; this fake carries a day's "states" as ``(designation, ra, dec)``
-predictions written as JSON where the states parquet would be, so a test
-controls what is in the cone. The geometry kona does itself (km to AU, the
-slide to the mid-time, the heliocentric re-centre) runs on this fake's
-small vector type and is checked by the tests of ``observer_state``.
+The real kete fetches the orbit table (JPL's SBDB, which `dev` calls the
+MPC's) and SPICE kernels and integrates n-body; this fake does not move
+anything: a state's position is a unit vector toward its predicted
+``(ra, dec)``, so a test controls what is in the cone. Its states parquet is
+real and has kete 1.x's columns and types (``frame`` int32, ``center``
+int64), and its reader refuses a file without ``frame`` as 1.x's does, so
+kona's day file is converted to it as to the real kete. The geometry kona
+does itself (km to AU, the slide to the mid-time, the heliocentric
+re-centre) runs on this fake's small vector type and is checked by the
+tests of ``observer_state``.
 
 Install with ``monkeypatch.setattr(kona, "_kete", lambda: fakekete)``.
 """
 
 from __future__ import annotations
 
-import json
 import math
 from dataclasses import dataclass
 from datetime import datetime, timezone
+
+import pyarrow as pa
+import pyarrow.parquet as pq
 
 AU_KM = 149597870.7
 
@@ -45,8 +51,14 @@ class Time:
         return cls(2400000.5 + float(mjd))
 
 
+def unit(ra: float, dec: float) -> tuple[float, float, float]:
+    """The unit vector toward ``(ra, dec)``, degrees."""
+    a, d = math.radians(ra), math.radians(dec)
+    return (math.cos(d) * math.cos(a), math.cos(d) * math.sin(a), math.sin(d))
+
+
 class Vector:
-    """A 3-vector that can also stand for a sky direction (``ra``, ``dec``)."""
+    """A 3-vector whose sky direction (``ra``, ``dec``) is its own, or one a test gives it."""
 
     def __init__(self, xyz, frame=None, ra=None, dec=None):
         self.xyz = tuple(float(v) for v in xyz)
@@ -57,8 +69,12 @@ class Vector:
     def from_ra_dec(cls, ra: float, dec: float, r=None) -> "Vector":
         return cls((0.0, 0.0, 0.0), ra=ra, dec=dec)
 
+    def __getitem__(self, i: int) -> float:
+        return self.xyz[i]
+
     def __sub__(self, other: "Vector") -> "Vector":
-        return Vector([a - b for a, b in zip(self.xyz, other.xyz)], self.frame, self._ra, self._dec)
+        """Keeps this vector's sky direction: a state's direction from the observer is its own here."""
+        return Vector([a - b for a, b in zip(self.xyz, other.xyz)], self.frame, self.ra, self.dec)
 
     @property
     def as_equatorial(self) -> "Vector":
@@ -66,11 +82,15 @@ class Vector:
 
     @property
     def ra(self) -> float:
-        return self._ra
+        if self._ra is not None:
+            return self._ra
+        return math.degrees(math.atan2(self.xyz[1], self.xyz[0])) % 360.0
 
     @property
     def dec(self) -> float:
-        return self._dec
+        if self._dec is not None:
+            return self._dec
+        return math.degrees(math.atan2(self.xyz[2], math.hypot(self.xyz[0], self.xyz[1])))
 
 
 @dataclass
@@ -123,22 +143,41 @@ class flux:  # noqa: N801 - kete's module name
         return h_mag + 5.0  # a stand-in: H plus a fixed distance term
 
 
+#: kete 1.x's integer frames, as its parquet writes them.
+FRAME_CODES = {Frames.Equatorial: 1, Frames.Ecliptic: 2}
+
+
 class SimultaneousStates:
-    """The day's states, kept as JSON ``[[desig, ra, dec], ...]`` where kete keeps parquet."""
+    """The states, saved and loaded as kete 1.x's parquet: its columns, its types, its required ``frame``."""
 
     def __init__(self, states, fov=None) -> None:
         self.states = list(states)
 
     def save_parquet(self, filename: str) -> None:
-        with open(filename, "w") as out:
-            json.dump([[s.desig, s.pos.ra, s.pos.dec] for s in self.states], out)
+        rows = self.states
+        jd = [float(getattr(s.jd, "jd", s.jd)) if s.jd is not None else math.nan for s in rows]
+        pq.write_table(pa.table({
+            "desig": pa.array([str(s.desig) for s in rows], pa.string()),
+            "jd": pa.array(jd, pa.float64()),
+            **{c: pa.array([s.pos.xyz[i] for s in rows], pa.float64()) for i, c in enumerate("xyz")},
+            **{c: pa.array([s.vel.xyz[i] for s in rows], pa.float64()) for i, c in enumerate(("vx", "vy", "vz"))},
+            "frame": pa.array([FRAME_CODES.get(s.pos.frame, 1) for s in rows], pa.int32()),
+            "center": pa.array([int(s.center_id) for s in rows], pa.int64())}), filename)
 
     @classmethod
     def load_parquet(cls, filename: str) -> "SimultaneousStates":
-        with open(filename) as stream:
-            rows = json.load(stream)
-        return cls([State(d, None, Vector((1.0, 0.0, 0.0), ra=ra, dec=dec), Vector((0.0, 0.0, 0.0)))
-                    for d, ra, dec in rows])
+        table = pq.read_table(filename)
+        if "frame" not in table.column_names:
+            raise OSError("File doesn't contain the correct columns")       # kete 1.x's refusal
+        if table.schema.field("frame").type != pa.int32() or table.schema.field("center").type != pa.int64():
+            raise OSError("Frames are not all ints.")                        # 1.x reads i32 and i64
+        names = {v: k for k, v in FRAME_CODES.items()}
+        c = table.to_pydict()
+        return cls([State(d, Time(jd), Vector((x, y, z), frame=names[f]), Vector((vx, vy, vz), frame=names[f]),
+                          names[f], center)
+                    for d, jd, x, y, z, vx, vy, vz, f, center in zip(
+                        c["desig"], c["jd"], c["x"], c["y"], c["z"], c["vx"], c["vy"], c["vz"],
+                        c["frame"], c["center"])])
 
 
 class horizons:  # noqa: N801 - kete's module name
@@ -154,7 +193,7 @@ EPOCH_JD = 2461200.5
 
 def _table_to_states(table):
     jds = getattr(table, "jd", None) or [EPOCH_JD] * len(table.desig)
-    return [State(d, jd, Vector((1.0, 0.0, 0.0), ra=ra, dec=dec), Vector((0.0, 0.0, 0.0)))
+    return [State(d, jd, Vector(unit(ra, dec), frame=Frames.Equatorial), Vector((0.0, 0.0, 0.0), frame=Frames.Equatorial))
             for d, jd, ra, dec in zip(table.desig, jds, table.ra, table.dec)]
 
 

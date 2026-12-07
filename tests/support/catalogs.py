@@ -163,14 +163,29 @@ def write_lvs_store(root, entries, release="LVS_TEST"):
     store.write_text(nc.LVS_INFO, json.dumps({"release": release, "rows": len(entries)}))
 
 
-def write_ss_store(root, day: str, objects, epoch_jd: float = 2461000.0):
+def write_ss_store(root, day: str, objects, epoch_jd: float = 2461000.0, layout: str = "rapid"):
     """One day of the ``ss`` catalog as ``ingest-ss`` would write it, for the fake kete
-    (tests/support/fakekete.py): `objects` are ``(designation, ra, dec, h)`` predictions, kept
-    as JSON where kete keeps its states parquet, with the H and G table and the record."""
+    (tests/support/fakekete.py): `objects` are ``(designation, ra, dec, h)`` predictions, each
+    state's position the unit vector toward its ``(ra, dec)``, with the H and G table and the
+    record. ``layout`` is ``"rapid"``, the day file (kona.DAY_COLUMNS), or ``"kete3"``, the
+    states parquet kete 3.3.0 wrote before it (no ``frame``, ``center`` int32)."""
     from rapidpipe.science.alerts import kona
+    from tests.support import fakekete
     root = Path(root)
     (root / day).mkdir(parents=True, exist_ok=True)
-    (root / day / kona.STATES_NAME).write_text(json.dumps([[d, ra, dec] for d, ra, dec, _ in objects]))
+    xyz = [fakekete.unit(ra, dec) for _, ra, dec, _ in objects]
+    states = {"desig": pa.array([d for d, *_ in objects], pa.string()),
+              "jd": pa.array([epoch_jd] * len(objects), pa.float64()),
+              **{c: pa.array([v[i] for v in xyz], pa.float64()) for i, c in enumerate("xyz")},
+              **{c: pa.array([0.0] * len(objects), pa.float64()) for c in ("vx", "vy", "vz")}}
+    if layout == "rapid":
+        states["frame"] = pa.array([kona.EQUATORIAL] * len(objects), pa.string())
+        states["center"] = pa.array([10] * len(objects), pa.int64())
+    elif layout == "kete3":
+        states["center"] = pa.array([10] * len(objects), pa.int32())
+    else:
+        raise ValueError(f"unknown layout {layout!r}")
+    pq.write_table(pa.table(states), root / day / kona.STATES_NAME)
     pq.write_table(pa.table({"desig": pa.array([d for d, *_ in objects], pa.string()),
                              "h": pa.array([h for *_, h in objects], pa.float64()),
                              "g": pa.array([math.nan] * len(objects), pa.float64())}),

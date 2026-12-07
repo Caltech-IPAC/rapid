@@ -12,8 +12,8 @@ IAU HG model. The port splits that into the two steps the rebuild runs
 (Emily, 2026-11-12):
 
 - :func:`ingest_day`, once a day, anywhere with network: the orbits fetched
-  from the MPC and propagated to the day's noon, saved as kete's states
-  parquet with the H and G parameters beside it and a record, under
+  from the MPC (see the note below) and propagated to the day's noon, saved
+  as the day file (:data:`DAY_COLUMNS`) with the H and G parameters beside it and a record, under
   ``<catalogs prefix>/ss/<yyyymmdd>/``. The ``ss`` catalog is registered
   once per dataset at the ``ss/`` root (an import job with the ``ss``
   scope); every later day is found by date.
@@ -33,32 +33,46 @@ fetched in the packet job; nothing is written back to the ASDF (`dev`
 disabled that too). kete is imported on first use, so the alerts package
 loads without it.
 
-TODO (Emily, 2026-11-12): return to IPAC's kete 1.x line (Caltech-IPAC/kete,
-the line `dev` runs and the one carrying Joe's MPC-epoch TT fix, 1.1.4)
-once it is installable in the pipeline image: as of 2026-11-12 its wheels
-stop at CPython 3.13 and its ``requires-python`` is ``<3.14`` while the
-image is on 3.14, so ``requirements.txt`` pins kete 3.3.0 (stable-ABI
-wheels). The port runs on either line: :func:`_table_to_states` is the one
-call that moved (``mpc.table_to_states`` became ``conversion.table_to_states``
-in 2.0.0); every other call has the same signature on both. A day's
-states parquet is read by the kete that wrote it, so switching lines means
-ingesting from that day on, not re-reading old days.
+NOTE (Emily, 2026-12-04): "the MPC orbits" is `dev`'s name, kept here and
+in the names below (``mpc``, "MPC orbit catalog"), but the orbits are not
+the Minor Planet Center's. :func:`ingest_day` calls
+``kete.horizons.fetch_known_orbit_data()``, as `dev`'s ``rapid_kona.py``
+does, which queries JPL's Small-Body Database (SBDB): JPL's own orbit fits
+for the objects the MPC designates, close to the MPC's for well-observed
+asteroids but a different catalog. kete's ``mpc.fetch_known_orbit_data``
+would fetch the MPC's own; switching is a science decision, not made here.
+
+kete is IPAC's 1.x line (Caltech-IPAC/kete, the line `dev` runs), 1.1.5 in
+the pipeline image with its SPICE kernels under ``KETE_CACHE_DIR``
+(rapid_docs ``decision-kete-1x``, Emily, 2026-12-03). kete 3.3.0, pinned
+before it, downloaded any missing kernel from JPL whenever it was imported
+and hid a failed download, so every Batch packet job queried JPL; 1.x
+downloads only from ``kernel_reload()``, which nothing here calls, and
+raises when a kernel is missing. The port still runs on either line:
+:func:`_table_to_states` is the one call that moved (``mpc.table_to_states``
+became ``conversion.table_to_states`` in 2.0.0), and the day file is RAPID's
+own (:data:`DAY_COLUMNS`), converted to whatever layout the installed kete
+reads (:func:`states_to_day_table`, :func:`day_table_to_states`), so a kete
+upgrade reads every earlier day, including those kete 3.3.0 wrote.
 """
 
 from __future__ import annotations
 
 import gzip
 import json
+import logging
 import math
 import os
 import re
 import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from importlib import metadata
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
 
+import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 from astropy.io import fits
@@ -73,18 +87,33 @@ DEFAULT_G_PARAM = 0.15
 CONE_RADIUS_DEG = 0.15
 
 #: The Julian dates kete's core planetary kernels (de440s) cover, 1849-12-26 to 2150-01-22. An
-#: orbit whose epoch falls outside (a few hundred ancient comets in the MPC table, "-146 P1"
+#: orbit whose epoch falls outside (a few hundred ancient comets in the MPC table, `dev`'s name
+#: for JPL's SBDB table, see the module's note; "-146 P1"
 #: and the like) cannot be propagated ("SPK files are missing information ... at JD ...",
 #: observed on kete 3.3.0 at JD 2390520.5) and is left out of a day's states, counted in
 #: its record.
 KERNEL_JD_RANGE = (2396758.5, 2506352.5)
 
-#: A day's files under ``ss/<yyyymmdd>/``: kete's propagated states, the H and G parameters by
-#: designation, and the record.
+#: A day's files under ``ss/<yyyymmdd>/``: the propagated states (the day file, :data:`DAY_COLUMNS`),
+#: the H and G parameters by designation, and the record.
 STATES_NAME = "states.parquet"
 HG_NAME = "hg.parquet"
 SS_INFO = "ss.json"
 SS_RELEASE = "rolling"      # the ``catalogs`` row's version: one registration, every day under it
+
+#: The day file's columns, RAPID's own (rapid_docs ``decision-kete-1x``): the designation, the
+#: epoch (JD, TDB), the position (AU) and velocity (AU per day) about ``center`` (a NAIF id),
+#: always equatorial, and ``frame``, written "Equatorial" so the file says so. kete's own states
+#: parquet differs between its lines (1.x has an integer ``frame`` and reads ``center`` as int64;
+#: 3.x has no ``frame`` and reads ``center`` as int32), so neither is stored.
+DAY_COLUMNS = ("desig", "jd", "x", "y", "z", "vx", "vy", "vz", "frame", "center")
+DAY_FORMAT = "rapid-ss-states-1"   # the record's ``format``; days kete 3.3.0 wrote have none
+EQUATORIAL = "Equatorial"
+#: kete 1.x's integer frames (kete_core ``frames/definitions.rs``); 2.x and 3.x write no ``frame``.
+KETE_FRAME_NAMES = {1: "Equatorial", 2: "Ecliptic"}
+#: kete's J2000 obliquity, radians (kete_core ``frames/definitions.rs``, ``OBLIQUITY``): a vector
+#: goes from ecliptic to equatorial by a rotation of this angle about x.
+OBLIQUITY_J2000 = 0.40909280422232897
 
 #: The ``HIERARCH`` cards the intake writes from the ASDF ``meta`` tree, as this module reads them.
 MID_TIME_CARD = "meta exposure mid_time"
@@ -98,11 +127,62 @@ EPHEMERIS_CARDS = {"time": "meta ephemeris time", "frame": "meta ephemeris ephem
 
 _DAY = re.compile(r"^\d{8}$")
 
+logger = logging.getLogger(__name__)
+
 
 def _kete():
-    """kete, imported on first use."""
+    """kete, imported on first use, with its kernels on disk and its log records routed.
+
+    Raises ``ValueError`` when the kernels are missing (:func:`require_kernels`): kete 1.x
+    downloads none here, and without them it fails in ways that do not name the cause.
+    """
     import kete
+    _route_kete_logging()
+    require_kernels()
     return kete
+
+
+def kernels_dir() -> Path:
+    """Where kete reads its kernels: ``KETE_CACHE_DIR``, else ``~/.kete`` (kete_core ``cache.rs``)."""
+    return Path(os.environ.get("KETE_CACHE_DIR") or Path.home() / ".kete")
+
+
+def require_kernels() -> None:
+    """Raise ``ValueError`` unless kete's planetary kernel, de440s, is on disk.
+
+    Without it kete 1.x cannot place the observer ("does not have an SPK record") and its
+    ``propagate_n_body`` returns NaN without raising. The pipeline image carries the kernels
+    under ``KETE_CACHE_DIR`` (rapid_docs ``decision-kete-1x``); nothing here downloads them.
+    """
+    de440 = kernels_dir() / "kernels" / "core" / "de440s.bsp"
+    if not de440.is_file():
+        raise ValueError(f"no SPICE kernels at {de440}: KETE_CACHE_DIR must name the kernels the "
+                         "pipeline image carries; the solar-system match never downloads them")
+
+
+class _DownloadIsAWarning(logging.Filter):
+    """kete logs a download at INFO; here every kernel is on disk, so a download is a fault to see."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.levelno < logging.WARNING and "download" in record.getMessage().lower():
+            record.levelno, record.levelname = logging.WARNING, "WARNING"
+        return True
+
+
+def _route_kete_logging() -> None:
+    """kete's log records through ``rapidpipe.log``'s handlers, its downloads as warnings.
+
+    kete's ``set_logging()`` runs at import and gives the ``kete`` logger a stream handler of
+    its own, whose lines bypass the pipeline's log format; it is removed so the records
+    propagate. A filter on a logger sees only that logger's records, so it goes on ``kete``
+    and on ``kete.cache``, which logs the downloads.
+    """
+    logging.getLogger("kete").handlers.clear()
+    logging.getLogger("kete").propagate = True
+    for name in ("kete", "kete.cache"):
+        log = logging.getLogger(name)
+        if not any(isinstance(f, _DownloadIsAWarning) for f in log.filters):
+            log.addFilter(_DownloadIsAWarning())
 
 
 def _table_to_states(k, orbits):
@@ -111,6 +191,99 @@ def _table_to_states(k, orbits):
     if conversion is not None and hasattr(conversion, "table_to_states"):
         return conversion.table_to_states(orbits)
     return k.mpc.table_to_states(orbits)
+
+
+# ---------------------------------------------------------------------------
+# The day file: RAPID's states table, and kete's on either line
+# ---------------------------------------------------------------------------
+
+def normalize_day_table(table: pa.Table) -> pa.Table:
+    """A states table in the day file's layout (:data:`DAY_COLUMNS`), from the day file or kete's.
+
+    ``frame`` is a name (the day file), kete 1.x's integer (1 equatorial, 2 ecliptic) or absent
+    (kete 2.x and 3.x, which write equatorial); ecliptic rows are rotated to equatorial with
+    kete's obliquity, so every position and velocity comes back equatorial. ``ValueError``
+    names a missing column or a frame the day file does not convert.
+    """
+    missing = [c for c in DAY_COLUMNS if c != "frame" and c not in table.column_names]
+    if missing:
+        raise ValueError(f"a states table without {', '.join(missing)}")
+    n = table.num_rows
+    if "frame" not in table.column_names:
+        frames = np.full(n, EQUATORIAL, dtype=object)
+    elif pa.types.is_integer(table.column("frame").type):
+        codes = table.column("frame").to_numpy()
+        unknown = sorted(set(codes.tolist()) - set(KETE_FRAME_NAMES))
+        if unknown:
+            raise ValueError(f"states in kete frames {unknown}, which the day file does not convert")
+        frames = np.array([KETE_FRAME_NAMES[int(c)] for c in codes], dtype=object)
+    else:
+        frames = np.array(table.column("frame").to_pylist(), dtype=object)
+    unknown = sorted(set(frames.tolist()) - {EQUATORIAL, "Ecliptic"})
+    if unknown:
+        raise ValueError(f"states in frames {unknown}, which the day file does not convert")
+    cols = {c: table.column(c).to_numpy().astype(np.float64) for c in DAY_COLUMNS[1:8]}
+    ecliptic = frames == "Ecliptic"
+    if ecliptic.any():
+        cos, sin = math.cos(OBLIQUITY_J2000), math.sin(OBLIQUITY_J2000)
+        for y, z in (("y", "z"), ("vy", "vz")):
+            ya, za = cols[y][ecliptic], cols[z][ecliptic]
+            cols[y][ecliptic], cols[z][ecliptic] = cos * ya - sin * za, sin * ya + cos * za
+    return pa.table({"desig": table.column("desig").cast(pa.string()),
+                     **{c: pa.array(v, pa.float64()) for c, v in cols.items()},
+                     "frame": pa.array([EQUATORIAL] * n, pa.string()),
+                     "center": table.column("center").cast(pa.int64())})
+
+
+def states_to_day_table(k, states: list) -> pa.Table:
+    """kete states as the day file's table, through kete's own parquet writer (:func:`normalize_day_table`)."""
+    if not states:
+        return normalize_day_table(pa.table({c: pa.array([], pa.string() if c == "desig" else
+                                                         pa.int64() if c == "center" else pa.float64())
+                                             for c in DAY_COLUMNS if c != "frame"}))
+    with tempfile.TemporaryDirectory(prefix="kona-") as tmp:
+        path = Path(tmp) / "kete-states.parquet"
+        k.SimultaneousStates(states).save_parquet(str(path))
+        return normalize_day_table(pq.read_table(path))
+
+
+#: The installed kete's states parquet schema, learned once per kete module (:func:`_kete_schema`).
+_KETE_SCHEMAS: dict[int, pa.Schema] = {}
+
+
+def _kete_schema(k) -> pa.Schema:
+    """The columns and types the installed kete writes and reads, learned by writing one state."""
+    if id(k) not in _KETE_SCHEMAS:
+        frame = k.Frames.Equatorial
+        probe = k.State("probe", k.Time.from_mjd(61000.0), k.Vector([1.0, 0.0, 0.0], frame=frame),
+                        k.Vector([0.0, 0.01, 0.0], frame=frame), center_id=10)
+        with tempfile.TemporaryDirectory(prefix="kona-") as tmp:
+            path = Path(tmp) / "probe.parquet"
+            k.SimultaneousStates([probe]).save_parquet(str(path))
+            _KETE_SCHEMAS[id(k)] = pq.read_schema(path).remove_metadata()
+    return _KETE_SCHEMAS[id(k)]
+
+
+def day_table_to_states(k, table: pa.Table) -> list:
+    """The day file's table (or either kete line's) as the installed kete's states.
+
+    The table is normalized to equatorial (:func:`normalize_day_table`), cast to the installed
+    kete's own columns and types (:func:`_kete_schema`; a 1.x ``frame`` is written 1,
+    equatorial), and read by kete's parquet reader, the fast path for a day's 1.5 million rows.
+    """
+    day = normalize_day_table(table)
+    columns = {}
+    for field in _kete_schema(k):
+        if field.name == "frame":
+            columns["frame"] = pa.array(np.ones(day.num_rows, dtype=np.int64)).cast(field.type)
+        elif field.name in day.column_names:
+            columns[field.name] = day.column(field.name).cast(field.type)
+        else:
+            raise ValueError(f"the installed kete's states parquet has a column {field.name!r} the day file lacks")
+    with tempfile.TemporaryDirectory(prefix="kona-") as tmp:
+        path = Path(tmp) / "kete-states.parquet"
+        pq.write_table(pa.table(columns), path)
+        return k.SimultaneousStates.load_parquet(str(path)).states
 
 
 # ---------------------------------------------------------------------------
@@ -233,20 +406,24 @@ def ingest_day(dest: str, day: str, cache_dir: str | None = None) -> dict:
     left as it is and its record returned, and its files are written by
     conditional creates: a packet's read of a day must stay
     reconstructible (the catalogs bucket denies deletes and keeps every
-    version of an overwritten key). ``cache_dir`` points kete's download cache
-    (SPICE kernels, the orbit table) somewhere other than ``~/.kete``.
-    Returns the record.
+    version of an overwritten key). ``cache_dir`` points kete's cache
+    (SPICE kernels, the orbit table) somewhere other than ``~/.kete``; the
+    kernels must already be in it (:func:`require_kernels`). The states are
+    written as the day file (:data:`DAY_COLUMNS`), and the record names its
+    ``format`` and the ``kete`` that propagated them. Returns the record.
     """
     if not _DAY.match(day):
         raise ValueError(f"day {day!r} is not yyyymmdd")
     store = Store(_root(dest))
     if store.exists(f"{day}/{SS_INFO}"):
         return json.loads(store.read_text(f"{day}/{SS_INFO}"))
-    if cache_dir:                    # before the import: kete fetches its core kernels at import
+    if cache_dir:                    # before the import: kete reads its kernels and caches there
         os.makedirs(cache_dir, exist_ok=True)
         os.environ["KETE_CACHE_DIR"] = cache_dir
     k = _kete()
     fetched_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    # NOTE (Emily, 2026-12-04): `dev` calls this table the MPC's, and the names here keep that,
+    # but horizons.fetch_known_orbit_data queries JPL's SBDB (see the module's note).
     orbits = k.horizons.fetch_known_orbit_data()
     states = _table_to_states(k, orbits)
     lo, hi = KERNEL_JD_RANGE
@@ -255,7 +432,7 @@ def ingest_day(dest: str, day: str, cache_dir: str | None = None) -> dict:
     moved = k.propagate_n_body(placeable, epoch)
     with tempfile.TemporaryDirectory(prefix="kona-") as tmp:
         local = Path(tmp) / STATES_NAME
-        k.SimultaneousStates(moved).save_parquet(str(local))
+        pq.write_table(states_to_day_table(k, moved), local)
         # Conditional creates: a day is written once by design. The catalogs bucket does not
         # enforce it (it denies deletes and keeps every version), so the write asks for it.
         store.put_bytes(f"{day}/{STATES_NAME}", local.read_bytes(), create_once=True)
@@ -266,9 +443,20 @@ def ingest_day(dest: str, day: str, cache_dir: str | None = None) -> dict:
         store.put_bytes(f"{day}/{HG_NAME}", (Path(tmp) / HG_NAME).read_bytes(), create_once=True)
     record = {"release": day, "epoch_jd": epoch, "n_objects": len(moved),
               "n_dropped_epoch": len(states) - len(placeable), "fetched_at": fetched_at,
+              "format": DAY_FORMAT, "kete": _kete_version(k),
               "tool": "rapidpipe.science.alerts.kona", "complete": True}
     store.write_text(f"{day}/{SS_INFO}", json.dumps(record, indent=1), create_once=True)
     return record
+
+
+def _kete_version(k) -> str | None:
+    """The installed kete's version, for a day's record; None for a stand-in module (the tests')."""
+    if getattr(k, "__name__", "") != "kete":
+        return None
+    try:
+        return metadata.version("kete")
+    except metadata.PackageNotFoundError:
+        return None
 
 
 def _root(location: str) -> str:
@@ -307,6 +495,15 @@ def day_to_read(days: list[str], mjd: float) -> str:
 # The per-exposure step
 # ---------------------------------------------------------------------------
 
+#: How many propagated states :func:`predict` checks are finite before the cone check.
+N_FINITE_CHECKED = 16
+
+
+def _finite(vec) -> bool:
+    """Whether a kete vector's three components are finite."""
+    return all(math.isfinite(float(vec[i])) for i in range(3))
+
+
 def predict(states: list, hg: dict[str, tuple[float, float]], eph: Ephemeris, ra: float, dec: float,
             radius_deg: float = CONE_RADIUS_DEG) -> dict[str, tuple[float, float, float | None]]:
     """`dev`'s per-image loop: ``{designation: (ra, dec, vmag)}`` of the objects in the cone.
@@ -316,11 +513,23 @@ def predict(states: list, hg: dict[str, tuple[float, float]], eph: Ephemeris, ra
     checked from the observer :func:`observer_state` places. ``vmag`` is
     the HG model's apparent V, None without an H or beyond the model's
     phase range.
+
+    Raises ``ValueError`` when the observer or the first of the propagated
+    states is not finite: kete 1.x returns NaN without raising when a
+    kernel it needs is missing (rapid_docs ``decision-kete-1x``), and the
+    packet stage records the match as not run rather than ship an empty one.
     """
     k = _kete()
     observer, image_time = observer_state(eph)
+    if not _finite(observer.pos):
+        raise ValueError("kete placed the observer at a non-finite position: a kernel is missing")
     fov = k.fov.ConeFOV(k.Vector.from_ra_dec(float(ra), float(dec)), float(radius_deg), observer)
     current = k.propagate_n_body(states, image_time.jd)
+    sample = current[:N_FINITE_CHECKED]
+    bad = sum(1 for s in sample if not _finite(s.pos))
+    if bad:
+        raise ValueError(f"kete propagated {bad} of the first {len(sample)} states to non-finite "
+                         "positions: a kernel is missing")
     visible = k.fov_state_check(current, [fov])
     found: dict[str, tuple[float, float, float | None]] = {}
     for seen in visible:
@@ -361,13 +570,17 @@ class SsReader:
         return day_to_read(self.days, mjd)
 
     def load(self, day: str) -> tuple[list, dict[str, tuple[float, float]], dict]:
-        """A day's states, its H and G by designation, and its record."""
+        """A day's states, its H and G by designation, and its record.
+
+        The states file is the day file or, for a day kete 3.3.0 wrote, kete's own
+        parquet; either becomes the installed kete's states (:func:`day_table_to_states`).
+        """
         k = _kete()
         record = json.loads(self.store.read_text(f"{day}/{SS_INFO}"))
         with tempfile.TemporaryDirectory(prefix="kona-") as tmp:
             local = Path(tmp) / STATES_NAME
             local.write_bytes(self._read_bytes(f"{day}/{STATES_NAME}"))
-            states = k.SimultaneousStates.load_parquet(str(local)).states
+            states = day_table_to_states(k, pq.read_table(local))
             hg_local = Path(tmp) / HG_NAME
             hg_local.write_bytes(self._read_bytes(f"{day}/{HG_NAME}"))
             table = pq.read_table(hg_local).to_pydict()
@@ -385,6 +598,8 @@ def read_days(location: str) -> list[str]:
     return days_of(Store(_root(location)))
 
 
-__all__ = ["CONE_RADIUS_DEG", "DEFAULT_G_PARAM", "Ephemeris", "HG_NAME", "SS_INFO", "SS_RELEASE",
-           "STATES_NAME", "SsReader", "day_of", "day_to_read", "days_of", "ephemeris_from_header", "ingest_day",
-           "l2_primary_header", "noon_jd", "observer_state", "predict", "read_days"]
+__all__ = ["CONE_RADIUS_DEG", "DAY_COLUMNS", "DAY_FORMAT", "DEFAULT_G_PARAM", "Ephemeris", "HG_NAME",
+           "SS_INFO", "SS_RELEASE", "STATES_NAME", "SsReader", "day_of", "day_table_to_states", "day_to_read",
+           "days_of", "ephemeris_from_header", "ingest_day", "kernels_dir", "l2_primary_header",
+           "noon_jd", "normalize_day_table", "observer_state", "predict", "read_days", "require_kernels",
+           "states_to_day_table"]
