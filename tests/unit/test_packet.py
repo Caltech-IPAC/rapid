@@ -818,26 +818,25 @@ def test_the_loader_reads_a_map_from_the_store(tmp_path):
     assert load("one.asdf")[49, 19] == pytest.approx(PLANE[49, 19], rel=1e-6)
 
 
-def test_the_loader_fetches_a_map_the_store_lacks_from_crds_by_name(tmp_path, monkeypatch, caplog):
+def test_the_loader_never_fetches_a_map_from_crds(tmp_path, monkeypatch, caplog):
+    import urllib.request
+
     from rapidpipe.stages import packet
 
-    served, asked = _area_map_file(tmp_path / "served.asdf"), []
-
-    def urlopen(url, timeout):
-        asked.append(url)
-        return io.BytesIO(served)
-
-    monkeypatch.setattr(packet.urllib.request, "urlopen", urlopen)
+    asked = []
+    monkeypatch.setattr(urllib.request, "urlopen", lambda url, *a, **k: asked.append(url))
     (tmp_path / "store").mkdir()
     load = packet.area_map_loader({"pixel_area_map": {"store": (tmp_path / "store").as_uri(),
                                                       "crds_server": "https://crds.invalid"}})
     with caplog.at_level("WARNING"):
-        assert load("one.asdf").shape == (N, N)
-    assert asked == ["https://crds.invalid/unchecked_get/references/roman/one.asdf"]
+        assert load("one.asdf") is None
+    assert asked == []
     assert "not read from the store" in caplog.text
+    assert "calibrated by their zero points alone" in caplog.text
 
 
 @pytest.mark.parametrize("settings", [{}, {"pixel_area_map": {"store": "", "crds_server": ""}},
+                                      {"pixel_area_map": {"store": "", "crds_server": "https://crds.invalid"}},
                                       {"pixel_area_map": {"lookup": True}}])
 def test_the_loader_gives_none_with_a_warning_when_no_source_has_the_map(settings, caplog):
     from rapidpipe.stages import packet

@@ -192,9 +192,7 @@ import gzip
 import logging
 import math
 import shutil
-import tempfile
 import time
-import urllib.request
 from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -1423,15 +1421,22 @@ def calibrate_fluxes(read: Read, forced_rows: list[dict],
 def area_map_loader(settings: dict) -> Callable[[str], np.ndarray | None]:
     """A loader of pixel area maps by CRDS name, for :func:`calibrate_fluxes`.
 
-    A map is read from ``[pixel_area_map] store`` when the run names one,
-    else, or when the store lacks it, fetched by name from ``crds_server``.
-    When neither gives it the loader warns and returns None, and the fluxes
+    A map is read from ``[pixel_area_map] store`` when the run names one.
+    It is never fetched from CRDS here: a map is about 67 MB and a packet
+    job may need one per detector in its forced-photometry window, so every
+    packet job of a night would download them again. When the store is
+    unset or lacks the map the loader warns and returns None, and the fluxes
     on that map's images are calibrated by their zero points alone: a
     missing map never fails a packet job. A run whose settings predate the
-    ``[pixel_area_map]`` table has neither and loads none.
+    ``[pixel_area_map]`` table has no store and loads none.
+
+    TODO(area-map-store): the store is unset until rapid_systems PR 558's
+    ``roman-rapid-calibration`` bucket is deployed and filled by
+    ``scripts/copy_pixel_area_maps.py``; then pass
+    ``--set pixel_area_map.store=`` on flight runs (or a temporary prefix
+    until then) so the maps come from inside AWS.
     """
-    table = settings.get("pixel_area_map", {})
-    store, server = table.get("store", ""), table.get("crds_server", "")
+    store = settings.get("pixel_area_map", {}).get("store", "")
 
     def load(name: str) -> np.ndarray | None:
         if store:
@@ -1439,17 +1444,6 @@ def area_map_loader(settings: dict) -> Callable[[str], np.ndarray | None]:
                 return calibration.load_area_map(get(store.rstrip("/") + "/" + name))
             except Exception as error:  # noqa: BLE001 - a missing map never fails a packet job
                 logger.warning("pixel area map %s: not read from the store: %s: %s",
-                               name, type(error).__name__, error)
-        if server:
-            try:
-                with tempfile.TemporaryDirectory(prefix="rapidpipe-area-map-") as scratch:
-                    path = Path(scratch) / name
-                    url = server.rstrip("/") + "/unchecked_get/references/roman/" + name
-                    with urllib.request.urlopen(url, timeout=120) as reply, path.open("wb") as stream:
-                        shutil.copyfileobj(reply, stream, 1 << 20)
-                    return calibration.load_area_map(path)
-            except Exception as error:  # noqa: BLE001
-                logger.warning("pixel area map %s: not fetched from CRDS: %s: %s",
                                name, type(error).__name__, error)
         logger.warning("pixel area map %s: not available; its images' fluxes are calibrated by"
                        " their zero points alone", name)
