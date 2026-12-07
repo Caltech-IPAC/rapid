@@ -230,6 +230,12 @@ EOF
   { [ -n "$login" ] && [ -n "$account" ] && [ -n "$url" ]; } || die "usage: rapidconnect setup --login L --account A --start-url U [--env E] [--region R]"
   command -v aws >/dev/null || die "the aws CLI is not installed (README.md, Connecting from a laptop)"
   command -v session-manager-plugin >/dev/null || die "the AWS session-manager-plugin is not installed (README.md, Connecting from a laptop)"
+  # Before 2.22 `aws sso login` uses the device-code flow; a User on 2.15 had
+  # its browser page reject the code. 2.22 and later sign in in the browser.
+  local v major minor
+  v=$(aws --version 2>&1); v=${v#aws-cli/}; v=${v%% *}; major=${v%%.*}; minor=${v#*.}; minor=${minor%%.*}
+  [ "$major" -gt 2 ] 2>/dev/null || { [ "$major" -eq 2 ] && [ "$minor" -ge 22 ]; } 2>/dev/null \
+    || die "the aws CLI is $v; rapidconnect needs 2.22 or later (brew upgrade awscli, or AWS's installer again)"
   config=${AWS_CONFIG_FILE:-$HOME/.aws/config}
   session=$env-sso
   mkdir -p "$(dirname "$config")"
