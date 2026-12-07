@@ -105,6 +105,24 @@ def test_extra_columns_fit_only_the_sources_the_prefilter_and_the_image_keep():
     assert set(xsources.PHOTUTILS_COLUMNS) | {"sumrat", "nneg", "nbad"} <= set(extra)
 
 
+def test_the_rows_keep_the_fits_zero_based_centroid_and_null_where_not_fitted():
+    """decision-xsources-xfit: xfit and yfit are the extra columns' x_fit and y_fit; the noise row,
+    kept here with no thresholds but never fitted (S/N under 5), reads null."""
+    catalog = xsources.read_catalog(CATALOG)
+    extra, _ = xsources.extra_columns(catalog, image(), np.ones((120, 120)), psf(), settings())
+    rows, _ = xsources.xsource_rows(catalog, extra, isdiffpos=True, key=KEY, pid=1, mjdobs=1.0,
+                                    naxis1=120, naxis2=120,
+                                    thresholds={"sumrat": None, "rb": None, "snr": None})
+    table = {r["num"]: r for r in xsources.xsources_table([rows]).to_pylist()}
+    assert table[1]["xfit"] is None and table[1]["yfit"] is None
+    for num in (2, 3, 4, 5):
+        i = num - 1
+        assert (table[num]["xfit"], table[num]["yfit"]) == pytest.approx((extra["x_fit"][i], extra["y_fit"][i]))
+    assert table[4]["xfit"] == pytest.approx(30.3, abs=0.3)                   # zero-based truth
+    assert table[4]["x"] == pytest.approx(31.3, abs=0.3)                      # XWIN_IMAGE, one-based
+    assert "awinworld" not in table[4] and "bwinworld" not in table[4]
+
+
 def test_without_prefilter_only_every_source_on_the_image_is_fitted():
     body = settings()
     body["extra_catalog_cols"]["photutils_cols_prefilter_only"] = False
@@ -257,7 +275,8 @@ def test_devs_extra_columns_read_back_from_its_catalog_with_its_fill_value_null(
     path = tmp_path / "cat.txt"
     path.write_text("\n".join(lines) + "\n")
     extra = xsources.catalog_extra_columns(xsources.read_catalog(path))
-    assert set(extra) == {name for name, _, _ in xsources.EXTRA_COLUMNS}
+    assert set(extra) == ({name for name, _, _ in xsources.EXTRA_COLUMNS}
+                          | {name for name, _ in xsources.FIT_POSITION_COLUMNS})
     np.testing.assert_array_equal(extra["sumrat"], [0.5, np.nan])
     np.testing.assert_array_equal(extra["flags"], [4.0, np.nan])   # FLAGS_FIT, not SExtractor's FLAGS
     np.testing.assert_array_equal(extra["rb_score"], [np.nan, 0.75])

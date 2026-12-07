@@ -913,73 +913,73 @@
 <text xml:space="preserve" text-anchor="start" x="958" y="-2748.88" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
 <text xml:space="preserve" text-anchor="start" x="805" y="-2730.12" font-family="Menlo" font-size="10.00">fluxerrap5</text>
 <text xml:space="preserve" text-anchor="start" x="958" y="-2730.12" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
-<text xml:space="preserve" text-anchor="start" x="805" y="-2711.38" font-family="Menlo" font-size="10.00">awinworld</text>
+<text xml:space="preserve" text-anchor="start" x="805" y="-2711.38" font-family="Menlo" font-size="10.00">awinimage</text>
 <text xml:space="preserve" text-anchor="start" x="958" y="-2711.38" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
-<text xml:space="preserve" text-anchor="start" x="805" y="-2692.62" font-family="Menlo" font-size="10.00">bwinworld</text>
+<text xml:space="preserve" text-anchor="start" x="805" y="-2692.62" font-family="Menlo" font-size="10.00">bwinimage</text>
 <text xml:space="preserve" text-anchor="start" x="958" y="-2692.62" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
-<text xml:space="preserve" text-anchor="start" x="805" y="-2673.88" font-family="Menlo" font-size="10.00">awinimage</text>
+<text xml:space="preserve" text-anchor="start" x="805" y="-2673.88" font-family="Menlo" font-size="10.00">fwhmimage</text>
 <text xml:space="preserve" text-anchor="start" x="958" y="-2673.88" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
-<text xml:space="preserve" text-anchor="start" x="805" y="-2655.12" font-family="Menlo" font-size="10.00">bwinimage</text>
+<text xml:space="preserve" text-anchor="start" x="805" y="-2655.12" font-family="Menlo" font-size="10.00">classstar</text>
 <text xml:space="preserve" text-anchor="start" x="958" y="-2655.12" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
-<text xml:space="preserve" text-anchor="start" x="805" y="-2636.38" font-family="Menlo" font-size="10.00">fwhmimage</text>
-<text xml:space="preserve" text-anchor="start" x="958" y="-2636.38" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
-<text xml:space="preserve" text-anchor="start" x="805" y="-2617.62" font-family="Menlo" font-size="10.00">classstar</text>
-<text xml:space="preserve" text-anchor="start" x="958" y="-2617.62" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
-<text xml:space="preserve" text-anchor="start" x="805" y="-2598.88" font-family="Menlo" font-size="10.00">flags</text>
-<text xml:space="preserve" text-anchor="start" x="958" y="-2598.88" font-family="Menlo" font-size="10.00" fill="#6b7785">smallint</text>
-<text xml:space="preserve" text-anchor="start" x="805" y="-2580.12" font-family="Menlo" font-size="10.00">field</text>
+<text xml:space="preserve" text-anchor="start" x="805" y="-2636.38" font-family="Menlo" font-size="10.00">flags</text>
+<text xml:space="preserve" text-anchor="start" x="958" y="-2636.38" font-family="Menlo" font-size="10.00" fill="#6b7785">smallint</text>
+<text xml:space="preserve" text-anchor="start" x="805" y="-2617.62" font-family="Menlo" font-size="10.00">field</text>
+<text xml:space="preserve" text-anchor="start" x="958" y="-2617.62" font-family="Menlo" font-size="10.00" fill="#6b7785">int</text>
+<text xml:space="preserve" text-anchor="start" x="805" y="-2598.88" font-family="Menlo" font-size="10.00">hp6</text>
+<text xml:space="preserve" text-anchor="start" x="958" y="-2598.88" font-family="Menlo" font-size="10.00" fill="#6b7785">int</text>
+<text xml:space="preserve" text-anchor="start" x="805" y="-2580.12" font-family="Menlo" font-size="10.00">hp9</text>
 <text xml:space="preserve" text-anchor="start" x="958" y="-2580.12" font-family="Menlo" font-size="10.00" fill="#6b7785">int</text>
-<text xml:space="preserve" text-anchor="start" x="805" y="-2561.38" font-family="Menlo" font-size="10.00">hp6</text>
-<text xml:space="preserve" text-anchor="start" x="958" y="-2561.38" font-family="Menlo" font-size="10.00" fill="#6b7785">int</text>
-<text xml:space="preserve" text-anchor="start" x="805" y="-2542.62" font-family="Menlo" font-size="10.00">hp9</text>
-<text xml:space="preserve" text-anchor="start" x="958" y="-2542.62" font-family="Menlo" font-size="10.00" fill="#6b7785">int</text>
-<text xml:space="preserve" text-anchor="start" x="805" y="-2523.88" font-family="Menlo" font-size="10.00">mjdobs</text>
-<text xml:space="preserve" text-anchor="start" x="958" y="-2523.88" font-family="Menlo" font-size="10.00" fill="#6b7785">float8</text>
-<text xml:space="preserve" text-anchor="start" x="805" y="-2505.12" font-family="Menlo" font-size="10.00">rb</text>
-<text xml:space="preserve" text-anchor="start" x="958" y="-2505.12" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
-<text xml:space="preserve" text-anchor="start" x="805" y="-2486.38" font-family="Menlo" font-size="10.00">nneg</text>
-<text xml:space="preserve" text-anchor="start" x="958" y="-2486.38" font-family="Menlo" font-size="10.00" fill="#6b7785">smallint</text>
-<text xml:space="preserve" text-anchor="start" x="805" y="-2467.62" font-family="Menlo" font-size="10.00">nbad</text>
-<text xml:space="preserve" text-anchor="start" x="958" y="-2467.62" font-family="Menlo" font-size="10.00" fill="#6b7785">smallint</text>
-<text xml:space="preserve" text-anchor="start" x="805" y="-2448.88" font-family="Menlo" font-size="10.00">sumrat</text>
+<text xml:space="preserve" text-anchor="start" x="805" y="-2561.38" font-family="Menlo" font-size="10.00">mjdobs</text>
+<text xml:space="preserve" text-anchor="start" x="958" y="-2561.38" font-family="Menlo" font-size="10.00" fill="#6b7785">float8</text>
+<text xml:space="preserve" text-anchor="start" x="805" y="-2542.62" font-family="Menlo" font-size="10.00">rb</text>
+<text xml:space="preserve" text-anchor="start" x="958" y="-2542.62" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
+<text xml:space="preserve" text-anchor="start" x="805" y="-2523.88" font-family="Menlo" font-size="10.00">nneg</text>
+<text xml:space="preserve" text-anchor="start" x="958" y="-2523.88" font-family="Menlo" font-size="10.00" fill="#6b7785">smallint</text>
+<text xml:space="preserve" text-anchor="start" x="805" y="-2505.12" font-family="Menlo" font-size="10.00">nbad</text>
+<text xml:space="preserve" text-anchor="start" x="958" y="-2505.12" font-family="Menlo" font-size="10.00" fill="#6b7785">smallint</text>
+<text xml:space="preserve" text-anchor="start" x="805" y="-2486.38" font-family="Menlo" font-size="10.00">sumrat</text>
+<text xml:space="preserve" text-anchor="start" x="958" y="-2486.38" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
+<text xml:space="preserve" text-anchor="start" x="805" y="-2467.62" font-family="Menlo" font-size="10.00">sharpness</text>
+<text xml:space="preserve" text-anchor="start" x="958" y="-2467.62" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
+<text xml:space="preserve" text-anchor="start" x="805" y="-2448.88" font-family="Menlo" font-size="10.00">roundness1</text>
 <text xml:space="preserve" text-anchor="start" x="958" y="-2448.88" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
-<text xml:space="preserve" text-anchor="start" x="805" y="-2430.12" font-family="Menlo" font-size="10.00">sharpness</text>
+<text xml:space="preserve" text-anchor="start" x="805" y="-2430.12" font-family="Menlo" font-size="10.00">roundness2</text>
 <text xml:space="preserve" text-anchor="start" x="958" y="-2430.12" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
-<text xml:space="preserve" text-anchor="start" x="805" y="-2411.38" font-family="Menlo" font-size="10.00">roundness1</text>
+<text xml:space="preserve" text-anchor="start" x="805" y="-2411.38" font-family="Menlo" font-size="10.00">fluxfit</text>
 <text xml:space="preserve" text-anchor="start" x="958" y="-2411.38" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
-<text xml:space="preserve" text-anchor="start" x="805" y="-2392.62" font-family="Menlo" font-size="10.00">roundness2</text>
+<text xml:space="preserve" text-anchor="start" x="805" y="-2392.62" font-family="Menlo" font-size="10.00">snrfit</text>
 <text xml:space="preserve" text-anchor="start" x="958" y="-2392.62" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
-<text xml:space="preserve" text-anchor="start" x="805" y="-2373.88" font-family="Menlo" font-size="10.00">fluxfit</text>
+<text xml:space="preserve" text-anchor="start" x="805" y="-2373.88" font-family="Menlo" font-size="10.00">redchi</text>
 <text xml:space="preserve" text-anchor="start" x="958" y="-2373.88" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
-<text xml:space="preserve" text-anchor="start" x="805" y="-2355.12" font-family="Menlo" font-size="10.00">snrfit</text>
-<text xml:space="preserve" text-anchor="start" x="958" y="-2355.12" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
-<text xml:space="preserve" text-anchor="start" x="805" y="-2336.38" font-family="Menlo" font-size="10.00">redchi</text>
-<text xml:space="preserve" text-anchor="start" x="958" y="-2336.38" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
-<text xml:space="preserve" text-anchor="start" x="805" y="-2317.62" font-family="Menlo" font-size="10.00">npixfit</text>
-<text xml:space="preserve" text-anchor="start" x="958" y="-2317.62" font-family="Menlo" font-size="10.00" fill="#6b7785">smallint</text>
-<text xml:space="preserve" text-anchor="start" x="805" y="-2298.88" font-family="Menlo" font-size="10.00">flagsfit</text>
+<text xml:space="preserve" text-anchor="start" x="805" y="-2355.12" font-family="Menlo" font-size="10.00">npixfit</text>
+<text xml:space="preserve" text-anchor="start" x="958" y="-2355.12" font-family="Menlo" font-size="10.00" fill="#6b7785">smallint</text>
+<text xml:space="preserve" text-anchor="start" x="805" y="-2336.38" font-family="Menlo" font-size="10.00">flagsfit</text>
+<text xml:space="preserve" text-anchor="start" x="958" y="-2336.38" font-family="Menlo" font-size="10.00" fill="#6b7785">smallint</text>
+<text xml:space="preserve" text-anchor="start" x="805" y="-2317.62" font-family="Menlo" font-size="10.00">cfit</text>
+<text xml:space="preserve" text-anchor="start" x="958" y="-2317.62" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
+<text xml:space="preserve" text-anchor="start" x="805" y="-2298.88" font-family="Menlo" font-size="10.00">rblabel</text>
 <text xml:space="preserve" text-anchor="start" x="958" y="-2298.88" font-family="Menlo" font-size="10.00" fill="#6b7785">smallint</text>
-<text xml:space="preserve" text-anchor="start" x="805" y="-2280.12" font-family="Menlo" font-size="10.00">cfit</text>
+<text xml:space="preserve" text-anchor="start" x="805" y="-2280.12" font-family="Menlo" font-size="10.00">errx2win</text>
 <text xml:space="preserve" text-anchor="start" x="958" y="-2280.12" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
-<text xml:space="preserve" text-anchor="start" x="805" y="-2261.38" font-family="Menlo" font-size="10.00">rblabel</text>
-<text xml:space="preserve" text-anchor="start" x="958" y="-2261.38" font-family="Menlo" font-size="10.00" fill="#6b7785">smallint</text>
-<text xml:space="preserve" text-anchor="start" x="805" y="-2242.62" font-family="Menlo" font-size="10.00">errx2win</text>
+<text xml:space="preserve" text-anchor="start" x="805" y="-2261.38" font-family="Menlo" font-size="10.00">erry2win</text>
+<text xml:space="preserve" text-anchor="start" x="958" y="-2261.38" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
+<text xml:space="preserve" text-anchor="start" x="805" y="-2242.62" font-family="Menlo" font-size="10.00">errxywin</text>
 <text xml:space="preserve" text-anchor="start" x="958" y="-2242.62" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
-<text xml:space="preserve" text-anchor="start" x="805" y="-2223.88" font-family="Menlo" font-size="10.00">erry2win</text>
+<text xml:space="preserve" text-anchor="start" x="805" y="-2223.88" font-family="Menlo" font-size="10.00">errawinworld</text>
 <text xml:space="preserve" text-anchor="start" x="958" y="-2223.88" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
-<text xml:space="preserve" text-anchor="start" x="805" y="-2205.12" font-family="Menlo" font-size="10.00">errxywin</text>
+<text xml:space="preserve" text-anchor="start" x="805" y="-2205.12" font-family="Menlo" font-size="10.00">errbwinworld</text>
 <text xml:space="preserve" text-anchor="start" x="958" y="-2205.12" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
-<text xml:space="preserve" text-anchor="start" x="805" y="-2186.38" font-family="Menlo" font-size="10.00">errawinworld</text>
+<text xml:space="preserve" text-anchor="start" x="805" y="-2186.38" font-family="Menlo" font-size="10.00">errthetawinworld</text>
 <text xml:space="preserve" text-anchor="start" x="958" y="-2186.38" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
-<text xml:space="preserve" text-anchor="start" x="805" y="-2167.62" font-family="Menlo" font-size="10.00">errbwinworld</text>
+<text xml:space="preserve" text-anchor="start" x="805" y="-2167.62" font-family="Menlo" font-size="10.00">x2win</text>
 <text xml:space="preserve" text-anchor="start" x="958" y="-2167.62" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
-<text xml:space="preserve" text-anchor="start" x="805" y="-2148.88" font-family="Menlo" font-size="10.00">errthetawinworld</text>
+<text xml:space="preserve" text-anchor="start" x="805" y="-2148.88" font-family="Menlo" font-size="10.00">y2win</text>
 <text xml:space="preserve" text-anchor="start" x="958" y="-2148.88" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
-<text xml:space="preserve" text-anchor="start" x="805" y="-2130.12" font-family="Menlo" font-size="10.00">x2win</text>
+<text xml:space="preserve" text-anchor="start" x="805" y="-2130.12" font-family="Menlo" font-size="10.00">xywin</text>
 <text xml:space="preserve" text-anchor="start" x="958" y="-2130.12" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
-<text xml:space="preserve" text-anchor="start" x="805" y="-2111.38" font-family="Menlo" font-size="10.00">y2win</text>
+<text xml:space="preserve" text-anchor="start" x="805" y="-2111.38" font-family="Menlo" font-size="10.00">xfit</text>
 <text xml:space="preserve" text-anchor="start" x="958" y="-2111.38" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
-<text xml:space="preserve" text-anchor="start" x="805" y="-2092.62" font-family="Menlo" font-size="10.00">xywin</text>
+<text xml:space="preserve" text-anchor="start" x="805" y="-2092.62" font-family="Menlo" font-size="10.00">yfit</text>
 <text xml:space="preserve" text-anchor="start" x="958" y="-2092.62" font-family="Menlo" font-size="10.00" fill="#6b7785">real</text>
 </g>
 <!-- diffimages&#45;&gt;xsources -->

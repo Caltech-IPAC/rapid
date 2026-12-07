@@ -185,7 +185,7 @@ def xsource_rows(mjdobs: float, sca: int, n: int = 2) -> list[dict]:
     """``n`` xsources of one set, every column of ``xsources`` but ``job``."""
     floats = ("ra", "dec", "x", "y", "fluxap", "fluxap1", "fluxap2", "fluxap3", "fluxap4", "fluxap5",
               "fluxerrap", "fluxerrap1", "fluxerrap2", "fluxerrap3", "fluxerrap4", "fluxerrap5",
-              "awinworld", "bwinworld", "awinimage", "bwinimage", "fwhmimage", "classstar")
+              "awinimage", "bwinimage", "fwhmimage", "classstar", "xfit", "yfit")
     return [{"xsid": i, "dataset": DATASET, "expid": 1, "sca": sca, "fid": 1, "pid": 1, "num": i,
              "isdiffpos": i == 1, **{name: 1.5 for name in floats}, "flags": 0, "field": 1,
              "hp6": 1, "hp9": 1, "mjdobs": mjdobs, "rb": None, "nneg": 0, "nbad": 0,

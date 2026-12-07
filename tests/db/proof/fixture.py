@@ -154,11 +154,12 @@ class World:
         # retired, rapid_docs decision-packets-from-xsources).
         apertures = ("fluxap", "fluxap1", "fluxap2", "fluxap3", "fluxap4", "fluxap5", "fluxerrap",
                      "fluxerrap1", "fluxerrap2", "fluxerrap3", "fluxerrap4", "fluxerrap5")
-        shapes = ("awinworld", "bwinworld", "awinimage", "bwinimage", "fwhmimage", "classstar")
+        shapes = ("awinimage", "bwinimage", "fwhmimage", "classstar")
         xsources = [{
             "xsid": s["sid"], **key, "pid": pid, "num": s["sid"], "isdiffpos": True, "field": FIELD,
             "hp6": 0, "hp9": 0, "mjdobs": s["mjdobs"], "ra": s["ra"], "dec": s["dec"],
-            "x": s["xfit"] + 1.0, "y": s["yfit"] + 1.0, **{name: 1.5 for name in apertures + shapes},
+            "x": s["xfit"] + 1.0, "y": s["yfit"] + 1.0, "xfit": s["xfit"], "yfit": s["yfit"],
+            **{name: 1.5 for name in apertures + shapes},
             "flags": 0, "rb": None, "nneg": 0, "nbad": 0, "sumrat": 0.8, "sharpness": s["sharpness"],
             "roundness1": 0.0, "roundness2": 0.0, "fluxfit": s["fluxfit"],
             "snrfit": s["fluxfit"] / s["fluxerr"], "redchi": 1.0, "npixfit": s["npixfit"],
