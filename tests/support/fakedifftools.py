@@ -257,6 +257,8 @@ class FakeToolRunner:
     """Recognises the difference stage's commands and fakes their outputs."""
 
     sfft_exit_code: int = 0
+    #: SExtractor exits 1, writing nothing, for a catalog whose name contains one of these.
+    sextractor_fail: tuple[str, ...] = ()
     calls: list[list[str]] = field(default_factory=list)
     shell_calls: list[str] = field(default_factory=list)
 
@@ -322,6 +324,8 @@ class FakeToolRunner:
     # -- the tools --
 
     def _sextractor(self, args, cwd: Path) -> None:
+        if any(part in _option(args, "-CATALOG_NAME") for part in self.sextractor_fail):
+            raise ToolFailed("sex", 1, "")
         images = args[1].split(",")
         detection = images[0]
         data, _ = _read(cwd / detection)

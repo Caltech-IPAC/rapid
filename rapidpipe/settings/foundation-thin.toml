@@ -303,14 +303,40 @@ packet = 1
 # submission goes to the prompt queue, as dev's.
 
 [gate]
-# New, not dev's: the quality gate (rapidpipe.foundation.gate) holds a packet
-# set when its difference job's n_xsources_snr_gt20 (the kept positive
-# xsources above PSF-fit S/N 20) is above snr_gt20_fraction_max times
-# n_xsources_read_positive (the positive SExtractor catalog's rows before the
-# edge cut and the prefilter), judged only when that catalog read at least
-# snr_gt20_min_read rows, or core_fraction or ring_fraction is beyond its
-# absolute bound. Every bound reads the difference's own metrics and no other
-# job's, so a run's first epoch is judged as its last is (rapid_docs
+# New, not dev's: the difference job grades its difference into
+# diffimages.infobitssci, each bit set when its condition below holds, and
+# the quality gate (rapidpipe.foundation.gate) holds a packet set when
+# infobitssci & fatal_infobitssci_bit_mask is nonzero (rapid_docs
+# decision-infobitssci-gate, Russ Laher, 2026-12-06). Bits 0 to 5 are the
+# differencers' SExtractor catalogs not made. 253952 is bits 13 to 17, the
+# five checks the gate made before; it is to be tuned.
+fatal_infobitssci_bit_mask = 253952
+# Bits 6 to 12, on the science image and the reference PSF; the ruling's
+# values, none yet read on recorded differences. Bit 6: the L2 image's global
+# median (fits_data_statistics_with_clipping, finite pixels, DN over EXPTIME)
+# above sciimage_gmedian_max DN/s; bit 7: its global data scale, 0.5 * (p84 -
+# p16), above sciimage_gdatascale_max DN/s; bit 8: the per cent of its finite
+# pixels at or above [difference.sci_image] saturation_level above
+# sciimage_percentpixsat_max; bit 9: its point-source FWHM above
+# sciimage_fwhm_max arcsec; bit 10: its 5-sigma limiting magnitude
+# (rapidpipe.science.limmag) below maglim_min; bit 11: SFFT's positive
+# SExtractor catalog's rows below sfft_n_pos_sxcat_sources_min; bit 12: the
+# resampled reference's PSF could not be measured.
+sciimage_gmedian_max = 1.0
+sciimage_gdatascale_max = 0.1
+sciimage_percentpixsat_max = 10.0
+sciimage_fwhm_max = 5.0
+maglim_min = 22.0
+sfft_n_pos_sxcat_sources_min = 1000
+#
+# Bits 13 to 17, the checks the gate made on job_metrics until 2026-12-06,
+# with core (16) and ring (17) apart: bit 15 when the difference job's
+# n_xsources_snr_gt20 (the kept positive xsources above PSF-fit S/N 20) is
+# above snr_gt20_fraction_max times n_xsources_read_positive (the positive
+# SExtractor catalog's rows before the edge cut and the prefilter), judged
+# only when that catalog read at least snr_gt20_min_read rows; bits 16 and
+# 17 when core_fraction or ring_fraction is beyond its absolute bound. Every
+# bound reads the difference's own metrics and no other job's, so a run's first epoch is judged as its last is (rapid_docs
 # decision-gate-xsources-fraction, Russ Laher, 2026-12-04, which retired
 # snr_gt20_factor, the count against the run's median of n_sources_snr_gt20,
 # and min_epochs). 0.32 is read on 3,794 recorded differences (runs 264 to
@@ -323,7 +349,7 @@ packet = 1
 # flux-scale residual 0.031 to 0.037 beyond it; ring within 0.015 (F213
 # 0.022 beyond it).
 #
-# It also holds a set when usable_fraction is below usable_fraction_min or
+# Bit 13 when usable_fraction is below usable_fraction_min, bit 14 when
 # the registration offset hypot(registration_dx_px, registration_dy_px) is
 # above registration_max_px (gate-metrics, 2026-10-24, every published
 # difference job SMDC holds, runs 46 to 95). Usable fraction: healthy 0.9385
@@ -681,8 +707,11 @@ xy_fit_max_offset = 0.5
 # takes the measurement's finder stars, "science" the reference mosaic's
 # SExtractor catalog mapped onto the science grid.
 # "precomputed" reads the reference_psf_set's official reference psfs row; its metrics' stars are the catalog's (Azalee, 2026-11-06).
+# The resampled reference's PSF is measured under every mode, a failure setting
+# infobitssci bit 12; only "measured" gives the measurement to the
+# differencers (decision-infobitssci-gate, Russ Laher, 2026-12-06).
 reference_psf = "measured"
-# The imported reference PSF set a run reads, by name (import_psf_set.py); "measured" falls back to it on any measurement error, and empty means no fallback (Azalee, 2026-11-13).
+# The imported reference PSF set a run reads, by name (import_psf_set.py); "measured" falls back to it on any measurement error (Azalee, 2026-11-13), and with none named to the science PSF (Russ Laher, 2026-12-06).
 reference_psf_set = ""
 
 [difference.paths]

@@ -25,11 +25,15 @@ naive_diffimage_flag``).
 ``[difference.zogy] run_zogy`` (shipped true) false skips ZOGY, its images and catalogs, as `dev`'s
 ``[ZOGY] run_zogy`` (f8cda2ee) does; the manifest's ``zogy_source_counts``
 is then null and ZOGY's two outcome bits are never set.
+A differencer's SExtractor run that exits nonzero or writes no catalog sets
+its sign's catalog-outcome bit in ``infobitssci`` and the job goes on; an
+SFFT sign with no catalog reads no xsources (rapid_docs
+decision-infobitssci-gate).
 SFFT is the published differencer: only its positive difference image is
 registered, as `dev`'s (ab097bce), so ``run_sfft = false`` fails the
 settings check, and ``[difference] diff_flavor``, which once let a run
 publish ZOGY's, is retired (a run body carrying it may say only
-``"sfft"``). A nonzero exit of either tool fails the job as any tool's
+``"sfft"``). A nonzero exit of either differencer fails the job as any tool's
 does (:class:`~rapidpipe.science.difference.tools.ToolFailed`), never a
 fallback to the other.
 
@@ -60,21 +64,23 @@ resample, so the job measures it there
 background subtraction, on pixels finite and covered at
 ``post_zogy_keep_diffimg_lower_cov_map_thresh``). Any measurement error
 (``refpsf: N stars, 10 needed`` or another) falls back to the set's row
-when the run names a ``reference_psf_set``; with none, too few stars fails
-the job with exit 65 and the reason on the job row, and any other error
-fails it as before. A fallback whose file fails its checks fails the job
-with exit 65, both errors logged and in the reason. ``"precomputed"``
+when the run names a ``reference_psf_set`` and to the science PSF when it
+names none. A fallback whose file fails its checks fails the job
+with exit 65, both errors logged and in the reason. The PSF is measured
+under every mode, since its failure is ``infobitssci`` bit 12; under
+``"science"`` and ``"precomputed"`` the measurement is used for nothing else. ``"precomputed"``
 reads the set's row: its ``filename`` fetched, its MD5 checked against
 ``checksum``, its stamp an odd square the science PSF's size, normalised
 (:func:`_precomputed_psf`); a missing or mismatched file exits 65.
-``"science"`` (the GBTDS overlay's) writes the science PSF, measuring
-nothing. Whenever nothing was measured, the reference PSF's star metrics
+``"science"`` (the GBTDS overlay's) writes the science PSF. Whenever nothing was measured, the reference PSF's star metrics
 are absent and the residual, ring and registration stars are the
 reference mosaic's SExtractor catalog mapped onto the science grid
 (:func:`_catalog_stars`) instead of the measurement's finder. The
 manifest's ``refpsf`` records the mode, and with a set the set's name, the
 ``psfs`` row used (``psfid``, ``filename``, ``checksum``) and, for
-``"measured"``, ``fallback`` and ``measure_error``. `dev` uses a static
+``"measured"``, ``fallback`` (with ``fallback_psf``, ``set`` or ``science``); under every
+mode ``measure_error``, and under ``"science"`` and ``"precomputed"`` the measurement's
+``measured_stars`` and ``measured_sigma_px``. `dev` uses a static
 offline-compiled reference PSF per detector, which ``"precomputed"``
 restores as an option; ``"measured"`` is a recorded divergence (rapid_docs
 ``decisions.md``, 2026-10-24: the empirical PSF was 15% wider than the
@@ -108,7 +114,14 @@ SExtractor catalogs are as SExtractor wrote them: `dev`'s carry its extra
 columns, which here are only in ``xsources``. Declared tables: ``diffimages`` (one
 row, SFFT's positive difference image, ``filename`` the ``.fits.gz``; ``pid`` is drawn from the
 table's identity sequence so the sources can carry it; ``infobitssci`` is
-`dev`'s catalog-outcome mask, ``infobitsref`` the reference's infobits)
+the difference's grade, the catalog-outcome bits and
+:func:`rapidpipe.foundation.gate.grade`'s bits 6 to 17 against the run's
+``[gate]`` thresholds, which the quality gate reads (rapid_docs
+decision-infobitssci-gate), ``infobitsref`` the reference's infobits; the
+job computes its quality metrics before the trim gzips its products, so the
+grade is set before the row is written and stamped, with ``DBPID``,
+``JOBID`` and the ``BITnnVAL`` cards, into the published image's header:
+:func:`stamp_infobits`)
 and ``sources`` (SFFT's positive and negative PSF-fit catalogs, as
 `dev`'s loader loads them, each through
 :func:`rapidpipe.science.load.catalogs.source_set` with its sign as
@@ -168,7 +181,10 @@ background-subtracted science image, and ``sci_star_psf_sigma_ratio``, it
 over ``sci_psf_sigma_px``; and the
 uncapped catalog's ``n_sources_near_bright_px`` and
 ``n_sources_ring_snr_gt20``, and the xsources' ``n_xsources_read_positive``
-and ``n_xsources_snr_gt20``, which the quality gate reads, defined there; the job's seconds by step,
+and ``n_xsources_snr_gt20``, which bit 15 reads, defined there; ``registration_px``, the
+registration offset's magnitude; the science image's ``sciimage_gmedian``,
+``sciimage_gdatascale``, ``sciimage_percentpixsat``, ``sciimage_fwhm`` and
+``sciimage_maglim``, and ``infobitssci`` (:func:`science_image_numbers`); the job's seconds by step,
 wall clock: ``refpsf_s``, the reference PSF's measurement (or the science
 PSF's or the set's copy); ``pixel_columns_s``, the
 pixel columns of both SFFT catalogs; ``rb_s``, the real/bogus calls on both
@@ -241,12 +257,13 @@ from astropy.io import fits
 from astropy.wcs import WCS
 
 from rapidpipe.exitcodes import CommandExit, ExitCode
+from rapidpipe.foundation import gate
 from rapidpipe.foundation.local import JobContext
 from rapidpipe.foundation.prefix import get
 from rapidpipe.foundation.steps import step
 from rapidpipe.products.diffimage import (
-    INFORMATIONAL_SOURCE_FLAGS, SOURCE_FLAG_BRIGHT_FOOTPRINT, catalog_outcome_bit)
-from rapidpipe.science import psfmodel
+    INFORMATIONAL_SOURCE_FLAGS, SOURCE_FLAG_BRIGHT_FOOTPRINT, catalog_outcome_bit, infobitssci_cards)
+from rapidpipe.science import limmag, psfmodel
 from rapidpipe.science.crossmatch.memory import associate_epoch
 from rapidpipe.science.crossmatch.xsources import accepted as accepted_xsources, xassociate_epoch
 from rapidpipe.science.difference import (
@@ -273,7 +290,7 @@ from rapidpipe.science.difference import (
     zogy,
 )
 from rapidpipe.science.difference.fitsops import scale_image_data
-from rapidpipe.science.difference.tools import ToolRunner
+from rapidpipe.science.difference.tools import ToolFailed, ToolRunner
 from rapidpipe.science.intake import gzip_file
 from rapidpipe.science.load.catalogs import source_set, sources_prefilter
 from rapidpipe.science.spatial import (field_center, field_neighbours, healpix_indexes,
@@ -339,8 +356,10 @@ DIFFIMMETA_SCHEMA = pa.schema([
     ("dymedianfin", pa.float32()), ("field", pa.int32()), ("hp6", pa.int32()), ("hp9", pa.int32()),
     ("fid", pa.int16()), ("sca", pa.int16()), ("n_xsources_read_positive", pa.int32()),
     ("n_xsources_prefiltered", pa.int32()), ("n_xsources_snr_gt20", pa.int32()),
-    ("usable_fraction", pa.float32()), ("registration_offset", pa.float32()),
+    ("usable_fraction", pa.float32()), ("registration_px", pa.float32()),
     ("core_fraction", pa.float32()), ("ring_fraction", pa.float32()),
+    ("sciimage_gmedian", pa.float32()), ("sciimage_gdatascale", pa.float32()),
+    ("sciimage_percentpixsat", pa.float32()), ("sciimage_fwhm", pa.float32()),
 ])
 
 
@@ -669,7 +688,7 @@ def _unzip_science_image(work_dir: Path, name: str) -> str:
 class _Catalogs:
     """One differencer's catalog outcome: counts, files, and the mask bits it set."""
 
-    sextractor: dict[str, int] = field(default_factory=dict)
+    sextractor: dict[str, int | None] = field(default_factory=dict)   # None: no catalog made
     photutils: dict[str, int | None] = field(default_factory=dict)
     parquet: dict[str, str | None] = field(default_factory=dict)
     bits: int = 0
@@ -713,16 +732,32 @@ def with_catalog_zero_point(settings: dict[str, Any], science_image: Path) -> di
 def _sextractor_catalogs(*, kit: Toolkit, work_dir: Path, settings: dict[str, Any],
                          positive: dict[str, str], negative: dict[str, str], weight_image: str,
                          override_weight_type_and_filter: bool,
-                         overrides: dict[str, str] | None) -> dict[str, int]:
-    """`dev`'s SExtractor block, positive then negative; the source count per sign."""
+                         overrides: dict[str, str] | None) -> dict[str, int | None]:
+    """`dev`'s SExtractor block, positive then negative; the source count per sign.
+
+    A sign whose SExtractor exits nonzero or writes no catalog counts None, with a
+    warning, and the job goes on: its ``infobitssci`` catalog-outcome bit is set
+    (rapid_docs decision-infobitssci-gate).
+    """
     paths = settings["paths"]
-    return {sign: sextractor.difference_image_catalog(
-        kit.runner, work_dir, settings["sextractor_diffimage"], paths["cfg_path"],
-        detection_image=names["detection"], input_image=names["input"],
-        weight_image=weight_image, catalog_name=names["catalog"],
-        override_weight_type_and_filter=override_weight_type_and_filter,
-        overrides=overrides, executable=paths["sextractor"])
-        for sign, names in (("positive", positive), ("negative", negative))}
+    counts: dict[str, int | None] = {}
+    for sign, names in (("positive", positive), ("negative", negative)):
+        try:
+            counts[sign] = sextractor.difference_image_catalog(
+                kit.runner, work_dir, settings["sextractor_diffimage"], paths["cfg_path"],
+                detection_image=names["detection"], input_image=names["input"],
+                weight_image=weight_image, catalog_name=names["catalog"],
+                override_weight_type_and_filter=override_weight_type_and_filter,
+                overrides=overrides, executable=paths["sextractor"])
+        except (ToolFailed, FileNotFoundError) as exc:
+            logger.warning("no SExtractor catalog %s on %s: %s", names["catalog"], names["input"], exc)
+            counts[sign] = None
+    return counts
+
+
+def _outcome_bits(differencer: str, counts: dict[str, int | None]) -> int:
+    """The catalog-outcome bits of ``differencer``'s signs whose SExtractor catalog was not made."""
+    return sum(catalog_outcome_bit(differencer, sign) for sign, count in counts.items() if count is None)
 
 
 def _run_catalogs(*, differencer: str, kit: Toolkit, work_dir: Path, settings: dict[str, Any],
@@ -730,7 +765,7 @@ def _run_catalogs(*, differencer: str, kit: Toolkit, work_dir: Path, settings: d
                   psf_image: str, sky_coords_image: str, psfcat_names: dict[str, str],
                   override_weight_type_and_filter: bool, write_parquet: bool,
                   overrides: dict[str, str] | None, seed: int | None) -> _Catalogs:
-    """`dev`'s SExtractor then Photutils blocks, positive then negative.
+    """`dev`'s SExtractor then Photutils blocks, positive then negative; ``bits`` the SExtractor outcomes.
 
     ``positive``/``negative`` map ``detection``, ``input`` and ``catalog``
     to file names. ``psfcat_names`` holds the configured positive
@@ -740,7 +775,9 @@ def _run_catalogs(*, differencer: str, kit: Toolkit, work_dir: Path, settings: d
         kit=kit, work_dir=work_dir, settings=settings, positive=positive, negative=negative,
         weight_image=weight_image, override_weight_type_and_filter=override_weight_type_and_filter,
         overrides=overrides))
-    result.files += [positive["catalog"], negative["catalog"]]
+    result.bits = _outcome_bits(differencer, result.sextractor)
+    result.files += [names["catalog"] for sign, names in (("positive", positive), ("negative", negative))
+                     if result.sextractor[sign] is not None]
 
     psfcat_settings = psfcat.PsfCatalogSettings.from_table(settings["psfcat_diffimage"])
     for sign, names in (("positive", positive), ("negative", negative)):
@@ -761,8 +798,6 @@ def _run_catalogs(*, differencer: str, kit: Toolkit, work_dir: Path, settings: d
             label=f"{sign} {differencer} difference image", seed=seed)
         if outcome.produced:
             result.files += [catalog, finder, residual]
-        else:
-            result.bits |= catalog_outcome_bit(differencer, sign)
         result.photutils[sign] = outcome.nsources
         result.parquet[sign] = parquet if outcome.produced else None
     return result
@@ -816,6 +851,8 @@ def run(job: JobContext) -> None:
         stats_sci_img = statistics.fits_data_statistics_with_clipping(
             w(science_image_filename), 3.0, 1, saturation_level_sciimage, seed=seed)
         avg_sci_img = stats_sci_img["clippedavg"]
+        # infobitssci bits 6 to 8: the same statistics, on its finite pixels, in DN/s as reformat scales them.
+        science = science_image_numbers(stats_sci_img, fits.getheader(w(science_image_filename), 1)["EXPTIME"])
 
         # Reformat and simple-model uncertainty (dev's OpenUniverse ZPTMAG fix is
         # off by default and not ported).
@@ -839,6 +876,7 @@ def run(job: JobContext) -> None:
             w(filename_sciimage_catalog), cfg_path + "/rapidSexParamsSciImage.inp", "sci")
         fwhm_ref, _ = sextractor.fwhm_from_catalog(
             w(staged["catalog"]), cfg_path + "/rapidSexParamsRefImage.inp", "ref")
+    science["sciimage_fwhm"] = float(fwhm_sci)
 
     # SWarp the reference bundle into the science image's distortion frame.
     # The reference (an awaicgen coadd) has no distortion: no PV conversion.
@@ -859,6 +897,11 @@ def run(job: JobContext) -> None:
     # Normalise the science PSF (the reference PSF is measured below).
     filename_sciimage_psf_normalized = staged["science_psf"].replace(".fits", "_normalized.fits")
     psf.normalize_image(w(staged["science_psf"]), 0, w(filename_sciimage_psf_normalized))
+    try:                    # infobitssci bit 10
+        science["sciimage_maglim"] = limmag.limiting_magnitude(
+            w(reformatted_science_image_filename), w(filename_sciimage_psf_normalized))
+    except Exception as exc:  # noqa: BLE001 - a number not computed sets no bit
+        logger.warning("science image: no limiting magnitude (%s)", exc)
 
     # Background-subtract the science image and, with [bkgest]
     # subtract_from_reference, the resampled reference with the same bkgest.
@@ -885,6 +928,7 @@ def run(job: JobContext) -> None:
             w(filename_sciimage_psf_normalized), w(REFERENCE_PSF_NAME), settings["reference_psf"],
             inputs.reference_psf)
     metrics["refpsf_s"] = refpsf_record["seconds"]
+    metrics.update({k: v for k, v in science.items() if v is not None})
     # The reference catalog's sky positions; the metrics' stars, the measurement's finder stars
     # or, when nothing was measured, the catalog's own (_catalog_stars).
     with step("registration"):
@@ -1073,7 +1117,8 @@ def run(job: JobContext) -> None:
     naive_files = []
     if settings["naive_diffimage"]["naive_diffimage_flag"]:
         with step("naive"):
-            naive_files = _run_naive(**common)
+            naive_files, naive_bits = _run_naive(**common)
+        infobits |= naive_bits
 
     # Rows: SFFT's positive difference image, the only one registered, and its positive and
     # negative PSF-fit catalogs.
@@ -1096,25 +1141,6 @@ def run(job: JobContext) -> None:
             logger.warning("no SFFT negative PSF-fit catalog: the set has no negative sources")
         negative_catalog = pq.read_table(w(negative_parquet)) if negative_parquet else _EMPTY_CATALOG
 
-    diagnostics = [p for c in (sfft_catalogs, zogy_catalogs) for p in c.parquet.values() if p]
-    # The rest of what dev uploads: its intermediate products and every differencer's images and catalogs.
-    dev_files = [science_image_filename, reformatted_science_image_filename,
-                 reformatted_science_uncert_image_filename, sci_fits_file_with_pv,
-                 output_resampled_reference_image, output_resampled_reference_uncert_image,
-                 filename_sciimage_psf_normalized, filename_scigainmatchsexcat_catalog,
-                 filename_refgainmatchsexcat_catalog,
-                 output_resampled_gainmatched_reference_uncert_image,
-                 *zogy_catalogs.files, *sfft_catalogs.files, *naive_files]
-    with step("trim"):
-        published = trim(work_dir, images=[
-            published_image, published_unc,
-            output_resampled_reference_cov_map, published_psf,
-            filename_bkg_subbed_science_image,
-            output_resampled_gainmatched_reference_image, REFERENCE_PSF_NAME,
-            *[f for f in dev_files if f.endswith(".fits")]],
-            others=diagnostics + [f for f in dev_files if not f.endswith(".fits")])
-    metrics["gzip_s"] = published["gzip_s"]
-    filename_diffimage_published = published_image + ".gz"
     with step("source_set"):
         centre, corners = image_centre_and_corners(WCS(header), header["NAXIS1"], header["NAXIS2"])
         footprint = {"ra0": centre["ra"], "dec0": centre["dec"]}
@@ -1122,14 +1148,6 @@ def run(job: JobContext) -> None:
             footprint[f"ra{n}"], footprint[f"dec{n}"] = ra, dec
         key = {"dataset": job.dataset, "expid": int(job.scope["expid"]),
                "sca": int(job.scope["sca"]), "fid": int(job.scope["fid"])}
-        diffimage = {
-            "pid": inputs.pid, **key, "rid": inputs.rid, "rfid": inputs.rfid,
-            "field": tessellation_field(centre["ra"], centre["dec"]),
-            "jd": inputs.mjdobs + 2400000.5, **footprint,
-            "infobitssci": infobits, "infobitsref": inputs.infobits_reference,
-            "filename": job.prefix + w(filename_diffimage_published).relative_to(job.path).as_posix(),
-            "checksum": _md5_of_file(w(filename_diffimage_published)), "status": STATUS_GOOD,
-        }
         set_options = dict(max_sources=settings.get("max_sources"), xy_fit_min=settings["xy_fit_min"],
                            xy_fit_max_offset=settings["xy_fit_max_offset"], **sources_prefilter(settings))
         sources, candidates = source_set(
@@ -1144,8 +1162,6 @@ def run(job: JobContext) -> None:
                                                       zero_point)
         negative_sources, _ = flag_bright_footprint(negative_sources, reference_xy, reference_sky_rows,
                                                     zero_point)
-        pq.write_table(pa.Table.from_pylist([diffimage], schema=DIFFIMAGES_SCHEMA),
-                       job.path / "diffimages.parquet")
         # [difference] skip_loading_sources_records: the set is declared with no rows, so its
         # binding still opens (xsources are official through it) and nothing is associated; the
         # quality metrics below are still the computed set's.
@@ -1171,22 +1187,63 @@ def run(job: JobContext) -> None:
         metrics.update(quality.xsource_counts(
             xsources_record["read"]["positive"], xsources_rows.column("isdiffpos").to_numpy(zero_copy_only=False),
             xsources_rows.column("snrfit").to_numpy(zero_copy_only=False)))
+    # The metrics read the products before the trim gzips them, so the grade is in the image's header.
     with step("quality_metrics"):
         residual_stars = _quality_metrics(
             metrics, found, thresh=thresh, candidates=candidates, sources=sources,
             catalog=catalog, in_footprint=in_footprint,
-            gainmatched_reference=w(output_resampled_gainmatched_reference_image + ".gz"),
-            difference=w(filename_diffimage_published),
-            coverage=w(output_resampled_reference_cov_map + ".gz"), reference_xy=reference_xy)
+            gainmatched_reference=w(output_resampled_gainmatched_reference_image),
+            difference=w(published_image),
+            coverage=w(output_resampled_reference_cov_map), reference_xy=reference_xy)
     metrics.update(n_candidates_negative=int(negative_candidates),
                    n_sources_negative=negative_sources.num_rows)
-    logger.info("difference: expid %s -> pid %s, %d of %d positive and %d of %d negative sources kept",
-                key["expid"], inputs.pid, sources.num_rows, candidates, negative_sources.num_rows,
-                negative_candidates)
+    dx, dy = metrics.get("registration_dx_px"), metrics.get("registration_dy_px")
+    if dx is not None and dy is not None:
+        metrics["registration_px"] = math.hypot(dx, dy)
+    infobits |= gate.grade({
+        **science, "sfft_n_pos_sxcat_sources": published_catalogs.sextractor.get("positive"),
+        "refpsf_failed": refpsf_record.get("measure_error") is not None,
+        **{name: metrics.get(name) for name in (
+            "usable_fraction", "registration_px", "n_xsources_read_positive", "n_xsources_snr_gt20",
+            "core_fraction", "ring_fraction")}}, job.settings.get("gate"))
+    metrics["infobitssci"] = infobits
+    stamp_infobits(w(published_image), infobits, inputs.pid, job.job, gate.thresholds(job.settings.get("gate")))
+    logger.info("difference: expid %s -> pid %s, %d of %d positive and %d of %d negative sources kept,"
+                " infobitssci %d", key["expid"], inputs.pid, sources.num_rows, candidates,
+                negative_sources.num_rows, negative_candidates, infobits)
+
+    diagnostics = [p for c in (sfft_catalogs, zogy_catalogs) for p in c.parquet.values() if p]
+    # The rest of what dev uploads: its intermediate products and every differencer's images and catalogs.
+    dev_files = [science_image_filename, reformatted_science_image_filename,
+                 reformatted_science_uncert_image_filename, sci_fits_file_with_pv,
+                 output_resampled_reference_image, output_resampled_reference_uncert_image,
+                 filename_sciimage_psf_normalized, filename_scigainmatchsexcat_catalog,
+                 filename_refgainmatchsexcat_catalog,
+                 output_resampled_gainmatched_reference_uncert_image,
+                 *zogy_catalogs.files, *sfft_catalogs.files, *naive_files]
+    with step("trim"):
+        published = trim(work_dir, images=[
+            published_image, published_unc,
+            output_resampled_reference_cov_map, published_psf,
+            filename_bkg_subbed_science_image,
+            output_resampled_gainmatched_reference_image, REFERENCE_PSF_NAME,
+            *[f for f in dev_files if f.endswith(".fits")]],
+            others=diagnostics + [f for f in dev_files if not f.endswith(".fits")])
+    metrics["gzip_s"] = published["gzip_s"]
+    filename_diffimage_published = published_image + ".gz"
+    diffimage = {
+        "pid": inputs.pid, **key, "rid": inputs.rid, "rfid": inputs.rfid,
+        "field": tessellation_field(centre["ra"], centre["dec"]),
+        "jd": inputs.mjdobs + 2400000.5, **footprint,
+        "infobitssci": infobits, "infobitsref": inputs.infobits_reference,
+        "filename": job.prefix + w(filename_diffimage_published).relative_to(job.path).as_posix(),
+        "checksum": _md5_of_file(w(filename_diffimage_published)), "status": STATUS_GOOD,
+    }
+    pq.write_table(pa.Table.from_pylist([diffimage], schema=DIFFIMAGES_SCHEMA), job.path / "diffimages.parquet")
     pq.write_table(pa.table(diffimmeta_row(
         pid=inputs.pid, key=key, field=diffimage["field"],
-        nsexcatsources=sum(published_catalogs.sextractor.values()), scalefacref=scalefacref,
-        gain_match=(dxrmsfin_measured, dyrmsfin_measured, dxmedianfin, dymedianfin),
+        nsexcatsources=sum(n for n in published_catalogs.sextractor.values() if n is not None),
+        scalefacref=scalefacref, gain_match=(dxrmsfin_measured, dyrmsfin_measured, dxmedianfin, dymedianfin),
         prefiltered=xsources_record["kept"]["positive"] if xsources_record else None, metrics=metrics),
         schema=DIFFIMMETA_SCHEMA), job.path / "diffimmeta.parquet")
     outputs.append(("diffimmeta", "diffimmeta.parquet"))
@@ -1238,6 +1295,58 @@ def run(job: JobContext) -> None:
             metrics=metrics)
 
 
+def science_image_numbers(stats: dict[str, Any], exptime: float) -> dict[str, float | None]:
+    """The science image's global median, data scale and saturated per cent, for ``infobitssci`` bits 6 to 8.
+
+    Parameters
+    ----------
+    stats : dict
+        :func:`~rapidpipe.science.difference.statistics.fits_data_statistics_with_clipping`
+        on the L2 image in DN, its NaN pixels ignored, at ``[sci_image] saturation_level``.
+    exptime : float
+        The image's ``EXPTIME`` [s], by which the reformat scales DN to DN/s.
+
+    Returns
+    -------
+    dict
+        ``sciimage_gmedian`` and ``sciimage_gdatascale`` (0.5 * (p84 - p16)) [DN/s], and
+        ``sciimage_percentpixsat``, the per cent of the finite pixels at or above the
+        saturation level (None when no pixel is finite).
+    """
+    finite = int(stats["pixcount"]) - int(stats["nancount"])
+    return {"sciimage_gmedian": float(stats["gmed"]) / float(exptime),
+            "sciimage_gdatascale": float(stats["gsigma"]) / float(exptime),
+            "sciimage_percentpixsat": 100.0 * int(stats["satcount"]) / finite if finite > 0 else None}
+
+
+def stamp_infobits(image: Path, infobitssci: int, pid: int, job: int, thresholds: dict[str, Any]) -> None:
+    """Write ``INFOBITS``, ``DBPID``, ``JOBID`` and the ``BITnnVAL`` cards into the difference image's header.
+
+    Parameters
+    ----------
+    image : pathlib.Path
+        SFFT's positive difference image, before the trim gzips it.
+    infobitssci : int
+        Its ``diffimages.infobitssci``.
+    pid : int
+        Its ``diffimages.pid``.
+    job : int
+        The difference job.
+    thresholds : dict
+        The run's ``[gate]`` table with its defaults (:func:`rapidpipe.foundation.gate.thresholds`),
+        whose values fill the cards' comments.
+    """
+    with fits.open(image, mode="update") as hdul:
+        header = hdul[0].header
+        header["INFOBITS"] = (int(infobitssci), "infobitssci, the bits BIT00VAL to BIT17VAL")
+        header["DBPID"] = (int(pid), "diffimages.pid")
+        header["JOBID"] = (int(job), "the difference job")
+        for keyword, value, comment in infobitssci_cards(thresholds):
+            header[keyword] = (value, comment)
+        if "CHECKSUM" in header:
+            hdul[0].add_checksum()
+
+
 def diffimmeta_row(*, pid: int, key: dict, field: int, nsexcatsources: int, scalefacref: float,
                    gain_match: tuple[float, float, float, float], prefiltered: int | None,
                    metrics: dict[str, float]) -> dict[str, list]:
@@ -1271,13 +1380,15 @@ def diffimmeta_row(*, pid: int, key: dict, field: int, nsexcatsources: int, scal
     metrics : dict
         The job's metrics, from which ``n_xsources_read_positive``,
         ``n_xsources_snr_gt20``, ``usable_fraction``, ``core_fraction``,
-        ``ring_fraction`` and the registration offset are read.
+        ``ring_fraction``, the science image's ``sciimage_gmedian``,
+        ``sciimage_gdatascale``, ``sciimage_percentpixsat`` and ``sciimage_fwhm``,
+        and the registration offset are read.
 
     Returns
     -------
     dict of str to list
         One-element columns under :data:`DIFFIMMETA_SCHEMA`'s names; a value the
-        job could not compute is ``None``, as is ``registration_offset`` unless both
+        job could not compute is ``None``, as is ``registration_px`` unless both
         ``registration_dx_px`` and ``registration_dy_px`` were measured.
     """
     ra, dec = field_center(field)
@@ -1292,8 +1403,10 @@ def diffimmeta_row(*, pid: int, key: dict, field: int, nsexcatsources: int, scal
            "n_xsources_prefiltered": prefiltered,
            "n_xsources_snr_gt20": metrics.get("n_xsources_snr_gt20"),
            "usable_fraction": metrics.get("usable_fraction"),
-           "registration_offset": math.hypot(dx, dy) if dx is not None and dy is not None else None,
-           "core_fraction": metrics.get("core_fraction"), "ring_fraction": metrics.get("ring_fraction")}
+           "registration_px": math.hypot(dx, dy) if dx is not None and dy is not None else None,
+           "core_fraction": metrics.get("core_fraction"), "ring_fraction": metrics.get("ring_fraction"),
+           **{name: metrics.get(name) for name in ("sciimage_gmedian", "sciimage_gdatascale",
+                                                   "sciimage_percentpixsat", "sciimage_fwhm")}}
     return {name: [value] for name, value in row.items()}
 
 
@@ -1410,11 +1523,13 @@ def _measure_reference_psf(kit: Toolkit, reference: Path, coverage: Path, thresh
                            science_psf: Path, target: Path, mode: str = "measured",
                            precomputed: dict | None = None,
                            ) -> tuple[dict, dict, refpsf.ReferencePsf]:
-    """Write the reference PSF the differencers get into ``target``; return the manifest's record, metrics and the measurement.
+    """Measure the resampled reference's PSF and write the reference PSF the differencers get into ``target``.
 
-    ``"measured"`` measures it on the resampled reference and, on any measurement error, falls back
-    to the bound set's row ``precomputed`` when there is one; ``"science"`` writes the science PSF;
-    ``"precomputed"`` writes the bound set's row.
+    The PSF is measured under every mode, its failure being ``infobitssci`` bit 12
+    (rapid_docs decision-infobitssci-gate). ``"measured"`` gives the differencers the
+    measurement and, on any measurement error, falls back to the bound set's row
+    ``precomputed`` when there is one and to the science PSF when there is none;
+    ``"science"`` writes the science PSF; ``"precomputed"`` writes the bound set's row.
 
     Parameters
     ----------
@@ -1436,53 +1551,55 @@ def _measure_reference_psf(kit: Toolkit, reference: Path, coverage: Path, thresh
     Returns
     -------
     tuple
-        The manifest's ``refpsf`` record, the metrics, and the measurement (no stars when none was used).
+        The manifest's ``refpsf`` record, the metrics, and the measurement (no stars when
+        none was used). The record's ``measure_error`` is the measurement's error, None
+        or absent when it succeeded; ``measured_stars`` and ``measured_sigma_px`` are the
+        measurement's under ``"science"`` and ``"precomputed"``.
 
     Raises
     ------
     CommandExit
-        Exit 65: too few stars with no set to fall back to, or a set's file missing, not its
-        checksum or not the science PSF's shape; a failed fallback carries both errors.
+        Exit 65: a set's file missing, not its checksum or not the science PSF's shape;
+        a failed fallback carries both errors.
     """
+    if mode not in REFERENCE_PSF_MODES:
+        raise ValueError(f"[difference] reference_psf is {mode!r}, not one of {REFERENCE_PSF_MODES}")
+    if mode == "precomputed" and precomputed is None:
+        raise _rejected('[difference] reference_psf = "precomputed" but the job names no reference psfs row')
     start = time.perf_counter()
     science = fits.getdata(science_psf, 0).astype(float)
     sci = refpsf.moments(science / science.sum())
-    if mode == "science":
-        header = fits.Header()
-        header["PSFKIND"] = ("refimage_psf", "the science PSF, [difference] reference_psf")
-        header["OVERSAMP"] = (1, "detector pixels")
-        fits.PrimaryHDU((science / science.sum()).astype("float32"), header).writeto(target)
-        logger.info("reference PSF: the science PSF ([difference] reference_psf = science)")
-        none = refpsf.ReferencePsf(stamp=science / science.sum(), stars=0, detections=0,
-                                   passed_cuts=0, sigma_px=sci[2], centroid_px=(sci[0], sci[1]),
-                                   star_sigma_px=float("nan"))
-        return ({"mode": "science", "seconds": round(time.perf_counter() - start, 3)},
-                {"sci_psf_sigma_px": sci[2]}, none)
-    if mode == "precomputed":
-        if precomputed is None:
-            raise _rejected('[difference] reference_psf = "precomputed" but the job names no reference psfs row')
-        return _precomputed_psf(precomputed, science, sci, target, start, {"mode": "precomputed"})
-    if mode != "measured":
-        raise ValueError(f"[difference] reference_psf is {mode!r}, not one of {REFERENCE_PSF_MODES}")
     image = fits.getdata(reference, 0)
     usable = fits.getdata(coverage, 0) >= thresh
     try:
-        measured = kit.reference_psf(image, usable, science)
-    except Exception as exc:
+        measured, error = kit.reference_psf(image, usable, science), None
+    except Exception as exc:  # noqa: BLE001 - any failure is bit 12, never the job's end
+        measured, error = None, str(exc) or type(exc).__name__
+        logger.warning("reference PSF: the measurement on the resampled reference failed (%s)", error)
+    del image, usable
+    if mode != "measured":
+        outcome = ({"measure_error": error} if measured is None else
+                   {"measure_error": None, "measured_stars": measured.stars,
+                    "measured_sigma_px": measured.sigma_px})
+        if mode == "science":
+            return _science_psf(science, sci, target, start, {"mode": "science", **outcome})
+        return _precomputed_psf(precomputed, science, sci, target, start, {"mode": "precomputed", **outcome})
+    if measured is None:
         if precomputed is None:
-            if isinstance(exc, refpsf.TooFewStars):
-                raise CommandExit(int(ExitCode.INPUT_REJECTED), str(exc)) from exc
-            raise
-        logger.warning("reference PSF: the measurement failed (%s); falling back to set %s, psfs %d",
-                       exc, precomputed["psf_set"], precomputed["psfid"])
+            logger.warning("reference PSF: no reference_psf_set to fall back to; the science PSF")
+            return _science_psf(science, sci, target, start,
+                                {"mode": "measured", "fallback": True, "fallback_psf": "science",
+                                 "measure_error": error})
+        logger.warning("reference PSF: falling back to set %s, psfs %d", precomputed["psf_set"], precomputed["psfid"])
         try:
             return _precomputed_psf(precomputed, science, sci, target, start,
-                                    {"mode": "measured", "fallback": True, "measure_error": str(exc)})
+                                    {"mode": "measured", "fallback": True, "fallback_psf": "set",
+                                     "measure_error": error})
         except Exception as fallback_exc:
             logger.error("reference PSF: the measurement failed (%s) and so did the fallback (%s)",
-                         exc, fallback_exc)
+                         error, fallback_exc)
             raise CommandExit(int(ExitCode.INPUT_REJECTED),
-                              f"{fallback_exc}; the measurement before it: {exc}") from fallback_exc
+                              f"{fallback_exc}; the measurement before it: {error}") from fallback_exc
     header = fits.Header()
     header["PSFKIND"] = ("refimage_psf", "measured on the resampled reference")
     header["OVERSAMP"] = (1, "detector pixels")
@@ -1494,9 +1611,10 @@ def _measure_reference_psf(kit: Toolkit, reference: Path, coverage: Path, thresh
                 measured.stars, measured.detections, measured.sigma_px, sci[2], seconds)
     record = {"mode": "measured", "stars": measured.stars, "detections": measured.detections,
               "passed_cuts": measured.passed_cuts, "seconds": seconds,
-              "centroid_px": list(measured.centroid_px), "science_centroid_px": [sci[0], sci[1]]}
+              "centroid_px": list(measured.centroid_px), "science_centroid_px": [sci[0], sci[1]],
+              "measure_error": None}
     if precomputed is not None:
-        record.update(psf_set=precomputed["psf_set"], fallback=False, measure_error=None)
+        record.update(psf_set=precomputed["psf_set"], fallback=False)
     metrics = {"refpsf_sigma_px": measured.sigma_px, "refpsf_stars": measured.stars,
                "ref_sigma_px": measured.star_sigma_px, "sci_psf_sigma_px": sci[2],
                "psf_centroid_offset_x_px": measured.centroid_px[0] - sci[0],
@@ -1504,6 +1622,39 @@ def _measure_reference_psf(kit: Toolkit, reference: Path, coverage: Path, thresh
     if sci[2] > 0:
         metrics["ref_sci_sigma_ratio"] = measured.star_sigma_px / sci[2]
     return record, metrics, measured
+
+
+def _science_psf(science: np.ndarray, sci: tuple[float, float, float], target: Path, start: float,
+                 record: dict) -> tuple[dict, dict, refpsf.ReferencePsf]:
+    """Write the science PSF as the reference PSF, under ``"science"`` or as ``"measured"``'s last fallback.
+
+    Parameters
+    ----------
+    science : numpy.ndarray
+        The science PSF's stamp.
+    sci : tuple of float
+        Its :func:`~rapidpipe.science.difference.refpsf.moments`.
+    target : pathlib.Path
+        Where the reference PSF is written.
+    start : float
+        ``time.perf_counter()`` when the reference PSF's step began.
+    record : dict
+        The manifest's ``refpsf`` record so far; ``seconds`` is added.
+
+    Returns
+    -------
+    tuple
+        The record, the metrics (``sci_psf_sigma_px``) and an empty measurement.
+    """
+    header = fits.Header()
+    header["PSFKIND"] = ("refimage_psf", "the science PSF, [difference] reference_psf")
+    header["OVERSAMP"] = (1, "detector pixels")
+    fits.PrimaryHDU((science / science.sum()).astype("float32"), header).writeto(target)
+    logger.info("reference PSF: the science PSF ([difference] reference_psf = %s)", record["mode"])
+    none = refpsf.ReferencePsf(stamp=science / science.sum(), stars=0, detections=0,
+                               passed_cuts=0, sigma_px=sci[2], centroid_px=(sci[0], sci[1]),
+                               star_sigma_px=float("nan"))
+    return ({**record, "seconds": round(time.perf_counter() - start, 3)}, {"sci_psf_sigma_px": sci[2]}, none)
 
 
 def _precomputed_psf(row: dict, science: np.ndarray, sci: tuple[float, float, float], target: Path,
@@ -1893,7 +2044,7 @@ def _run_sfft(*, kit, work_dir, settings, seed, science_image_filename,
 
 def _xsources_columns(kit, work_dir: Path, settings: dict[str, Any], rb, signs: dict[str, tuple[str, str]],
                       *, uncertainty_image: str, psf_image: str, science: str,
-                      reference: str) -> dict[str, Any]:
+                      reference: str) -> dict[str, Any] | None:
     """`dev`'s ``compute_extra_cols_sxtractor`` on both SFFT SExtractor catalogs, and their scores.
 
     Parameters
@@ -1919,15 +2070,21 @@ def _xsources_columns(kit, work_dir: Path, settings: dict[str, Any], rb, signs: 
         ``catalogs`` and ``extra`` by sign (:func:`xsources.extra_columns`,
         ``rb_score`` and ``rb_label`` added when scored), ``fitted`` and
         ``scored`` counts by sign, each scored sign's :func:`_score_rb` summary
-        as ``rb``, the image's ``naxis`` and the ``seconds``.
+        as ``rb``, the image's ``naxis`` and the ``seconds``; None when neither
+        sign's catalog was made. A sign with no catalog reads no rows.
     """
     start = time.perf_counter()
     error = fits.getdata(work_dir / uncertainty_image, 0)
     psf_data, psf_header = fits.getdata(work_dir / psf_image, 0, header=True)
     oversampling = psfmodel.oversampling(psf_header)
     out: dict[str, Any] = {"catalogs": {}, "extra": {}, "fitted": {}, "scored": {}, "rb": {}}
+    read = {sign: xsources.read_catalog(work_dir / name) for sign, (name, _) in signs.items()
+            if (work_dir / name).exists()}
+    if not read:
+        return None
     for sign, (catalog_name, image) in signs.items():
-        catalog = xsources.read_catalog(work_dir / catalog_name)
+        # A sign whose SExtractor catalog was not made (infobitssci) has no rows: the other's columns.
+        catalog = read[sign] if sign in read else next(iter(read.values()))[:0]
         data = fits.getdata(work_dir / image, 0)
         with step("xsources_fit"):
             extra, fitted = xsources.extra_columns(catalog, data, error, psf_data, settings,
@@ -2045,12 +2202,13 @@ def rb_metrics(classifier, calls: dict[str, dict[str, Any] | None]) -> dict[str,
 
 def _run_naive(*, kit, work_dir, settings, seed, filename_bkg_subbed_science_image,
                gainmatched_reference, resampled_cov_map, nan_indices,
-               reformatted_science_image, gain_times_exptime, thresh) -> list[str]:
+               reformatted_science_image, gain_times_exptime, thresh) -> tuple[list[str], int]:
     """`dev`'s naive block but its Photutils PSF-fit catalogs, which are not made.
 
     ``reformatted_science_image`` (the PSF-fit catalogs' sky coordinates) is
     taken with the other differencers' common arguments and not read.
-    Returns the files `dev` uploads from the block, which the job keeps.
+    Returns the files `dev` uploads from the block, which the job keeps, and
+    the catalog-outcome bits of the signs with no SExtractor catalog.
     """
     def w(name: str) -> Path:
         return work_dir / name
@@ -2072,7 +2230,7 @@ def _run_naive(*, kit, work_dir, settings, seed, filename_bkg_subbed_science_ima
         gain_times_exptime, w(filename_bkg_subbed_science_image), w(gainmatched_reference),
         w(resampled_cov_map), thresh, w(masked), w(unc), seed=seed)
 
-    _sextractor_catalogs(
+    counts = _sextractor_catalogs(
         kit=kit, work_dir=work_dir, settings=settings,
         positive={"detection": masked, "input": masked,
                   "catalog": masked.replace(".fits", ".txt")},
@@ -2081,5 +2239,6 @@ def _run_naive(*, kit, work_dir, settings, seed, filename_bkg_subbed_science_ima
         weight_image=unc, override_weight_type_and_filter=False,
         overrides=sextractor.detection_overrides(
             settings["sextractor_diffimage_naive"], False, settings["paths"]["cfg_path"]))
-    return [masked, masked_negative, unc,
-            masked.replace(".fits", ".txt"), masked_negative.replace(".fits", ".txt")]
+    catalogs = [name.replace(".fits", ".txt") for sign, name in (("positive", masked), ("negative", masked_negative))
+                if counts[sign] is not None]
+    return [masked, masked_negative, unc, *catalogs], _outcome_bits("naive", counts)

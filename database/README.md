@@ -112,7 +112,10 @@ the pipeline imports.
   whole procedure, the secret's commands and the test login included.
   `2026-12-04-diffimmeta.sql` follows (the `diffimmeta` table and
   `diffimmeta_official`, which the difference stage writes; no row
-  backfilled).
+  backfilled), then `2026-12-06-diffimmeta-infobitssci.sql`
+  (`registration_offset` renamed `registration_px`, four nullable
+  columns of the science image's numbers, and `diffimmeta_official`
+  recreated with them).
 
   Applying one is one command, run by whoever merges the pull request that
   adds it, from an Operator host, with no database login of their own: in a

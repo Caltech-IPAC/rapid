@@ -495,9 +495,13 @@ CREATE TABLE diffimmeta (
     n_xsources_prefiltered integer,                  -- positive xsources kept after the edge cut and prefilter
     n_xsources_snr_gt20 integer,                     -- kept positive xsources with PSF-fit S/N above 20
     usable_fraction real,                            -- difference pixels finite and covered, over all
-    registration_offset real,                        -- hypot(registration_dx_px, registration_dy_px) [pixels]
+    registration_px real,                            -- hypot(registration_dx_px, registration_dy_px) [pixels]
     core_fraction real,                              -- median residual within 2.5 px of a star over its flux
-    ring_fraction real                               -- median residual 2.5 to 6 px from a star over its flux
+    ring_fraction real,                              -- median residual 2.5 to 6 px from a star over its flux
+    sciimage_gmedian real,                           -- science image's global median, finite pixels [DN/s]
+    sciimage_gdatascale real,                        -- science image's 0.5 * (p84 - p16), finite pixels [DN/s]
+    sciimage_percentpixsat real,                     -- per cent of the science image's finite pixels saturated
+    sciimage_fwhm real                               -- science image's point-source FWHM [arcsec]
 );
 
 CREATE INDEX diffimmeta_job_idx ON diffimmeta (job);

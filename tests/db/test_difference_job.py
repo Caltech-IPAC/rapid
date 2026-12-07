@@ -6,7 +6,9 @@ science ``psfs`` row differences them (fake tools, the reference PSF
 measured by the job); its ``diffimages`` row and ``sources`` set bind to
 the job's expected keys, and the official views show the row and its
 sources under the one ``pid`` the database drew, with its one ``diffimmeta``
-row official through the difference image's binding (decision-diffimmeta).
+row official through the difference image's binding (decision-diffimmeta);
+the row carries the job's ``infobitssci`` and ``diffimmeta`` the science
+image's numbers (decision-infobitssci-gate).
 """
 
 from __future__ import annotations
@@ -101,3 +103,9 @@ def test_job_local_publishes_a_bound_difference_image_and_source_set(connect, tm
     (diff_binding, diff_field), = query(conn, "SELECT binding, field FROM diffimages_official")
     assert (meta_job, meta_pid, binding, field) == (result["job"], pid, diff_binding, diff_field)
     assert nsexcatsources >= 0
+    # The grade is in the row the gate reads, and the science image's numbers beside the gate's.
+    ((infobitssci,),) = query(conn, "SELECT infobitssci FROM diffimages_official")
+    assert infobitssci == (1 << 6) | (1 << 10) | (1 << 11)       # the fake epoch's, none fatal
+    ((fwhm, gmedian, registration),) = query(
+        conn, "SELECT sciimage_fwhm, sciimage_gmedian, registration_px FROM diffimmeta_official")
+    assert fwhm > 0 and gmedian > 1.0 and registration is None
