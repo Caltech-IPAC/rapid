@@ -64,7 +64,7 @@ class Source:
     # pair the packet's diaSourceId packs (param_registry.dia_source_id)
     source_job: int | None = None
     # alert-assembly timestamp (timeProcessedMjd), stamped by
-    # produce.assemble_alert_for_source(); never a storage column
+    # assemble.assemble_alert(); never a storage column
     time_proc: float | None = None
     # the position's uncertainties (rapid_docs decision-position-uncertainties): xerr, yerr in
     # pixels; raerr, decerr in degrees on the sky. None for a source stored without them

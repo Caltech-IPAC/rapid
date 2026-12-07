@@ -41,8 +41,9 @@ deflate is deterministic, and the FITS cutouts carry no date and take their dith
 every alert of the container (`dev` stamps each alert with its own
 ``Time.now()``), so a rerun that reuses it reproduces the container.
 
-Kafka. `dev`'s ``publish_alert`` is not ported: publication is off in this
-build (``[publish] kafka``), and nothing here imports a Kafka client.
+Kafka. `dev`'s ``publish_alert`` is not ported: a packet job sends its set
+through :func:`rapidpipe.foundation.publish_kafka.deliver`, and nothing here
+imports a Kafka client.
 
 No database access; files only through the paths and handles callers give.
 """

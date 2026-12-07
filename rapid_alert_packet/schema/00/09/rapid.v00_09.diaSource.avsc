@@ -8,12 +8,12 @@
         {
             "name": "diaSourceId",
             "type": "long",
-            "doc": "Unique identifier for this source detection: the source set's job and the source's id within the set packed as job * 2^24 + xsid; decode with job = id >> 24, xsid = id & (2^24 - 1)"
+            "doc": "Unique identifier for this source detection"
         },
         {
             "name": "expId",
             "type": "long",
-            "doc": "RAPID-assigned exposure identifier (pipeline database serial, not a Roman SOC identifier; see observation_id)"
+            "doc": "RAPID pipeline exposure identifier"
         },
         {
             "name": "detector",
@@ -28,7 +28,7 @@
         {
             "name": "midpointMjd",
             "type": "double",
-            "doc": "Mid-observation time of the exposure, as its L2 file gives it (UTC scale) [MJD]"
+            "doc": "Mid-observation time of the exposure (UTC scale) [MJD]"
         },
         {
             "name": "timeProcessedMjd",
@@ -75,7 +75,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "1-sigma uncertainty in x; null if not stored [pixels]"
+            "doc": "1-sigma uncertainty in x [pixels]"
         },
         {
             "name": "yErr",
@@ -84,7 +84,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "1-sigma uncertainty in y; null if not stored [pixels]"
+            "doc": "1-sigma uncertainty in y [pixels]"
         },
         {
             "name": "raErr",
@@ -93,7 +93,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "1-sigma angular uncertainty in right ascension (dRA*cos(Dec)); null if not stored [deg]"
+            "doc": "1-sigma angular uncertainty in right ascension [deg]"
         },
         {
             "name": "decErr",
@@ -102,7 +102,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "1-sigma angular uncertainty in dec; null if not stored [deg]"
+            "doc": "1-sigma angular uncertainty in dec [deg]"
         },
         {
             "name": "band",
@@ -111,7 +111,7 @@
                 "string"
             ],
             "default": null,
-            "doc": "Filter band name (F062, F087, F106, F129, F146, F158, F184, F213)"
+            "doc": "Filter band name"
         },
         {
             "name": "psfFlux",
@@ -120,7 +120,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Flux from PSF-fit on difference image [nJy]"
+            "doc": "Flux from PSF-fit on difference image; sign inverted if isNegative [nJy]"
         },
         {
             "name": "psfFluxErr",
@@ -143,7 +143,7 @@
         {
             "name": "isNegative",
             "type": "boolean",
-            "doc": "true if source is from negative (ref minus sci) subtraction"
+            "doc": "true if source is from negative subtraction (ref-sci)"
         },
         {
             "name": "apFlux",
@@ -152,7 +152,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Aperture flux on difference image (stub) [nJy]"
+            "doc": "Aperture flux on difference image [nJy]"
         },
         {
             "name": "apFluxErr",
@@ -161,7 +161,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Uncertainty in apFlux (stub) [nJy]"
+            "doc": "Uncertainty in apFlux [nJy]"
         },
         {
             "name": "zeroPoint",
@@ -170,7 +170,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "AB zero point of the image the fluxes were measured on: the magnitude of 1 DN/s [mag]"
+            "doc": "AB zero point of the image the fluxes were measured on [mag]"
         },
         {
             "name": "pixelAreaFactor",
@@ -179,7 +179,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Pixel area map value at the source position, a factor in the fluxes; null when the image has no map"
+            "doc": "Pixel area map value at the source position"
         },
         {
             "name": "scienceFlux",
@@ -224,7 +224,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Expected 5-sigma limiting magnitude of difference image (stub) [mag]"
+            "doc": "Estimated 5-sigma limiting magnitude of difference image (stub) [mag]"
         },
         {
             "name": "psfQfit",
@@ -269,7 +269,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "DAOFIND sharpness: the central pixel's excess over its neighbors, over the smoothed peak; high for a cosmic ray, low for an extended source"
+            "doc": "DAOFIND sharpness"
         },
         {
             "name": "roundness1",
@@ -278,7 +278,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "DAOFIND roundness from the source's symmetry about its center (SROUND); 0 is round"
+            "doc": "DAOFIND roundness"
         },
         {
             "name": "roundness2",
@@ -287,7 +287,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "DAOFIND roundness: the difference of the Gaussian fit heights along x and y over their mean (GROUND); 0 is round"
+            "doc": "DAOFIND roundness"
         },
         {
             "name": "elongation",
@@ -296,7 +296,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Ratio of the source's windowed long to short width (AWIN_IMAGE / BWIN_IMAGE); 1 is round"
+            "doc": "Ratio of the source's windowed A-axis to B-axes"
         },
         {
             "name": "peak",
@@ -323,7 +323,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Real/bogus score from the RuBR-AT classifier, 0 (bogus) to 1 (real); null when the detection was not scored"
+            "doc": "Real/bogus score; 0 (bogus) | 1 (real) | null (unscored)"
         },
         {
             "name": "reliabilityThreshold",
@@ -332,7 +332,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Score at or above which the classifier calls a detection real"
+            "doc": "Score at or above which a classification is real"
         },
         {
             "name": "reliabilityVersion",
@@ -350,7 +350,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Windowed second moment of the source along the detector's x axis (X2WIN_IMAGE); null if not stored [pixel^2]"
+            "doc": "Windowed second moment of the source along the detector's x axis (X2WIN_IMAGE) [pixel^2]"
         },
         {
             "name": "iyy",
@@ -359,7 +359,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Windowed second moment of the source along the detector's y axis (Y2WIN_IMAGE); null if not stored [pixel^2]"
+            "doc": "Windowed second moment of the source along the detector's y axis (Y2WIN_IMAGE) [pixel^2]"
         },
         {
             "name": "ixy",
@@ -368,7 +368,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Windowed cross moment of the source in the detector's x and y (XYWIN_IMAGE); null if not stored [pixel^2]"
+            "doc": "Windowed cross moment of the source in the detector's x and y (XYWIN_IMAGE) [pixel^2]"
         },
         {
             "name": "ixxErr",
@@ -400,7 +400,7 @@
         {
             "name": "psfFitFlags",
             "type": "long",
-            "doc": "Bitmask of PhotUtils PSFPhotometry fit-condition flags; bit definitions follow the photutils version used by the pipeline"
+            "doc": "Bitmask of PhotUtils PSFPhotometry fit-condition flags"
         },
         {
             "name": "pixelFlags_saturated",
@@ -490,7 +490,7 @@
                 "boolean"
             ],
             "default": null,
-            "doc": "Suspected solar system object: a known SS object is predicted within SS_CANDIDATE_SEP_ARCSEC of this source (see ssMatches); null if association was not run for this detection"
+            "doc": "Suspected solar system object: a known SS object is predicted within 0.5 arcsec of this source (see ssMatches); null if association was not run for this detection"
         },
         {
             "name": "firstRefMjd",
@@ -537,7 +537,7 @@
         {
             "name": "pid",
             "type": "long",
-            "doc": "Processing ID for science image"
+            "doc": "Processing ID for difference image"
         },
         {
             "name": "observation_id",

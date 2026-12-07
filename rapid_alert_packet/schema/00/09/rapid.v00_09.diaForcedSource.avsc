@@ -69,7 +69,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Forced PSF flux on science image (stub) [nJy]"
+            "doc": "Forced PSF flux on science image [nJy]"
         },
         {
             "name": "scienceFluxErr",
@@ -78,7 +78,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Uncertainty in scienceFlux (stub) [nJy]"
+            "doc": "Uncertainty in scienceFlux [nJy]"
         },
         {
             "name": "zeroPoint",

@@ -33,7 +33,7 @@
         {
             "name": "classStar",
             "type": "float",
-            "doc": "SExtractor CLASS_STAR star/galaxy score (1 = point-like); the star/galaxy array split uses providers.REFCAT_STAR_MIN_CLASS, recorded here so consumers can re-cut"
+            "doc": "SExtractor CLASS_STAR star/galaxy score (1 = point-like); the star/galaxy array split is at 0.5, recorded here so consumers can re-cut"
         },
         {
             "name": "flags",

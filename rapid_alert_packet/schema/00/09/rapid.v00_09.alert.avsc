@@ -76,7 +76,7 @@
                 }
             ],
             "default": null,
-            "doc": "Nearest known solar system objects (max 3) within the cutout radius (SS_MATCH_RADIUS_ARCSEC, ~7 arcsec) of the triggering source; null if association was not run, empty if none found"
+            "doc": "Nearest known solar system objects (max 3, nearest first) within 7.04 arcsec as shipped (the cutout's inscribed circle) of the triggering source; null if association was not run, empty if none found"
         },
         {
             "name": "refStarMatches",
@@ -88,7 +88,7 @@
                 }
             ],
             "default": null,
-            "doc": "Nearest star-classified reference-catalog sources (max 3, nearest first) within REF_MATCH_RADIUS_ARCSEC of the triggering source; null if matching was not run (catalog unavailable), empty if none within the radius; a full array (3) means the neighborhood may extend beyond what is reported (crowding)"
+            "doc": "Nearest star-classified reference-catalog sources (max 3, nearest first) within 5 arcsec as shipped of the triggering source; null if matching was not run (catalog unavailable), empty if none within the radius; a full array (3) means the neighborhood may extend beyond what is reported (crowding)"
         },
         {
             "name": "refGalaxyMatches",
@@ -100,7 +100,7 @@
                 }
             ],
             "default": null,
-            "doc": "Nearest galaxy-classified reference-catalog sources (max 3, nearest first) within REF_MATCH_RADIUS_ARCSEC of the triggering source; null/empty semantics as refStarMatches"
+            "doc": "Nearest galaxy-classified reference-catalog sources (max 3, nearest first) within 5 arcsec as shipped of the triggering source; null/empty semantics as refStarMatches"
         },
         {
             "name": "nedMatches",
@@ -112,7 +112,7 @@
                 }
             ],
             "default": null,
-            "doc": "Nearest NED candidate host galaxies (max 3, nearest first) within NED_MATCH_RADIUS_ARCSEC of the triggering source; null if matching was not run (disabled, or NED unavailable/unreachable), empty if none within the radius; a full array (3) means the neighborhood may extend beyond what is reported. Restricted to host candidates by providers.select_host_candidates -- an unrestricted NED match is ~98% non-galaxy at this depth"
+            "doc": "Nearest NED objects (max 3, nearest first) within 10 arcsec as shipped of the triggering source; null if matching was not run (disabled, or NED unavailable/unreachable), empty if none within the radius; a full array (3) means the neighborhood may extend beyond what is reported. Not restricted to host galaxies as shipped: an unrestricted NED match is ~98% non-galaxy at this depth, so cut on each match's type"
         },
         {
             "name": "lvsMatches",
@@ -124,7 +124,7 @@
                 }
             ],
             "default": null,
-            "doc": "Nearest NED-LVS galaxies (max 3, nearest first) within LVS_MATCH_RADIUS_ARCSEC (30 arcsec) of the triggering source -- NED's vetted local-volume sample (D < 1000 Mpc) with distances, angular diameters, photometry, SFR and stellar mass; null if matching was not run (disabled, or the table unavailable), empty if none within the radius; a full array (3) means the neighborhood may extend beyond what is reported. Joins to nedMatches by prefName"
+            "doc": "Nearest NED-LVS galaxies (max 3, nearest first) within 30 arcsec as shipped of the triggering source -- NED's vetted local-volume sample (D < 1000 Mpc) with distances, angular diameters, photometry, SFR and stellar mass; null if matching was not run (disabled, or the table unavailable), empty if none within the radius; a full array (3) means the neighborhood may extend beyond what is reported. Joins to nedMatches by prefName"
         },
         {
             "name": "gaiaMatches",
@@ -136,7 +136,7 @@
                 }
             ],
             "default": null,
-            "doc": "Nearest Gaia DR3 sources (max 3, nearest first) within GAIA_MATCH_RADIUS_ARCSEC (1 arcsec) of the triggering source, with catalog positions propagated by proper motion to its epoch -- a known-star veto and variable/non-single-star tag (Gaia reaches G ~ 21, so most detections match nothing); null if matching was not run (disabled, or the copy unavailable), empty if none within the radius. In the bulge the chance-coincidence rate at 1 arcsec is ~0.3 per detection: cut on sep"
+            "doc": "Nearest Gaia DR3 sources (max 3, nearest first) within 1 arcsec as shipped of the triggering source, with catalog positions propagated by proper motion to its epoch -- a known-star veto and variable/non-single-star tag (Gaia reaches G ~ 21, so most detections match nothing); null if matching was not run (disabled, or the copy unavailable), empty if none within the radius. In the bulge the chance-coincidence rate at 1 arcsec is ~0.3 per detection: cut on sep"
         },
         {
             "name": "cutoutDifference",
