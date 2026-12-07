@@ -96,7 +96,7 @@
                 "string"
             ],
             "default": null,
-            "doc": "Which measurement distMpc came from: 'Redshift' (from z; 99% of galaxies) or 'zIndependent' (a NED-D measurement -- Cepheids, TRGB, SNe Ia, ...; distMpc is then that value)"
+            "doc": "Source of distMpc: 'Redshift' or 'zIndependent'"
         },
         {
             "name": "diam",

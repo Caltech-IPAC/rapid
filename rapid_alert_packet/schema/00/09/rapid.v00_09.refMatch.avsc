@@ -33,7 +33,7 @@
         {
             "name": "classStar",
             "type": "float",
-            "doc": "SExtractor CLASS_STAR star/galaxy score (1 = point-like); the star/galaxy array split is at 0.5, recorded here so consumers can re-cut"
+            "doc": "SExtractor CLASS_STAR star/galaxy score (1 = point-like)"
         },
         {
             "name": "flags",
@@ -47,7 +47,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Kron-like automatic-aperture magnitude MAG_AUTO (AB, on the reference image's MAGZP); null when the measurement failed [mag]"
+            "doc": "SExtractor MAG_AUTO, Kron-like aperture magnitude [mag]"
         },
         {
             "name": "magErrAuto",
@@ -83,7 +83,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Radius enclosing half of the source flux (FLUX_RADIUS at fraction 0.5); with magAuto, supports size-normalized host separations [arcsec]"
+            "doc": "Radius enclosing half of the source flux [arcsec]"
         },
         {
             "name": "kronRadius",
@@ -92,7 +92,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Kron aperture scale factor (KRON_RADIUS, dimensionless; multiplies the profile's A_IMAGE per SExtractor convention)"
+            "doc": "SExtractor KRON_RADIUS, Kron aperture scale factor"
         }
     ]
 }

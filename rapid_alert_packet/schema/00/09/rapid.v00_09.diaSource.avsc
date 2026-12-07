@@ -120,7 +120,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Flux from PSF-fit on difference image; sign inverted if isNegative [nJy]"
+            "doc": "Flux from PSF-fit on difference image [nJy]"
         },
         {
             "name": "psfFluxErr",
@@ -490,7 +490,7 @@
                 "boolean"
             ],
             "default": null,
-            "doc": "Suspected solar system object: a known SS object is predicted within 0.5 arcsec of this source (see ssMatches); null if association was not run for this detection"
+            "doc": "Known solar system object predicted within 0.5 arcsec; null if not run"
         },
         {
             "name": "firstRefMjd",
@@ -499,7 +499,7 @@
                 "double"
             ],
             "default": null,
-            "doc": "Start MJD of the earliest exposure, among those coadded into the reference image this detection was made against, whose footprint holds this position; null if none does (UTC scale) [MJD]"
+            "doc": "Start MJD of the earliest reference-image exposure covering this position (UTC scale) [MJD]"
         },
         {
             "name": "lastRefMjd",
@@ -508,7 +508,7 @@
                 "double"
             ],
             "default": null,
-            "doc": "Start MJD of the latest exposure, among those coadded into the reference image this detection was made against, whose footprint holds this position; null if none does (UTC scale) [MJD]"
+            "doc": "Start MJD of the latest reference-image exposure covering this position (UTC scale) [MJD]"
         },
         {
             "name": "refMayContainObject",
@@ -517,7 +517,7 @@
                 "boolean"
             ],
             "default": null,
-            "doc": "true if the object was first detected at or before lastRefMjd, so its light may be in the template; a date comparison, not a measurement (stub)"
+            "doc": "Object's light may be in the reference image based on detection dates (stub)"
         },
         {
             "name": "field",
@@ -546,7 +546,7 @@
                 "string"
             ],
             "default": null,
-            "doc": "Roman observation ID: concatenated observation hierarchy including the exposure counter; uniquely identifies the Roman exposure"
+            "doc": "Roman observation ID; unique per Roman exposure"
         },
         {
             "name": "program",
@@ -600,7 +600,7 @@
                 "int"
             ],
             "default": null,
-            "doc": "Roman visit number; a visit groups multiple exposures, so this is NOT a per-image identifier -- use expId or observation_id for that"
+            "doc": "Roman visit number"
         },
         {
             "name": "exposure",

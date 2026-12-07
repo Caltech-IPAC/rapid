@@ -46,7 +46,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "NED preferred redshift; null when NED has none. Frame is as published (assumed heliocentric, not CMB-corrected -- NED does not document this); check zFlag before using"
+            "doc": "NED-preferred redshift; (see zFlag)"
         },
         {
             "name": "zUnc",
@@ -64,7 +64,7 @@
                 "string"
             ],
             "default": null,
-            "doc": "NED redshift code: technique (S = spectroscopic, P = photometric, M = modelled) + 2-char method + optional '?' (uncertain), e.g. 'SLS'. Require zFlag[0] == 'S' for a secure host redshift; without this z is not interpretable"
+            "doc": "NED redshift code; leading 'S' (spectroscopic), 'P' (photometric), or 'M' (modeled)"
         }
     ]
 }

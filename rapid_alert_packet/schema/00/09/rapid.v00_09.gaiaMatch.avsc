@@ -123,7 +123,7 @@
         {
             "name": "variable",
             "type": "boolean",
-            "doc": "True if Gaia's variability analysis classified the source as VARIABLE (phot_variable_flag); False also when not analysed"
+            "doc": "Gaia phot_variable_flag is VARIABLE (false = not analyzed)"
         },
         {
             "name": "nonSingleStar",

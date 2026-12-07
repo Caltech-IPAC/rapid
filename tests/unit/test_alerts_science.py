@@ -272,6 +272,17 @@ def test_a_program_with_no_surveys_row_gives_survey_null():
     assert assemble.build_dia_source(source)["survey"] is None
 
 
+def test_a_negative_source_carries_its_fluxes_and_snr_negative_on_the_wire():
+    """Measured on the negated difference image and stored positive, it is sent signed."""
+    negative = _source(1, isdiffpos=False, apflux=40.0, apfluxerr=4.0, aid=900)
+    wire = assemble.build_dia_source(negative)
+    assert (wire["psfFlux"], wire["apFlux"], wire["snr"]) == (-100.0, -40.0, -50.0)
+    assert (wire["psfFluxErr"], wire["apFluxErr"], wire["isNegative"]) == (2.0, 4.0, True)
+    assert (negative.fluxfit, negative.apflux) == (100.0, 40.0)   # the record keeps the stored sign
+    positive = assemble.build_dia_source(_source(2, apflux=40.0, apfluxerr=4.0, aid=900))
+    assert (positive["psfFlux"], positive["apFlux"], positive["snr"]) == (100.0, 40.0, 50.0)
+
+
 def _reliability(record):
     return record["reliability"], record["reliabilityThreshold"], record["reliabilityVersion"]
 

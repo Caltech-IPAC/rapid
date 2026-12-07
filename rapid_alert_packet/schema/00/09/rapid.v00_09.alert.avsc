@@ -26,7 +26,7 @@
         {
             "name": "diaSourceId",
             "type": "long",
-            "doc": "Identifier for the triggering diaSource: the source set's job and the source's id within the set packed as job * 2^24 + xsid; decode with job = id >> 24, xsid = id & (2^24 - 1)"
+            "doc": "Identifier of the triggering diaSource"
         },
         {
             "name": "diaSource",
@@ -76,7 +76,7 @@
                 }
             ],
             "default": null,
-            "doc": "Nearest known solar system objects (max 3, nearest first) within 7.04 arcsec as shipped (the cutout's inscribed circle) of the triggering source; null if association was not run, empty if none found"
+            "doc": "Nearest known solar system objects; null if not run"
         },
         {
             "name": "refStarMatches",
@@ -88,7 +88,7 @@
                 }
             ],
             "default": null,
-            "doc": "Nearest star-classified reference-catalog sources (max 3, nearest first) within 5 arcsec as shipped of the triggering source; null if matching was not run (catalog unavailable), empty if none within the radius; a full array (3) means the neighborhood may extend beyond what is reported (crowding)"
+            "doc": "Nearest reference-image sources classified as stars; null if not run"
         },
         {
             "name": "refGalaxyMatches",
@@ -100,7 +100,7 @@
                 }
             ],
             "default": null,
-            "doc": "Nearest galaxy-classified reference-catalog sources (max 3, nearest first) within 5 arcsec as shipped of the triggering source; null/empty semantics as refStarMatches"
+            "doc": "Nearest reference-image sources classified as galaxies; null if not run"
         },
         {
             "name": "nedMatches",
@@ -112,7 +112,7 @@
                 }
             ],
             "default": null,
-            "doc": "Nearest NED objects (max 3, nearest first) within 10 arcsec as shipped of the triggering source; null if matching was not run (disabled, or NED unavailable/unreachable), empty if none within the radius; a full array (3) means the neighborhood may extend beyond what is reported. Not restricted to host galaxies as shipped: an unrestricted NED match is ~98% non-galaxy at this depth, so cut on each match's type"
+            "doc": "Nearest NED objects; null if not run"
         },
         {
             "name": "lvsMatches",
@@ -124,7 +124,7 @@
                 }
             ],
             "default": null,
-            "doc": "Nearest NED-LVS galaxies (max 3, nearest first) within 30 arcsec as shipped of the triggering source -- NED's vetted local-volume sample (D < 1000 Mpc) with distances, angular diameters, photometry, SFR and stellar mass; null if matching was not run (disabled, or the table unavailable), empty if none within the radius; a full array (3) means the neighborhood may extend beyond what is reported. Joins to nedMatches by prefName"
+            "doc": "Nearest NED Local Volume Sample galaxies; null if not run"
         },
         {
             "name": "gaiaMatches",
@@ -136,7 +136,7 @@
                 }
             ],
             "default": null,
-            "doc": "Nearest Gaia DR3 sources (max 3, nearest first) within 1 arcsec as shipped of the triggering source, with catalog positions propagated by proper motion to its epoch -- a known-star veto and variable/non-single-star tag (Gaia reaches G ~ 21, so most detections match nothing); null if matching was not run (disabled, or the copy unavailable), empty if none within the radius. In the bulge the chance-coincidence rate at 1 arcsec is ~0.3 per detection: cut on sep"
+            "doc": "Nearest Gaia DR3 sources, proper-motion corrected; null if not run"
         },
         {
             "name": "cutoutDifference",
@@ -145,7 +145,7 @@
                 "bytes"
             ],
             "default": null,
-            "doc": "RICE-compressed FITS cutout of difference image: an empty primary HDU and the image as a tile-compressed extension (HDU 1), as fpack writes; lossy, pixels quantized to a quarter of the background noise"
+            "doc": "FITS cutout of difference image (RICE-compressed)"
         },
         {
             "name": "cutoutScience",
@@ -154,7 +154,7 @@
                 "bytes"
             ],
             "default": null,
-            "doc": "RICE-compressed FITS cutout of science image: an empty primary HDU and the image as a tile-compressed extension (HDU 1), as fpack writes; lossy, pixels quantized to a quarter of the background noise"
+            "doc": "FITS cutout of science image (RICE-compressed)"
         },
         {
             "name": "cutoutReference",
@@ -163,7 +163,7 @@
                 "bytes"
             ],
             "default": null,
-            "doc": "RICE-compressed FITS cutout of reference image: an empty primary HDU and the image as a tile-compressed extension (HDU 1), as fpack writes; lossy, pixels quantized to a quarter of the background noise"
+            "doc": "FITS cutout of reference image (RICE-compressed)"
         },
         {
             "name": "observation_reason",
