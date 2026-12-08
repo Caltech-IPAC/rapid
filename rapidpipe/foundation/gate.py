@@ -58,7 +58,7 @@ DEFAULTS = {"fatal_infobitssci_bit_mask": 253952,
             "usable_fraction_min": 0.9, "registration_max_px": 0.25,
             "snr_gt20_fraction_max": 0.32, "snr_gt20_min_read": 100,
             "core_fraction_max_abs": 0.025, "ring_fraction_max_abs": 0.015,
-            "refpsf_stars_min": 20, "ref_sci_sigma_ratio_min": 0.75, "ref_sci_sigma_ratio_max": 1.25,
+            "refpsf_stars_min": 20, "ref_sci_sigma_ratio_min": 1.10, "ref_sci_sigma_ratio_max": 1.25,
             "psf_centroid_offset_radial_px_max": 0.05}
 
 

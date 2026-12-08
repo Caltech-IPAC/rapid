@@ -414,7 +414,8 @@ class FakeReferencePsf:
     Records each call's image shape, usable count and science PSF shape.
     """
 
-    sigma: float = 1.1
+    #: Run 17's widening over the fixture's science PSF (sigma 1.184): ratio 1.157, as 1.100 / 0.952.
+    sigma: float = 1.37
     stars: int = 40
     centroid: tuple[float, float] = (0.0, 0.0)
     calls: list[dict[str, Any]] = field(default_factory=list)
