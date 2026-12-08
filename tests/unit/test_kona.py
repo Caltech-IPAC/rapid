@@ -184,15 +184,19 @@ with set_temp_cache(sys.argv[1]), warnings.catch_warnings():
     warnings.simplefilter("ignore")
     print("mid_time", kona.ephemeris_from_header(header).mid_time)
 print("attempts", len(attempts))
+import astropy.time.core
+print("automatic_check", hasattr(astropy.time.core, "_check_leapsec"))
 """
 
 
 def test_a_flight_header_s_mid_time_asks_no_outside_host_when_the_leap_second_table_has_expired(tmp_path):
     """The pipeline never asks astropy to download. The flight branch does arithmetic on UTC
     times, where astropy looks for a newer leap-second table once the installed one has expired
-    and, left to itself, downloads one. With the tables treated as expired: under the setting the
-    pipeline's import leaves in force the branch makes no request, and with astropy's own default
-    restored it does, which shows the test would see one."""
+    and, left to itself, downloads one (astropy through 8.0.2, the image's; 8.0.3 dropped the
+    automatic look). With the tables treated as expired: under the setting the pipeline's import
+    leaves in force the branch makes no request; and where astropy still looks by itself, the
+    same branch with astropy's own default restored does make one, which shows the test would
+    see it."""
     import subprocess
 
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -203,9 +207,12 @@ def test_a_flight_header_s_mid_time_asks_no_outside_host_when_the_leap_second_ta
         assert done.returncode == 0, done.stderr
         return done.stdout.splitlines()
 
-    assert lines("as-the-pipeline-sets-it") == ["mid_time 2026-10-24T10:57:15.462", "attempts 0"]
-    with_default = lines("astropy-default")
-    assert with_default[0] == "mid_time 2026-10-24T10:57:15.462" and with_default[1] != "attempts 0"
+    mid_time, attempts, _ = lines("as-the-pipeline-sets-it")
+    assert (mid_time, attempts) == ("mid_time 2026-10-24T10:57:15.462", "attempts 0")
+    mid_time, attempts, automatic_check = lines("astropy-default")
+    assert mid_time == "mid_time 2026-10-24T10:57:15.462"
+    if automatic_check == "automatic_check True":
+        assert attempts != "attempts 0"
 
 
 def test_the_primary_header_is_read_from_a_plain_or_gzipped_file_without_the_data(tmp_path):
