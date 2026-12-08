@@ -419,8 +419,9 @@ registration_max_px = 0.25
 # ruling's values, none yet read on recorded differences; the bits are
 # outside fatal_infobitssci_bit_mask. The measurement keeps only stars at
 # least as wide as the science PSF, so the ratio is never below 1 and bit
-# 19 is not set; it fails below 10 stars, so at 10 bit 18 comes with bit 12.
-refpsf_stars_min = 10
+# 19 is not set. It fails below 10 stars (refpsf.MIN_STARS), with bit 12;
+# 20 also sets bit 18 on a measurement built from 10 to 19 stars.
+refpsf_stars_min = 20
 ref_sci_sigma_ratio_min = 0.75
 ref_sci_sigma_ratio_max = 1.25
 psf_centroid_offset_radial_px_max = 0.05
