@@ -501,7 +501,15 @@ CREATE TABLE diffimmeta (
     sciimage_gmedian real,                           -- science image's global median, finite pixels [DN/s]
     sciimage_gdatascale real,                        -- science image's 0.5 * (p84 - p16), finite pixels [DN/s]
     sciimage_percentpixsat real,                     -- per cent of the science image's finite pixels saturated
-    sciimage_fwhm real                               -- science image's point-source FWHM [arcsec]
+    sciimage_fwhm real,                              -- science image's point-source FWHM [arcsec]
+    refpsf_stars integer,                            -- stars the resampled reference's PSF is built from (or that passed its cuts)
+    refpsf_sigma_px real,                            -- the built reference PSF stamp's second-moment sigma [pixels]
+    ref_sigma_px real,                               -- median second-moment sigma of the chosen stars [pixels]
+    sci_psf_sigma_px real,                           -- the science PSF stamp's second-moment sigma [pixels]
+    ref_sci_sigma_ratio real,                        -- ref_sigma_px / sci_psf_sigma_px
+    psf_centroid_offset_x_px real,                   -- reference PSF centroid minus science PSF centroid, x [pixels]
+    psf_centroid_offset_y_px real,                   -- the same in y [pixels]
+    psf_centroid_offset_radial_px real               -- sqrt(x**2 + y**2) of the two offsets [pixels]
 );
 
 CREATE INDEX diffimmeta_job_idx ON diffimmeta (job);

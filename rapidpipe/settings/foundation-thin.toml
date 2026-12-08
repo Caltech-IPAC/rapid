@@ -405,6 +405,25 @@ core_fraction_max_abs = 0.025
 ring_fraction_max_abs = 0.015
 usable_fraction_min = 0.9
 registration_max_px = 0.25
+#
+# Bits 18 to 21, the resampled reference's PSF as the difference job
+# measures it under every [difference] reference_psf mode (rapid_docs
+# decision-infobitssci-refpsf-bits, Russ Laher, 2026-12-08): bit 18 when
+# refpsf_stars, the stars its PSF is built from, is below refpsf_stars_min
+# (on too few stars, the stars that passed the cuts); bits 19 and 20 when
+# ref_sci_sigma_ratio, the stars' median sigma over the science PSF's, is
+# below ref_sci_sigma_ratio_min or above ref_sci_sigma_ratio_max; bit 21
+# when psf_centroid_offset_radial_px, sqrt(psf_centroid_offset_x_px**2 +
+# psf_centroid_offset_y_px**2), the reference stamp's centroid off the
+# science stamp's, is above psf_centroid_offset_radial_px_max px. The
+# ruling's values, none yet read on recorded differences; the bits are
+# outside fatal_infobitssci_bit_mask. The measurement keeps only stars at
+# least as wide as the science PSF, so the ratio is never below 1 and bit
+# 19 is not set; it fails below 10 stars, so at 10 bit 18 comes with bit 12.
+refpsf_stars_min = 10
+ref_sci_sigma_ratio_min = 0.75
+ref_sci_sigma_ratio_max = 1.25
+psf_centroid_offset_radial_px_max = 0.05
 
 [kafka]
 # New, not dev's: `rapidpipe publish` produces official packet sets to the
