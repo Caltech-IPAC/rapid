@@ -212,6 +212,18 @@ ss_match = true
 ss_cone_radius_deg = 0.15
 ss_radius_arcsec = 7.04
 ss_max_matches = 3
+# New, not dev's: the kernel set kete is imported with, by name. kete 3.3.0
+# downloads at import every kernel its cache lacks, so the packet job first
+# copies the set to local disk and checks each file against the set's
+# SHA256SUMS; a set that is not whole leaves the match not run, naming the
+# file, and kete is not imported. A set is the files one kete version looks
+# for and is never changed: a new set is a new name here. The packet
+# manifest's ss record names it. 3.3.0-1 is the ten files kete 3.3.0 ran on
+# with the network removed (2026-12-08). ss_kernels_root is a run's own
+# prefix holding sets by name (a location, so a run's --set, never here);
+# empty, the sets are under kete/ in [crds_store]'s bucket.
+ss_kernels = "3.3.0-1"
+ss_kernels_root = ""
 # Gaia DR3 matches (dev providers.py): radius in arcseconds, at most this many.
 gaia_radius_arcsec = 1.0
 gaia_max_matches = 3

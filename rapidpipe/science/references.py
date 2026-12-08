@@ -31,6 +31,10 @@ has a name of its own, ``index-<UTC time written>-<hash>.json``, and a
 reader takes the newest (:func:`area_index`); a per-run store made by hand
 before this module may hold the one fixed ``index.json`` instead.
 
+The same bucket holds the kernel sets kete is imported with, one prefix per
+set under ``kete/`` (:func:`kernel_set`; :mod:`rapidpipe.science.alerts.kona`
+stages and checks a set before it imports kete).
+
 This module makes no request outside S3 and the deployment's parameter.
 A stage hands :func:`read` and :func:`area_index` its own ``get``
 (:func:`rapidpipe.foundation.prefix.get`), as the difference stage hands
@@ -59,6 +63,9 @@ OVERRIDES = {"epsf": ("psf", "epsf_cache"), "area": ("pixel_area_map", "store")}
 #: An index's name starts with this and ends ``.json``; a hand-made store's one index is LEGACY_INDEX.
 INDEX_PREFIX, LEGACY_INDEX = "index-", "index.json"
 
+#: ``[packet] ss_kernels`` of a run whose stored settings predate the key; the shipped base names the same set.
+KERNEL_SET = "3.3.0-1"
+
 _buckets: dict[str, str] = {}
 
 
@@ -85,13 +92,34 @@ def location(settings: dict, kind: str, ssm: Any = None) -> str:
     store = {**DEFAULTS, **settings.get("crds_store", {})}
     if store["root"]:
         return f"{store['root'].rstrip('/')}/{kind}"
-    parameter = store["bucket_parameter"]
+    return f"s3://{_bucket(store['bucket_parameter'], ssm)}/{store['key'].strip('/')}/{kind}"
+
+
+def _bucket(parameter: str, ssm: Any = None) -> str:
+    """The bucket the SSM parameter names, read once per process."""
     if parameter not in _buckets:
         if ssm is None:
             import boto3
             ssm = boto3.client("ssm")
         _buckets[parameter] = ssm.get_parameter(Name=parameter)["Parameter"]["Value"]
-    return f"s3://{_buckets[parameter]}/{store['key'].strip('/')}/{kind}"
+    return _buckets[parameter]
+
+
+def kernel_set(settings: dict, ssm: Any = None) -> str:
+    """The prefix of the kete kernel set a run with ``settings`` reads, without a trailing slash.
+
+    ``<root>/<[packet] ss_kernels>``: the root is ``[packet]
+    ss_kernels_root`` when the run names one (a ``file://`` or ``s3://``
+    prefix holding sets by name), else ``kete`` in the bucket ``[crds_store]
+    bucket_parameter`` names. A set holds ``SHA256SUMS`` and the files it
+    lists, each written once.
+    """
+    packet = settings.get("packet", {})
+    root = packet.get("ss_kernels_root", "")
+    if not root:
+        parameter = {**DEFAULTS, **settings.get("crds_store", {})}["bucket_parameter"]
+        root = f"s3://{_bucket(parameter, ssm)}/kete"
+    return f"{root.rstrip('/')}/{packet.get('ss_kernels', KERNEL_SET)}"
 
 
 def read(store: str, name: str, get: Callable[[str], Path]) -> Path:

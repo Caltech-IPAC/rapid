@@ -1,7 +1,9 @@
 """A stand-in for kete: the names ``rapidpipe.science.alerts.kona`` calls, with no orbits.
 
-The real kete fetches the MPC orbit table and SPICE kernels and integrates
-n-body; this fake carries a day's "states" as ``(designation, ra, dec)``
+The real kete fetches SPICE kernels at import and integrates n-body; this
+fake fetches nothing and reads its orbit table only from the cache file the
+ingest writes (``$KETE_CACHE_DIR/horizons_orbits.json.gz``, as kete 3.3.0
+reads it in place of asking JPL). It carries a day's "states" as ``(designation, ra, dec)``
 predictions written as JSON where the states parquet would be, so a test
 controls what is in the cone. The geometry kona does itself (km to AU, the
 slide to the mid-time, the heliocentric re-centre) runs on this fake's
@@ -12,8 +14,10 @@ Install with ``monkeypatch.setattr(kona, "_kete", lambda: fakekete)``.
 
 from __future__ import annotations
 
+import gzip
 import json
 import math
+import os
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -141,10 +145,21 @@ class SimultaneousStates:
                     for d, ra, dec in rows])
 
 
+class _Table:
+    """An orbit table: one list per column, ``pdes`` renamed ``desig`` as kete does."""
+
+    def __init__(self, fields, data) -> None:
+        for field, column in zip(fields, zip(*data) if data else [()] * len(fields)):
+            setattr(self, {"pdes": "desig"}.get(field, field), list(column))
+
+
 class horizons:  # noqa: N801 - kete's module name
     @staticmethod
     def fetch_known_orbit_data():
-        raise RuntimeError("the fake kete has no network: give ingest_day a table through the test")
+        """The table in kete's cache file (JSON ``fields`` and ``data``, gzipped); the fake never asks JPL."""
+        with gzip.open(os.path.join(os.environ["KETE_CACHE_DIR"], "horizons_orbits.json.gz")) as stream:
+            contents = json.load(stream)
+        return _Table(contents["fields"], contents["data"])
 
 
 #: The epoch the fake gives every orbit, inside kona.KERNEL_JD_RANGE; a table may carry its

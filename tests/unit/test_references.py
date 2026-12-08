@@ -7,7 +7,10 @@ process; ``[crds_store] root`` replaces the deployment's; a run's own
 ``epsf_cache`` or area ``store`` replaces either for its kind and reads no
 parameter; a file the store lacks is :class:`MissingReference` naming the
 file and the store, on S3 as on disk; the newest index of an S3 prefix is
-the last dated one, the fixed ``index.json`` only when there is none.
+the last dated one, the fixed ``index.json`` only when there is none; a
+run's kete kernel set is ``kete/<[packet] ss_kernels>`` in the same bucket,
+or under the run's own ``ss_kernels_root``, and a run created before the
+key reads the set the shipped settings name.
 """
 
 from __future__ import annotations
@@ -85,3 +88,14 @@ def test_the_newest_dated_index_of_an_s3_prefix_is_read_and_index_json_only_when
     s3.seed("the-bucket", "crds/area/index-20270102T142000Z-0a0a0a0a0a0a.json", index("newer.asdf"))
     found, name = references.area_index(store, get)
     assert name == "index-20270102T142000Z-0a0a0a0a0a0a.json" and found["maps"][0]["name"] == "newer.asdf"
+
+
+def test_a_runs_kernel_set_is_in_the_deployments_bucket_by_name_or_under_its_own_root():
+    import tomllib
+    from pathlib import Path
+    shipped = tomllib.loads((Path(references.__file__).parents[1] / "settings/foundation-thin.toml").read_text())
+    ssm = Ssm()
+    assert references.kernel_set({}, ssm) == references.kernel_set(shipped, ssm) == "s3://the-bucket/kete/3.3.0-1"
+    assert ssm.asked == ["/rapid/pipeline/s3/catalogs-bucket"]
+    own = {"packet": {"ss_kernels": "4.0.0-1", "ss_kernels_root": "s3://scratch/copies/"}}
+    assert references.kernel_set(own, Ssm()) == "s3://scratch/copies/4.0.0-1"
