@@ -62,7 +62,7 @@ IDENTIFIERS = {"execution_plan": 1, "pass": 4, "segment": 1, "observation": 1, "
 #: Each column's alert field.
 WIRE_NAMES = {"execution_plan": "plan", "pass": "pass", "segment": "segment",
               "observation": "observation", "visit": "visit", "exposure": "exposure",
-              "observation_id": "observation_id"}
+              "observation_id": "observationId"}
 
 
 def query(conn, sql, params=()):

@@ -540,7 +540,7 @@
             "doc": "Processing ID for difference image"
         },
         {
-            "name": "observation_id",
+            "name": "observationId",
             "type": [
                 "null",
                 "string"

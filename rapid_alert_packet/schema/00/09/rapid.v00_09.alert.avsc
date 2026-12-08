@@ -166,7 +166,7 @@
             "doc": "FITS cutout of reference image (RICE-compressed)"
         },
         {
-            "name": "observation_reason",
+            "name": "observationReason",
             "type": [
                 "null",
                 "string"
@@ -175,7 +175,7 @@
             "doc": "Reason for observation (e.g. survey, ToO)"
         },
         {
-            "name": "target_name",
+            "name": "targetName",
             "type": [
                 "null",
                 "string"

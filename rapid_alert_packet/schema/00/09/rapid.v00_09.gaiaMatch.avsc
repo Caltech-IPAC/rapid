@@ -123,7 +123,7 @@
         {
             "name": "variable",
             "type": "boolean",
-            "doc": "Gaia phot_variable_flag is VARIABLE (false = not analyzed)"
+            "doc": "Gaia phot_variable_flag is VARIABLE (false = constant or not analyzed)"
         },
         {
             "name": "nonSingleStar",

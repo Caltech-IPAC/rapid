@@ -32,7 +32,7 @@ IDENTIFIERS = {"program_id": -1, "execution_plan": 1, "obs_pass": 4, "segment": 
 #: Each identifier's alert field.
 WIRE_NAMES = {"program_id": "program", "execution_plan": "plan", "obs_pass": "pass",
               "segment": "segment", "observation": "observation", "visit": "visit",
-              "exposure": "exposure", "observation_id": "observation_id"}
+              "exposure": "exposure", "observation_id": "observationId"}
 
 
 def _source(sid, **overrides):

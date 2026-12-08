@@ -1,7 +1,7 @@
 {
     "namespace": "rapid.v00_09",
     "name": "nedMatch",
-    "doc": "NED candidate host galaxy near the triggering source",
+    "doc": "NED object near the triggering source",
     "version": "00.09",
     "type": "record",
     "fields": [
@@ -46,7 +46,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "NED-preferred redshift; (see zFlag)"
+            "doc": "NED-preferred redshift (see zFlag)"
         },
         {
             "name": "zUnc",

@@ -101,7 +101,7 @@
         {
             "name": "midpointMjd",
             "type": "double",
-            "doc": "Mid-observation time of the measured exposure, as its L2 file gives it (UTC scale) [MJD]"
+            "doc": "Mid-observation time of the measured exposure (UTC scale) [MJD]"
         },
         {
             "name": "timeProcessedMjd",

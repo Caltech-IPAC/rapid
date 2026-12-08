@@ -478,7 +478,7 @@ DIA_SOURCE_PARAMS = (
     # (migration 20261015); null for exposures ingested before that, and for
     # simulations the program is a negative number keyed in the Surveys table.
     # The concatenated observation hierarchy including the exposure counter.
-    Param("observation_id", ["null", "string"], "Roman observation ID; unique per Roman exposure",
+    Param("observationId",  ["null", "string"], "Roman observation ID; unique per Roman exposure",
                     IMPLEMENTED, "exposures.observation_id", attr="observation_id"),
     Param("program",       ["null", "int"],    "Roman program number (negative for simulations)",
                     IMPLEMENTED, "exposures.program_id", attr="program_id"),
@@ -491,7 +491,7 @@ DIA_SOURCE_PARAMS = (
     Param("observation",   ["null", "int"],    "Roman observation number within the segment",
                     IMPLEMENTED, "exposures.observation", attr="observation"),
     # A visit groups several exposures: not a per-image identifier (use expId
-    # or observation_id for that).
+    # or observationId for that).
     Param("visit",         ["null", "int"],    "Roman visit number",
                     IMPLEMENTED, "exposures.visit", attr="visit"),
     Param("exposure",      ["null", "int"],    "Roman exposure counter within the visit",
@@ -555,7 +555,7 @@ DIA_FORCED_SOURCE_PARAMS = (
     # forced-photometry position, not the detection position.
 
     # --- Time ---
-    Param("midpointMjd",    "double",          "Mid-observation time of the measured exposure, as its L2 file gives it (UTC scale) [MJD]",
+    Param("midpointMjd",    "double",          "Mid-observation time of the measured exposure (UTC scale) [MJD]",
                         IMPLEMENTED, "forced.mjdmid, the measured image's l2files.mjdmid; a row without "
                         "one: mjdobs + exptime / 2", getter=_midpoint),
     Param("timeProcessedMjd", "double",        "Time measurement was processed (UTC scale) [MJD]",
@@ -770,7 +770,7 @@ NED_MATCH_PARAMS = (
     # does not document it). zFlag is the technique (S = spectroscopic,
     # P = photometric, M = modelled), a 2-character method and an optional
     # '?' (uncertain), e.g. 'SLS'; zFlag[0] == 'S' for a secure host redshift.
-    Param("z",             ["null", "float"],  "NED-preferred redshift; (see zFlag)",
+    Param("z",             ["null", "float"],  "NED-preferred redshift (see zFlag)",
                         IMPLEMENTED, _NED_SRC),
     Param("zUnc",          ["null", "float"],  "Uncertainty in z; null when NED gives none",
                         IMPLEMENTED, _NED_SRC, attr="zunc"),
@@ -916,7 +916,7 @@ GAIA_MATCH_PARAMS = (
     Param("fluxOverErrG",  ["null", "float"],  "Mean G flux divided by its error; low values at a given "
                                                "magnitude indicate variability",
                         IMPLEMENTED, _GAIA_SRC, attr="phot_g_mean_flux_over_error"),
-    Param("variable",      "boolean",          "Gaia phot_variable_flag is VARIABLE (false = not analyzed)",
+    Param("variable",      "boolean",          "Gaia phot_variable_flag is VARIABLE (false = constant or not analyzed)",
                         IMPLEMENTED, _GAIA_SRC, attr="phot_variable_flag"),
     Param("nonSingleStar", "int",              "Gaia non_single_star bit flags: 0 none, 1 astrometric binary, "
                                                "2 spectroscopic binary, 4 eclipsing binary",
@@ -1036,9 +1036,9 @@ ALERT_PARAMS = (
                         IMPLEMENTED, "cutouts.extract_stamp() in stages/packet.py"),
 
     # --- Observation metadata (all stubs) ----------------------------------------
-    Param("observation_reason", ["null", "string"],     "Reason for observation (e.g. survey, ToO)",
+    Param("observationReason",  ["null", "string"],     "Reason for observation (e.g. survey, ToO)",
                         STUB, "observation metadata (not propagated in pipeline)"),
-    Param("target_name",        ["null", "string"],     "Target name if targeted observation",
+    Param("targetName",         ["null", "string"],     "Target name if targeted observation",
                         STUB, "observation metadata (not propagated in pipeline)"),
 )
 
@@ -1053,7 +1053,7 @@ RECORDS = (
     Record("diaObject",       "Astronomical object derived from DIASources",             DIA_OBJECT_PARAMS),
     Record("ssMatch",         "Known solar system object predicted near the triggering source", SS_MATCH_PARAMS),
     Record("refMatch",        "Reference-image catalog source near the triggering source",             REF_MATCH_PARAMS),
-    Record("nedMatch",        "NED candidate host galaxy near the triggering source",                  NED_MATCH_PARAMS),
+    Record("nedMatch",        "NED object near the triggering source",                                 NED_MATCH_PARAMS),
     Record("lvsMatch",        "NED-LVS local-volume galaxy near the triggering source",                LVS_MATCH_PARAMS),
     Record("gaiaMatch",       "Gaia DR3 source near the triggering source, at its epoch",             GAIA_MATCH_PARAMS),
     Record("alert",           "Top-level alert record",                                  ALERT_PARAMS),

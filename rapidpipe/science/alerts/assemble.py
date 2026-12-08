@@ -296,8 +296,8 @@ def assemble_alert(source: Source, obj: ObjectRecord, prv: list[Source], *,
         "cutoutDifference": cutouts.difference,
         "cutoutScience": cutouts.science,
         "cutoutReference": cutouts.template,
-        "observation_reason": None,
-        "target_name": None,
+        "observationReason": None,
+        "targetName": None,
     }
 
     expected = {p.name for p in ALERT_PARAMS if p.status is not NOT_USED}
