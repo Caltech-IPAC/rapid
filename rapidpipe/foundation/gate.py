@@ -30,8 +30,9 @@ mask, 253952, is bits 13 to 17, the five checks the gate made on
 
 Bits 18 to 21 grade the resampled reference's PSF and are outside the
 shipped mask (decision-infobitssci-refpsf-bits, 2026-12-08): ``refpsf_stars``
-below ``refpsf_stars_min``; ``ref_sci_sigma_ratio`` below
-``ref_sci_sigma_ratio_min`` or above ``ref_sci_sigma_ratio_max``;
+below ``refpsf_stars_min``; ``ref_sci_added_variance_px2``,
+``ref_sigma_px**2 - sci_star_sigma_px**2``, below
+``ref_sci_added_variance_min_px2`` or above ``ref_sci_added_variance_max_px2``;
 ``psf_centroid_offset_radial_px`` above ``psf_centroid_offset_radial_px_max``.
 
 Every bound is the difference's own, read against no other job, so a run's
@@ -58,7 +59,8 @@ DEFAULTS = {"fatal_infobitssci_bit_mask": 253952,
             "usable_fraction_min": 0.9, "registration_max_px": 0.25,
             "snr_gt20_fraction_max": 0.32, "snr_gt20_min_read": 100,
             "core_fraction_max_abs": 0.025, "ring_fraction_max_abs": 0.015,
-            "refpsf_stars_min": 20, "ref_sci_sigma_ratio_min": 1.10, "ref_sci_sigma_ratio_max": 1.25,
+            "refpsf_stars_min": 20, "ref_sci_added_variance_min_px2": 0.15,
+            "ref_sci_added_variance_max_px2": 0.50,
             "psf_centroid_offset_radial_px_max": 0.05}
 
 
@@ -91,7 +93,8 @@ def grade(measured: dict[str, Any], settings: dict[str, Any] | None = None) -> i
         ``refpsf_failed`` (bool), ``usable_fraction``, ``registration_px``
         [pixels], ``n_xsources_read_positive``, ``n_xsources_snr_gt20``,
         ``core_fraction``, ``ring_fraction``, ``refpsf_stars``,
-        ``ref_sci_sigma_ratio`` and ``psf_centroid_offset_radial_px`` [pixels].
+        ``ref_sci_added_variance_px2`` [pixels^2] and ``psf_centroid_offset_radial_px``
+        [pixels].
         A number absent or None sets no bit.
     settings : dict, optional
         The run's ``[gate]`` table (:func:`thresholds`).
@@ -126,8 +129,8 @@ def grade(measured: dict[str, Any], settings: dict[str, Any] | None = None) -> i
         16: "core_fraction" in m and abs(m["core_fraction"]) > float(t["core_fraction_max_abs"]),
         17: "ring_fraction" in m and abs(m["ring_fraction"]) > float(t["ring_fraction_max_abs"]),
         18: below("refpsf_stars", "refpsf_stars_min"),
-        19: below("ref_sci_sigma_ratio", "ref_sci_sigma_ratio_min"),
-        20: above("ref_sci_sigma_ratio", "ref_sci_sigma_ratio_max"),
+        19: below("ref_sci_added_variance_px2", "ref_sci_added_variance_min_px2"),
+        20: above("ref_sci_added_variance_px2", "ref_sci_added_variance_max_px2"),
         21: above("psf_centroid_offset_radial_px", "psf_centroid_offset_radial_px_max"),
     }
     return sum(1 << bit for bit, holds in conditions.items() if holds)

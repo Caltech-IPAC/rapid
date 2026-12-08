@@ -57,8 +57,8 @@ INFOBITSSCI_BITS: dict[int, tuple[str, str | None]] = {
     16: ("|CORE_FRACTION| > {}", "core_fraction_max_abs"),
     17: ("|RING_FRACTION| > {}", "ring_fraction_max_abs"),
     18: ("RESAMP REFIMG PSF NSTARS < {}", "refpsf_stars_min"),
-    19: ("RESAMP REFIMG PSF WIDTH RATIO < {}", "ref_sci_sigma_ratio_min"),
-    20: ("RESAMP REFIMG PSF WIDTH RATIO > {}", "ref_sci_sigma_ratio_max"),
+    19: ("RESAMP REFIMG PSF ADDED VARIANCE < {} pix^2", "ref_sci_added_variance_min_px2"),
+    20: ("RESAMP REFIMG PSF ADDED VARIANCE > {} pix^2", "ref_sci_added_variance_max_px2"),
     21: ("RADIAL OFFSET REF-VS-SCI PSFS > {}", "psf_centroid_offset_radial_px_max"),
 }
 

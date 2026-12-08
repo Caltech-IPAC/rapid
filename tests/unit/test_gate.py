@@ -30,7 +30,7 @@ HEALTHY = {"sciimage_gmedian": 0.4, "sciimage_gdatascale": 0.05, "sciimage_perce
            "refpsf_failed": False, "usable_fraction": 0.9994, "registration_px": 0.123,
            "n_xsources_read_positive": 400.0, "n_xsources_snr_gt20": 19.0,
            "core_fraction": 0.006, "ring_fraction": -0.002, "refpsf_stars": 40,
-           "ref_sci_sigma_ratio": 1.16, "psf_centroid_offset_radial_px": 0.012}
+           "ref_sci_added_variance_px2": 0.30, "psf_centroid_offset_radial_px": 0.012}
 
 
 @pytest.mark.parametrize("bit, metric, inside, beyond", [
@@ -47,8 +47,8 @@ HEALTHY = {"sciimage_gmedian": 0.4, "sciimage_gdatascale": 0.05, "sciimage_perce
     (16, "core_fraction", -0.025, -0.0251),
     (17, "ring_fraction", 0.015, 0.0151),
     (18, "refpsf_stars", 20, 19),
-    (19, "ref_sci_sigma_ratio", 1.10, 1.0999),
-    (20, "ref_sci_sigma_ratio", 1.25, 1.2501),
+    (19, "ref_sci_added_variance_px2", 0.15, 0.1499),          # LANCZOS3 on run 17's mosaic: 0.13
+    (20, "ref_sci_added_variance_px2", 0.50, 0.5001),
     (21, "psf_centroid_offset_radial_px", 0.05, 0.0501),
 ])
 def test_each_bit_is_clear_inside_its_threshold_and_set_beyond(bit, metric, inside, beyond):
@@ -77,9 +77,9 @@ def test_grade_sets_only_bits_6_to_21_and_the_shipped_mask_is_bits_13_to_17():
              "sciimage_fwhm": 9.0, "sciimage_maglim": 10.0, "sfft_n_pos_sxcat_sources": 1,
              "refpsf_failed": True, "usable_fraction": 0.1, "registration_px": 2.0,
              "n_xsources_snr_gt20": 400.0, "core_fraction": 0.5, "ring_fraction": 0.5,
-             "refpsf_stars": 3, "ref_sci_sigma_ratio": 0.5, "psf_centroid_offset_radial_px": 1.0}
+             "refpsf_stars": 3, "ref_sci_added_variance_px2": 0.0, "psf_centroid_offset_radial_px": 1.0}
     assert gate.grade(worst) == sum(1 << bit for bit in range(6, 20)) | 1 << 21     # 19 or 20, not both
-    assert gate.grade({**worst, "ref_sci_sigma_ratio": 2.0}) == sum(1 << bit for bit in range(6, 22)) - (1 << 19)
+    assert gate.grade({**worst, "ref_sci_added_variance_px2": 0.9}) == sum(1 << bit for bit in range(6, 22)) - (1 << 19)
     assert gate.DEFAULTS["fatal_infobitssci_bit_mask"] == 253952 == sum(1 << bit for bit in range(13, 18))
 
 
@@ -115,8 +115,8 @@ def test_every_threshold_a_bit_names_is_a_gate_key_and_its_card_fits():
     assert cards[14] == ("BIT14VAL", 16384, "SFFTDIFFIMG REGISTRATION OFFSET > 0.25 pix")
     assert cards[1][2] == "ZOGY NEG SXCATALOG NOT MADE"
     assert cards[18:] == [("BIT18VAL", 262144, "RESAMP REFIMG PSF NSTARS < 20"),
-                          ("BIT19VAL", 524288, "RESAMP REFIMG PSF WIDTH RATIO < 1.1"),
-                          ("BIT20VAL", 1048576, "RESAMP REFIMG PSF WIDTH RATIO > 1.25"),
+                          ("BIT19VAL", 524288, "RESAMP REFIMG PSF ADDED VARIANCE < 0.15 pix^2"),
+                          ("BIT20VAL", 1048576, "RESAMP REFIMG PSF ADDED VARIANCE > 0.5 pix^2"),
                           ("BIT21VAL", 2097152, "RADIAL OFFSET REF-VS-SCI PSFS > 0.05")]
     assert all(10 + 20 + 3 + len(comment) <= 80 for _, _, comment in cards)
 

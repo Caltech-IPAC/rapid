@@ -1,7 +1,7 @@
 """``database/2026-12-08-diffimmeta-refpsf.sql`` brings a database at the 2026-12-06 ``diffimmeta`` to ``schema.sql``.
 
 Contract (decision-infobitssci-refpsf-bits): on ``diffimmeta`` as
-``2026-12-06-diffimmeta-infobitssci.sql`` left it, the file adds the eight
+``2026-12-06-diffimmeta-infobitssci.sql`` left it, the file adds the ten
 nullable columns of the resampled reference's PSF measurement, null on a row
 written before it, and recreates ``diffimmeta_official`` with the table's
 columns, as ``schema.sql`` has them. Run by foundation.yml against
@@ -16,7 +16,8 @@ from pathlib import Path
 DATABASE = Path(__file__).resolve().parents[2] / "database"
 SCRIPT = DATABASE / "2026-12-08-diffimmeta-refpsf.sql"
 NEW = ("refpsf_stars", "refpsf_sigma_px", "ref_sigma_px", "sci_psf_sigma_px", "ref_sci_sigma_ratio",
-       "psf_centroid_offset_x_px", "psf_centroid_offset_y_px", "psf_centroid_offset_radial_px")
+       "psf_centroid_offset_x_px", "psf_centroid_offset_y_px", "psf_centroid_offset_radial_px",
+       "sci_star_sigma_px", "ref_sci_added_variance_px2")
 
 
 def _columns(cur, table: str) -> list[tuple[str, str]]:
