@@ -26,7 +26,7 @@
             "doc": "Separation from diaSource [arcsec]"
         },
         {
-            "name": "predVMag",
+            "name": "magV",
             "type": [
                 "null",
                 "float"

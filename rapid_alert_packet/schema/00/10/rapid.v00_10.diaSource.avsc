@@ -21,7 +21,7 @@
             "doc": "WFI detector (SCA), 1 to 18"
         },
         {
-            "name": "pid",
+            "name": "diffImageId",
             "type": "long",
             "doc": "RAPID's key for the difference image"
         },

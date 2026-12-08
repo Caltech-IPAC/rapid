@@ -18,7 +18,7 @@
         {
             "name": "dataset",
             "type": "string",
-            "doc": "RAPID dataset; expId, pid and diaObjectId have meaning within it"
+            "doc": "RAPID dataset; expId, diffImageId and diaObjectId have meaning within it"
         },
         {
             "name": "timeProcessedMjd",

@@ -71,7 +71,7 @@
             "doc": "NED-LVS flags z as unreliable"
         },
         {
-            "name": "distMpc",
+            "name": "dist",
             "type": [
                 "null",
                 "float"
@@ -80,13 +80,13 @@
             "doc": "Distance NED-LVS adopts [Mpc]"
         },
         {
-            "name": "distMpcErr",
+            "name": "distErr",
             "type": [
                 "null",
                 "float"
             ],
             "default": null,
-            "doc": "Uncertainty in distMpc [Mpc]"
+            "doc": "Uncertainty in dist [Mpc]"
         },
         {
             "name": "distMethod",
@@ -95,7 +95,7 @@
                 "string"
             ],
             "default": null,
-            "doc": "\"Redshift\" (distMpc from z) or \"zIndependent\""
+            "doc": "\"Redshift\" (dist from z) or \"zIndependent\""
         },
         {
             "name": "diam",

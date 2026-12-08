@@ -277,11 +277,11 @@ def test_records_are_valid_and_history_is_bounded_by_the_trigger(tmp_path):
     assert [m["prefName"] for m in a["nedMatches"]] == ["HOST-A"] and records[2]["nedMatches"] == []
     assert a["nedMatches"][0]["z"] == pytest.approx(0.03) and a["nedMatches"][0]["sep"] == pytest.approx(9.0, abs=0.02)
     assert [m["prefName"] for m in a["lvsMatches"]] == ["HOST-A", "LVS-A"]     # nearest first
-    assert a["lvsMatches"][1]["distMpc"] == pytest.approx(62.0)
+    assert a["lvsMatches"][1]["dist"] == pytest.approx(62.0)
     assert [m["prefName"] for m in records[2]["lvsMatches"]] == ["HOST-A"]     # 14" from B, under 30"
     assert a["refStarMatches"] is None
     # the solar-system match: the day before the trigger's date, the predictions in the chip's cone
-    assert [(m["designation"], m["predVMag"]) for m in a["ssMatches"]] == [("2024 AB", pytest.approx(23.0))]
+    assert [(m["designation"], m["magV"]) for m in a["ssMatches"]] == [("2024 AB", pytest.approx(23.0))]
     assert a["ssMatches"][0]["sep"] == pytest.approx(0.3, abs=0.01) and "pa" not in a["ssMatches"][0]
     # B, 4.7" from A, sees the same object within the 7" radius
     b = records[2]

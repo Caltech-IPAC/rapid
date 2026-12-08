@@ -260,8 +260,8 @@ DIA_SOURCE_PARAMS = (
                     IMPLEMENTED, "sources.expid",  attr="expid"),
     Param("detector",      "int",              "WFI detector (SCA), 1 to 18",
                     IMPLEMENTED, "sources.sca",    attr="sca"),
-    Param("pid",           "long",             "RAPID's key for the difference image",
-                    IMPLEMENTED, "sources.pid"),
+    Param("diffImageId",   "long",             "RAPID's key for the difference image",
+                    IMPLEMENTED, "sources.pid", attr="pid"),
 
     # --- Time ----------------------------------------------------------------
     Param("midpointMjd",   "double",           "Exposure midpoint [MJD]",
@@ -530,7 +530,7 @@ SS_MATCH_PARAMS = (
                         IMPLEMENTED, _SS_SRC),
     Param("sep",           "float",            "Separation from diaSource [arcsec]",
                         IMPLEMENTED, _SS_SRC),
-    Param("predVMag",      ["null", "float"],  "Predicted apparent V magnitude from MPC H and G, with G = 0.15 "
+    Param("magV",          ["null", "float"],  "Predicted apparent V magnitude from MPC H and G, with G = 0.15 "
                                                "when MPC gives none; Vega [mag]",
                         IMPLEMENTED, _SS_SRC, attr="predvmag"),
 )
@@ -624,11 +624,11 @@ LVS_MATCH_PARAMS = (
                         IMPLEMENTED, _LVS_SRC, attr="z_tech"),
     Param("zUnreliable",   ["null", "boolean"], "NED-LVS flags z as unreliable",
                         IMPLEMENTED, _LVS_SRC, attr="z_qual"),
-    Param("distMpc",       ["null", "float"],  "Distance NED-LVS adopts [Mpc]",
+    Param("dist",          ["null", "float"],  "Distance NED-LVS adopts [Mpc]",
                         IMPLEMENTED, _LVS_SRC, attr="DistMpc"),
-    Param("distMpcErr",    ["null", "float"],  "Uncertainty in distMpc [Mpc]",
+    Param("distErr",       ["null", "float"],  "Uncertainty in dist [Mpc]",
                         IMPLEMENTED, _LVS_SRC, attr="DistMpc_unc"),
-    Param("distMethod",    ["null", "string"], "\"Redshift\" (distMpc from z) or \"zIndependent\"",
+    Param("distMethod",    ["null", "string"], "\"Redshift\" (dist from z) or \"zIndependent\"",
                         IMPLEMENTED, _LVS_SRC, attr="DistMpc_method"),
     Param("diam",          ["null", "float"],  "Major-axis angular diameter [arcsec]",
                         IMPLEMENTED, _LVS_SRC, attr="Diam"),
@@ -730,7 +730,7 @@ ALERT_PARAMS = (
                         IMPLEMENTED, "param_registry.VERSION"),
     Param("pipelineVersion", "string",         "Git revision of the RAPID pipeline that made this alert",
                         IMPLEMENTED, "runs.revision of the packet job's run"),
-    Param("dataset",        "string",          "RAPID dataset; expId, pid and diaObjectId have meaning within it",
+    Param("dataset",        "string",          "RAPID dataset; expId, diffImageId and diaObjectId have meaning within it",
                         IMPLEMENTED, "the packet job's dataset"),
     Param("timeProcessedMjd", "double",        "When RAPID began writing the set of alerts this one belongs to [MJD]",
                         IMPLEMENTED, "packet.write_set()'s one clock read"),

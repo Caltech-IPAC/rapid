@@ -229,7 +229,7 @@ def test_a_packet_job_matches_the_registered_ss_days_predictions_from_the_l2_hea
     result = run_job(lambda: contextlib.closing(connect()), job, tmp_path.as_uri(), packet.run)
     assert result["published"] and result["refusal"] is None
     (record,) = _records(conn, job).values()
-    assert [(m["designation"], m["predVMag"]) for m in record["ssMatches"]] == [("2024 AB", pytest.approx(23.0))]
+    assert [(m["designation"], m["magV"]) for m in record["ssMatches"]] == [("2024 AB", pytest.approx(23.0))]
     assert record["ssMatches"][0]["sep"] == pytest.approx(0.3, abs=0.01)
     assert query(conn, "SELECT catid, catalog_job FROM external WHERE job = %s", (job,)) == [("2024 AB", founder)]
     recorded = query(conn, "SELECT key ->> 'name' FROM job_inputs WHERE job = %s AND kind = 'input'"
