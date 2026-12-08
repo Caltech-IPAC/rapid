@@ -485,7 +485,7 @@ def packet_set_failures(job: int) -> tuple[list[str], Counter]:
             bad.append(f"{where}: the locator does not decode to one record ({error})")
             continue
         counts["packets"] += 1
-        if (record["diaSourceId"], record["diaObject"]["diaObjectId"],
+        if (record["diaSource"]["diaSourceId"], record["diaObject"]["diaObjectId"],
                 record["diaSource"]["midpointMjd"]) != (dia_source_id(row["source_job"], row["sid"]),
                                                         row["aid"], row["trigger_mjd"]):
             bad.append(f"{where}: the locator decodes to another record")
@@ -515,7 +515,7 @@ def packet_set_failures(job: int) -> tuple[list[str], Counter]:
             if stored is None:
                 bad.append(f"{where}: forced {entry['diaForcedSourceId']} is not in its forced.parquet")
                 continue
-            differ = [f for f, c in rpk.FORCED_FIELDS.items() if not rpk._same(entry[f], stored[c])]
+            differ = rpk.forced_field_differences(entry, stored)
             expected_mid = rpk.midpoint_mjd(stored["mjdobs"], exptime.get(stored["rid"]), stored.get("mjdmid"))
             if abs(entry["midpointMjd"] - expected_mid) > 1.0e-8:   # the row's mid-time
                 differ.append("midpointMjd")

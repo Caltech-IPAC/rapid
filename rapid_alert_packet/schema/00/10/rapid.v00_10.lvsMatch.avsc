@@ -1,0 +1,236 @@
+{
+    "namespace": "rapid.v00_10",
+    "name": "lvsMatch",
+    "doc": "An entry in the NED Local Volume Sample (Cook et al. 2023): a galaxy, or a pair or triple as type says.",
+    "version": "00.10",
+    "type": "record",
+    "fields": [
+        {
+            "name": "prefName",
+            "type": "string",
+            "doc": "NED preferred name; equals nedMatch.prefName for the same object"
+        },
+        {
+            "name": "ra",
+            "type": "double",
+            "doc": "Position [deg]"
+        },
+        {
+            "name": "dec",
+            "type": "double",
+            "doc": "Position [deg]"
+        },
+        {
+            "name": "sep",
+            "type": "float",
+            "doc": "Separation from diaSource [arcsec]"
+        },
+        {
+            "name": "type",
+            "type": [
+                "null",
+                "string"
+            ],
+            "default": null,
+            "doc": "NED preferred object type code (listed in nedMatch's doc)"
+        },
+        {
+            "name": "z",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "NED-LVS redshift, heliocentric"
+        },
+        {
+            "name": "zErr",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Uncertainty in z"
+        },
+        {
+            "name": "zTech",
+            "type": [
+                "null",
+                "string"
+            ],
+            "default": null,
+            "doc": "How z was measured: SPEC, PHOT, INFD (inferred), MOD (modelled) or UNKN"
+        },
+        {
+            "name": "zUnreliable",
+            "type": [
+                "null",
+                "boolean"
+            ],
+            "default": null,
+            "doc": "NED-LVS flags z as unreliable"
+        },
+        {
+            "name": "distMpc",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Distance NED-LVS adopts [Mpc]"
+        },
+        {
+            "name": "distMpcErr",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Uncertainty in distMpc [Mpc]"
+        },
+        {
+            "name": "distMethod",
+            "type": [
+                "null",
+                "string"
+            ],
+            "default": null,
+            "doc": "\"Redshift\" (distMpc from z) or \"zIndependent\""
+        },
+        {
+            "name": "diam",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Major-axis angular diameter [arcsec]"
+        },
+        {
+            "name": "diamBA",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Minor over major axis"
+        },
+        {
+            "name": "diamPA",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Position angle of the major axis, East of North [deg]"
+        },
+        {
+            "name": "diamUncertain",
+            "type": [
+                "null",
+                "boolean"
+            ],
+            "default": null,
+            "doc": "NED-LVS flags diam as highly uncertain"
+        },
+        {
+            "name": "ebv",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Milky Way E(B-V), Schlafly & Finkbeiner 2011 [mag]"
+        },
+        {
+            "name": "magKs",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "2MASS Ks, Vega [mag]"
+        },
+        {
+            "name": "magKsErr",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Uncertainty in magKs [mag]"
+        },
+        {
+            "name": "magW1",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "WISE W1, Vega [mag]"
+        },
+        {
+            "name": "magW1Err",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Uncertainty in magW1 [mag]"
+        },
+        {
+            "name": "magNUV",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "GALEX NUV, AB [mag]"
+        },
+        {
+            "name": "magNUVErr",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Uncertainty in magNUV [mag]"
+        },
+        {
+            "name": "sfr",
+            "type": [
+                "null",
+                "double"
+            ],
+            "default": null,
+            "doc": "Star formation rate, FUV+W4 hybrid [Msun/yr]"
+        },
+        {
+            "name": "sfrErr",
+            "type": [
+                "null",
+                "double"
+            ],
+            "default": null,
+            "doc": "Uncertainty in sfr [Msun/yr]"
+        },
+        {
+            "name": "mStar",
+            "type": [
+                "null",
+                "double"
+            ],
+            "default": null,
+            "doc": "Stellar mass from W1 [Msun]"
+        },
+        {
+            "name": "mStarErr",
+            "type": [
+                "null",
+                "double"
+            ],
+            "default": null,
+            "doc": "Uncertainty in mStar [Msun]"
+        }
+    ]
+}

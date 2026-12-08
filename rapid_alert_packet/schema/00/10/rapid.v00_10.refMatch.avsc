@@ -1,0 +1,88 @@
+{
+    "namespace": "rapid.v00_10",
+    "name": "refMatch",
+    "doc": "A source in the SExtractor catalogue of the reference image the triggering detection was differenced against (same field and band).",
+    "version": "00.10",
+    "type": "record",
+    "fields": [
+        {
+            "name": "ra",
+            "type": "double",
+            "doc": "Position [deg]"
+        },
+        {
+            "name": "dec",
+            "type": "double",
+            "doc": "Position [deg]"
+        },
+        {
+            "name": "sep",
+            "type": "float",
+            "doc": "Separation from diaSource [arcsec]"
+        },
+        {
+            "name": "classStar",
+            "type": "float",
+            "doc": "SExtractor CLASS_STAR, 0 (extended) to 1 (point-like)"
+        },
+        {
+            "name": "flags",
+            "type": "int",
+            "doc": "SExtractor FLAGS bits: 1 neighbours, 2 blended, 4 saturated, 8 truncated, 16 aperture incomplete, 32 isophote incomplete, 64 deblend overflow, 128 extraction overflow"
+        },
+        {
+            "name": "magAuto",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "MAG_AUTO in the trigger's band, AB [mag]"
+        },
+        {
+            "name": "magAutoErr",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Uncertainty in magAuto [mag]"
+        },
+        {
+            "name": "elongation",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Major over minor axis (1=round)"
+        },
+        {
+            "name": "fwhm",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "FWHM of a Gaussian core [arcsec]"
+        },
+        {
+            "name": "halfLightRadius",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Radius enclosing half the flux [arcsec]"
+        },
+        {
+            "name": "kronRadius",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "KRON_RADIUS, in units of the semi-major axis"
+        }
+    ]
+}

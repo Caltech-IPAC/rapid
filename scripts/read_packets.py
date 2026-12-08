@@ -59,10 +59,12 @@ from rapidpipe.science.alerts import calibration
 from rapidpipe.science.alerts.assemble import load_schema
 from rapidpipe.science.alerts.param_registry import dia_source_id
 from rapidpipe.science.alerts.cutouts import STAMP_FILL_VALUE
-from rapidpipe.science.alerts.param_registry import midpoint_mjd
+from rapidpipe.science.alerts.param_registry import midpoint_mjd, roman_band
 
 CUTOUTS = ("cutoutDifference", "cutoutScience", "cutoutReference")
-#: prvDiaForcedSources field -> forced column; the float32 fields compare at float32.
+#: prvDiaForcedSources field -> forced column; the float32 fields compare at float32. A field a
+#: record's schema version does not carry is not compared (00.10 sends the object's id and the
+#: forced position once, on the diaObject, and one processing time, on the alert).
 FORCED_FIELDS = {"diaObjectId": "aid", "expId": "expid", "detector": "sca", "ra": "ra",
                  "dec": "dec", "band": "band", "timeProcessedMjd": "time_proc"}
 #: ``midpointMjd`` is expected apart: the forced row's ``mjdobs`` (the exposure start) plus half
@@ -90,6 +92,20 @@ def _same(a, b) -> bool:
 
 def _float32(value):
     return None if value is None else float(np.float32(value))
+
+
+def forced_field_differences(entry: dict, stored: dict) -> list[str]:
+    """The :data:`FORCED_FIELDS` of a packet's forced record that are not its stored row's.
+
+    Only the fields the record's schema version carries are compared; the
+    band compares under Roman's name, which 00.10 sends and the row may not
+    hold.
+    """
+    differ = [field for field, column in FORCED_FIELDS.items()
+              if field in entry and field != "band" and not _same(entry[field], stored[column])]
+    if roman_band(entry["band"]) != roman_band(stored["band"]):
+        differ.append("band")
+    return differ
 
 
 def forced_flux_differences(entry: dict, stored: dict, zptmag: float | None) -> list[str]:
@@ -191,7 +207,7 @@ def read_set(conn, job: int) -> tuple[dict, list[str]]:
             records = list(fastavro.reader(io.BytesIO(data)))
             for record in records:
                 if not fastavro.validation.validate(record, schema, raise_errors=False):
-                    failures.append(f"job {job}: record {record.get('diaSourceId')} in {path.name}"
+                    failures.append(f"job {job}: record {record['diaSource']['diaSourceId']} in {path.name}"
                                     f" is not valid {row['schema_version']}")
             counts["records"] += len(records)
             counts["avro_bytes"] += len(data)
@@ -215,9 +231,9 @@ def read_set(conn, job: int) -> tuple[dict, list[str]]:
             continue
         record = decoded[0]
         source = record["diaSource"]
-        if (record["diaSourceId"], record["diaObject"]["diaObjectId"], source["midpointMjd"]) != (
+        if (source["diaSourceId"], record["diaObject"]["diaObjectId"], source["midpointMjd"]) != (
                 dia_source_id(row["source_job"], row["sid"]), row["aid"], row["trigger_mjd"]):
-            failures.append(f"{where}: locator decodes to source {record['diaSourceId']} object"
+            failures.append(f"{where}: locator decodes to source {source['diaSourceId']} object"
                             f" {record['diaObject']['diaObjectId']} at {source['midpointMjd']}")
         if ("sources", row["source_job"]) not in inputs:
             failures.append(f"{where}: sources job {row['source_job']} is not a recorded input")
@@ -249,8 +265,7 @@ def read_set(conn, job: int) -> tuple[dict, list[str]]:
                 failures.append(f"{where}: forced {entry['diaForcedSourceId']} has no"
                                 " forced_official row")
                 continue
-            differ = [field for field, column in FORCED_FIELDS.items()
-                      if not _same(entry[field], stored[column])]
+            differ = forced_field_differences(entry, stored)
             # the row's own mid-time; a row measured before the column: the one shared definition
             expected_mid = midpoint_mjd(stored["mjdobs"], exptime.get(stored["rid"]), stored.get("mjdmid"))
             if abs(entry["midpointMjd"] - expected_mid) > 1.0e-8:   # a millisecond

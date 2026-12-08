@@ -1,19 +1,36 @@
 # ported-from: alerts/param_registry.py @ 883e3876
-"""The alert schema's parameter registry, ported verbatim from `dev`.
+"""The alert schema's parameter registry: every record and field of the alert, declared once.
 
 Source: `origin/dev`'s ``alerts/param_registry.py`` (Emily Everetts, 07/2026),
-schema 00.07, byte-identical below this docstring apart from the module path
-in the usage line and the bright-footprint comment on ``psfFitFlags``; the
-three reliability params (``reliability``, ``reliabilityThreshold``,
-``reliabilityVersion``) are `dev`'s since rb-port, their sources the
-rebuild's (``[packet]`` for `dev`'s ``[ALERTS]``, ``[difference.rubrat]``
-for ``[RUBRAT]``). The `.avsc` files it describes are written from this
+schema 00.07; its machinery (``Param``, ``Record``, ``Status``, the report) is
+`dev`'s, and the declarations are schema 00.10's. The `.avsc` files it describes are written from this
 registry by ``python -m rapidpipe.science.alerts.gen_schema`` (`dev`'s
 ``gen_schema.py``) into this package's ``schema/<major>/<minor>/``;
 :func:`rapidpipe.science.alerts.assemble.load_schema` refuses a set that
 differs from the registry.
 
-`dev`'s original header follows.
+Rules for a field (schema 00.10). An outside reader gets only the `.avsc`
+files, so a description is the whole of what a consumer knows:
+
+1. camelCase names, no underscores; ``Ra`` and ``Dec`` inside a name.
+2. An uncertainty is ``<name>Err``, and ``<name>`` is in the same record.
+3. A time is an MJD (UTC) named ``...Mjd``; an exposure's time is its
+   midpoint.
+4. A boolean is named for what is true. A catalogue's column keeps the
+   catalogue's name, camelCased.
+5. A description gives the unit in ``[...]``, a magnitude's system, an
+   identifier's scope, and each code or bit the value can hold.
+6. No field repeats another or is a fixed function of others in the packet.
+7. A field the pipeline cannot fill is a ``# Future:`` comment here, not a
+   field sent null. Missing input is sent null, never as 0 or false.
+8. A rename, a type change, a change in what a value means, or a change to
+   a radius, cap, window or class split named in a description is a new
+   VERSION in a new schema directory. Only wording changes in place.
+9. Conventions every record shares are in the ``alert`` record's doc.
+
+`dev`'s original header follows, as `dev` wrote it. In the rebuild its
+``produce.py`` is :mod:`rapidpipe.science.alerts.assemble` and its
+``providers.py`` records are :mod:`rapidpipe.science.alerts.records`.
 
 File:     param_registry.py
 Author:   Emily Everetts
@@ -51,7 +68,9 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Callable, TypeAlias
 
-VERSION = "00.09"
+from rapidpipe.products.filters import RAPID_TO_ROMAN_FILTER_NAMES
+
+VERSION = "00.10"
 
 # Keep for type checking and function hints
 AvroType: TypeAlias = str | list["AvroType"] | dict[str, Any]
@@ -66,7 +85,8 @@ class Status(Enum):
         Value is read from the normalized record; an error or a None in a
         non-nullable param raises instead of serializing null.
     STUB
-        Always serialized as null, even if attr/getter is staged.
+        Always serialized as null, even if attr/getter is staged. Schema
+        00.10 declares none (rule 7).
     NOT_USED
         Excluded from the .avsc schema and from built records entirely.
     """
@@ -146,44 +166,8 @@ IMPLEMENTED = Status.IMPLEMENTED
 STUB = Status.STUB
 NOT_USED = Status.NOT_USED
 
-# Shared stub-source descriptions
-_FP = "forced photometry (products not integrated)"
-
-# PhotUtils PSFPhotometry bitwise fit-condition flags (sources.flags), as
-# defined in photutils/psf/_components.py define_flags() for photutils 3.0.0.
-# The pipeline installs photutils unpinned, so revisit these on upgrades.
-# Bits not named here: 1 partial fit region, 64 no overlap with data,
-# 128 fully masked, 256 too few pixels, 2048 non-finite local background.
-_PSF_FLAG_POS_OUTSIDE_IMAGE = 1 << 1   # fitted position outside image bounds
-_PSF_FLAG_NONPOS_FLUX = 1 << 2         # non-positive flux
-_PSF_FLAG_NO_CONVERGENCE = 1 << 3      # possible non-convergence
-_PSF_FLAG_NO_COVARIANCE = 1 << 4       # missing parameter covariance
-_PSF_FLAG_POS_AT_BOUND = 1 << 5        # position near a positional bound
-_PSF_FLAG_NONFINITE_POS = 1 << 9       # non-finite fitted position
-_PSF_FLAG_NONFINITE_FLUX = 1 << 10     # non-finite fitted flux
-
-# RAPID-defined semantics for the derived boolean flag params; keeps alert
-# consumers insulated from photutils bit-layout changes.
-#
-# RAPID's own bit, 1 << 14, the bright-reference-source footprint, rides in
-# psfFitFlags too; it is informational (rapidpipe.products.diffimage), so a
-# source with only that bit set is alerted and a broker filters on the bit.
-#
-# NOTE (2026-09-16): alerts are produced only for sources with flags == 0 --
-# the population the cross-match associates; see providers.ALERTABLE_FLAGS
-# and the comment block above it. Both derived booleans below are therefore
-# ALWAYS False on the wire. They date from when flagged detections were
-# expected to be alertable. Keep them (a stable schema, and a future-proof
-# slot if the rule changes) or drop them at the next schema bump -- but do
-# it deliberately; do not let a consumer discover it.
-_CENTROID_FAIL_BITS = (_PSF_FLAG_POS_OUTSIDE_IMAGE | _PSF_FLAG_POS_AT_BOUND
-                       | _PSF_FLAG_NONFINITE_POS)
-_PSFFLUX_FAIL_BITS = (_PSF_FLAG_NONPOS_FLUX | _PSF_FLAG_NO_CONVERGENCE
-                      | _PSF_FLAG_NO_COVARIANCE | _PSF_FLAG_NONFINITE_FLUX)
-
-
 # ---------------------------------------------------------------------------
-# diaSource -- built from providers.Source
+# diaSource -- built from records.Source
 # ---------------------------------------------------------------------------
 
 def midpoint_mjd(mjdobs: float, exptime: float | None, mjdmid: float | None = None) -> float:
@@ -227,826 +211,574 @@ def dia_source_pair(dia_source_id: int) -> tuple[int, int]:
             dia_source_id & ((1 << DIA_SOURCE_XSID_BITS) - 1))
 
 
-#: The field's description, decoding included, for the alert's and every diaSource's id.
-_DIA_SOURCE_ID_DECODING = ("the source set's job and the source's id within the set packed as "
-                           "job * 2^24 + xsid; decode with job = id >> 24, xsid = id & (2^24 - 1)")
-
-
 def _midpoint(record) -> float:
     return midpoint_mjd(record.mjdobs, getattr(record, "exptime", None), getattr(record, "mjdmid", None))
 
 
-DIA_SOURCE_PARAMS = (
-    # --- Identifiers & associations -------------------------------------
-    Param("diaSourceId",   "long",             "Unique identifier for this source detection: "
-                                                + _DIA_SOURCE_ID_DECODING,
-                    IMPLEMENTED, "xsources (job, xsid), packed by dia_source_id()",
-                    getter=lambda d: dia_source_id(d.source_job, d.sid)),
-    Param("expId",         "long",             "RAPID-assigned exposure identifier (pipeline database serial, "
-                                                "not a Roman SOC identifier; see observation_id)",
-                    IMPLEMENTED, "sources.expid",  attr="expid"),
-    Param("detector",      "int",              "Detector (SCA) number",
-                    IMPLEMENTED, "sources.sca",    attr="sca"),
-    Param("diaObjectId",   "long",   "Associated diaObject identifier",
-                    IMPLEMENTED, "merges_<field>.aid", attr="aid"),
-    Param("ssObjectId",    ["null", "long"],   "Associated solar system object identifier",
-                    NOT_USED, "superseded by top-level ssMatches array (MPC designations are strings)"),
-
-    # --- Time ------------------------------------------------------------
-    #TODO - make sure final Roman decision is UTC, propagate to other times
-    Param("midpointMjd", "double",          "Mid-observation time of the exposure, as its L2 file gives it (UTC scale) [MJD]",
-                    IMPLEMENTED, "l2files.mjdmid (MJD-AVG); a row without one: mjdobs + exptime / 2",
-                    getter=_midpoint),
-    Param("timeProcessedMjd",  ["null", "double"],  "Time alert was processed (UTC scale) [MJD]",
-                    IMPLEMENTED, "set at assembly time", attr="time_proc"),
-    Param("exposureTime",  ["null", "float"],  "Exposure time [s]",
-                    IMPLEMENTED, "exposures.exptime", attr="exptime"),
-    Param("timeWithdrawnMjd",  ["null", "double"],  "Time alert was withdrawn (UTC scale) [MJD]",
-                    NOT_USED, "alert-withdrawal mechanism (not designed)"),
-
-    # --- Position (sky & pixel) -------------------------------------------
-    Param("ra",            "double",           "Right ascension; ICRS [deg]",
-                    IMPLEMENTED, "sources.ra"),
-    Param("dec",           "double",           "Declination; ICRS [deg]",
-                    IMPLEMENTED, "sources.dec"),
-    Param("x",             "float",            "x-pixel position on detector [pixels]",
-                    IMPLEMENTED, "sources.xfit",   attr="xfit"),
-    Param("y",             "float",            "y-pixel position on detector [pixels]",
-                    IMPLEMENTED, "sources.yfit",   attr="yfit"),
-    # SExtractor's windowed position uncertainties on the difference image, converted by the
-    # packet stage (rapid_docs decision-position-uncertainties); null for a detection stored
-    # before xsources kept them
-    Param("xErr",          ["null", "float"],  "1-sigma uncertainty in x; null if not stored [pixels]",
-                    IMPLEMENTED, "sqrt(xsources.errx2win)", attr="xerr"),
-    Param("yErr",          ["null", "float"],  "1-sigma uncertainty in y; null if not stored [pixels]",
-                    IMPLEMENTED, "sqrt(xsources.erry2win)", attr="yerr"),
-    Param("raErr",         ["null", "float"],  "1-sigma angular uncertainty in right ascension "
-                    "(dRA*cos(Dec)); null if not stored [deg]",
-                    IMPLEMENTED, "xsources.errawinworld, errbwinworld, errthetawinworld",
-                    attr="raerr"),
-    Param("decErr",        ["null", "float"],  "1-sigma angular uncertainty in dec; null if not "
-                    "stored [deg]",
-                    IMPLEMENTED, "xsources.errawinworld, errbwinworld, errthetawinworld",
-                    attr="decerr"),
-
-    # --- Photometry --------------------------------------------------------
-    Param("band",          ["null", "string"], "Filter band name (F062, F087, F106, F129, F146, F158, F184, F213)",
-                    IMPLEMENTED, "filters.filter"),
-    Param("psfFlux",       ["null", "float"],  "Flux from PSF-fit on difference image [nJy]",
-                    IMPLEMENTED, "sources.fluxfit, in nJy by zeroPoint and pixelAreaFactor", attr="fluxfit"),
-    Param("psfFluxErr",    ["null", "float"],  "Uncertainty in psfFlux [nJy]",
-                    IMPLEMENTED, "sources.fluxerr, calibrated as psfFlux", attr="fluxerr"),
-    Param("snr",           ["null", "float"],  "Signal-to-noise ratio (psfFlux / psfFluxErr)",
-                    IMPLEMENTED, "computed: fluxfit / fluxerr"),
-    Param("isNegative",    "boolean",          "true if source is from negative (ref minus sci) subtraction",
-                    IMPLEMENTED, "sources.isdiffpos (inverted; renamed per schema spreadsheet)",
-                    getter=lambda d: not d.isdiffpos),
-    Param("apFlux",        ["null", "float"],  "Aperture flux on difference image (stub) [nJy]",
-                    IMPLEMENTED, "xsources.fluxap1 (FLUX_APER_1, 3 px; null for a source), calibrated as "
-                                 "psfFlux; no aperture correction", attr="apflux"),
-    Param("apFluxErr",     ["null", "float"],  "Uncertainty in apFlux (stub) [nJy]",
-                    IMPLEMENTED, "xsources.fluxerrap1 (FLUXERR_APER_1), calibrated as psfFlux", attr="apfluxerr"),
-    Param("zeroPoint",     ["null", "float"],  "AB zero point of the image the fluxes were measured on: "
-                                               "the magnitude of 1 DN/s [mag]",
-                    IMPLEMENTED, "l2files.zptmag of the difference image's L2 file", attr="zptmag"),
-    Param("pixelAreaFactor", ["null", "float"], "Pixel area map value at the source position, a factor in "
-                                                "the fluxes; null when the image has no map",
-                    IMPLEMENTED, "the L2 file's CRDS area reference (l2files.pixel_area_map), interpolated "
-                                 "at (xfit, yfit)", attr="pixel_area_factor"),
-    # --- Forced Photometry ---------------------------------------------------- #TODO
-    Param("scienceFlux",   ["null", "float"],  "Forced PSF flux on science image (stub) [nJy]", #TODO: why is this not in diaForcedSource???
-                    STUB, _FP),
-    Param("scienceFluxErr", ["null", "float"], "Uncertainty in scienceFlux (stub) [nJy]",
-                    STUB, _FP),
-    Param("refFlux",  ["null", "float"],  "Forced PSF flux on reference image (stub) [nJy]",
-                    STUB, _FP),
-    Param("refFluxErr", ["null", "float"], "Uncertainty in reference Flux (stub) [nJy]",
-                    STUB, _FP),
-    Param("diffimglimmag", ["null", "float"],  "Expected 5-sigma limiting magnitude of difference image (stub) [mag]",
-                    STUB, "difference-image depth estimate (not computed)"), #TODO: do we need this?
-
-    # --- PSF-fit quality (photutils) ---------------------------------------
-    Param("psfQfit",          ["null", "float"],  "PSF-fit quality parameter",
-                    STUB, "not stored: xsources has no qfit column"),
-    Param("psfCfit",          ["null", "float"],  "PSF-fit chi parameter",
-                    IMPLEMENTED, "sources.cfit", attr="cfit"),
-    Param("psfRChi2",        ["null", "float"],  "Reduced chi-square of PSF fit",
-                    IMPLEMENTED, "sources.redchi", attr="redchi"),
-    Param("psfNdata",       ["null", "int"],    "Number of pixels used in  PSF fit", #TODO: used to be npixfit
-                    IMPLEMENTED, "sources.npixfit", attr="npixfit"),
-    # The three below are DAOStarFinder's detection statistics, not PSF-fit results: the
-    # difference stage computes them at the peak of the smoothed difference image within one
-    # pixel of the source (rapidpipe.science.difference.xsources.daofind_columns), null for a
-    # source that did not pass the database prefilter.
-    Param("sharpness",     ["null", "float"],  "DAOFIND sharpness: the central pixel's excess over its "
-                                               "neighbors, over the smoothed peak; high for a cosmic ray, "
-                                               "low for an extended source",
-                    IMPLEMENTED, "xsources.sharpness"),
-    Param("roundness1",    ["null", "float"],  "DAOFIND roundness from the source's symmetry about its "
-                                               "center (SROUND); 0 is round",
-                    IMPLEMENTED, "xsources.roundness1"),
-    Param("roundness2",    ["null", "float"],  "DAOFIND roundness: the difference of the Gaussian fit "
-                                               "heights along x and y over their mean (GROUND); 0 is round",
-                    IMPLEMENTED, "xsources.roundness2"),
-    Param("elongation",    ["null", "float"],  "Ratio of the source's windowed long to short width "
-                                               "(AWIN_IMAGE / BWIN_IMAGE); 1 is round",
-                    IMPLEMENTED, "xsources.awinimage / xsources.bwinimage", attr="elongation"),
-    # TODO (Emily, 2026-11-20): peak and psfQfit are stubs; xsources has no such columns.
-    Param("peak",          ["null", "float"],  "Peak pixel value in source stamp [DN]",
-                    STUB, "not stored: xsources has no peak column"),
-    # Param("psfChi2",       ["null", "float"],  "Chi-square of PSF fit (stub)",
-    #                 NOT_USED, "overlaps sources.redchi (reduced chi2) -- decide whether to derive or rename"),
-    # Param("psfNdata",      ["null", "int"],    "Number of data points in PSF fit (stub)",
-    #                 NOT_USED, "overlaps sources.npixfit -- decide whether to alias or rename"),
-
-    # --- Classification (all stubs) -----------------------------------------
-    Param("extendedness",  ["null", "float"],  "Probability of being extended (stub)",
-                    STUB, "star/galaxy classification (not run)"),
-    Param("reliability",   ["null", "float"],  "Real/bogus score from the RuBR-AT classifier, 0 (bogus) to "
-                                               "1 (real); null when the detection was not scored",
-                    IMPLEMENTED, "sources.rb (scored in the science pipeline, [EXTRA_CATALOG_COLS] rb_score)",
-                    attr="rb"),
-    Param("reliabilityThreshold", ["null", "float"], "Score at or above which the classifier calls a detection "
-                                               "real",
-                    IMPLEMENTED, "[ALERTS] rb_threshold (must match threshold.json of the [RUBRAT] model)",
-                    attr="rb_threshold"),
-    Param("reliabilityVersion", ["null", "string"],  "Identifier of the real/bogus model that produced the score",
-                    IMPLEMENTED, "[RUBRAT] s3_prefix, last path component", attr="rb_version"),
-
-    # --- Trailed-source fit (all stubs) --------------------------------------
-    # Unsure if we will have these in v1
-    Param("trailFlux",     ["null", "float"],  "Trail-fit flux (stub) [nJy]",
-                    NOT_USED, "trailed-source fitting (not run)"),
-    Param("trailFluxErr",  ["null", "float"],  "Uncertainty in trailFlux (stub) [nJy]",
-                    NOT_USED, "trailed-source fitting (not run)"),
-    Param("trailLength",   ["null", "float"],  "Trail length (stub) [arcsec]",
-                    NOT_USED, "trailed-source fitting (not run)"),
-    Param("trailAngle",    ["null", "float"],  "Trail angle (stub) [deg]",
-                    NOT_USED, "trailed-source fitting (not run)"),
-
-    # --- Dipole fit (all stubs) -----------------------------------------------
-    # Unsure if we will have these in v1
-    Param("dipoleMeanFlux", ["null", "float"], "Dipole mean flux (stub) [nJy]",
-                    NOT_USED, "dipole analysis (not run)"),
-    Param("dipoleFluxErr", ["null", "float"],  "Uncertainty in dipoleMeanFlux (stub) [nJy]",
-                    NOT_USED, "dipole analysis (not run)"),
-    Param("dipoleLength",  ["null", "float"],  "Dipole separation (stub) [arcsec]",
-                    NOT_USED, "dipole analysis (not run)"),
-    Param("dipoleAngle",   ["null", "float"],  "Dipole orientation (stub) [deg]",
-                    NOT_USED, "dipole analysis (not run)"),
-
-    # --- Shape moments ---------------------------------------------------------
-    # SExtractor's windowed second moments on the difference image, as stored (rapid_docs
-    # decision-second-moments); null for a detection stored before xsources kept them.
-    # TODO: evaluate arcsec^2 on the sky's axes instead of pixel^2 on the detector's.
-    Param("ixx",           ["null", "float"],  "Windowed second moment of the source along the "
-                    "detector's x axis (X2WIN_IMAGE); null if not stored [pixel^2]",
-                    IMPLEMENTED, "xsources.x2win", attr="ixx"),
-    Param("iyy",           ["null", "float"],  "Windowed second moment of the source along the "
-                    "detector's y axis (Y2WIN_IMAGE); null if not stored [pixel^2]",
-                    IMPLEMENTED, "xsources.y2win", attr="iyy"),
-    Param("ixy",           ["null", "float"],  "Windowed cross moment of the source in the "
-                    "detector's x and y (XYWIN_IMAGE); null if not stored [pixel^2]",
-                    IMPLEMENTED, "xsources.xywin", attr="ixy"),
-    # stubs: SExtractor measures no uncertainty on the moments
-    Param("ixxErr",        ["null", "float"],  "Uncertainty in ixx (stub) [pixel^2]",
-                    STUB, "not measured"),
-    Param("iyyErr",        ["null", "float"],  "Uncertainty in iyy (stub) [pixel^2]",
-                    STUB, "not measured"),
-    Param("ixyErr",        ["null", "float"],  "Uncertainty in ixy (stub) [pixel^2]",
-                    STUB, "not measured"),
-
-    # --- Flags -----------------------------------------------------------------
-    Param("psfFitFlags",   "long",             "Bitmask of PhotUtils PSFPhotometry fit-condition flags; "
-                                                "bit definitions follow the photutils version used by the pipeline",
-                    IMPLEMENTED, "sources.flags (PhotUtils PSFPhotometry bitmask)", attr="flags"),
-    Param("pixelFlags_saturated", ["null", "boolean"], "Source has saturated pixels (stub)",
-                    STUB, "pixel-mask analysis (not run)"),
-    Param("pixelFlags_bad",       ["null", "boolean"], "Source has bad pixels (stub)",
-                    STUB, "pixel-mask analysis (not run)"),
-    Param("pixelFlags_edge",      ["null", "boolean"], "Source is near detector edge (stub)",
-                    STUB, "pixel-mask analysis (not run)"),
-    Param("pixelFlags_cr",        ["null", "boolean"], "Source has cosmic ray pixels (stub)",
-                    STUB, "pixel-mask analysis (not run)"),
-    Param("centroid_flag", ["null", "boolean"], "Centroid measurement failed (position outside image, "
-                                                "at a fit bound, or non-finite)",
-                    IMPLEMENTED, "derived from sources.flags (PhotUtils bits 2|32|512)",
-                    getter=lambda d: bool(d.flags & _CENTROID_FAIL_BITS)),
-    Param("apFlux_flag",   ["null", "boolean"], "Aperture flux measurement failed (stub)",
-                    STUB, "may fold into flags bitmask (spreadsheet: 'flags dict?')"),
-    Param("psfFlux_flag",  ["null", "boolean"], "PSF flux measurement failed (non-positive or non-finite "
-                                                "flux, non-convergence, or missing covariance)",
-                    IMPLEMENTED, "derived from sources.flags (PhotUtils bits 4|8|16|1024)",
-                    getter=lambda d: bool(d.flags & _PSFFLUX_FAIL_BITS)),
-    Param("scienceFlux_flag",  ["null", "boolean"], "Science flux measurement failed (stub)",
-                    STUB, "may fold into flags bitmask (spreadsheet: 'flags dict?')"),
-    Param("refFlux_flag",  ["null", "boolean"], "Reference flux measurement failed (stub)",
-                    STUB, "may fold into flags bitmask (spreadsheet: 'flags dict?')"),
-    Param("isSSCandidate", ["null", "boolean"], "Suspected solar system object: a known SS object is predicted "
-                                                "within SS_CANDIDATE_SEP_ARCSEC of this source (see ssMatches); "
-                                                "null if association was not run for this detection",
-                    IMPLEMENTED, "computed: KONA predictions within providers.SS_CANDIDATE_SEP_ARCSEC",
-                    attr="is_ss_candidate"), #TODO: tune the separation cut
-
-    # --- The reference this detection was made against (moved from diaObject, which is
-    # filter-independent while a reference is per field and filter, 2026-11-16) ---
-    Param("firstRefMjd",   ["null", "double"],  "Start MJD of the earliest exposure, among those coadded into the "
-                                                "reference image this detection was made against, whose footprint "
-                                                "holds this position; null if none does (UTC scale) [MJD]",
-                    IMPLEMENTED, "the packet stage: refimimages of the reference the difference job named, "
-                                 "joined to l2files (mjdobs and corners)", attr="first_ref_mjd"),
-    Param("lastRefMjd",    ["null", "double"],  "Start MJD of the latest exposure, among those coadded into the "
-                                                "reference image this detection was made against, whose footprint "
-                                                "holds this position; null if none does (UTC scale) [MJD]",
-                    IMPLEMENTED, "the packet stage: refimimages of the reference the difference job named, "
-                                 "joined to l2files (mjdobs and corners)", attr="last_ref_mjd"),
-    Param("refMayContainObject", ["null", "boolean"], "true if the object was first detected at or before lastRefMjd, "
-                                                      "so its light may be in the template; a date comparison, not a "
-                                                      "measurement (stub)",
-                    STUB, "left unfilled until the team agrees it would be read correctly (2026-11-24); "
-                          "would be computed at assembly from the object's detections and lastRefMjd"),
-
-    # --- Roman-specific identifiers & tiling ------------------------------------
-    Param("field",         "int",              "Roman field identifier",
-                    IMPLEMENTED, "sources.field"),
-    Param("hp6",           "int",              "HEALPix index at nside=64 (order 6)",
-                    IMPLEMENTED, "sources.hp6"),
-    Param("hp9",           "int",              "HEALPix index at nside=512 (order 9)",
-                    IMPLEMENTED, "sources.hp9"),
-    Param("pid",           "long",             "Processing ID for science image",
-                    IMPLEMENTED, "sources.pid"),
-
-    # Roman observation ID hierarchy (meta.observation in the L2 ASDF files):
-    # program > plan > pass > segment > observation > visit > exposure.
-    # Registered at L2 ingest into the Exposures table since 2026-10-15
-    # (migration 20261015); null for exposures ingested before that, and for
-    # simulations the program is a negative number keyed in the Surveys table.
-    Param("observation_id", ["null", "string"], "Roman observation ID: concatenated observation hierarchy "
-                                                "including the exposure counter; uniquely identifies the "
-                                                "Roman exposure",
-                    IMPLEMENTED, "exposures.observation_id", attr="observation_id"),
-    Param("program",       ["null", "int"],    "Roman program number (negative for simulations)",
-                    IMPLEMENTED, "exposures.program_id", attr="program_id"),
-    Param("plan",          ["null", "int"],    "Roman execution plan number",
-                    IMPLEMENTED, "exposures.execution_plan", attr="execution_plan"),
-    Param("pass",          ["null", "int"],    "Roman pass number",
-                    IMPLEMENTED, "exposures.pass", attr="obs_pass"),   # `pass` is a Python keyword
-    Param("segment",       ["null", "int"],    "Roman segment number",
-                    IMPLEMENTED, "exposures.segment", attr="segment"),
-    Param("observation",   ["null", "int"],    "Roman observation number within the segment",
-                    IMPLEMENTED, "exposures.observation", attr="observation"),
-    Param("visit",         ["null", "int"],    "Roman visit number; a visit groups multiple exposures, so "
-                                                "this is NOT a per-image identifier -- use expId or "
-                                                "observation_id for that",
-                    IMPLEMENTED, "exposures.visit", attr="visit"),
-    Param("exposure",      ["null", "int"],    "Roman exposure counter within the visit",
-                    IMPLEMENTED, "exposures.exposure", attr="exposure"), #TODO: name something else?
-    Param("survey",        ["null", "string"], "Survey title of the program (null when the program is "
-                                                "not yet in the Surveys table)",
-                    IMPLEMENTED, "surveys.program_title via exposures.program_id", attr="survey"),
-)
+def roman_band(band: str | None) -> str | None:
+    """A filter under Roman's name: ``W146`` and ``F146`` both give ``F146``."""
+    if band is None:
+        return None
+    name = str(band).strip().upper()
+    return RAPID_TO_ROMAN_FILTER_NAMES.get(name, name)
 
 
-# ---------------------------------------------------------------------------
-# diaForcedSource -- built from providers.ForcedPhot
-# ---------------------------------------------------------------------------
+def _signed(attr: str):
+    """A getter of a difference-image flux signed as science minus reference.
 
-DIA_FORCED_SOURCE_PARAMS = (
-    # --- Identifiers & associations ---
-    Param("diaForcedSourceId", "long",            "Unique identifier for this forced source measurement",
-                        IMPLEMENTED, "forced_phot: 63-bit hash of (rid, aid, position used); "
-                                     "a re-run at a new position is a new measurement", attr="forced_id"),
-    Param("diaObjectId",       "long",            "Associated diaObject identifier",
-                        IMPLEMENTED, "astroobjects.aid (the position the photometry was forced at)", attr="aid"),
-    Param("expId",             "long",            "RAPID-assigned exposure identifier",
-                        IMPLEMENTED, "diffimages.expid of the measured epoch", attr="expid"),
-    Param("detector",          "int",             "Detector (SCA) number",
-                        IMPLEMENTED, "diffimages.sca of the measured epoch", attr="sca"),
-
-    # --- Position ---
-    Param("ra",                "double",          "Right ascension of forced measurement position; ICRS [deg]",
-                        IMPLEMENTED, "astroobjects.ra0, the object's initial sky position (first detection)"),
-    Param("dec",               "double",          "Declination of forced measurement position; ICRS [deg]",
-                        IMPLEMENTED, "astroobjects.dec0, the object's initial sky position (first detection)"),
-
-    # --- Photometry ---
-    Param("band",              ["null", "string"], "Filter band name",
-                        IMPLEMENTED, "filters.filter of the measured epoch"),
-    Param("psfFlux",           ["null", "float"], "Forced PSF flux on difference image [nJy]",
-                        IMPLEMENTED, "forced_phot.psfphot on the difference image, in nJy by zeroPoint and "
-                                     "pixelAreaFactor", attr="flux"),
-    Param("psfFluxErr",        ["null", "float"], "Uncertainty in psfFlux [nJy]",
-                        IMPLEMENTED, "forced_phot.psfphot, calibrated as psfFlux", attr="fluxerr"),
-    # TODO: drop "(stub)" from the two doc strings below at the next schema
-    # version bump; the wording is baked into the checked-in .avsc files.
-    Param("scienceFlux",       ["null", "float"], "Forced PSF flux on science image (stub) [nJy]",
-                        IMPLEMENTED, "forced_phot.psfphot on the background-subtracted science image, "
-                                     "calibrated as psfFlux", attr="science_flux"),
-    Param("scienceFluxErr",    ["null", "float"], "Uncertainty in scienceFlux (stub) [nJy]",
-                        IMPLEMENTED, "forced_phot.psfphot, calibrated as psfFlux",
-                        attr="science_fluxerr"),
-    Param("zeroPoint",         ["null", "float"], "AB zero point of the image the fluxes were measured on: "
-                                                  "the magnitude of 1 DN/s [mag]",
-                        IMPLEMENTED, "l2files.zptmag of the measured image's L2 file", attr="zptmag"),
-    Param("pixelAreaFactor",   ["null", "float"], "Pixel area map value at the measured position, a factor in "
-                                                  "the fluxes; null when the image has no map",
-                        IMPLEMENTED, "the L2 file's CRDS area reference (l2files.pixel_area_map), interpolated "
-                                     "at the forced position", attr="pixel_area_factor"),
-    # TODO (2026-09-29): decide where the forced-position reference flux lives.
-    # Not here for now. It is one number per object per band (per reference
-    # version), so the natural home is the diaObject record; the case for
-    # repeating it in every diaForcedSource is that consumers of forced
-    # photometry want difference, science and reference flux side by side
-    # (Rubin instead carries templateFlux on DiaSource, measured at the
-    # DiaObject position). Either way it must be measured at the frozen
-    # forced-photometry position, not the detection position.
-
-    # --- Time ---
-    Param("midpointMjd",    "double",          "Mid-observation time of the measured exposure, as its L2 file gives it (UTC scale) [MJD]",
-                        IMPLEMENTED, "forced.mjdmid, the measured image's l2files.mjdmid; a row without "
-                        "one: mjdobs + exptime / 2", getter=_midpoint),
-    Param("timeProcessedMjd", "double",        "Time measurement was processed (UTC scale) [MJD]",
-                        IMPLEMENTED, "time the chip's forced-photometry run started", attr="time_proc"),
-    Param("timeWithdrawnMjd", ["null", "double"], "Time measurement was withdrawn (UTC scale) [MJD]",
-                        NOT_USED, "alert-withdrawal mechanism (not designed)"),
-)
-
-
-# ---------------------------------------------------------------------------
-# diaObject -- built from providers.ObjectRecord
-# ---------------------------------------------------------------------------
-
-def _flux_stat(band: str, field: str):
-    """A getter reading one statistic of one filter from ``ObjectRecord.flux_stats``."""
-    def get(obj):
-        stats = obj.flux_stats.get(band)
-        return None if stats is None else getattr(stats, field)
+    A negative source is measured on the negated difference image and
+    stored with that image's sign; the wire carries the stored value
+    negated once (rapid pull request 713, Emily Everetts). The record keeps
+    the stored sign, which ``lightcurve.signed_flux`` signs for itself.
+    """
+    def get(d):
+        value = getattr(d, attr)
+        return value if value is None or d.isdiffpos else -value
     return get
 
 
-def _per_filter_flux_params():
-    """Build the 8 filters x 8 statistics block of diaObject params.
+#: The ``psfFitFlags`` bits that make a ``psfFlux`` unreliable: non-positive flux on the image
+#: fitted, possible non-convergence, no covariance, non-finite flux (photutils), and non-finite
+#: flux or uncertainty (``forced.FLAG_NONFINITE``).
+PSF_FLUX_UNRELIABLE_BITS = 4 | 8 | 16 | 1024 | 65536
 
-    Returns
-    -------
-    tuple of Param
-        One param per (Roman filter, flux statistic) pair, read from the
-        statistics the packet stage computes over the object's detections up
-        to the trigger (``lightcurve.flux_statistics``); null for a filter
-        the object has no detection in. The fluxes are the detections'
-        diaSource.psfFlux, in nJy, each calibrated by its own image.
-    """
-    src = ("computed at assembly over the object's detections up to the trigger "
-           "(rapidpipe.science.statistics.lightcurve.flux_statistics), from their psfFlux in nJy")
-    params = []
-    for b in ROMAN_FILTERS:
-        params += [
-            Param(f"{b}PsfFluxMean",  ["null", "float"], f"Mean PSF flux in {b} [nJy]",
-                        IMPLEMENTED, src, getter=_flux_stat(b, "mean")),
-            Param(f"{b}PsfFluxMeanErr", ["null", "float"], f"Uncertainty in {b}PsfFluxMean [nJy]",
-                        IMPLEMENTED, src, getter=_flux_stat(b, "mean_err")),
-            Param(f"{b}PsfFluxSigma", ["null", "float"], f"Std dev of PSF flux in {b} [nJy]",
-                        IMPLEMENTED, src, getter=_flux_stat(b, "sigma")),
-            Param(f"{b}PsfFluxNdata", ["null", "int"],   f"Number of {b} measurements",
-                        IMPLEMENTED, src, getter=_flux_stat(b, "n")),
-            Param(f"{b}PsfFluxMin",   ["null", "float"], f"Minimum PSF flux in {b} [nJy]",
-                        IMPLEMENTED, src, getter=_flux_stat(b, "min")),
-            Param(f"{b}PsfFluxMax",   ["null", "float"], f"Maximum PSF flux in {b} [nJy]",
-                        IMPLEMENTED, src, getter=_flux_stat(b, "max")),
-            Param(f"{b}PsfFluxMaxSlope", ["null", "float"], f"Maximum slope of PSF flux between any two {b} epochs [nJy/day]",
-                        IMPLEMENTED, src, getter=_flux_stat(b, "max_slope")),
-            Param(f"{b}PsfFluxErrMean", ["null", "float"], f"Mean of PSF flux errors in {b} [nJy]",
-                        IMPLEMENTED, src, getter=_flux_stat(b, "err_mean")),
-            # Maybe add Von Neumann ratio: https://metricgate.com/docs/von-neumann-ratio-trend-test/
-        ]
-    return tuple(params)
+_PSF_FIT_FLAGS_DOC = (
+    "Bits: 1 fewer pixels fitted than the fit region, 2 position off the image, "
+    "4 non-positive flux on the image fitted (before the sign convention), "
+    "8 possible non-convergence, 16 no covariance, 32 a fitted parameter near its bound, "
+    "64 no overlap with data, 128 fully masked, 256 too few pixels, 512 non-finite position, "
+    "1024 non-finite flux, 2048 non-finite background, 4096 position outside the fit box, "
+    "16384 inside a bright reference source's footprint, 65536 non-finite flux or uncertainty")
 
 
-DIA_OBJECT_PARAMS = (
-    # --- Identifier & position -------------------------------------------
-    Param("diaObjectId",   "long",             "Unique identifier for this object",
-                        IMPLEMENTED, "astroobjects_<field>.aid",  attr="aid"),
-    Param("ra0",            "double",           "First measured right ascension of object centroid; ICRS [deg]",
-                        IMPLEMENTED, "astroobjects_<field>.ra0",  attr="ra0"),
-    Param("dec0",           "double",           "First measured declination of object centroid; ICRS [deg]",
-                        IMPLEMENTED, "astroobjects_<field>.dec0", attr="dec0"),
-    Param("meanRa",            ["null", "double"], "Mean right ascension of object centroid; ICRS [deg]",
-                        IMPLEMENTED, "the object's position sums over its members (the same as raSigma's)",
-                        attr="meanra"),
-    Param("meanDec",           ["null", "double"], "Mean declination of object centroid; ICRS [deg]",
-                        IMPLEMENTED, "the object's position sums over its members (the same as decSigma's)",
-                        attr="meandec"),
-    Param("raSigma",         ["null", "float"],  "Standard deviation of associated right ascensions [deg]",
-                        IMPLEMENTED, "astroobjectsmeta_<field>.stdevra (null until statistics run)", attr="stdevra"),
-    Param("decSigma",        ["null", "float"],  "Standard deviation of associated declinations [deg]",
-                        IMPLEMENTED, "astroobjectsmeta_<field>.stdevdec (null until statistics run)", attr="stdevdec"),
+DIA_SOURCE_PARAMS = (
+    # --- Identifiers ---------------------------------------------------------
+    Param("diaSourceId",   "long",             "Unique among RAPID diaSources; a reprocessed detection gets a new one",
+                    IMPLEMENTED, "xsources (job, xsid), packed by dia_source_id()",
+                    getter=lambda d: dia_source_id(d.source_job, d.sid)),
+    Param("expId",         "long",             "RAPID's key for the exposure, not a Roman identifier",
+                    IMPLEMENTED, "sources.expid",  attr="expid"),
+    Param("detector",      "int",              "WFI detector (SCA), 1 to 18",
+                    IMPLEMENTED, "sources.sca",    attr="sca"),
+    Param("pid",           "long",             "RAPID's key for the difference image",
+                    IMPLEMENTED, "sources.pid"),
 
-    # --- Source history ----------------------------------------------------
-    Param("nDiaSources",   "int",              "Total number of associated DIASources, over the whole history",
-                        IMPLEMENTED, "astroobjectsmeta_<field>.nsources, else merges_<field> count", attr="nsources"),
-    Param("nDiaCoverage",  ["null", "int"],    "Number of L2 images whose footprint held the object position, "
-                                               "over the whole history",
-                        IMPLEMENTED, "the packet stage's count over the dataset's official l2files", attr="ncoverage"),
-    Param("firstDiaSourceMjd", ["null", "double"], "MJD of earliest associated diaSource (UTC scale) [MJD]",
-                        IMPLEMENTED, "computed from source history", attr="first_mjd"),
-    Param("lastDiaSourceMjd",  ["null", "double"], "MJD of latest associated diaSource (UTC scale) [MJD]",
-                        IMPLEMENTED, "computed from source history", attr="last_mjd"),
-    Param("validityStartMjd",  "double",    "Start of validity interval for this object summary (UTC scale) [MJD]",
-                        IMPLEMENTED, "triggering source mjdobs", attr="validity_mjd"),
+    # --- Time ----------------------------------------------------------------
+    Param("midpointMjd",   "double",           "Exposure midpoint [MJD]",
+                    IMPLEMENTED, "l2files.mjdmid (MJD-AVG); a row without one: mjdobs + exptime / 2",
+                    getter=_midpoint),
+    Param("exposureTime",  ["null", "float"],  "Exposure time [s]",
+                    IMPLEMENTED, "exposures.exptime", attr="exptime"),
 
-    # --- Photometric redshift (stubs, 2026-11-16) -------------------------------
-    Param("photoZ",        ["null", "float"],  "Photometric redshift of the object or its host (stub)",
-                        STUB, "not yet computed; a host's catalog redshift ships in nedMatches/lvsMatches"),
-    Param("photoZErr",     ["null", "float"],  "Uncertainty of photoZ (stub)",
-                        STUB, "not yet computed"),
+    # --- Position: SExtractor's windowed centroid and its uncertainties -------
+    Param("ra",            "double",           "Right ascension [deg]",
+                    IMPLEMENTED, "sources.ra"),
+    Param("dec",           "double",           "Declination [deg]",
+                    IMPLEMENTED, "sources.dec"),
+    Param("raErr",         ["null", "float"],  "Uncertainty in ra as an angle on the sky (cos dec applied) [deg]",
+                    IMPLEMENTED, "xsources.errawinworld, errbwinworld, errthetawinworld", attr="raerr"),
+    Param("decErr",        ["null", "float"],  "Uncertainty in dec [deg]",
+                    IMPLEMENTED, "xsources.errawinworld, errbwinworld, errthetawinworld", attr="decerr"),
+    Param("x",             "float",            "Column on the detector [pixel]",
+                    IMPLEMENTED, "xsources XWIN_IMAGE less one", attr="xfit"),
+    Param("y",             "float",            "Row on the detector [pixel]",
+                    IMPLEMENTED, "xsources YWIN_IMAGE less one", attr="yfit"),
+    Param("xErr",          ["null", "float"],  "Uncertainty in x [pixel]",
+                    IMPLEMENTED, "sqrt(xsources.errx2win)", attr="xerr"),
+    Param("yErr",          ["null", "float"],  "Uncertainty in y [pixel]",
+                    IMPLEMENTED, "sqrt(xsources.erry2win)", attr="yerr"),
 
-    # --- Per-filter flux statistics over the detections up to the trigger ----
-) + _per_filter_flux_params()
+    # --- Photometry ----------------------------------------------------------
+    Param("band",          "string",           "Band",
+                    IMPLEMENTED, "filters.filter, under Roman's name", getter=lambda d: roman_band(d.band)),
+    Param("isNegative",    "boolean",          "Detected on the reference-minus-science image",
+                    IMPLEMENTED, "sources.isdiffpos, inverted", getter=lambda d: not d.isdiffpos),
+    Param("psfFlux",       ["null", "float"],  "PSF-fit flux on the difference image [nJy]",
+                    IMPLEMENTED, "sources.fluxfit, in nJy by zeroPoint and pixelAreaFactor",
+                    getter=_signed("fluxfit")),
+    Param("psfFluxErr",    ["null", "float"],  "Uncertainty in psfFlux (null if the fit gave none) [nJy]",
+                    IMPLEMENTED, "sources.fluxerr, calibrated as psfFlux", attr="fluxerr"),
+    Param("apFlux",        ["null", "float"],  "Flux in a 3-pixel-diameter aperture on the difference image, "
+                                               "not aperture-corrected [nJy]",
+                    IMPLEMENTED, "xsources.fluxap1 (FLUX_APER_1), calibrated as psfFlux",
+                    getter=_signed("apflux")),
+    Param("apFluxErr",     ["null", "float"],  "Uncertainty in apFlux [nJy]",
+                    IMPLEMENTED, "xsources.fluxerrap1 (FLUXERR_APER_1), calibrated as psfFlux", attr="apfluxerr"),
+    Param("zeroPoint",     ["null", "float"],  "AB magnitude of 1 DN/s on this image; fluxes are null without it [mag]",
+                    IMPLEMENTED, "l2files.zptmag of the difference image's L2 file", attr="zptmag"),
+    Param("pixelAreaFactor", ["null", "float"], "Pixel-area factor the fluxes were multiplied by (null=none applied)",
+                    IMPLEMENTED, "the L2 file's CRDS area reference, interpolated at (x, y)",
+                    attr="pixel_area_factor"),
+    # Future: scienceFlux, scienceFluxErr  Forced PSF flux on the science image [nJy]
+    # Future: refFlux, refFluxErr          Forced PSF flux on the reference image [nJy]
+    # Future: diffImLimMag                 5-sigma limiting AB magnitude of the difference image [mag]
 
+    # --- PSF fit -------------------------------------------------------------
+    Param("psfFitFlags",   ["null", "long"],   "Conditions the PSF fit reported (null=no fit attempted, 0=none). "
+                                               + _PSF_FIT_FLAGS_DOC
+                                               + ". psfFlux is unreliable if any of 4, 8, 16, 1024, 65536 is set",
+                    IMPLEMENTED, "sources.flags (photutils 3.1 bits; RAPID's 1 << 14 and 1 << 16)", attr="flags"),
+    Param("psfRChi2",      ["null", "float"],  "Reduced chi-square of the PSF fit",
+                    IMPLEMENTED, "sources.redchi", attr="redchi"),
+    Param("psfCfit",       ["null", "float"],  "photutils cfit: the fit's central-pixel residual over the fitted flux",
+                    IMPLEMENTED, "sources.cfit", attr="cfit"),
+    Param("psfNdata",      ["null", "int"],    "Pixels used in the PSF fit",
+                    IMPLEMENTED, "sources.npixfit", attr="npixfit"),
+    # Future: psfQfit                      photutils qfit (xsources has no column)
+    # Future: peak                         Peak pixel value [DN/s] (xsources has no column)
+    # Future: pixelFlags_saturated, pixelFlags_bad, pixelFlags_edge, pixelFlags_cr
+    # Future: apFlux_flag, scienceFlux_flag, refFlux_flag
 
-# ---------------------------------------------------------------------------
-# ssMatch -- known solar system object predicted near the triggering source,
-# built from providers.SSMatch (KONA per-visit predictions, associated at
-# alert-assembly time)
-# ---------------------------------------------------------------------------
+    # --- Detection shape -----------------------------------------------------
+    Param("sharpness",     ["null", "float"],  "DAOFIND sharpness (high=cosmic ray, low=extended)",
+                    IMPLEMENTED, "xsources.sharpness"),
+    Param("roundness1",    ["null", "float"],  "DAOFIND symmetry roundness, SROUND (0=round)",
+                    IMPLEMENTED, "xsources.roundness1"),
+    Param("roundness2",    ["null", "float"],  "DAOFIND Gaussian-fit roundness, GROUND (0=round)",
+                    IMPLEMENTED, "xsources.roundness2"),
+    Param("elongation",    ["null", "float"],  "Windowed major over minor axis (1=round)",
+                    IMPLEMENTED, "xsources.awinimage / xsources.bwinimage"),
+    Param("ixx",           ["null", "float"],  "Windowed second moment along x [pixel^2]",
+                    IMPLEMENTED, "xsources.x2win"),
+    Param("iyy",           ["null", "float"],  "Windowed second moment along y [pixel^2]",
+                    IMPLEMENTED, "xsources.y2win"),
+    Param("ixy",           ["null", "float"],  "Windowed cross moment [pixel^2]",
+                    IMPLEMENTED, "xsources.xywin"),
+    # Future: ixxErr, iyyErr, ixyErr       (SExtractor measures none)
+    # Future: extendedness                 Probability of being extended
 
-_SS_SRC = "computed at assembly from KONA predictions (modules/solarsystem/rapid_kona.py)"
+    # --- Real/bogus ----------------------------------------------------------
+    Param("reliability",   ["null", "float"],  "Real/bogus score, 0 (bogus) to 1 (real)",
+                    IMPLEMENTED, "sources.rb", attr="rb"),
+    Param("reliabilityThreshold", ["null", "float"], "RAPID's threshold when this alert was assembled: "
+                                               "reliability at or above it is called real",
+                    IMPLEMENTED, "[packet] rb_threshold", attr="rb_threshold"),
+    Param("reliabilityVersion", ["null", "string"], "Real/bogus model identifier recorded when this alert "
+                                               "was assembled",
+                    IMPLEMENTED, "[packet] rb_version, else the [difference.rubrat] model", attr="rb_version"),
 
-SS_MATCH_PARAMS = (
-    Param("designation",   "string",           "MPC designation of the solar system object",
-                        IMPLEMENTED, _SS_SRC),
-    Param("ra",            "double",           "Predicted right ascension of the object at midpointMjd; ICRS [deg]",
-                        IMPLEMENTED, _SS_SRC),
-    Param("dec",           "double",           "Predicted declination of the object at midpointMjd; ICRS [deg]",
-                        IMPLEMENTED, _SS_SRC),
-    Param("sep",           "float",            "Angular separation from the triggering source position [arcsec]",
-                        IMPLEMENTED, _SS_SRC),
-    Param("pa",            "float",            "Position angle from the triggering source to the object, East of North [deg]",
-                        IMPLEMENTED, _SS_SRC),
-    Param("predVMag",      ["null", "float"],  "Predicted V-band magnitude from MPC H/G photometric parameters; "
-                                               "null when the object has no catalogued H [mag]",
-                        IMPLEMENTED, _SS_SRC, attr="predvmag"),
+    # --- The reference this detection was made against -------------------------
+    Param("firstRefMjd",   ["null", "double"], "Midpoint of the earliest exposure in the reference image "
+                                               "that covers this position [MJD]",
+                    IMPLEMENTED, "the packet stage: refimimages of the reference, joined to l2files",
+                    attr="first_ref_mjd"),
+    Param("lastRefMjd",    ["null", "double"], "Midpoint of the latest such exposure [MJD]",
+                    IMPLEMENTED, "the packet stage: refimimages of the reference, joined to l2files",
+                    attr="last_ref_mjd"),
+    # Future: refMayContainObject          Object first detected at or before lastRefMjd (rapid issue 630)
+
+    # --- Roman's identifiers (meta.observation in the L2 file) ------------------
+    Param("observationId", ["null", "string"], "Roman's observation ID of the exposure",
+                    IMPLEMENTED, "exposures.observation_id", attr="observation_id"),
+    Param("program",       ["null", "int"],    "Roman program number (negative=simulation)",
+                    IMPLEMENTED, "exposures.program_id", attr="program_id"),
+    Param("plan",          ["null", "int"],    "Roman execution plan number within the program",
+                    IMPLEMENTED, "exposures.execution_plan", attr="execution_plan"),
+    Param("pass",          ["null", "int"],    "Roman pass number within the plan",
+                    IMPLEMENTED, "exposures.pass", attr="obs_pass"),   # `pass` is a Python keyword
+    Param("segment",       ["null", "int"],    "Roman segment number within the pass",
+                    IMPLEMENTED, "exposures.segment"),
+    Param("observation",   ["null", "int"],    "Roman observation number within the segment",
+                    IMPLEMENTED, "exposures.observation"),
+    Param("visit",         ["null", "int"],    "Roman visit number within the observation",
+                    IMPLEMENTED, "exposures.visit"),
+    Param("exposure",      ["null", "int"],    "Roman exposure number within the visit",
+                    IMPLEMENTED, "exposures.exposure"),
+    Param("survey",        ["null", "string"], "Survey title of the program",
+                    IMPLEMENTED, "surveys.program_title via exposures.program_id"),
+    # Future: trailFlux, trailFluxErr, trailLength, trailAngle
+    # Future: dipoleMeanFlux, dipoleFluxErr, dipoleLength, dipoleAngle
 )
 
 
 # ---------------------------------------------------------------------------
-# refMatch -- reference-image catalog source near the triggering source,
-# built from providers.RefMatch (per-field mosaic SExtractor catalog, matched
-# at alert-assembly time; see the cross-match section of providers.py).
-#
-# Match-record envelope convention (enforced by produce._validate_registry):
-# every *Match record opens with a string identifier followed by
-# ra, dec, sep, pa; survey/catalog-specific fields come after, keeping their
-# native column semantics. Future external catalogs (Gaia, NED, ...) each
-# get their own record and alert array following the same convention.
+# diaForcedSource -- built from records.ForcedPhot
 # ---------------------------------------------------------------------------
+
+DIA_FORCED_SOURCE_PARAMS = (
+    Param("diaForcedSourceId", "long",         "63-bit hash of the L2 image, the object and the position; names "
+                                               "what was measured, so a remeasurement or a new difference image "
+                                               "keeps it",
+                        IMPLEMENTED, "forced.forced_measurement_id(rid, aid, ra, dec)", attr="forced_id"),
+    Param("expId",             "long",         "RAPID's key for the exposure; equals diaSource.expId for the same "
+                                               "exposure",
+                        IMPLEMENTED, "diffimages.expid of the measured epoch", attr="expid"),
+    Param("detector",          "int",          "WFI detector (SCA), 1 to 18",
+                        IMPLEMENTED, "diffimages.sca of the measured epoch", attr="sca"),
+    Param("midpointMjd",       "double",       "Exposure midpoint [MJD]",
+                        IMPLEMENTED, "forced.mjdmid; a row without one: mjdobs + exptime / 2", getter=_midpoint),
+    Param("band",              "string",       "Band",
+                        IMPLEMENTED, "filters.filter of the measured epoch, under Roman's name",
+                        getter=lambda d: roman_band(d.band)),
+    Param("psfFlux",           ["null", "float"], "PSF flux on the difference image [nJy]",
+                        IMPLEMENTED, "forced_phot.psfphot on the difference image, calibrated", attr="flux"),
+    Param("psfFluxErr",        ["null", "float"], "Uncertainty in psfFlux [nJy]",
+                        IMPLEMENTED, "forced_phot.psfphot, calibrated as psfFlux", attr="fluxerr"),
+    Param("scienceFlux",       ["null", "float"], "PSF flux on the science image [nJy]",
+                        IMPLEMENTED, "forced_phot.psfphot on the background-subtracted science image",
+                        attr="science_flux"),
+    Param("scienceFluxErr",    ["null", "float"], "Uncertainty in scienceFlux [nJy]",
+                        IMPLEMENTED, "forced_phot.psfphot, calibrated as psfFlux", attr="science_fluxerr"),
+    Param("zeroPoint",         ["null", "float"], "AB magnitude of 1 DN/s on this image, used for both fluxes; "
+                                               "they are null without it [mag]",
+                        IMPLEMENTED, "l2files.zptmag of the measured image's L2 file", attr="zptmag"),
+    Param("pixelAreaFactor",   ["null", "float"], "Pixel-area factor both fluxes were multiplied by "
+                                               "(null=none applied)",
+                        IMPLEMENTED, "the L2 file's CRDS area reference at the forced position",
+                        attr="pixel_area_factor"),
+    Param("psfFitFlags",       "long",         "Conditions of the fits attempted, ORed, so a bit may belong to "
+                                               "either and does not mark a particular flux unreliable; bits as "
+                                               "diaSource.psfFitFlags (0=none)",
+                        IMPLEMENTED, "forced.flags, the OR of the difference and science fits' flags", attr="flags"),
+)
+
+
+# ---------------------------------------------------------------------------
+# diaObjectBandStats -- one band's statistics, built from a (band,
+# lightcurve.FluxStatistics) pair by band_stats()
+# ---------------------------------------------------------------------------
+
+_BAND_SRC = "lightcurve.flux_statistics over the object's reliable detections up to the trigger"
+
+DIA_OBJECT_BAND_STATS_PARAMS = (
+    Param("band",            "string",           "Band",
+                        IMPLEMENTED, _BAND_SRC, getter=lambda bs: bs[0]),
+    Param("nData",           "int",              "Number of detections counted",
+                        IMPLEMENTED, _BAND_SRC, getter=lambda bs: bs[1].n),
+    Param("psfFluxMean",     "float",            "Mean psfFlux [nJy]",
+                        IMPLEMENTED, _BAND_SRC, getter=lambda bs: bs[1].mean),
+    Param("psfFluxMeanErr",  ["null", "float"],  "sqrt(sum of psfFluxErr^2) / nData, the errors taken as independent "
+                                                 "(null unless every counted detection has psfFluxErr) [nJy]",
+                        IMPLEMENTED, _BAND_SRC, getter=lambda bs: bs[1].mean_err),
+    Param("psfFluxSigma",    "float",            "Population standard deviation of psfFlux (0 when nData=1) [nJy]",
+                        IMPLEMENTED, _BAND_SRC, getter=lambda bs: bs[1].sigma),
+    Param("psfFluxMin",      "float",            "Minimum psfFlux [nJy]",
+                        IMPLEMENTED, _BAND_SRC, getter=lambda bs: bs[1].min),
+    Param("psfFluxMax",      "float",            "Maximum psfFlux [nJy]",
+                        IMPLEMENTED, _BAND_SRC, getter=lambda bs: bs[1].max),
+    Param("psfFluxMaxSlope", ["null", "float"],  "Largest absolute slope between two counted detections with "
+                                                 "different midpointMjd (null if no such pair) [nJy/day]",
+                        IMPLEMENTED, _BAND_SRC, getter=lambda bs: bs[1].max_slope),
+    Param("psfFluxErrMean",  ["null", "float"],  "Mean of the psfFluxErr that exist (null if none) [nJy]",
+                        IMPLEMENTED, _BAND_SRC, getter=lambda bs: bs[1].err_mean),
+    # Future: Von Neumann ratio
+)
+
+
+def band_stats(obj) -> list[tuple[str, Any]]:
+    """The object's ``(band, FluxStatistics)`` pairs, in the order of the band list."""
+    return [(band, obj.flux_stats[band]) for band in ROMAN_FILTERS if band in obj.flux_stats]
+
+
+# ---------------------------------------------------------------------------
+# diaObject -- built from records.ObjectRecord
+# ---------------------------------------------------------------------------
+
+DIA_OBJECT_PARAMS = (
+    Param("diaObjectId",   "long",             "Its founding position packed into an integer, each axis rounded "
+                                               "to 1/3300 arcsec. Within a dataset, alerts with the same "
+                                               "diaObjectId were founded in the same position bin; which "
+                                               "detections belong to it can change when RAPID reprocesses",
+                        IMPLEMENTED, "xobjects.xaid (spatial.radec_index of the founding position)", attr="aid"),
+    Param("ra",            "double",           "Mean ra of its detections, computed across the 0/360 wrap [deg]",
+                        IMPLEMENTED, "the object's position sums over its members", attr="meanra"),
+    Param("dec",           "double",           "Mean dec of its detections [deg]",
+                        IMPLEMENTED, "the object's position sums over its members", attr="meandec"),
+    Param("raSigma",       "float",            "Population standard deviation of its detections' ra, times cos dec "
+                                               "(0 for one detection) [deg]",
+                        IMPLEMENTED, "the object's position sums over its members", attr="stdevra"),
+    Param("decSigma",      "float",            "Population standard deviation of its detections' dec "
+                                               "(0 for one detection) [deg]",
+                        IMPLEMENTED, "the object's position sums over its members", attr="stdevdec"),
+    Param("forcedRa",      "double",           "ra of its founding detection, the one that created it (not always "
+                                               "its earliest): where forced photometry is measured and nCoverage "
+                                               "counted [deg]",
+                        IMPLEMENTED, "xobjects.ra0", attr="ra0"),
+    Param("forcedDec",     "double",           "dec of its founding detection [deg]",
+                        IMPLEMENTED, "xobjects.dec0", attr="dec0"),
+    Param("nDiaSources",   "int",              "Number of detections",
+                        IMPLEMENTED, "the members at or before the trigger, the trigger counted", attr="nsources"),
+    Param("firstDiaSourceMjd", "double",       "Midpoint of its earliest detection [MJD]",
+                        IMPLEMENTED, "assemble_alert(), over the detections nDiaSources counts", attr="first_mjd"),
+    Param("nCoverage",     ["null", "int"],    "Exposure-detector images whose footprint, in the L2 product RAPID "
+                                               "currently adopts, holds forcedRa, forcedDec; counted when this "
+                                               "alert was assembled, over all dates, later than the trigger included",
+                        IMPLEMENTED, "the packet stage's count over the dataset's official l2files",
+                        attr="ncoverage"),
+    Param("bandStats",     {"type": "array", "items": "@diaObjectBandStats"},
+                                               "One entry per band with nData >= 1, in the order of the band list",
+                        IMPLEMENTED, "assemble.build_dia_object()", getter=band_stats),
+    # Future: photoZ, photoZErr            Photometric redshift of the object or its host
+)
+
+
+# ---------------------------------------------------------------------------
+# Match records. Each holds the catalogue's identifier where a reader can use
+# it elsewhere, then ra, dec and sep (enforced by assemble._validate_registry).
+# sep is the value the selection and ordering used. The records keep pa, which
+# the packet set's `external` table stores; the wire does not carry it.
+# ---------------------------------------------------------------------------
+
+_SS_SRC = "computed at assembly from KONA predictions (rapidpipe.science.alerts.kona)"
+
+SS_MATCH_PARAMS = (
+    Param("designation",   "string",           "MPC designation",
+                        IMPLEMENTED, _SS_SRC),
+    Param("ra",            "double",           "Predicted position [deg]",
+                        IMPLEMENTED, _SS_SRC),
+    Param("dec",           "double",           "Predicted position [deg]",
+                        IMPLEMENTED, _SS_SRC),
+    Param("sep",           "float",            "Separation from diaSource [arcsec]",
+                        IMPLEMENTED, _SS_SRC),
+    Param("predVMag",      ["null", "float"],  "Predicted apparent V magnitude from MPC H and G, with G = 0.15 "
+                                               "when MPC gives none; Vega [mag]",
+                        IMPLEMENTED, _SS_SRC, attr="predvmag"),
+)
 
 _REF_SRC = ("computed at assembly from the reference-image mosaic SExtractor "
             "catalog (refimcatalogs cattype=1, located via diffimages.rfid)")
 
 REF_MATCH_PARAMS = (
-    Param("sourceId",      "string",           "SExtractor NUMBER of the reference source, unique within "
-                                               "this field's mosaic catalog", #TODO: change to refCatID
-                        IMPLEMENTED, _REF_SRC, attr="source_id"),
-    Param("ra",            "double",           "Right ascension of the reference source; ICRS [deg]",
+    Param("ra",            "double",           "Position [deg]",
                         IMPLEMENTED, _REF_SRC),
-    Param("dec",           "double",           "Declination of the reference source; ICRS [deg]",
+    Param("dec",           "double",           "Position [deg]",
                         IMPLEMENTED, _REF_SRC),
-    Param("sep",           "float",            "Angular separation from the triggering source position [arcsec]",
+    Param("sep",           "float",            "Separation from diaSource [arcsec]",
                         IMPLEMENTED, _REF_SRC),
-    Param("pa",            "float",            "Position angle from the triggering source to the reference "
-                                               "source, East of North [deg]",
-                        IMPLEMENTED, _REF_SRC),
-    Param("classStar",     "float",            "SExtractor CLASS_STAR star/galaxy score (1 = point-like); the "
-                                               "star/galaxy array split uses providers.REFCAT_STAR_MIN_CLASS, "
-                                               "recorded here so consumers can re-cut",
+    Param("classStar",     "float",            "SExtractor CLASS_STAR, 0 (extended) to 1 (point-like)",
                         IMPLEMENTED, _REF_SRC, attr="class_star"),
-    Param("flags",         "int",              "SExtractor extraction FLAGS bitmask of the reference source "
-                                               "(2 = blended, 4 = saturated, ...)",
+    Param("flags",         "int",              "SExtractor FLAGS bits: 1 neighbours, 2 blended, 4 saturated, "
+                                               "8 truncated, 16 aperture incomplete, 32 isophote incomplete, "
+                                               "64 deblend overflow, 128 extraction overflow",
                         IMPLEMENTED, _REF_SRC),
-    Param("magAuto",       ["null", "float"],  "Kron-like automatic-aperture magnitude MAG_AUTO (AB, on the "
-                                               "reference image's MAGZP); null when the measurement failed [mag]",
+    Param("magAuto",       ["null", "float"],  "MAG_AUTO in the trigger's band, AB [mag]",
                         IMPLEMENTED, _REF_SRC, attr="mag_auto"),
-    Param("magErrAuto",    ["null", "float"],  "Uncertainty in magAuto; null with magAuto [mag]",
+    Param("magAutoErr",    ["null", "float"],  "Uncertainty in magAuto [mag]",
                         IMPLEMENTED, _REF_SRC, attr="mag_err_auto"),
-    Param("elong",         ["null", "float"],  "SExtractor ELONGATION (major/minor axis ratio)",
+    Param("elongation",    ["null", "float"],  "Major over minor axis (1=round)",
+                        IMPLEMENTED, _REF_SRC, attr="elong"),
+    Param("fwhm",          ["null", "float"],  "FWHM of a Gaussian core [arcsec]",
                         IMPLEMENTED, _REF_SRC),
-    Param("fwhm",          ["null", "float"],  "FWHM assuming a Gaussian core (FWHM_IMAGE) [arcsec]",
-                        IMPLEMENTED, _REF_SRC),
-    Param("halfLightRadius", ["null", "float"], "Radius enclosing half of the source flux (FLUX_RADIUS at "
-                                               "fraction 0.5); with magAuto, supports size-normalized host "
-                                               "separations [arcsec]",
+    Param("halfLightRadius", ["null", "float"], "Radius enclosing half the flux [arcsec]",
                         IMPLEMENTED, _REF_SRC, attr="half_light_radius"),
-    Param("kronRadius",    ["null", "float"],  "Kron aperture scale factor (KRON_RADIUS, dimensionless; "
-                                               "multiplies the profile's A_IMAGE per SExtractor convention)",
+    Param("kronRadius",    ["null", "float"],  "KRON_RADIUS, in units of the semi-major axis",
                         IMPLEMENTED, _REF_SRC, attr="kron_radius"),
 )
 
+_NED_SRC = ("computed at assembly from the local NED copy (crossmatch.match_nedcat; host "
+            "selection by [packet] ned_host_selection, off as shipped)")
 
-# ---------------------------------------------------------------------------
-# nedMatch -- NED (NASA/IPAC Extragalactic Database) object near the
-# triggering source, built from providers.NedMatch. Follows the same
-# *Match envelope as refMatch above.
-#
-# Only objects passing providers.select_host_candidates() are matched, so
-# these are candidate host galaxies rather than every NED entry near the
-# position -- see that function for the selection and why it exists. Each
-# match carries its own `type` so consumers can re-cut.
-# ---------------------------------------------------------------------------
+_NED_Z_TECH = {"S": "SPEC", "P": "PHOT", "M": "MOD"}
 
-_NED_SRC = ("computed at assembly from NED, restricted to candidate host "
-            "galaxies (providers.select_host_candidates)")
+
+def _ned_z_tech(match) -> str | None:
+    """NED's redshift technique from the first letter of its code (``SLS`` gives ``SPEC``)."""
+    return _NED_Z_TECH.get(match.zflag[0]) if match.zflag else None
+
+
+def _ned_z_unreliable(match) -> bool | None:
+    """Whether NED's redshift code ends in ``?``; null without a code."""
+    return match.zflag.rstrip().endswith("?") if match.zflag else None
+
 
 NED_MATCH_PARAMS = (
-    Param("prefName",      "string",           "NED preferred object name; the key for any NED lookup "
-                                               "(NED has no stable numeric object id in this product)",
+    Param("prefName",      "string",           "NED preferred name: the key for a NED lookup",
                         IMPLEMENTED, _NED_SRC, attr="prefname"),
-    Param("ra",            "double",           "Right ascension of the NED object; ICRS [deg]",
+    Param("ra",            "double",           "Position [deg]",
                         IMPLEMENTED, _NED_SRC),
-    Param("dec",           "double",           "Declination of the NED object; ICRS [deg]",
+    Param("dec",           "double",           "Position [deg]",
                         IMPLEMENTED, _NED_SRC),
-    Param("sep",           "float",            "Angular separation from the triggering source position [arcsec]",
+    Param("sep",           "float",            "Separation from diaSource [arcsec]",
                         IMPLEMENTED, _NED_SRC),
-    Param("pa",            "float",            "Position angle from the triggering source to the NED object, "
-                                               "East of North [deg]",
-                        IMPLEMENTED, _NED_SRC),
-    Param("type",          ["null", "string"], "NED preferred object type (G, GPair, QSO, ...); null when NED "
-                                               "has not classified the entry.",
+    Param("type",          ["null", "string"], "NED preferred object type code (listed in this record's doc)",
                         IMPLEMENTED, _NED_SRC, attr="ptype"),
-    Param("z",             ["null", "float"],  "NED preferred redshift; null when NED has none. Frame is as "
-                                               "published (assumed heliocentric, not CMB-corrected -- NED does "
-                                               "not document this); check zFlag before using",
+    Param("z",             ["null", "float"],  "NED preferred redshift, heliocentric as NED defines it",
                         IMPLEMENTED, _NED_SRC),
-    Param("zUnc",          ["null", "float"],  "Uncertainty in z; null when NED gives none",
+    Param("zErr",          ["null", "float"],  "Uncertainty in z",
                         IMPLEMENTED, _NED_SRC, attr="zunc"),
-    Param("zFlag",         ["null", "string"], "NED redshift code: technique (S = spectroscopic, P = "
-                                               "photometric, M = modelled) + 2-char method + optional '?' "
-                                               "(uncertain), e.g. 'SLS'. Require zFlag[0] == 'S' for a secure "
-                                               "host redshift; without this z is not interpretable",
-                        IMPLEMENTED, _NED_SRC, attr="zflag"),
+    Param("zTech",         ["null", "string"], "How z was measured: SPEC, PHOT or MOD (modelled)",
+                        IMPLEMENTED, "the first letter of NED's redshift code (S, P, M)", getter=_ned_z_tech),
+    Param("zUnreliable",   ["null", "boolean"], "NED marks z as uncertain",
+                        IMPLEMENTED, "a trailing ? on NED's redshift code", getter=_ned_z_unreliable),
 )
 
-
-# ---------------------------------------------------------------------------
-# lvsMatch -- NED-LVS (Local Volume Sample) galaxy near the triggering
-# source, built from providers.LvsMatch. Same *Match envelope as nedMatch;
-# prefName is the same NED preferred name, so the two arrays join by it.
-#
-# NED-LVS is NED's vetted galaxy sample within 1000 Mpc, carrying what the
-# object directory lacks: adopted distances, angular diameters, photometry,
-# SFR and stellar mass (Cook et al. 2023, DOI 10.26132/NED8). Every row is a
-# galaxy, so there is no host-candidate selection. Types follow the source
-# precision (E = float, D = double); every emitted measurement carries its
-# uncertainty; the two quality flags keep NED-LVS's polarity (True = bad).
-# ---------------------------------------------------------------------------
-
-_LVS_SRC = "computed at assembly from the local NED-LVS table (providers.match_lvscat)"
+_LVS_SRC = "computed at assembly from the local NED-LVS table (crossmatch.match_lvscat)"
 
 LVS_MATCH_PARAMS = (
-    Param("prefName",      "string",           "NED preferred object name (NED-LVS objname); the same name as "
-                                               "nedMatch.prefName, so the two arrays join by it",
+    Param("prefName",      "string",           "NED preferred name; equals nedMatch.prefName for the same object",
                         IMPLEMENTED, _LVS_SRC, attr="prefname"),
-    Param("ra",            "double",           "Right ascension of the galaxy; ICRS [deg]",
+    Param("ra",            "double",           "Position [deg]",
                         IMPLEMENTED, _LVS_SRC),
-    Param("dec",           "double",           "Declination of the galaxy; ICRS [deg]",
+    Param("dec",           "double",           "Position [deg]",
                         IMPLEMENTED, _LVS_SRC),
-    Param("sep",           "float",            "Angular separation from the triggering source position [arcsec]",
+    Param("sep",           "float",            "Separation from diaSource [arcsec]",
                         IMPLEMENTED, _LVS_SRC),
-    Param("pa",            "float",            "Position angle from the triggering source to the galaxy, "
-                                               "East of North [deg]",
-                        IMPLEMENTED, _LVS_SRC),
-    Param("objType",       ["null", "string"], "NED preferred object type (G, GPair, ...)",
+    Param("type",          ["null", "string"], "NED preferred object type code (listed in nedMatch's doc)",
                         IMPLEMENTED, _LVS_SRC, attr="objtype"),
-    Param("z",             ["null", "float"],  "NED-LVS fiducial redshift, heliocentric; null when none",
+    Param("z",             ["null", "float"],  "NED-LVS redshift, heliocentric",
                         IMPLEMENTED, _LVS_SRC),
-    Param("zUnc",          ["null", "float"],  "Uncertainty in z; null when unpublished",
+    Param("zErr",          ["null", "float"],  "Uncertainty in z",
                         IMPLEMENTED, _LVS_SRC, attr="z_unc"),
-    Param("zTech",         ["null", "string"], "How z was measured: SPEC, PHOT, UNKN, INFD (inferred) or MOD "
-                                               "(modelled); the redshift-quality handle",
+    Param("zTech",         ["null", "string"], "How z was measured: SPEC, PHOT, INFD (inferred), MOD (modelled) "
+                                               "or UNKN",
                         IMPLEMENTED, _LVS_SRC, attr="z_tech"),
-    Param("zQual",         "boolean",          "NED-LVS redshift quality flag: True = flagged UNRELIABLE "
-                                               "(NED-LVS polarity, kept as published)",
+    Param("zUnreliable",   ["null", "boolean"], "NED-LVS flags z as unreliable",
                         IMPLEMENTED, _LVS_SRC, attr="z_qual"),
-    Param("distMpc",       ["null", "float"],  "The distance NED-LVS adopts for this galaxy [Mpc]",
+    Param("distMpc",       ["null", "float"],  "Distance NED-LVS adopts [Mpc]",
                         IMPLEMENTED, _LVS_SRC, attr="DistMpc"),
-    Param("distMpcUnc",    ["null", "float"],  "Uncertainty in distMpc [Mpc]",
+    Param("distMpcErr",    ["null", "float"],  "Uncertainty in distMpc [Mpc]",
                         IMPLEMENTED, _LVS_SRC, attr="DistMpc_unc"),
-    Param("distMethod",    ["null", "string"], "Which measurement distMpc came from: 'Redshift' (from z; 99% "
-                                               "of galaxies) or 'zIndependent' (a NED-D measurement -- "
-                                               "Cepheids, TRGB, SNe Ia, ...; distMpc is then that value)",
+    Param("distMethod",    ["null", "string"], "\"Redshift\" (distMpc from z) or \"zIndependent\"",
                         IMPLEMENTED, _LVS_SRC, attr="DistMpc_method"),
-    Param("diam",          ["null", "float"],  "Angular major-axis diameter 2a; null when NED-LVS has no "
-                                               "fiducial diameter (~19% of galaxies) [arcsec]",
+    Param("diam",          ["null", "float"],  "Major-axis angular diameter [arcsec]",
                         IMPLEMENTED, _LVS_SRC, attr="Diam"),
-    Param("diamBA",        ["null", "float"],  "Minor-to-major axis ratio of the diameter ellipse",
+    Param("diamBA",        ["null", "float"],  "Minor over major axis",
                         IMPLEMENTED, _LVS_SRC, attr="Diam_ba"),
-    Param("diamPA",        ["null", "float"],  "Position angle of the diameter ellipse, East of North [deg]",
+    Param("diamPA",        ["null", "float"],  "Position angle of the major axis, East of North [deg]",
                         IMPLEMENTED, _LVS_SRC, attr="Diam_pa"),
-    Param("diamQual",      "boolean",          "NED-LVS diameter quality flag: True = flagged HIGHLY UNCERTAIN "
-                                               "(NED-LVS polarity, kept as published)",
+    Param("diamUncertain", ["null", "boolean"], "NED-LVS flags diam as highly uncertain",
                         IMPLEMENTED, _LVS_SRC, attr="Diam_qual"),
-    Param("ebv",           ["null", "float"],  "Foreground Milky Way reddening E(B-V), Schlafly & Finkbeiner "
-                                               "2011 [mag]",
+    Param("ebv",           ["null", "float"],  "Milky Way E(B-V), Schlafly & Finkbeiner 2011 [mag]",
                         IMPLEMENTED, _LVS_SRC),
-    Param("magKs",         ["null", "float"],  "2MASS Ks apparent magnitude, Vega system [mag]",
+    Param("magKs",         ["null", "float"],  "2MASS Ks, Vega [mag]",
                         IMPLEMENTED, _LVS_SRC, attr="m_Ks"),
-    Param("magKsUnc",      ["null", "float"],  "Uncertainty in magKs [mag]",
+    Param("magKsErr",      ["null", "float"],  "Uncertainty in magKs [mag]",
                         IMPLEMENTED, _LVS_SRC, attr="m_Ks_unc"),
-    Param("magW1",         ["null", "float"],  "WISE W1 apparent magnitude, Vega system [mag]",
+    Param("magW1",         ["null", "float"],  "WISE W1, Vega [mag]",
                         IMPLEMENTED, _LVS_SRC, attr="m_W1"),
-    Param("magW1Unc",      ["null", "float"],  "Uncertainty in magW1 [mag]",
+    Param("magW1Err",      ["null", "float"],  "Uncertainty in magW1 [mag]",
                         IMPLEMENTED, _LVS_SRC, attr="m_W1_unc"),
-    Param("magNUV",        ["null", "float"],  "GALEX NUV apparent magnitude, AB system [mag]",
+    Param("magNUV",        ["null", "float"],  "GALEX NUV, AB [mag]",
                         IMPLEMENTED, _LVS_SRC, attr="m_NUV"),
-    Param("magNUVUnc",     ["null", "float"],  "Uncertainty in magNUV [mag]",
+    Param("magNUVErr",     ["null", "float"],  "Uncertainty in magNUV [mag]",
                         IMPLEMENTED, _LVS_SRC, attr="m_NUV_unc"),
-    Param("sfr",           ["null", "double"], "Star-formation rate from the FUV+W4 hybrid scaling relation "
-                                               "[Msun/yr]",
+    Param("sfr",           ["null", "double"], "Star formation rate, FUV+W4 hybrid [Msun/yr]",
                         IMPLEMENTED, _LVS_SRC, attr="SFR_hybrid"),
-    Param("sfrUnc",        ["null", "double"], "Uncertainty in sfr [Msun/yr]",
+    Param("sfrErr",        ["null", "double"], "Uncertainty in sfr [Msun/yr]",
                         IMPLEMENTED, _LVS_SRC, attr="SFR_hybrid_unc"),
-    Param("mStar",         ["null", "double"], "Stellar mass from the W1 luminosity scaling relation [Msun]",
+    Param("mStar",         ["null", "double"], "Stellar mass from W1 [Msun]",
                         IMPLEMENTED, _LVS_SRC, attr="Mstar"),
-    Param("mStarUnc",      ["null", "double"], "Uncertainty in mStar [Msun]",
+    Param("mStarErr",      ["null", "double"], "Uncertainty in mStar [Msun]",
                         IMPLEMENTED, _LVS_SRC, attr="Mstar_unc"),
 )
 
-
-# ---------------------------------------------------------------------------
-# gaiaMatch -- one Gaia DR3 source near the triggering source
-#
-# Built from providers.GaiaMatch (match_gaiacat over the local 28-column
-# copy of LINCC's Gaia DR3 HATS catalog). Gaia reaches G ~ 21, so most
-# Roman detections match nothing; a match says "a known star (or quasar /
-# galaxy candidate) sits here", with its motion, brightness, variability
-# and non-single-star flags. Positions are PROPAGATED by proper motion to
-# the detection's epoch before matching, and ra/dec/sep/pa are at that
-# epoch. Types follow the source precision (float32 columns -> float;
-# ra/dec double).
-# ---------------------------------------------------------------------------
-
-_GAIA_SRC = "computed at assembly from the local Gaia DR3 copy (providers.match_gaiacat)"
+_GAIA_SRC = "computed at assembly from the local Gaia DR3 copy (crossmatch.match_gaiacat)"
 
 GAIA_MATCH_PARAMS = (
-    Param("sourceId",      "long",             "Gaia DR3 source_id (stable within DR3; changes between releases)",
+    Param("sourceId",      "long",             "Gaia DR3 source_id",
                         IMPLEMENTED, _GAIA_SRC, attr="source_id"),
-    Param("ra",            "double",           "Right ascension of the source PROPAGATED by proper motion to the "
-                                               "triggering source's epoch (mjdobs); ICRS [deg]",
+    Param("ra",            "double",           "Position [deg]",
                         IMPLEMENTED, _GAIA_SRC),
-    Param("dec",           "double",           "Declination of the source at the triggering source's epoch; "
-                                               "ICRS [deg]",
+    Param("dec",           "double",           "Position [deg]",
                         IMPLEMENTED, _GAIA_SRC),
-    Param("sep",           "float",            "Angular separation from the triggering source position, at its "
-                                               "epoch [arcsec]",
+    Param("sep",           "float",            "Separation from diaSource [arcsec]",
                         IMPLEMENTED, _GAIA_SRC),
-    Param("pa",            "float",            "Position angle from the triggering source to the Gaia source, "
-                                               "East of North [deg]",
-                        IMPLEMENTED, _GAIA_SRC),
-    Param("pmRA",          ["null", "float"],  "Proper motion in right ascension, pmra*cos(dec) [mas/yr]",
+    Param("pmRa",          ["null", "float"],  "Proper motion in ra, cos dec applied [mas/yr]",
                         IMPLEMENTED, _GAIA_SRC, attr="pmra"),
-    Param("pmDec",         ["null", "float"],  "Proper motion in declination [mas/yr]",
+    Param("pmDec",         ["null", "float"],  "Proper motion in dec [mas/yr]",
                         IMPLEMENTED, _GAIA_SRC, attr="pmdec"),
     Param("parallax",      ["null", "float"],  "Parallax [mas]",
                         IMPLEMENTED, _GAIA_SRC),
-    Param("parallaxUnc",   ["null", "float"],  "Uncertainty in parallax [mas]",
+    Param("parallaxErr",   ["null", "float"],  "Uncertainty in parallax [mas]",
                         IMPLEMENTED, _GAIA_SRC, attr="parallax_error"),
-    Param("ruwe",          ["null", "float"],  "Renormalised unit weight error of the astrometric fit; > 1.4 "
-                                               "suggests a poor single-star fit (binary, blend)",
+    Param("ruwe",          ["null", "float"],  "Renormalised unit weight error of the astrometric fit",
                         IMPLEMENTED, _GAIA_SRC),
-    Param("magG",          ["null", "float"],  "Mean G magnitude, Vega [mag]",
+    Param("magG",          ["null", "float"],  "G, Vega [mag]",
                         IMPLEMENTED, _GAIA_SRC, attr="phot_g_mean_mag"),
-    Param("magBP",         ["null", "float"],  "Mean integrated BP magnitude, Vega [mag]",
+    Param("magBP",         ["null", "float"],  "BP, Vega [mag]",
                         IMPLEMENTED, _GAIA_SRC, attr="phot_bp_mean_mag"),
-    Param("magRP",         ["null", "float"],  "Mean integrated RP magnitude, Vega [mag]",
+    Param("magRP",         ["null", "float"],  "RP, Vega [mag]",
                         IMPLEMENTED, _GAIA_SRC, attr="phot_rp_mean_mag"),
-    Param("bpRp",          ["null", "float"],  "BP - RP colour [mag]",
-                        IMPLEMENTED, _GAIA_SRC, attr="bp_rp"),
-    Param("fluxOverErrG",  ["null", "float"],  "Mean G flux divided by its error; low values at a given "
-                                               "magnitude indicate variability",
+    Param("fluxOverErrG",  ["null", "float"],  "Mean G flux over its error",
                         IMPLEMENTED, _GAIA_SRC, attr="phot_g_mean_flux_over_error"),
-    Param("variable",      "boolean",          "True if Gaia's variability analysis classified the source as "
-                                               "VARIABLE (phot_variable_flag); False also when not analysed",
+    Param("flaggedVariable", ["null", "boolean"], "Gaia phot_variable_flag is VARIABLE (false=Gaia gives another "
+                                               "value)",
                         IMPLEMENTED, _GAIA_SRC, attr="phot_variable_flag"),
-    Param("nonSingleStar", "int",              "Gaia non_single_star bit flags: 0 none, 1 astrometric binary, "
-                                               "2 spectroscopic binary, 4 eclipsing binary",
+    Param("nonSingleStar", ["null", "int"],    "Gaia non_single_star bits: 1 astrometric, 2 spectroscopic, "
+                                               "4 eclipsing binary (0=none)",
                         IMPLEMENTED, _GAIA_SRC, attr="non_single_star"),
-    Param("inQsoCandidates",    "boolean",     "True if the source is in Gaia's quasar-candidates table",
+    Param("inQsoCandidates", ["null", "boolean"], "In Gaia's quasar candidates table",
                         IMPLEMENTED, _GAIA_SRC, attr="in_qso_candidates"),
-    Param("inGalaxyCandidates", "boolean",     "True if the source is in Gaia's galaxy-candidates table",
+    Param("inGalaxyCandidates", ["null", "boolean"], "In Gaia's galaxy candidates table",
                         IMPLEMENTED, _GAIA_SRC, attr="in_galaxy_candidates"),
-    Param("probStar",      ["null", "float"],  "DSC combined-model probability that the source is a star",
+    Param("probStar",      ["null", "float"],  "Gaia DSC combined probability of a star",
                         IMPLEMENTED, _GAIA_SRC, attr="classprob_dsc_combmod_star"),
-    Param("probGalaxy",    ["null", "float"],  "DSC combined-model probability that the source is a galaxy",
+    Param("probGalaxy",    ["null", "float"],  "Gaia DSC combined probability of a galaxy",
                         IMPLEMENTED, _GAIA_SRC, attr="classprob_dsc_combmod_galaxy"),
-    Param("probQuasar",    ["null", "float"],  "DSC combined-model probability that the source is a quasar",
+    Param("probQuasar",    ["null", "float"],  "Gaia DSC combined probability of a quasar",
                         IMPLEMENTED, _GAIA_SRC, attr="classprob_dsc_combmod_quasar"),
-    Param("duplicatedSource", "boolean",       "True if Gaia removed another source within ~2 arcsec during "
-                                               "processing (possible blend or duplicate)",
+    Param("duplicatedSource", ["null", "boolean"], "Gaia found duplicate observations of this source and kept one "
+                                               "(duplicated_source); a hint of crowding or a blend",
                         IMPLEMENTED, _GAIA_SRC, attr="duplicated_source"),
-    Param("ipdFracMultiPeak", "int",           "Percentage of Gaia image windows with more than one peak; high "
-                                               "values indicate a blend or resolved pair",
+    Param("ipdFracMultiPeak", ["null", "int"], "Percent of Gaia's windows on this source with more than one peak",
                         IMPLEMENTED, _GAIA_SRC, attr="ipd_frac_multi_peak"),
 )
 
 
 # ---------------------------------------------------------------------------
-# alert (top level) -- structural params, filled by produce.assemble_alert(),
+# alert (top level) -- filled by assemble.assemble_alert()
 # ---------------------------------------------------------------------------
 
+_CUTOUT_DOC = ("a FITS file, image in HDU 1, RICE tile-compressed, lossy (quantized to a quarter of the "
+               "background noise). Pixel values are not nJy: their unit is HDU 1's BUNIT. The three stamps "
+               "share the science image's pixel grid; a pixel off the detector is 0.0 and cannot be told "
+               "from a measured zero")
+
 ALERT_PARAMS = (
-    # --- Provenance ---------------------------------------------------------
-    Param("schemaVersion",  ["null", "string"], "Version of the alert schema used to serialize this packet",
-                        IMPLEMENTED, "param_registry.VERSION (set in produce.py)"),
-    Param("pipelineVersion", ["null", "string"], "Version of the RAPID pipeline that produced this alert (stub)",
-                        STUB, "pipeline build/release identifier (not plumbed through)"),
-
-    # --- Triggering source detection --------------------------------------------
-    Param("diaSourceId",    "long",           "Identifier for the triggering diaSource: "
-                                              + _DIA_SOURCE_ID_DECODING,
-                        IMPLEMENTED, "produce.assemble_alert(), by dia_source_id()"),
-    Param("diaSource",      "@diaSource",     "Triggering source detection",
-                        IMPLEMENTED, "produce.assemble_alert()"),
-
-    # --- Object history ------------------------------------------------------
-    Param("prvDiaSources",      ["null", {"type": "array", "items": "@diaSource"}],
-                                "Previous detections of the same object",
-                        IMPLEMENTED, "produce.assemble_alert()"),
-    Param("diaObject",          ["null", "@diaObject"],  "Summary object record",
-                        IMPLEMENTED, "produce.assemble_alert()"),
+    Param("schemaVersion",  "string",          "\"00.10\"; identifies the schema once the record is separated "
+                                               "from its framing",
+                        IMPLEMENTED, "param_registry.VERSION"),
+    Param("pipelineVersion", "string",         "Git revision of the RAPID pipeline that made this alert",
+                        IMPLEMENTED, "runs.revision of the packet job's run"),
+    Param("dataset",        "string",          "RAPID dataset; expId, pid and diaObjectId have meaning within it",
+                        IMPLEMENTED, "the packet job's dataset"),
+    Param("timeProcessedMjd", "double",        "When RAPID began writing the set of alerts this one belongs to [MJD]",
+                        IMPLEMENTED, "packet.write_set()'s one clock read"),
+    Param("diaSource",      "@diaSource",      "The detection that triggered this alert",
+                        IMPLEMENTED, "assemble.assemble_alert()"),
+    Param("diaObject",      "@diaObject",      "Its object, as of this detection",
+                        IMPLEMENTED, "assemble.assemble_alert()"),
+    Param("prvDiaSources",  {"type": "array", "items": "@diaSource"},
+                                               "The object's other detections with midpointMjd in [t - 365.25, t), "
+                                               "t being diaSource.midpointMjd; oldest first",
+                        IMPLEMENTED, "packet.history() ([packet] prv_window_days)"),
     Param("prvDiaForcedSources", ["null", {"type": "array", "items": "@diaForcedSource"}],
-                                 "Forced photometry history at the object position",
-                        IMPLEMENTED, _FP),
-
-    # --- Solar system -----------------------------------------------------------
-    Param("ssMatches",          ["null", {"type": "array", "items": "@ssMatch"}],
-                                "Nearest known solar system objects (max 3) within the cutout radius "
-                                "(SS_MATCH_RADIUS_ARCSEC, ~7 arcsec) of the triggering source; "
-                                "null if association was not run, empty if none found",
-                        IMPLEMENTED, "produce.assemble_alert() via provider.get_ss_matches()"),
-
-    # --- Reference-catalog cross-match -------------------------------------------
-    Param("refStarMatches",     ["null", {"type": "array", "items": "@refMatch"}],
-                                "Nearest star-classified reference-catalog sources (max 3, nearest "
-                                "first) within REF_MATCH_RADIUS_ARCSEC of the triggering source; "
-                                "null if matching was not run (catalog unavailable), empty if none "
-                                "within the radius; a full array (3) means the neighborhood may "
-                                "extend beyond what is reported (crowding)",
-                        IMPLEMENTED, "produce.assemble_alert() via provider.get_ref_matches()"),
-    Param("refGalaxyMatches",   ["null", {"type": "array", "items": "@refMatch"}],
-                                "Nearest galaxy-classified reference-catalog sources (max 3, nearest "
-                                "first) within REF_MATCH_RADIUS_ARCSEC of the triggering source; "
-                                "null/empty semantics as refStarMatches",
-                        IMPLEMENTED, "produce.assemble_alert() via provider.get_ref_matches()"),
-
-    # --- External-catalog cross-match ---------------------------------------------
-    Param("nedMatches",         ["null", {"type": "array", "items": "@nedMatch"}],
-                                "Nearest NED candidate host galaxies (max 3, nearest first) within "
-                                "NED_MATCH_RADIUS_ARCSEC of the triggering source; null if matching "
-                                "was not run (disabled, or NED unavailable/unreachable), empty if "
-                                "none within the radius; a full array (3) means the neighborhood may "
-                                "extend beyond what is reported. Restricted to host candidates by "
-                                "providers.select_host_candidates -- an unrestricted NED match is "
-                                "~98% non-galaxy at this depth",
-                        IMPLEMENTED, "produce.assemble_alert() via provider.get_ned_matches()"),
-    Param("lvsMatches",         ["null", {"type": "array", "items": "@lvsMatch"}],
-                                "Nearest NED-LVS galaxies (max 3, nearest first) within "
-                                "LVS_MATCH_RADIUS_ARCSEC (30 arcsec) of the triggering source -- NED's "
-                                "vetted local-volume sample (D < 1000 Mpc) with distances, angular "
-                                "diameters, photometry, SFR and stellar mass; null if matching was "
-                                "not run (disabled, or the table unavailable), empty if none within "
-                                "the radius; a full array (3) means the neighborhood may extend "
-                                "beyond what is reported. Joins to nedMatches by prefName",
-                        IMPLEMENTED, "produce.assemble_alert() via provider.get_lvs_matches()"),
-    Param("gaiaMatches",        ["null", {"type": "array", "items": "@gaiaMatch"}],
-                                "Nearest Gaia DR3 sources (max 3, nearest first) within "
-                                "GAIA_MATCH_RADIUS_ARCSEC (1 arcsec) of the triggering source, with "
-                                "catalog positions propagated by proper motion to its epoch -- a "
-                                "known-star veto and variable/non-single-star tag (Gaia reaches "
-                                "G ~ 21, so most detections match nothing); null if matching was "
-                                "not run (disabled, or the copy unavailable), empty if none within "
-                                "the radius. In the bulge the chance-coincidence rate at 1 arcsec is "
-                                "~0.3 per detection: cut on sep",
-                        IMPLEMENTED, "produce.assemble_alert() via provider.get_gaia_matches()"),
-
-    # --- Image cutouts ----------------------------------------------------------
-    Param("cutoutDifference",   ["null", "bytes"],   "RICE-compressed FITS cutout of difference image: an empty primary HDU and the image as a "
-                                                     "tile-compressed extension (HDU 1), as fpack writes; lossy, pixels quantized to a "
-                                                     "quarter of the background noise",
-                        IMPLEMENTED, "provider get_cutouts()"),
-    Param("cutoutScience",      ["null", "bytes"],   "RICE-compressed FITS cutout of science image: an empty primary HDU and the image as a "
-                                                     "tile-compressed extension (HDU 1), as fpack writes; lossy, pixels quantized to a "
-                                                     "quarter of the background noise",
-                        IMPLEMENTED, "provider get_cutouts()"),
-    Param("cutoutReference",     ["null", "bytes"],   "RICE-compressed FITS cutout of reference image: an empty primary HDU and the image as a "
-                                                     "tile-compressed extension (HDU 1), as fpack writes; lossy, pixels quantized to a "
-                                                     "quarter of the background noise",
-                        IMPLEMENTED, "provider get_cutouts()"),
-
-    # --- Observation metadata (all stubs) ----------------------------------------
-    Param("observation_reason", ["null", "string"],     "Reason for observation (e.g. survey, ToO)",
-                        STUB, "observation metadata (not propagated in pipeline)"),
-    Param("target_name",        ["null", "string"],     "Target name if targeted observation",
-                        STUB, "observation metadata (not propagated in pipeline)"),
+                                               "Forced photometry at diaObject.forcedRa, forcedDec: one entry per "
+                                               "image with midpointMjd in [t - 30, t], the trigger's included, on "
+                                               "which a fit was attempted, failed fits included; oldest first",
+                        IMPLEMENTED, "packet.measure_forced() ([packet] forced_window_days)"),
+    Param("ssMatches",      ["null", {"type": "array", "items": "@ssMatch"}],
+                                               "Known solar system objects predicted within 7.04 arcsec of "
+                                               "diaSource at t; at most 3, nearest first",
+                        IMPLEMENTED, "crossmatch.associate_ss() ([packet] ss_radius_arcsec, ss_max_matches)"),
+    Param("refStarMatches", ["null", {"type": "array", "items": "@refMatch"}],
+                                               "Reference-image sources with classStar >= 0.5 within 5 arcsec; "
+                                               "at most 3, nearest first",
+                        IMPLEMENTED, "crossmatch.match_refcat() ([packet] refcat_radius_arcsec, refcat_max_matches)"),
+    Param("refGalaxyMatches", ["null", {"type": "array", "items": "@refMatch"}],
+                                               "Reference-image sources with classStar < 0.5 within 5 arcsec; "
+                                               "at most 3, nearest first",
+                        IMPLEMENTED, "crossmatch.match_refcat() ([packet] refcat_radius_arcsec, refcat_max_matches)"),
+    Param("nedMatches",     ["null", {"type": "array", "items": "@nedMatch"}],
+                                               "NED objects of any type within 10 arcsec; at most 3, nearest first",
+                        IMPLEMENTED, "crossmatch.match_nedcat() ([packet] ned_radius_arcsec, ned_max_matches)"),
+    Param("lvsMatches",     ["null", {"type": "array", "items": "@lvsMatch"}],
+                                               "NED Local Volume Sample entries within 30 arcsec; at most 3, "
+                                               "nearest first",
+                        IMPLEMENTED, "crossmatch.match_lvscat() ([packet] lvs_radius_arcsec, lvs_max_matches)"),
+    Param("gaiaMatches",    ["null", {"type": "array", "items": "@gaiaMatch"}],
+                                               "Gaia DR3 sources within 1 arcsec of diaSource, each at the position "
+                                               "gaiaMatch describes; at most 3, nearest first",
+                        IMPLEMENTED, "crossmatch.match_gaiacat() ([packet] gaia_radius_arcsec, gaia_max_matches)"),
+    Param("cutoutDifference", ["null", "bytes"], "Difference image stamp centred on diaSource: " + _CUTOUT_DOC,
+                        IMPLEMENTED, "cutouts.extract_stamp() in stages/packet.py"),
+    Param("cutoutScience",  ["null", "bytes"], "Background-subtracted science image stamp; format as cutoutDifference",
+                        IMPLEMENTED, "cutouts.extract_stamp() in stages/packet.py"),
+    Param("cutoutReference", ["null", "bytes"], "Reference image stamp, resampled to the science grid and "
+                                               "gain-matched; format as cutoutDifference",
+                        IMPLEMENTED, "cutouts.extract_stamp() in stages/packet.py"),
+    # Future: observationReason            Reason for the observation
+    # Future: targetName                   Target name of a targeted observation
 )
 
 
@@ -1054,16 +786,65 @@ ALERT_PARAMS = (
 # Record registry, in Avro dependency order (referenced records first)
 # ---------------------------------------------------------------------------
 
+_ALERT_DOC = (
+    "RAPID alert, schema 00.10: one detection on a Roman WFI difference image, with its object, history "
+    "and catalogue matches. Conventions in every record: times are MJD (UTC); a time of an exposure is "
+    "its midpoint. Fluxes are nJy; a flux on a difference image is signed as science minus reference. "
+    "ra and dec are ICRS degrees; sep is the separation from diaSource in arcsec. Pixels are zero-based. "
+    "band is Roman's optical element: F062, F087, F106, F129, F146, F158, F184 or F213. nameErr is the "
+    "1-sigma uncertainty of name in the same unit. null means the value is unavailable, never zero or "
+    "false; a null array means that step did not run and an empty array means it ran and returned "
+    "nothing. The radii, caps, windows and class split named in a description are the ones used.")
+
+_NED_DOC = (
+    "An object in RAPID's copy of NED. type is one of NED's object type codes: * star or point source, "
+    "** double star, *Ass stellar association, *Cl star cluster, AbLS absorption line system, Blue* blue "
+    "star, C* carbon star, EmLS emission line source, EmObj emission object, exG* extragalactic star, "
+    "Flare* flare star, G galaxy, GammaS gamma ray source, GClstr cluster of galaxies, GGroup group of "
+    "galaxies, GPair galaxy pair, GTrpl galaxy triple, G_Lens lensed image of a galaxy, HII HII region, "
+    "IrS infrared source, MCld molecular cloud, Neb nebula, Nova nova, Other other, PN planetary nebula, "
+    "PofG part of a galaxy, Psr pulsar, QGroup group of QSOs, QSO quasi-stellar object, Q_Lens lensed "
+    "image of a QSO, RadioS radio source, Red* red star, RfN reflection nebula, SN supernova, SNR "
+    "supernova remnant, UvES ultraviolet excess source, UvS ultraviolet source, V* variable star, VisS "
+    "visual source, WD* white dwarf, WR* Wolf-Rayet star, XrayS X-ray source. A leading ! marks an object "
+    "in the Milky Way (!Flar* for a flare star).")
+
 RECORDS = (
-    Record("diaSource",       "Individual source detection on a difference image",       DIA_SOURCE_PARAMS),
-    Record("diaForcedSource", "Forced photometry measurement at a diaObject position",   DIA_FORCED_SOURCE_PARAMS),
-    Record("diaObject",       "Astronomical object derived from DIASources",             DIA_OBJECT_PARAMS),
-    Record("ssMatch",         "Known solar system object predicted near the triggering source (stub)", SS_MATCH_PARAMS),
-    Record("refMatch",        "Reference-image catalog source near the triggering source",             REF_MATCH_PARAMS),
-    Record("nedMatch",        "NED candidate host galaxy near the triggering source",                  NED_MATCH_PARAMS),
-    Record("lvsMatch",        "NED-LVS local-volume galaxy near the triggering source",                LVS_MATCH_PARAMS),
-    Record("gaiaMatch",       "Gaia DR3 source near the triggering source, at its epoch",             GAIA_MATCH_PARAMS),
-    Record("alert",           "Top-level alert record",                                  ALERT_PARAMS),
+    Record("diaSource",
+           "One detection on a difference image, of the object in the alert's diaObject. Positions and "
+           "their uncertainties are SExtractor windowed centroids.",
+           DIA_SOURCE_PARAMS),
+    Record("diaForcedSource",
+           "One forced PSF measurement at the alert's diaObject.forcedRa, forcedDec on one Roman L2 image "
+           "(one exposure, one detector): on its difference image and on its science image. The two fits "
+           "are independent: one failing or not being attempted leaves its own flux null and does not "
+           "affect the other.",
+           DIA_FORCED_SOURCE_PARAMS),
+    Record("diaObjectBandStats",
+           "Statistics over the object's detections in one band that have a psfFlux and none of "
+           "psfFitFlags bits 4, 8, 16, 1024, 65536.",
+           DIA_OBJECT_BAND_STATS_PARAMS),
+    Record("diaObject",
+           "The object as of the triggering detection. Its statistics are over all of its detections with "
+           "midpointMjd up to and including the trigger's, with no window.",
+           DIA_OBJECT_PARAMS),
+    Record("ssMatch",
+           "A known solar system object as seen from Roman at the triggering detection's midpointMjd.",
+           SS_MATCH_PARAMS),
+    Record("refMatch",
+           "A source in the SExtractor catalogue of the reference image the triggering detection was "
+           "differenced against (same field and band).",
+           REF_MATCH_PARAMS),
+    Record("nedMatch", _NED_DOC, NED_MATCH_PARAMS),
+    Record("lvsMatch",
+           "An entry in the NED Local Volume Sample (Cook et al. 2023): a galaxy, or a pair or triple as "
+           "type says.",
+           LVS_MATCH_PARAMS),
+    Record("gaiaMatch",
+           "A Gaia DR3 source. ra, dec and sep are at the triggering detection's midpointMjd, propagated by "
+           "proper motion, when pmRa and pmDec are both present; otherwise at Gaia's epoch, 2016.0.",
+           GAIA_MATCH_PARAMS),
+    Record("alert", _ALERT_DOC, ALERT_PARAMS),
 )
 
 

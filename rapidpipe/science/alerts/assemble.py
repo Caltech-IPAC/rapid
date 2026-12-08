@@ -41,8 +41,9 @@ deflate is deterministic, and the FITS cutouts carry no date and take their dith
 every alert of the container (`dev` stamps each alert with its own
 ``Time.now()``), so a rerun that reuses it reproduces the container.
 
-Kafka. `dev`'s ``publish_alert`` is not ported: publication is off in this
-build (``[publish] kafka``), and nothing here imports a Kafka client.
+Kafka. `dev`'s ``publish_alert`` is not ported: a packet job sends its set
+through :func:`rapidpipe.foundation.publish_kafka.deliver`, and nothing here
+imports a Kafka client.
 
 No database access; files only through the paths and handles callers give.
 """
@@ -64,9 +65,10 @@ from astropy.time import Time
 
 from rapidpipe.science.alerts import gen_schema
 from rapidpipe.science.alerts.param_registry import (
-    ALERT_PARAMS, DIA_FORCED_SOURCE_PARAMS, DIA_OBJECT_PARAMS, DIA_SOURCE_PARAMS,
-    GAIA_MATCH_PARAMS, LVS_MATCH_PARAMS, NED_MATCH_PARAMS, NOT_USED, RECORDS,
-    REF_MATCH_PARAMS, SS_MATCH_PARAMS, VERSION, Param, Status, dia_source_id, is_nullable)
+    ALERT_PARAMS, DIA_FORCED_SOURCE_PARAMS, DIA_OBJECT_BAND_STATS_PARAMS, DIA_OBJECT_PARAMS,
+    DIA_SOURCE_PARAMS, GAIA_MATCH_PARAMS, LVS_MATCH_PARAMS, NED_MATCH_PARAMS, NOT_USED,
+    PSF_FLUX_UNRELIABLE_BITS, RECORDS, REF_MATCH_PARAMS, SS_MATCH_PARAMS, VERSION, Param, Status,
+    is_nullable, midpoint_mjd)
 from rapidpipe.science.alerts.records import (
     Cutouts, ForcedPhot, GaiaMatch, LvsMatch, NedMatch, ObjectRecord,
     RefMatch, Source, SSMatch)
@@ -93,6 +95,7 @@ DEFAULT_COMPRESSION_LEVEL = 6
 BUILDER_DATA_CLASSES = {
     "diaSource": Source,
     "diaForcedSource": ForcedPhot,
+    "diaObjectBandStats": tuple,     # a (band, FluxStatistics) pair, read by getters
     "diaObject": ObjectRecord,
     "ssMatch": SSMatch,
     "refMatch": RefMatch,
@@ -101,10 +104,11 @@ BUILDER_DATA_CLASSES = {
     "gaiaMatch": GaiaMatch,
 }
 
-# Every match record must open with this envelope after its leading
-# identifier -- a string (names) or a long (Gaia source_id). Enforced by
+# Every match record opens with this envelope, after the catalogue's
+# identifier where it has one a reader can use elsewhere -- a string (names)
+# or a long (Gaia source_id); refMatch has none. Enforced by
 # _validate_registry().
-MATCH_ENVELOPE = ("ra", "dec", "sep", "pa")
+MATCH_ENVELOPE = ("ra", "dec", "sep")
 MATCH_ID_TYPES = ("string", "long")
 
 
@@ -139,12 +143,13 @@ def _validate_registry() -> None:
                     f"{p.attr or p.name}, which does not exist")
         if record.name.endswith("Match"):
             names = tuple(p.name for p in record.params)
-            if (len(names) < 5 or names[1:5] != MATCH_ENVELOPE
-                    or record.params[0].avro not in MATCH_ID_TYPES):
+            n = len(MATCH_ENVELOPE)
+            with_id = names[1:n + 1] == MATCH_ENVELOPE and record.params[0].avro in MATCH_ID_TYPES
+            if not with_id and names[:n] != MATCH_ENVELOPE:
                 problems.append(
-                    f"{record.name} must open with the match-record "
-                    f"envelope: a {' or '.join(MATCH_ID_TYPES)} identifier, then "
-                    f"{'/'.join(MATCH_ENVELOPE)} (got {names[:5]})")
+                    f"{record.name} must open with the match-record envelope: "
+                    f"{'/'.join(MATCH_ENVELOPE)}, after a {' or '.join(MATCH_ID_TYPES)} "
+                    f"identifier if it has one (got {names[:n + 1]})")
     if problems:
         raise ValueError("param_registry.py is inconsistent:\n  "
                          + "\n  ".join(problems))
@@ -189,7 +194,10 @@ def build_dia_source(source: Source) -> dict[str, Any]:
 
 
 def build_dia_object(obj: ObjectRecord) -> dict[str, Any]:
-    return build_record(DIA_OBJECT_PARAMS, obj)
+    record = build_record(DIA_OBJECT_PARAMS, obj)
+    record["bandStats"] = [build_record(DIA_OBJECT_BAND_STATS_PARAMS, pair)
+                           for pair in record["bandStats"]]
+    return record
 
 
 def build_dia_forced_source(forced_phot: ForcedPhot) -> dict[str, Any]:
@@ -227,46 +235,48 @@ def assemble_alert(source: Source, obj: ObjectRecord, prv: list[Source], *,
                    cutouts: Cutouts,
                    lvs_matches: list[LvsMatch] | None = None,
                    gaia_matches: list[GaiaMatch] | None = None,
+                   pipeline_version: str,
+                   dataset: str,
                    forced: list[ForcedPhot] | None = None,
                    time_proc: float | None = None,
                    reliability: tuple[float | None, str | None] = (None, None),
                    detections: list[Source] | None = None) -> dict[str, Any]:
     """`dev`'s ``assemble_alert_for_source``, with the provider's answers passed in.
 
-    ``ss_matches`` must come from :func:`~rapidpipe.science.alerts.crossmatch.associate_ss`
-    (it sets ``source.is_ss_candidate``, which the diaSource record reads).
-    ``time_proc`` defaults to now, as `dev` stamps it. Each match list is
-    None when that cross-match did not run, as in `dev`. ``reliability`` is
+    ``pipeline_version`` is the revision of the code that made the alert
+    and ``dataset`` the scope of its RAPID keys. ``time_proc`` defaults to
+    now, as `dev` stamps it. Each match list is None when that cross-match
+    did not run, as in `dev`, and ``forced`` likewise: None when forced
+    photometry did not run, a list (empty when no image had a fit attempt)
+    when it did. ``reliability`` is
     the run's ``(rb_threshold, rb_version)``, stamped on the trigger when it
     was scored; prior detections keep both null, as in `dev`.
 
     ``detections`` is every detection of the object up to and including
     the trigger, the set ``nDiaSources`` counts, over which the diaObject's
-    per-filter flux statistics are computed (rebuild, not `dev`: `dev` ships
-    them null); it defaults to the trigger and ``prv``, the same set when
-    the history is within the window.
+    first detection and per-band flux statistics are computed (rebuild, not
+    `dev`: `dev` ships them null); it defaults to the trigger and ``prv``,
+    the same set when the history is within the window. A band's statistics
+    count the detections with a flux and none of
+    ``PSF_FLUX_UNRELIABLE_BITS``, each at its exposure midpoint.
     """
     source.aid = obj.aid
     if time_proc is None:
         time_proc = float(Time.now().mjd)  # pyright: ignore[reportArgumentType]
-    source.time_proc = float(time_proc)
     if source.rb is not None:
         source.rb_threshold, source.rb_version = reliability
 
-    prv_dia_sources = [build_dia_source(p) for p in prv] if prv else None
-
-    mjds = [source.mjdobs] + [p.mjdobs for p in prv]
-    obj.first_mjd = min(mjds)
-    obj.last_mjd = max(mjds)
-    obj.validity_mjd = source.mjdobs
     if detections is None:
         detections = [source, *prv]
-    obj.flux_stats = flux_statistics((d.band, d.mjdobs, d.fluxfit, d.fluxerr, d.isdiffpos)
-                                     for d in detections)
+    midpoint = {id(d): midpoint_mjd(d.mjdobs, d.exptime, d.mjdmid) for d in detections}
+    obj.first_mjd = min(midpoint.values())
+    obj.flux_stats = flux_statistics(
+        (d.band, midpoint[id(d)], d.fluxfit, d.fluxerr, d.isdiffpos) for d in detections
+        if d.fluxfit is not None and not (d.flags or 0) & PSF_FLUX_UNRELIABLE_BITS)
     dia_object = build_dia_object(obj)
 
-    prv_dia_forced_sources = ([build_dia_forced_source(fp) for fp in forced]
-                              if forced else None)
+    prv_dia_forced_sources = (None if forced is None
+                              else [build_dia_forced_source(fp) for fp in forced])
 
     ref_star_matches = ref_galaxy_matches = None
     if ref_matches is not None:
@@ -276,11 +286,12 @@ def assemble_alert(source: Source, obj: ObjectRecord, prv: list[Source], *,
 
     alert = {
         "schemaVersion": VERSION,
-        "pipelineVersion": None,
-        "diaSourceId": dia_source_id(source.source_job, source.sid),
+        "pipelineVersion": pipeline_version,
+        "dataset": dataset,
+        "timeProcessedMjd": float(time_proc),
         "diaSource": build_dia_source(source),
-        "prvDiaSources": prv_dia_sources,
         "diaObject": dia_object,
+        "prvDiaSources": [build_dia_source(p) for p in prv],
         "prvDiaForcedSources": prv_dia_forced_sources,
         "ssMatches": (None if ss_matches is None
                       else [build_ss_match(m) for m in ss_matches]),
@@ -295,8 +306,6 @@ def assemble_alert(source: Source, obj: ObjectRecord, prv: list[Source], *,
         "cutoutDifference": cutouts.difference,
         "cutoutScience": cutouts.science,
         "cutoutReference": cutouts.template,
-        "observation_reason": None,
-        "target_name": None,
     }
 
     expected = {p.name for p in ALERT_PARAMS if p.status is not NOT_USED}
@@ -332,12 +341,19 @@ def schema_problems(schema_root: str | Path = SCHEMA_ROOT) -> list[str]:
 
 
 def load_schema(version: str = SCHEMA_VERSION, schema_root: str | Path = SCHEMA_ROOT):
-    """The parsed alert schema, checked against the registry for the production version."""
-    if version == SCHEMA_VERSION:
-        problems = schema_problems(schema_root)
-        if problems:
-            raise RuntimeError("Avro schema files are out of sync with param_registry.py:\n  "
-                               + "\n  ".join(problems))
+    """The parsed alert schema, checked against the registry for the production version.
+
+    An earlier version is loaded from its own ``alert`` file, as the reader
+    package does: its records are its directory's, not the registry's (00.10
+    added ``diaObjectBandStats``, which no earlier directory holds).
+    """
+    if version != SCHEMA_VERSION:
+        path = rapid_alert_packet.get_schema_path(version, schema_root)
+        return _key_sorted(fastavro.schema.load_schema(str(path)))
+    problems = schema_problems(schema_root)
+    if problems:
+        raise RuntimeError("Avro schema files are out of sync with param_registry.py:\n  "
+                           + "\n  ".join(problems))
     paths = [str(p) for p in schema_paths(version, schema_root)]
     return _key_sorted(fastavro.schema.load_schema_ordered(paths))
 

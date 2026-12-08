@@ -63,9 +63,6 @@ class Source:
     # the source set's job (an xsource row's ``job``, read as ``source_job``): with ``sid`` the
     # pair the packet's diaSourceId packs (param_registry.dia_source_id)
     source_job: int | None = None
-    # alert-assembly timestamp (timeProcessedMjd), stamped by
-    # produce.assemble_alert_for_source(); never a storage column
-    time_proc: float | None = None
     # the position's uncertainties (rapid_docs decision-position-uncertainties): xerr, yerr in
     # pixels; raerr, decerr in degrees on the sky. None for a source stored without them
     xerr: float | None = None
@@ -78,7 +75,8 @@ class Source:
     ixy: float | None = None
     fluxfit: float | None = None
     fluxerr: float | None = None
-    flags: int = 0
+    # the PSF fit's condition bits; None when no fit was attempted (schema 00.10)
+    flags: int | None = 0
     field: int = 0
     hp6: int = 0
     hp9: int = 0
@@ -140,7 +138,7 @@ class Source:
     # fields filled after construction (association, assembly stamping,
     # KONA, the nJy calibration, the reference's dates) or, as source_job, read
     # under another name than the column's; a strict read does not require them
-    FILLED_LATER = frozenset({"aid", "source_job", "time_proc", "is_ss_candidate",
+    FILLED_LATER = frozenset({"aid", "source_job", "is_ss_candidate",
                               "rb_threshold", "rb_version", "pixel_area_factor",
                               "first_ref_mjd", "last_ref_mjd"})
 
@@ -211,8 +209,6 @@ class ObjectRecord:
     meanra: float | None = None
     meandec: float | None = None
     first_mjd: float | None = None
-    last_mjd: float | None = None
-    validity_mjd: float = 0.0
     # per Roman filter, the flux statistics of the detections up to the
     # trigger (rapidpipe.science.statistics.lightcurve.flux_statistics),
     # filled by assemble_alert(); a filter with no detection is absent
@@ -220,8 +216,7 @@ class ObjectRecord:
     ncoverage: int | None = None
 
     # fields the packet stage or assemble_alert() fill in later; never storage columns
-    FILLED_LATER = frozenset({"meanra", "meandec", "first_mjd", "last_mjd", "validity_mjd",
-                              "flux_stats", "ncoverage"})
+    FILLED_LATER = frozenset({"meanra", "meandec", "first_mjd", "flux_stats", "ncoverage"})
 
     @classmethod
     def from_row(cls, row: dict[str, Any],

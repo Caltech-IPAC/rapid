@@ -74,14 +74,14 @@ or none.
 
 Per trigger, the packet (`dev`'s ``assemble_alert_for_source``):
 
-- ``prvDiaSources``: the object's other members read, with ``trigger - prv_window_days <= mjdobs < trigger``: the
-  trigger bound the plan adds (`dev` has no upper bound).
-- ``diaObject``: ``ra0, dec0`` and ``raSigma, decSigma`` from the sums of
-  the members read (:mod:`rapidpipe.science.statistics.sums`);
-  ``nDiaSources`` is the count as of the trigger, the members with
-  ``mjdobs <= trigger``, the trigger counted. The schema's doc string is
-  `dev`'s ("Total number"), kept verbatim with the 00.07 files.
-  ``nDiaCoverage`` (00.08, for 00.07's ``ncovhist`` stub; ZTF's
+- ``prvDiaSources``: the object's other members read, with ``trigger - prv_window_days <= midpoint < trigger``,
+  by exposure midpoint (schema 00.10): the trigger bound the plan adds (`dev` has no upper bound). An
+  empty list when there are none.
+- ``diaObject``: ``forcedRa, forcedDec`` (the founding ``ra0, dec0``) and ``ra, dec, raSigma,
+  decSigma`` from the sums of the members read (:mod:`rapidpipe.science.statistics.sums`);
+  ``nDiaSources`` is the count as of the trigger, the members at or before
+  it, the trigger counted.
+  ``nCoverage`` (00.08's ``nDiaCoverage``; ZTF's
   ``ncovhist``) is the read's count of the dataset's official L2 files
   whose footprint holds the object's founding position, over the whole
   history as ``nDiaSources`` is (:data:`COVERAGE_SQL`,
@@ -430,10 +430,13 @@ def xsource_fields(row: dict) -> dict:
     """An xsource row (:data:`XSOURCE_COLUMNS`) as :class:`Source` fields, the ruling's mapping.
 
     The PSF fit of `dev`'s extra columns gives ``fluxfit``, ``fluxerr``
-    (``fluxfit / snrfit``) and ``flags`` (``flagsfit``); an xsource not
-    fitted (``fluxfit`` or ``snrfit`` null or not finite, or ``snrfit``
-    0) takes the 3 px aperture, ``FLUX_APER_1`` and ``FLUXERR_APER_1``,
-    and flags 0. ``apflux``, ``apfluxerr`` are always the 3 px aperture;
+    (``fluxfit / snrfit``) and ``flags`` (``flagsfit``), each as the fit
+    returned it (schema 00.10): ``flags`` is None when no fit was attempted
+    (``flagsfit`` null), a failed fit keeps its flags, and ``fluxfit`` and
+    ``fluxerr`` are each None when not finite (``fluxerr`` also when
+    ``snrfit`` is 0, the stored pair then not giving it back). The aperture
+    never stands in for the fit. ``apflux``, ``apfluxerr`` are the 3 px
+    aperture, ``FLUX_APER_1`` and ``FLUXERR_APER_1``;
     ``xfit``, ``yfit`` are ``XWIN_IMAGE``, ``YWIN_IMAGE`` made zero-based.
     ``elongation`` is ``AWIN_IMAGE / BWIN_IMAGE`` (new, not `dev`'s), null
     without both widths. ``xerr``, ``yerr`` are the square roots of
@@ -459,7 +462,6 @@ def xsource_fields(row: dict) -> dict:
     fluxfit, snrfit = _finite(out.pop("fluxfit")), _finite(out.pop("snrfit"))
     flagsfit = out.pop("flagsfit")
     awin, bwin = _finite(out.pop("awinimage")), _finite(out.pop("bwinimage"))
-    fitted = fluxfit is not None and snrfit                # snrfit neither null nor 0
     xerr, yerr = _root(out.pop("errx2win")), _root(out.pop("erry2win"))
     raerr, decerr = sky_errors(out.pop("errawinworld"), out.pop("errbwinworld"),
                                out.pop("errthetawinworld"))
@@ -467,9 +469,9 @@ def xsource_fields(row: dict) -> dict:
     # TODO: evaluate arcsec^2 on the sky's axes (rapid_docs decision-second-moments)
     out.update(ixx=_finite(out.pop("x2win")), iyy=_finite(out.pop("y2win")), ixy=_finite(out.pop("xywin")))
     out.update(xfit=float(x) - 1.0, yfit=float(y) - 1.0, apflux=fluxap, apfluxerr=fluxerrap,
-               fluxfit=fluxfit if fitted else fluxap,
-               fluxerr=fluxfit / snrfit if fitted else fluxerrap,
-               flags=int(flagsfit or 0) if fitted else 0,
+               fluxfit=fluxfit,
+               fluxerr=fluxfit / snrfit if fluxfit is not None and snrfit else None,
+               flags=None if flagsfit is None else int(flagsfit),
                elongation=awin / bwin if awin is not None and bwin is not None and bwin > 0 else None)
     return out
 
@@ -491,7 +493,7 @@ WINDOW_SQL = (
     " ORDER BY l.mjdobs, d.expid, d.sca, d.fid")
 
 #: The dataset's official L2 files that may hold the triggers' objects, over the whole history
-#: (ZTF's ``ncovhist``, the alert's ``nDiaCoverage``): those listing an object's field among the
+#: (ZTF's ``ncovhist``, the alert's ``nCoverage``): those listing an object's field among the
 #: fields they overlap, by the GIN index; :func:`coverage` counts those whose footprint holds each
 #: object. The L2 record, not the difference images: whether the sky was observed there, not
 #: whether the pipeline differenced it.
@@ -658,11 +660,20 @@ def cap_triggers(triggers: list[Source], max_alerts: int) -> tuple[list[Source],
 
     `dev` ranks by signed S/N with a missing one last; here the absolute
     value, so a negative source (``isdiffpos`` false, once the source set
-    carries them) ranks by its strength. A missing S/N still ranks last.
+    carries them) ranks by its strength. The S/N is the PSF fit's, or the
+    3 px aperture's for a source without one (the fallback the packet's
+    ``psfFlux`` carried before schema 00.10 and no longer does). A missing
+    S/N still ranks last.
     """
     if max_alerts < 0 or len(triggers) <= max_alerts:
         return triggers, 0
-    ranked = sorted(triggers, key=lambda s: (s.snr is None, -abs(s.snr or 0.0)))
+
+    def strength(s: Source) -> float | None:
+        if s.snr is not None:
+            return s.snr
+        return s.apflux / s.apfluxerr if s.apflux is not None and s.apfluxerr else None
+
+    ranked = sorted(triggers, key=lambda s: (strength(s) is None, -abs(strength(s) or 0.0)))
     kept = {s.sid for s in ranked[:max_alerts]}
     return [s for s in triggers if s.sid in kept], len(triggers) - max_alerts
 
@@ -797,7 +808,8 @@ def _read(job: JobContext) -> Read:
             member = as_source(row)
             member.aid = aid
             members.setdefault(aid, []).append((row["source_job"], member))
-            objects[aid][2].add(member.ra, member.dec, member.fluxfit)
+            # the position sums are what a packet reads; a member without a PSF fit adds no flux
+            objects[aid][2].add(member.ra, member.dec, member.fluxfit or 0.0)
             member_sets.add(row["source_job"])
             exposures[row["dataset"], row["expid"]] = row["exposure_job"]
         reads += [{"product": "exposures", "key": {"dataset": d, "expid": e}, "source_job": j}
@@ -1464,16 +1476,22 @@ def history(trigger: tuple[int, Source], members: list[tuple[int, Source]],
 
     ``trigger`` and ``members`` are ``(source set job, source)``. Previous
     detections are the members strictly before the trigger and within the
-    window, oldest first; the count is every member with ``mjdobs <=
-    trigger``, the trigger itself counted once.
+    window, oldest first; the count is every member at or before the
+    trigger, the trigger itself counted once. Times are exposure midpoints
+    (schema 00.10: the packet's ``midpointMjd``), as the window's
+    description says.
     """
     me, trigger = (trigger[0], trigger[1].sid), trigger[1]
     others = [m for job, m in members if (job, m.sid) != me]
-    prv = sorted((m for m in others
-                  if trigger.mjdobs - window_days <= m.mjdobs < trigger.mjdobs),
-                 key=lambda m: (m.mjdobs, m.sid))
-    count = 1 + sum(1 for m in others if m.mjdobs <= trigger.mjdobs)
+    t = _midpoint(trigger)
+    prv = sorted((m for m in others if t - window_days <= _midpoint(m) < t),
+                 key=lambda m: (_midpoint(m), m.sid))
+    count = 1 + sum(1 for m in others if _midpoint(m) <= t)
     return prv, count
+
+
+def _midpoint(source: Source) -> float:
+    return midpoint_mjd(source.mjdobs, source.exptime, source.mjdmid)
 
 
 def detections_of(trigger: tuple[int, Source], members: list[tuple[int, Source]]) -> list[Source]:
@@ -1483,7 +1501,7 @@ def detections_of(trigger: tuple[int, Source], members: list[tuple[int, Source]]
     they agree with the count where ``prvDiaSources`` is cut to the window.
     """
     me, trigger = (trigger[0], trigger[1].sid), trigger[1]
-    return [trigger, *(m for job, m in members if (job, m.sid) != me and m.mjdobs <= trigger.mjdobs)]
+    return [trigger, *(m for job, m in members if (job, m.sid) != me and _midpoint(m) <= _midpoint(trigger))]
 
 
 def _ss_matches(reader: Any, ra0: float, dec0: float, mjd: float,
@@ -1602,6 +1620,7 @@ def run(job: JobContext) -> None:
     read_s = time.perf_counter() - t0
     with step("write_set"):
         summary = write_set(read, job.settings["packet"], job.path, job.prefix, job.dataset,
+                            pipeline_version=pipeline_version(job),
                             sync_seed=f"{job.job}/{job.attempt}",
                             reliability=reliability(job.settings),
                             load_map=area_map_loader(job.settings))
@@ -1614,6 +1633,18 @@ def run(job: JobContext) -> None:
                                     "n_packets_snr_gt20": summary["packets_snr_gt20"],
                                     "packet_read_s": round(read_s, 3),
                                     **{f"packet_{k}": v for k, v in summary["timing_s"].items()}})
+
+
+def pipeline_version(job: JobContext) -> str:
+    """The alert's ``pipelineVersion``: the job's run's ``revision``, the commit ``run create`` recorded.
+
+    The column is NOT NULL, so every alert can be traced to the code its
+    run was made for.
+    """
+    with job.connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT revision FROM runs WHERE id = %s", (job.run,))
+        (revision,) = cur.fetchone()
+    return revision
 
 
 def reliability(settings: dict) -> tuple[float, str]:
@@ -1630,7 +1661,7 @@ def reliability(settings: dict) -> tuple[float, str]:
 
 
 def write_set(read: Read, settings: dict, path: Path, prefix: str, dataset: str,
-              sync_seed: str, reliability: tuple[float | None, str | None] = (None, None),
+              sync_seed: str, pipeline_version: str, reliability: tuple[float | None, str | None] = (None, None),
               load_map: Callable[[str], np.ndarray | None] = lambda name: None) -> dict:
     """Build the packet set from what was read; write its files under ``path``.
 
@@ -1734,6 +1765,7 @@ def write_set(read: Read, settings: dict, path: Path, prefix: str, dataset: str,
                 alert = assemble_alert(source, obj, prv, ss_matches=ss_matches, ref_matches=ref_matches,
                                        ned_matches=ned_matches, lvs_matches=lvs_matches,
                                        gaia_matches=gaia_matches,
+                                       pipeline_version=pipeline_version, dataset=dataset,
                                        cutouts=cutouts, forced=forced, time_proc=time_proc,
                                        reliability=reliability,
                                        detections=detections_of((read.source_job, source), members))

@@ -240,10 +240,11 @@ def build(tmp_path, reuse_first_epoch: bool, gzipped: bool = False, unreadable: 
     out = tmp_path / "out"
     out.mkdir()
     summary = write_set(read, SETTINGS, out, out.as_uri() + "/", "D", sync_seed="test",
+                        pipeline_version="0123abc",
                         **({"load_map": load_map} if load_map else {}))
     with (out / summary["avro"]).open("rb") as stream:
         records = list(fastavro.reader(stream))
-    return out, summary, {dia_source_pair(r["diaSourceId"])[1]: r for r in records}
+    return out, summary, {dia_source_pair(r["diaSource"]["diaSourceId"])[1]: r for r in records}
 
 
 def test_records_are_valid_and_history_is_bounded_by_the_trigger(tmp_path):
@@ -257,17 +258,21 @@ def test_records_are_valid_and_history_is_bounded_by_the_trigger(tmp_path):
     assert a["diaSource"]["midpointMjd"] == pytest.approx(MJD[2] + 30.0 / 86400.0)
     assert [f["midpointMjd"] for f in a["prvDiaForcedSources"]] == [pytest.approx(MJD[e] + 30.0 / 86400.0) for e in (1, 2)]
     assert a["diaObject"]["nDiaSources"] == 2
-    assert records[2]["prvDiaSources"] is None and records[2]["diaObject"]["nDiaSources"] == 1
+    assert records[2]["prvDiaSources"] == [] and records[2]["diaObject"]["nDiaSources"] == 1
+    assert (a["schemaVersion"], a["pipelineVersion"], a["dataset"]) == ("00.10", "0123abc", "D")
+    assert a["diaObject"]["firstDiaSourceMjd"] == pytest.approx(MJD[1] + 30.0 / 86400.0)
     # the coverage count the read made, beside the detections, as ZTF's ncovhist and ndethist
-    assert a["diaObject"]["nDiaCoverage"] == 2 and records[2]["diaObject"]["nDiaCoverage"] == 1
-    # the F146 statistics over A's two detections up to the trigger (epoch 3's excluded), B's one;
-    # the mean position from the object's sums
+    assert a["diaObject"]["nCoverage"] == 2 and records[2]["diaObject"]["nCoverage"] == 1
+    # the F146 statistics over A's two detections up to the trigger (epoch 3's excluded), B's one:
+    # one entry, the only band detected in; the mean position from the object's sums
     obj = a["diaObject"]
-    assert (obj["F146PsfFluxNdata"], obj["F146PsfFluxMean"], obj["F146PsfFluxSigma"]) == (2, 500.0, 0.0)
-    assert obj["F146PsfFluxMaxSlope"] == 0.0 and obj["F146PsfFluxErrMean"] == 10.0
-    assert obj["F184PsfFluxNdata"] is None and obj["F184PsfFluxMean"] is None
-    assert obj["meanRa"] == pytest.approx(obj["ra0"], abs=1e-9) and obj["meanDec"] == pytest.approx(obj["dec0"], abs=1e-9)
-    assert records[2]["diaObject"]["F146PsfFluxNdata"] == 1 and records[2]["diaObject"]["F146PsfFluxMean"] == 500.0
+    (stats,) = obj["bandStats"]
+    assert (stats["band"], stats["nData"], stats["psfFluxMean"], stats["psfFluxSigma"]) == ("F146", 2, 500.0, 0.0)
+    assert stats["psfFluxMaxSlope"] == 0.0 and stats["psfFluxErrMean"] == 10.0
+    assert obj["ra"] == pytest.approx(obj["forcedRa"], abs=1e-9) and obj["dec"] == pytest.approx(obj["forcedDec"], abs=1e-9)
+    (b_stats,) = records[2]["diaObject"]["bandStats"]
+    assert (b_stats["nData"], b_stats["psfFluxMean"]) == (1, 500.0)
+    assert all(f["psfFitFlags"] == 0 for f in a["prvDiaForcedSources"])
     assert [m["sourceId"] for m in a["gaiaMatches"]] == [42] and records[2]["gaiaMatches"] == []
     assert [m["prefName"] for m in a["nedMatches"]] == ["HOST-A"] and records[2]["nedMatches"] == []
     assert a["nedMatches"][0]["z"] == pytest.approx(0.03) and a["nedMatches"][0]["sep"] == pytest.approx(9.0, abs=0.02)
@@ -277,11 +282,10 @@ def test_records_are_valid_and_history_is_bounded_by_the_trigger(tmp_path):
     assert a["refStarMatches"] is None
     # the solar-system match: the day before the trigger's date, the predictions in the chip's cone
     assert [(m["designation"], m["predVMag"]) for m in a["ssMatches"]] == [("2024 AB", pytest.approx(23.0))]
-    assert a["ssMatches"][0]["sep"] == pytest.approx(0.3, abs=0.01) and a["diaSource"]["isSSCandidate"] is True
-    # B, 4.7" from A, sees the same object within the 7" radius but is no candidate (0.5")
+    assert a["ssMatches"][0]["sep"] == pytest.approx(0.3, abs=0.01) and "pa" not in a["ssMatches"][0]
+    # B, 4.7" from A, sees the same object within the 7" radius
     b = records[2]
     assert [m["designation"] for m in b["ssMatches"]] == ["2024 AB"] and b["ssMatches"][0]["sep"] > 4.0
-    assert b["diaSource"]["isSSCandidate"] is False
     ss = summary["catalogs"]["ss"]
     assert (ss["release"], ss["n_objects"], ss["n_in_cone"]) == (SS_DAY, 3, 2)
     assert ss["mid_time"].startswith("2027-10-08T00:00:00") and ss["gap_days"] == 0.5   # the day's noon to the trigger
@@ -316,7 +320,7 @@ def test_each_detection_s_id_packs_its_own_set_s_job_with_its_xsid(tmp_path):
     job_of = {MJD[1] - 1.0: 10, MJD[1]: SOURCE_JOB[1], MJD[2]: SOURCE_JOB[2]}  # by each detection's start
     detections = [a["diaSource"], *a["prvDiaSources"]]
     ids = [d["diaSourceId"] for d in detections]
-    assert len(set(ids)) == 3 and a["diaSourceId"] == a["diaSource"]["diaSourceId"]
+    assert len(set(ids)) == 3 and "diaSourceId" not in a
     for d in detections:
         start = round(d["midpointMjd"] - 30.0 / 86400.0, 6)
         assert dia_source_pair(d["diaSourceId"]) == (job_of[start], 1)
@@ -346,7 +350,7 @@ def test_index_rows_locate_their_records(tmp_path):
     for row in index:
         chunk = data[:header_end] + data[row["byte_offset"]:row["byte_offset"] + row["byte_length"]]
         (record,) = list(fastavro.reader(io.BytesIO(chunk)))
-        assert record["diaSourceId"] == dia_source_id(row["source_job"], row["sid"])
+        assert record["diaSource"]["diaSourceId"] == dia_source_id(row["source_job"], row["sid"])
         assert record["diaObject"]["diaObjectId"] == row["aid"]
         assert row["filename"] == out.as_uri() + "/" + summary["avro"]
 
@@ -576,14 +580,14 @@ def test_each_detection_takes_the_reference_its_own_difference_job_named():
     assert reads == [{"product": "refimages", "key": {**key, "fid": 9}, "source_job": 6}]
 
 
-def test_a_detections_reference_dates_reach_its_record_and_the_date_comparison_stays_unfilled():
+def test_a_detections_reference_dates_reach_its_record_and_the_date_comparison_is_not_sent():
     detection = source(2, 1, 50, 50, aid=1)
     record = build_dia_source(detection)
     assert (record["firstRefMjd"], record["lastRefMjd"]) == (None, None)
     detection.first_ref_mjd, detection.last_ref_mjd = 61000.0, 61200.0
     record = build_dia_source(detection)
     assert (record["firstRefMjd"], record["lastRefMjd"]) == (61000.0, 61200.0)
-    assert record["refMayContainObject"] is None
+    assert "refMayContainObject" not in record   # a future field: a comment in the registry, not a null
 
 
 REFERENCE_STAMP = "awaicgen_output_mosaic_image_resampled_gainmatched.fits"
@@ -684,12 +688,20 @@ def test_elongation_is_null_without_both_widths(widths):
     assert xsource_fields(_xsource_row(**widths))["elongation"] is None
 
 
-@pytest.mark.parametrize("unfitted", [{"fluxfit": None}, {"snrfit": None}, {"snrfit": 0.0},
-                                      {"fluxfit": float("nan")}, {"snrfit": float("inf")}])
-def test_an_unfitted_xsource_takes_the_3px_aperture_and_flags_0(unfitted):
-    fields = xsource_fields(_xsource_row(**unfitted))
-    assert (fields["fluxfit"], fields["fluxerr"], fields["flags"]) == (380.0, 12.0, 0)
+@pytest.mark.parametrize("returned, flux, error", [
+    ({"fluxfit": None}, None, None), ({"fluxfit": float("nan")}, None, None),
+    ({"snrfit": None}, 400.0, None), ({"snrfit": 0.0}, 400.0, None), ({"snrfit": float("inf")}, 400.0, None)])
+def test_a_fit_gives_what_it_returned_and_the_aperture_never_stands_in(returned, flux, error):
+    """Flux, uncertainty and flags are each the fit's own (schema 00.10): a failed fit keeps its flags."""
+    fields = xsource_fields(_xsource_row(**returned))
+    assert (fields["fluxfit"], fields["fluxerr"], fields["flags"]) == (flux, error, 4)
     assert (fields["apflux"], fields["apfluxerr"]) == (380.0, 12.0)
+
+
+def test_an_xsource_no_fit_was_attempted_on_has_null_flags_not_zero():
+    fields = xsource_fields(_xsource_row(fluxfit=None, snrfit=None, flagsfit=None))
+    assert (fields["fluxfit"], fields["fluxerr"], fields["flags"]) == (None, None, None)
+    assert xsource_fields(_xsource_row(flagsfit=0))["flags"] == 0      # a clean fit is 0
 
 
 def test_a_fitted_xsource_carries_its_fit_and_zero_based_pixels():
@@ -755,7 +767,7 @@ def test_each_flux_is_calibrated_by_its_own_images_zero_point_and_area_map(tmp_p
     trigger = a["diaSource"]
     assert (trigger["zeroPoint"], trigger["pixelAreaFactor"]) == (close(26.4), close(AT_A + 0.5))
     assert trigger["psfFlux"] == close(500.0 * 100.0 * (AT_A + 0.5))
-    assert trigger["psfFluxErr"] == close(10.0 * 100.0 * (AT_A + 0.5)) and trigger["snr"] == close(50.0)
+    assert trigger["psfFluxErr"] == close(10.0 * 100.0 * (AT_A + 0.5)) and "snr" not in trigger
     assert b["diaSource"]["pixelAreaFactor"] == close(AT_B + 0.5)    # x along the map's second axis
     # the previous detection, epoch 1's, by epoch 1's zero point and map
     (previous,) = a["prvDiaSources"]
@@ -763,8 +775,9 @@ def test_each_flux_is_calibrated_by_its_own_images_zero_point_and_area_map(tmp_p
     assert previous["psfFlux"] == close(500.0 * 10.0 * AT_A)
     # the object's statistics are of the calibrated fluxes
     obj = a["diaObject"]
-    assert obj["F146PsfFluxNdata"] == 2
-    assert obj["F146PsfFluxMean"] == close((500.0 * 10.0 * AT_A + 500.0 * 100.0 * (AT_A + 0.5)) / 2)
+    (stats,) = obj["bandStats"]
+    assert stats["nData"] == 2
+    assert stats["psfFluxMean"] == close((500.0 * 10.0 * AT_A + 500.0 * 100.0 * (AT_A + 0.5)) / 2)
     # forced photometry: epoch 1's row is reused (12345 and 54321 DN/s at pixel 50, 50, 1-based)
     reused, measured = a["prvDiaForcedSources"]
     assert (reused["zeroPoint"], reused["pixelAreaFactor"]) == (close(28.9), close(AT_A))

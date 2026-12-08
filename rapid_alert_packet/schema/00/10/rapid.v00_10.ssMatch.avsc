@@ -1,0 +1,38 @@
+{
+    "namespace": "rapid.v00_10",
+    "name": "ssMatch",
+    "doc": "A known solar system object as seen from Roman at the triggering detection's midpointMjd.",
+    "version": "00.10",
+    "type": "record",
+    "fields": [
+        {
+            "name": "designation",
+            "type": "string",
+            "doc": "MPC designation"
+        },
+        {
+            "name": "ra",
+            "type": "double",
+            "doc": "Predicted position [deg]"
+        },
+        {
+            "name": "dec",
+            "type": "double",
+            "doc": "Predicted position [deg]"
+        },
+        {
+            "name": "sep",
+            "type": "float",
+            "doc": "Separation from diaSource [arcsec]"
+        },
+        {
+            "name": "predVMag",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Predicted apparent V magnitude from MPC H and G, with G = 0.15 when MPC gives none; Vega [mag]"
+        }
+    ]
+}

@@ -1,0 +1,71 @@
+{
+    "namespace": "rapid.v00_10",
+    "name": "diaObject",
+    "doc": "The object as of the triggering detection. Its statistics are over all of its detections with midpointMjd up to and including the trigger's, with no window.",
+    "version": "00.10",
+    "type": "record",
+    "fields": [
+        {
+            "name": "diaObjectId",
+            "type": "long",
+            "doc": "Its founding position packed into an integer, each axis rounded to 1/3300 arcsec. Within a dataset, alerts with the same diaObjectId were founded in the same position bin; which detections belong to it can change when RAPID reprocesses"
+        },
+        {
+            "name": "ra",
+            "type": "double",
+            "doc": "Mean ra of its detections, computed across the 0/360 wrap [deg]"
+        },
+        {
+            "name": "dec",
+            "type": "double",
+            "doc": "Mean dec of its detections [deg]"
+        },
+        {
+            "name": "raSigma",
+            "type": "float",
+            "doc": "Population standard deviation of its detections' ra, times cos dec (0 for one detection) [deg]"
+        },
+        {
+            "name": "decSigma",
+            "type": "float",
+            "doc": "Population standard deviation of its detections' dec (0 for one detection) [deg]"
+        },
+        {
+            "name": "forcedRa",
+            "type": "double",
+            "doc": "ra of its founding detection, the one that created it (not always its earliest): where forced photometry is measured and nCoverage counted [deg]"
+        },
+        {
+            "name": "forcedDec",
+            "type": "double",
+            "doc": "dec of its founding detection [deg]"
+        },
+        {
+            "name": "nDiaSources",
+            "type": "int",
+            "doc": "Number of detections"
+        },
+        {
+            "name": "firstDiaSourceMjd",
+            "type": "double",
+            "doc": "Midpoint of its earliest detection [MJD]"
+        },
+        {
+            "name": "nCoverage",
+            "type": [
+                "null",
+                "int"
+            ],
+            "default": null,
+            "doc": "Exposure-detector images whose footprint, in the L2 product RAPID currently adopts, holds forcedRa, forcedDec; counted when this alert was assembled, over all dates, later than the trigger included"
+        },
+        {
+            "name": "bandStats",
+            "type": {
+                "type": "array",
+                "items": "rapid.v00_10.diaObjectBandStats"
+            },
+            "doc": "One entry per band with nData >= 1, in the order of the band list"
+        }
+    ]
+}

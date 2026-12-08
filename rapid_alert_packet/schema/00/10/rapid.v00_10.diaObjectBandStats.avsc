@@ -1,0 +1,66 @@
+{
+    "namespace": "rapid.v00_10",
+    "name": "diaObjectBandStats",
+    "doc": "Statistics over the object's detections in one band that have a psfFlux and none of psfFitFlags bits 4, 8, 16, 1024, 65536.",
+    "version": "00.10",
+    "type": "record",
+    "fields": [
+        {
+            "name": "band",
+            "type": "string",
+            "doc": "Band"
+        },
+        {
+            "name": "nData",
+            "type": "int",
+            "doc": "Number of detections counted"
+        },
+        {
+            "name": "psfFluxMean",
+            "type": "float",
+            "doc": "Mean psfFlux [nJy]"
+        },
+        {
+            "name": "psfFluxMeanErr",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "sqrt(sum of psfFluxErr^2) / nData, the errors taken as independent (null unless every counted detection has psfFluxErr) [nJy]"
+        },
+        {
+            "name": "psfFluxSigma",
+            "type": "float",
+            "doc": "Population standard deviation of psfFlux (0 when nData=1) [nJy]"
+        },
+        {
+            "name": "psfFluxMin",
+            "type": "float",
+            "doc": "Minimum psfFlux [nJy]"
+        },
+        {
+            "name": "psfFluxMax",
+            "type": "float",
+            "doc": "Maximum psfFlux [nJy]"
+        },
+        {
+            "name": "psfFluxMaxSlope",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Largest absolute slope between two counted detections with different midpointMjd (null if no such pair) [nJy/day]"
+        },
+        {
+            "name": "psfFluxErrMean",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Mean of the psfFluxErr that exist (null if none) [nJy]"
+        }
+    ]
+}

@@ -62,7 +62,7 @@ IDENTIFIERS = {"execution_plan": 1, "pass": 4, "segment": 1, "observation": 1, "
 #: Each column's alert field.
 WIRE_NAMES = {"execution_plan": "plan", "pass": "pass", "segment": "segment",
               "observation": "observation", "visit": "visit", "exposure": "exposure",
-              "observation_id": "observation_id"}
+              "observation_id": "observationId"}
 
 
 def query(conn, sql, params=()):
@@ -231,7 +231,6 @@ def test_a_packet_job_matches_the_registered_ss_days_predictions_from_the_l2_hea
     (record,) = _records(conn, job).values()
     assert [(m["designation"], m["predVMag"]) for m in record["ssMatches"]] == [("2024 AB", pytest.approx(23.0))]
     assert record["ssMatches"][0]["sep"] == pytest.approx(0.3, abs=0.01)
-    assert record["diaSource"]["isSSCandidate"] is True
     assert query(conn, "SELECT catid, catalog_job FROM external WHERE job = %s", (job,)) == [("2024 AB", founder)]
     recorded = query(conn, "SELECT key ->> 'name' FROM job_inputs WHERE job = %s AND kind = 'input'"
                            " AND product = 'catalogs' ORDER BY 1", (job,))
@@ -264,7 +263,7 @@ def test_a_run_body_without_a_catalog_switch_has_that_match_off(connect, tmp_pat
     result = run_job(lambda: contextlib.closing(connect()), job, tmp_path.as_uri(), packet.run)
     assert result["published"] and result["refusal"] is None
     (record,) = _records(conn, job).values()
-    assert record["ssMatches"] is None and record["diaSource"]["isSSCandidate"] is None
+    assert record["ssMatches"] is None
 
 
 def test_a_packet_job_reads_the_catalog_as_it_stands_and_records_the_read(connect, tmp_path):
@@ -282,7 +281,7 @@ def test_a_packet_job_reads_the_catalog_as_it_stands_and_records_the_read(connec
         header_end = next(fastavro.block_reader(stream)).offset
     (record,) = list(fastavro.reader(io.BytesIO(data[:header_end] + data[offset:offset + length])))
     assert record["diaObject"]["diaObjectId"] == 201
-    assert record["diaObject"]["ra0"] == ra
+    assert record["diaObject"]["forcedRa"] == ra
     assert record["diaObject"]["nDiaSources"] == 1
     assert {r[0] for r in query(conn, "SELECT aid FROM forced WHERE job = %s", (job,))} == {201}
     assert record["diaSource"]["psfFitFlags"] == 0
@@ -455,7 +454,7 @@ def _records(conn, job) -> dict[int, dict]:
     """The packet set's records, by the xsid their diaSourceId packs."""
     ((filename,),) = query(conn, "SELECT DISTINCT filename FROM packets WHERE job = %s", (job,))
     with local_path(filename).open("rb") as stream:
-        return {dia_source_pair(r["diaSourceId"])[1]: r for r in fastavro.reader(stream)}
+        return {dia_source_pair(r["diaSource"]["diaSourceId"])[1]: r for r in fastavro.reader(stream)}
 
 
 def test_an_xsources_packet_set_is_made_from_the_xsources_their_xobjects_and_xmemberships(
@@ -485,25 +484,26 @@ def test_an_xsources_packet_set_is_made_from_the_xsources_their_xobjects_and_xme
     assert fitted["diaObject"]["diaObjectId"] == 201
     assert fitted["diaObject"]["nDiaSources"] == 1                 # the stray set's xmembership not counted
     source = fitted["diaSource"]
-    assert (source["psfFlux"], source["psfFluxErr"], source["snr"]) == (400.0, 10.0, 40.0)
+    assert (source["psfFlux"], source["psfFluxErr"]) == (400.0, 10.0)
     assert (source["apFlux"], source["apFluxErr"]) == (380.0, 12.0)
     # the zero point is the L2 row's, through the source's difference image; the row names no map
     assert source["zeroPoint"] == pytest.approx(31.4) and source["pixelAreaFactor"] is None
     assert (source["x"], source["y"], source["psfFitFlags"]) == (49.0, 49.0, 0)
     assert (source["psfRChi2"], source["psfNdata"], source["sharpness"]) == (1.25, 49, 0.25)
-    assert (source["psfQfit"], source["peak"], source["xErr"]) == (None, None, None)
+    assert source["xErr"] is None and "psfQfit" not in source and "peak" not in source
     assert source["reliability"] == 0.875
     source = aperture["diaSource"]
-    assert (source["psfFlux"], source["psfFluxErr"], source["apFlux"]) == (60.0, 10.0, 60.0)
-    assert (source["psfFitFlags"], source["psfRChi2"]) == (0, 1.0)
+    # no fit was attempted on it: the aperture does not stand in for the PSF flux (schema 00.10)
+    assert (source["psfFlux"], source["psfFluxErr"], source["psfFitFlags"]) == (None, None, None)
+    assert (source["apFlux"], source["apFluxErr"], source["psfRChi2"]) == (60.0, 10.0, 1.0)
     # the diaObject's per-filter statistics over the detections read (fid 8 is W146, F146 on the
     # wire) and its mean position from the xobject's sums
-    for record, flux, err in ((fitted, 400.0, 10.0), (aperture, 60.0, 10.0)):
-        obj = record["diaObject"]
-        assert (obj["F146PsfFluxNdata"], obj["F146PsfFluxMean"], obj["F146PsfFluxMeanErr"]) == (1, flux, err)
-        assert obj["F146PsfFluxSigma"] == 0.0 and obj["F146PsfFluxMaxSlope"] is None
-        assert obj["F184PsfFluxNdata"] is None
-        assert obj["meanRa"] == pytest.approx(obj["ra0"], abs=1e-9) and obj["meanDec"] is not None
+    obj = fitted["diaObject"]
+    (stats,) = obj["bandStats"]
+    assert (stats["band"], stats["nData"], stats["psfFluxMean"], stats["psfFluxMeanErr"]) == ("F146", 1, 400.0, 10.0)
+    assert stats["psfFluxSigma"] == 0.0 and stats["psfFluxMaxSlope"] is None
+    assert obj["ra"] == pytest.approx(obj["forcedRa"], abs=1e-9) and obj["dec"] is not None
+    assert aperture["diaObject"]["bandStats"] == []      # its one detection has no PSF flux to count
     recorded = query(conn, "SELECT product, source_job FROM job_inputs WHERE job = %s"
                            " AND kind = 'input' ORDER BY product, source_job", (job,))
     assert ("sources", founder) in recorded and ("sources", stray) not in recorded
@@ -529,7 +529,7 @@ def test_a_run_body_naming_the_retired_sources_path_is_refused(connect, tmp_path
 
 def test_the_coverage_count_is_the_official_l2_files_holding_the_object_over_the_whole_history(
         connect, tmp_path):
-    """``nDiaCoverage`` (ZTF's ncovhist): the trigger's own L2 file and one a year before it on
+    """``nCoverage`` (ZTF's ncovhist): the trigger's own L2 file and one a year before it on
     the same footprint, outside both the forced and the prv windows, count; an official L2 file
     of the field whose footprint is elsewhere, and one on the footprint that is not official
     (another recipe's), do not. ``nDiaSources`` stays the detections."""
@@ -552,7 +552,7 @@ def test_the_coverage_count_is_the_official_l2_files_holding_the_object_over_the
     result = run_job(lambda: contextlib.closing(connect()), job, tmp_path.as_uri(), packet.run)
     assert result["published"] and result["refusal"] is None
     (record,) = _records(conn, job).values()
-    assert record["diaObject"]["nDiaCoverage"] == 2 and record["diaObject"]["nDiaSources"] == 1
+    assert record["diaObject"]["nCoverage"] == 2 and record["diaObject"]["nDiaSources"] == 1
 
 
 def test_a_detection_carries_the_dates_of_its_own_references_frames_that_hold_it(connect, tmp_path):

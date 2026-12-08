@@ -72,7 +72,7 @@ try:
             continue
         alert = deserialize_alert(message.value())
         source = alert["diaSource"]
-        print(alert["diaSourceId"], source["midpointMjd"], source["band"], source["psfFlux"])
+        print(source["diaSourceId"], source["midpointMjd"], source["band"], source["psfFlux"])
         if alert["cutoutDifference"] is not None:
             pixels, header = read_cutout(alert["cutoutDifference"])
 finally:

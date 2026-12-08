@@ -1,0 +1,191 @@
+{
+    "namespace": "rapid.v00_10",
+    "name": "gaiaMatch",
+    "doc": "A Gaia DR3 source. ra, dec and sep are at the triggering detection's midpointMjd, propagated by proper motion, when pmRa and pmDec are both present; otherwise at Gaia's epoch, 2016.0.",
+    "version": "00.10",
+    "type": "record",
+    "fields": [
+        {
+            "name": "sourceId",
+            "type": "long",
+            "doc": "Gaia DR3 source_id"
+        },
+        {
+            "name": "ra",
+            "type": "double",
+            "doc": "Position [deg]"
+        },
+        {
+            "name": "dec",
+            "type": "double",
+            "doc": "Position [deg]"
+        },
+        {
+            "name": "sep",
+            "type": "float",
+            "doc": "Separation from diaSource [arcsec]"
+        },
+        {
+            "name": "pmRa",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Proper motion in ra, cos dec applied [mas/yr]"
+        },
+        {
+            "name": "pmDec",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Proper motion in dec [mas/yr]"
+        },
+        {
+            "name": "parallax",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Parallax [mas]"
+        },
+        {
+            "name": "parallaxErr",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Uncertainty in parallax [mas]"
+        },
+        {
+            "name": "ruwe",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Renormalised unit weight error of the astrometric fit"
+        },
+        {
+            "name": "magG",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "G, Vega [mag]"
+        },
+        {
+            "name": "magBP",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "BP, Vega [mag]"
+        },
+        {
+            "name": "magRP",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "RP, Vega [mag]"
+        },
+        {
+            "name": "fluxOverErrG",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Mean G flux over its error"
+        },
+        {
+            "name": "flaggedVariable",
+            "type": [
+                "null",
+                "boolean"
+            ],
+            "default": null,
+            "doc": "Gaia phot_variable_flag is VARIABLE (false=Gaia gives another value)"
+        },
+        {
+            "name": "nonSingleStar",
+            "type": [
+                "null",
+                "int"
+            ],
+            "default": null,
+            "doc": "Gaia non_single_star bits: 1 astrometric, 2 spectroscopic, 4 eclipsing binary (0=none)"
+        },
+        {
+            "name": "inQsoCandidates",
+            "type": [
+                "null",
+                "boolean"
+            ],
+            "default": null,
+            "doc": "In Gaia's quasar candidates table"
+        },
+        {
+            "name": "inGalaxyCandidates",
+            "type": [
+                "null",
+                "boolean"
+            ],
+            "default": null,
+            "doc": "In Gaia's galaxy candidates table"
+        },
+        {
+            "name": "probStar",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Gaia DSC combined probability of a star"
+        },
+        {
+            "name": "probGalaxy",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Gaia DSC combined probability of a galaxy"
+        },
+        {
+            "name": "probQuasar",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Gaia DSC combined probability of a quasar"
+        },
+        {
+            "name": "duplicatedSource",
+            "type": [
+                "null",
+                "boolean"
+            ],
+            "default": null,
+            "doc": "Gaia found duplicate observations of this source and kept one (duplicated_source); a hint of crowding or a blend"
+        },
+        {
+            "name": "ipdFracMultiPeak",
+            "type": [
+                "null",
+                "int"
+            ],
+            "default": null,
+            "doc": "Percent of Gaia's windows on this source with more than one peak"
+        }
+    ]
+}

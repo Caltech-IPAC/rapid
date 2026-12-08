@@ -1,0 +1,158 @@
+{
+    "namespace": "rapid.v00_10",
+    "name": "alert",
+    "doc": "RAPID alert, schema 00.10: one detection on a Roman WFI difference image, with its object, history and catalogue matches. Conventions in every record: times are MJD (UTC); a time of an exposure is its midpoint. Fluxes are nJy; a flux on a difference image is signed as science minus reference. ra and dec are ICRS degrees; sep is the separation from diaSource in arcsec. Pixels are zero-based. band is Roman's optical element: F062, F087, F106, F129, F146, F158, F184 or F213. nameErr is the 1-sigma uncertainty of name in the same unit. null means the value is unavailable, never zero or false; a null array means that step did not run and an empty array means it ran and returned nothing. The radii, caps, windows and class split named in a description are the ones used.",
+    "version": "00.10",
+    "type": "record",
+    "fields": [
+        {
+            "name": "schemaVersion",
+            "type": "string",
+            "doc": "\"00.10\"; identifies the schema once the record is separated from its framing"
+        },
+        {
+            "name": "pipelineVersion",
+            "type": "string",
+            "doc": "Git revision of the RAPID pipeline that made this alert"
+        },
+        {
+            "name": "dataset",
+            "type": "string",
+            "doc": "RAPID dataset; expId, pid and diaObjectId have meaning within it"
+        },
+        {
+            "name": "timeProcessedMjd",
+            "type": "double",
+            "doc": "When RAPID began writing the set of alerts this one belongs to [MJD]"
+        },
+        {
+            "name": "diaSource",
+            "type": "rapid.v00_10.diaSource",
+            "doc": "The detection that triggered this alert"
+        },
+        {
+            "name": "diaObject",
+            "type": "rapid.v00_10.diaObject",
+            "doc": "Its object, as of this detection"
+        },
+        {
+            "name": "prvDiaSources",
+            "type": {
+                "type": "array",
+                "items": "rapid.v00_10.diaSource"
+            },
+            "doc": "The object's other detections with midpointMjd in [t - 365.25, t), t being diaSource.midpointMjd; oldest first"
+        },
+        {
+            "name": "prvDiaForcedSources",
+            "type": [
+                "null",
+                {
+                    "type": "array",
+                    "items": "rapid.v00_10.diaForcedSource"
+                }
+            ],
+            "default": null,
+            "doc": "Forced photometry at diaObject.forcedRa, forcedDec: one entry per image with midpointMjd in [t - 30, t], the trigger's included, on which a fit was attempted, failed fits included; oldest first"
+        },
+        {
+            "name": "ssMatches",
+            "type": [
+                "null",
+                {
+                    "type": "array",
+                    "items": "rapid.v00_10.ssMatch"
+                }
+            ],
+            "default": null,
+            "doc": "Known solar system objects predicted within 7.04 arcsec of diaSource at t; at most 3, nearest first"
+        },
+        {
+            "name": "refStarMatches",
+            "type": [
+                "null",
+                {
+                    "type": "array",
+                    "items": "rapid.v00_10.refMatch"
+                }
+            ],
+            "default": null,
+            "doc": "Reference-image sources with classStar >= 0.5 within 5 arcsec; at most 3, nearest first"
+        },
+        {
+            "name": "refGalaxyMatches",
+            "type": [
+                "null",
+                {
+                    "type": "array",
+                    "items": "rapid.v00_10.refMatch"
+                }
+            ],
+            "default": null,
+            "doc": "Reference-image sources with classStar < 0.5 within 5 arcsec; at most 3, nearest first"
+        },
+        {
+            "name": "nedMatches",
+            "type": [
+                "null",
+                {
+                    "type": "array",
+                    "items": "rapid.v00_10.nedMatch"
+                }
+            ],
+            "default": null,
+            "doc": "NED objects of any type within 10 arcsec; at most 3, nearest first"
+        },
+        {
+            "name": "lvsMatches",
+            "type": [
+                "null",
+                {
+                    "type": "array",
+                    "items": "rapid.v00_10.lvsMatch"
+                }
+            ],
+            "default": null,
+            "doc": "NED Local Volume Sample entries within 30 arcsec; at most 3, nearest first"
+        },
+        {
+            "name": "gaiaMatches",
+            "type": [
+                "null",
+                {
+                    "type": "array",
+                    "items": "rapid.v00_10.gaiaMatch"
+                }
+            ],
+            "default": null,
+            "doc": "Gaia DR3 sources within 1 arcsec of diaSource, each at the position gaiaMatch describes; at most 3, nearest first"
+        },
+        {
+            "name": "cutoutDifference",
+            "type": [
+                "null",
+                "bytes"
+            ],
+            "default": null,
+            "doc": "Difference image stamp centred on diaSource: a FITS file, image in HDU 1, RICE tile-compressed, lossy (quantized to a quarter of the background noise). Pixel values are not nJy: their unit is HDU 1's BUNIT. The three stamps share the science image's pixel grid; a pixel off the detector is 0.0 and cannot be told from a measured zero"
+        },
+        {
+            "name": "cutoutScience",
+            "type": [
+                "null",
+                "bytes"
+            ],
+            "default": null,
+            "doc": "Background-subtracted science image stamp; format as cutoutDifference"
+        },
+        {
+            "name": "cutoutReference",
+            "type": [
+                "null",
+                "bytes"
+            ],
+            "default": null,
+            "doc": "Reference image stamp, resampled to the science grid and gain-matched; format as cutoutDifference"
+        }
+    ]
+}

@@ -34,8 +34,8 @@ class FluxStatistics:
     """One filter's flux statistics over an object's detections: the alert's ``<band>PsfFlux*`` block.
 
     ``mean_err`` is the propagated uncertainty of the mean,
-    ``sqrt(sum(err²)) / n`` over the detections with an error (None when
-    none has one); ``sigma`` is the population standard deviation, as
+    ``sqrt(sum(err²)) / n``, the errors taken as independent (None unless
+    every detection has one: a sum over some of them is not the mean's); ``sigma`` is the population standard deviation, as
     `dev`'s ``stdevflux`` (0.0 for one detection); ``max_slope`` is the
     largest ``|Δflux / Δt|`` in flux per day over any two detections at
     different epochs (None with fewer than two epochs); ``err_mean`` is the
@@ -89,7 +89,8 @@ def flux_statistics(detections: Iterable[tuple[str, float, float | None, float |
                   if t2 != t1]
         out[band] = FluxStatistics(
             n=len(rows), mean=float(fluxes.mean()),
-            mean_err=math.sqrt(sum(e * e for e in errs)) / len(rows) if errs else None,
+            mean_err=(math.sqrt(sum(e * e for e in errs)) / len(rows)
+                      if len(errs) == len(rows) else None),
             sigma=float(fluxes.std()), min=float(fluxes.min()), max=float(fluxes.max()),
             max_slope=max(slopes) if slopes else None,
             err_mean=float(np.mean(errs)) if errs else None)

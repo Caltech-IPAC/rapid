@@ -24,7 +24,7 @@ def test_flux_statistics_are_per_roman_filter_over_signed_fluxes():
     assert f146.n == 3 and f146.mean == pytest.approx(np.mean(fluxes))
     assert f146.sigma == pytest.approx(float(np.std(fluxes)))
     assert (f146.min, f146.max) == (-50.0, 300.0)
-    assert f146.mean_err == pytest.approx(math.sqrt(10.0 ** 2 + 20.0 ** 2) / 3)
+    assert f146.mean_err is None                  # one of the three has no error: not the mean's
     assert f146.err_mean == pytest.approx(15.0)
     # the steepest pair: 300 to -50 over one day
     assert f146.max_slope == pytest.approx(350.0)

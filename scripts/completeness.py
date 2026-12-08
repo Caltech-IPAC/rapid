@@ -358,8 +358,9 @@ def truth_files(intake: dict, truth: list | None = None) -> list[str]:
         Bucket=bucket, Prefix=prefix).get("Contents", []) if o["Key"].endswith(".parquet")]
 
 
-#: A detection's flux: its fit's, else the 3 px aperture's, as the packet stage's psfFlux
-#: (rapid_docs decision-packets-from-xsources).
+#: A detection's flux: its fit's, else the 3 px aperture's (rapid_docs
+#: decision-packets-from-xsources; a packet's psfFlux was this before schema 00.10, which sends
+#: the fit's alone).
 XSOURCE_FLUX = ("CASE WHEN s.fluxfit IS NOT NULL AND s.snrfit IS NOT NULL AND s.snrfit <> 0"
                 " AND s.fluxfit <> 'NaN' AND s.snrfit <> 'NaN' THEN s.fluxfit ELSE s.fluxap1 END")
 

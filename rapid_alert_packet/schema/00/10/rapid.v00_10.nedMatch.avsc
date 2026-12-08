@@ -1,0 +1,74 @@
+{
+    "namespace": "rapid.v00_10",
+    "name": "nedMatch",
+    "doc": "An object in RAPID's copy of NED. type is one of NED's object type codes: * star or point source, ** double star, *Ass stellar association, *Cl star cluster, AbLS absorption line system, Blue* blue star, C* carbon star, EmLS emission line source, EmObj emission object, exG* extragalactic star, Flare* flare star, G galaxy, GammaS gamma ray source, GClstr cluster of galaxies, GGroup group of galaxies, GPair galaxy pair, GTrpl galaxy triple, G_Lens lensed image of a galaxy, HII HII region, IrS infrared source, MCld molecular cloud, Neb nebula, Nova nova, Other other, PN planetary nebula, PofG part of a galaxy, Psr pulsar, QGroup group of QSOs, QSO quasi-stellar object, Q_Lens lensed image of a QSO, RadioS radio source, Red* red star, RfN reflection nebula, SN supernova, SNR supernova remnant, UvES ultraviolet excess source, UvS ultraviolet source, V* variable star, VisS visual source, WD* white dwarf, WR* Wolf-Rayet star, XrayS X-ray source. A leading ! marks an object in the Milky Way (!Flar* for a flare star).",
+    "version": "00.10",
+    "type": "record",
+    "fields": [
+        {
+            "name": "prefName",
+            "type": "string",
+            "doc": "NED preferred name: the key for a NED lookup"
+        },
+        {
+            "name": "ra",
+            "type": "double",
+            "doc": "Position [deg]"
+        },
+        {
+            "name": "dec",
+            "type": "double",
+            "doc": "Position [deg]"
+        },
+        {
+            "name": "sep",
+            "type": "float",
+            "doc": "Separation from diaSource [arcsec]"
+        },
+        {
+            "name": "type",
+            "type": [
+                "null",
+                "string"
+            ],
+            "default": null,
+            "doc": "NED preferred object type code (listed in this record's doc)"
+        },
+        {
+            "name": "z",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "NED preferred redshift, heliocentric as NED defines it"
+        },
+        {
+            "name": "zErr",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Uncertainty in z"
+        },
+        {
+            "name": "zTech",
+            "type": [
+                "null",
+                "string"
+            ],
+            "default": null,
+            "doc": "How z was measured: SPEC, PHOT or MOD (modelled)"
+        },
+        {
+            "name": "zUnreliable",
+            "type": [
+                "null",
+                "boolean"
+            ],
+            "default": null,
+            "doc": "NED marks z as uncertain"
+        }
+    ]
+}
