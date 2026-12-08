@@ -277,7 +277,7 @@ DIA_SOURCE_PARAMS = (
                     attr="decerr"),
 
     # --- Photometry --------------------------------------------------------
-    Param("band",          ["null", "string"], "Filter band name", # (R062, Z087, Y106, J129, W146, H158, F184, K213)
+    Param("band",          "string",           "Filter band name", # (R062, Z087, Y106, J129, W146, H158, F184, K213)
                     IMPLEMENTED, "filters.filter"),
     # A negative source is measured on the negated difference image and
     # stored positive; psfFlux, apFlux and snr carry it negative, as the
@@ -405,8 +405,10 @@ DIA_SOURCE_PARAMS = (
                     STUB, "not measured"),
 
     # --- Flags -----------------------------------------------------------------
-    Param("psfFitFlags",   "long",             "Bitmask of PhotUtils PSFPhotometry fit-condition flags", # TODO: these follow the PhotUtils version used by the pipeline
-                    IMPLEMENTED, "sources.flags (PhotUtils PSFPhotometry bitmask)", attr="flags"),
+    Param("psfFitFlags",   ["null", "long"],   "Bitmask of PhotUtils PSFPhotometry fit-condition flags "
+                                               "(null=no PSF fit)", # TODO: these follow the PhotUtils version used by the pipeline
+                    IMPLEMENTED, "xsources.flagsfit; null with psfFlux when the source was not fitted",
+                    attr="flags"),
     Param("pixelFlags_saturated", ["null", "boolean"], "Source has saturated pixels (stub)",
                     STUB, "pixel-mask analysis (not run)"),
     Param("pixelFlags_bad",       ["null", "boolean"], "Source has bad pixels (stub)",
@@ -515,7 +517,7 @@ DIA_FORCED_SOURCE_PARAMS = (
                         IMPLEMENTED, "astroobjects.dec0, the object's initial sky position (first detection)"),
 
     # --- Photometry ---
-    Param("band",              ["null", "string"], "Filter band name",
+    Param("band",              "string",          "Filter band name",
                         IMPLEMENTED, "filters.filter of the measured epoch"),
     Param("psfFlux",           ["null", "float"], "Forced PSF flux on difference image [nJy]",
                         IMPLEMENTED, "forced_phot.psfphot on the difference image, in nJy by zeroPoint and "
@@ -810,7 +812,7 @@ LVS_MATCH_PARAMS = (
                                                "INFD=inferred, MOD=modeled, UNKN=unknown)",
                         IMPLEMENTED, _LVS_SRC, attr="z_tech"),
     # zQual and diamQual keep NED-LVS's polarity as published: true flags a problem.
-    Param("zQual",         "boolean",          "NED-LVS flags the redshift as unreliable",
+    Param("zQual",         ["null", "boolean"], "NED-LVS flags the redshift as unreliable",
                         IMPLEMENTED, _LVS_SRC, attr="z_qual"),
     Param("distMpc",       ["null", "float"],  "The distance NED-LVS adopts for this galaxy [Mpc]",
                         IMPLEMENTED, _LVS_SRC, attr="DistMpc"),
@@ -827,7 +829,7 @@ LVS_MATCH_PARAMS = (
                         IMPLEMENTED, _LVS_SRC, attr="Diam_ba"),
     Param("diamPA",        ["null", "float"],  "Position angle of the diameter ellipse, East of North [deg]",
                         IMPLEMENTED, _LVS_SRC, attr="Diam_pa"),
-    Param("diamQual",      "boolean",          "NED-LVS flags the diameter as highly uncertain",
+    Param("diamQual",      ["null", "boolean"], "NED-LVS flags the diameter as highly uncertain",
                         IMPLEMENTED, _LVS_SRC, attr="Diam_qual"),
     Param("ebv",           ["null", "float"],  "Foreground Milky Way reddening E(B-V), Schlafly & Finkbeiner "
                                                "2011 [mag]",
@@ -909,14 +911,14 @@ GAIA_MATCH_PARAMS = (
     # Low fluxOverErrG for a source's magnitude indicates variability.
     Param("fluxOverErrG",  ["null", "float"],  "Mean G flux divided by its error",
                         IMPLEMENTED, _GAIA_SRC, attr="phot_g_mean_flux_over_error"),
-    Param("variable",      "boolean",          "Gaia phot_variable_flag is VARIABLE (false=constant / not analyzed)",
+    Param("variable",      ["null", "boolean"], "Gaia phot_variable_flag is VARIABLE (false=constant / not analyzed)",
                         IMPLEMENTED, _GAIA_SRC, attr="phot_variable_flag"),
-    Param("nonSingleStar", "int",              "Gaia non_single_star binary flags (1=astrometric, 2=spectroscopic, "
+    Param("nonSingleStar", ["null", "int"],    "Gaia non_single_star binary flags (1=astrometric, 2=spectroscopic, "
                                                "4=eclipsing)",
                         IMPLEMENTED, _GAIA_SRC, attr="non_single_star"),
-    Param("inQsoCandidates",    "boolean",     "Source is in Gaia's quasar-candidates table",
+    Param("inQsoCandidates",    ["null", "boolean"], "Source is in Gaia's quasar-candidates table",
                         IMPLEMENTED, _GAIA_SRC, attr="in_qso_candidates"),
-    Param("inGalaxyCandidates", "boolean",     "Source is in Gaia's galaxy-candidates table",
+    Param("inGalaxyCandidates", ["null", "boolean"], "Source is in Gaia's galaxy-candidates table",
                         IMPLEMENTED, _GAIA_SRC, attr="in_galaxy_candidates"),
     Param("probStar",      ["null", "float"],  "DSC combined-model probability that the source is a star",
                         IMPLEMENTED, _GAIA_SRC, attr="classprob_dsc_combmod_star"),
@@ -925,10 +927,10 @@ GAIA_MATCH_PARAMS = (
     Param("probQuasar",    ["null", "float"],  "DSC combined-model probability that the source is a quasar",
                         IMPLEMENTED, _GAIA_SRC, attr="classprob_dsc_combmod_quasar"),
     # A possible blend or duplicate.
-    Param("duplicatedSource", "boolean",       "Gaia removed another source within ~2 arcsec during processing",
+    Param("duplicatedSource", ["null", "boolean"], "Gaia removed another source within ~2 arcsec during processing",
                         IMPLEMENTED, _GAIA_SRC, attr="duplicated_source"),
     # High ipdFracMultiPeak indicates a blend or resolved pair.
-    Param("ipdFracMultiPeak", "int",           "Percentage of Gaia image windows with more than one peak",
+    Param("ipdFracMultiPeak", ["null", "int"], "Percentage of Gaia image windows with more than one peak",
                         IMPLEMENTED, _GAIA_SRC, attr="ipd_frac_multi_peak"),
 )
 
@@ -939,14 +941,14 @@ GAIA_MATCH_PARAMS = (
 
 ALERT_PARAMS = (
     # --- Provenance ---------------------------------------------------------
-    Param("schemaVersion",  ["null", "string"], "Version of the alert schema used to serialize this packet",
+    Param("schemaVersion",  "string",           "Version of the alert schema used to serialize this packet",
                         IMPLEMENTED, "param_registry.VERSION (set in assemble.py)"),
     # The commit alone: rapidpipe.__version__ has stayed 0.1.0 since 2026-09-21 and no
     # release is cut, so the commit is what tells builds apart (Emily, 2026-12-08).
-    Param("pipelineVersion", ["null", "string"], "Commit of the RAPID pipeline that produced this alert "
-                                                 "(null=not recorded)",
+    Param("pipelineVersion", "string",        "Commit of the RAPID pipeline that produced this alert",
                         IMPLEMENTED, "stages/packet.py: pipeline_version(), the first 8 hex of "
-                                     "RAPID_SOURCE_REVISION, the commit the image was built from"),
+                                     "RAPID_SOURCE_REVISION, the commit the image was built from, "
+                                     "else of the run's runs.revision"),
     Param("timeProcessedMjd", "double",       "Time the alert was assembled (UTC scale) [MJD]",
                         IMPLEMENTED, "set at assembly time; the same value as diaSource.timeProcessedMjd"),
 
@@ -962,7 +964,7 @@ ALERT_PARAMS = (
     Param("prvDiaSources",      ["null", {"type": "array", "items": "@diaSource"}],
                                 "Previous detections of the same object",
                         IMPLEMENTED, "assemble.assemble_alert()"),
-    Param("diaObject",          ["null", "@diaObject"],  "Summary object record",
+    Param("diaObject",          "@diaObject",            "Summary object record",
                         IMPLEMENTED, "assemble.assemble_alert()"),
     Param("prvDiaForcedSources", ["null", {"type": "array", "items": "@diaForcedSource"}],
                                  "Forced photometry history at the object position",

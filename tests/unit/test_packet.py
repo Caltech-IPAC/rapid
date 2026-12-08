@@ -237,7 +237,8 @@ def build(tmp_path, reuse_first_epoch: bool, gzipped: bool = False, unreadable: 
                 flags_zero=2,
                 triggers=[a2, b2], aid_of={1: 7, 2: 9}, objects=objects, members=members,
                 images=images, trigger_image=images[1], reuse=reuse,
-                catalogs=catalogs, refcat_path=None, coverage={7: 2, 9: 1})
+                catalogs=catalogs, refcat_path=None, coverage={7: 2, 9: 1},
+                revision="0123456789abcdef0123456789abcdef01234567")
     out = tmp_path / "out"
     out.mkdir()
     summary = write_set(read, SETTINGS, out, out.as_uri() + "/", "D", sync_seed="test",
@@ -613,15 +614,18 @@ def test_reliability_is_the_threshold_and_the_models_version_or_the_set_one():
     assert reliability(run) == (0.5134, "named")
 
 
-def test_the_pipeline_version_is_the_images_commit_cut_to_8_hex_and_null_without_one(monkeypatch):
+def test_the_pipeline_version_is_the_images_commit_else_the_runs_cut_to_8_hex_and_never_null(monkeypatch):
     from rapidpipe.stages.packet import pipeline_version
 
+    run_revision = "65fdf2a2d0c1b2a3e4f5061728394a5b6c7d8e9f"
     monkeypatch.setenv("RAPID_SOURCE_REVISION", "8ac9aa588e01ab089f096a4ed778b04387c59b02")
-    assert pipeline_version() == "8ac9aa58"
+    assert pipeline_version(run_revision) == "8ac9aa58"          # the image's commit wins
     monkeypatch.setenv("RAPID_SOURCE_REVISION", "  ")
-    assert pipeline_version() is None
+    assert pipeline_version(run_revision) == "65fdf2a2"
     monkeypatch.delenv("RAPID_SOURCE_REVISION")
-    assert pipeline_version() is None
+    assert pipeline_version(run_revision) == "65fdf2a2"           # job local from a checkout
+    with pytest.raises(ValueError, match="no pipeline version"):
+        pipeline_version("")
 
 
 def _xsource_row(**columns) -> dict:
@@ -701,10 +705,24 @@ def test_elongation_is_null_without_both_widths(widths):
 
 @pytest.mark.parametrize("unfitted", [{"fluxfit": None}, {"snrfit": None}, {"snrfit": 0.0},
                                       {"fluxfit": float("nan")}, {"snrfit": float("inf")}])
-def test_an_unfitted_xsource_takes_the_3px_aperture_and_flags_0(unfitted):
+def test_an_unfitted_xsource_has_no_psf_flux_or_flags_and_keeps_its_aperture(unfitted):
+    """psfFlux is never the aperture's (00.10): no fit, so psfFlux, psfFluxErr and psfFitFlags are null."""
     fields = xsource_fields(_xsource_row(**unfitted))
-    assert (fields["fluxfit"], fields["fluxerr"], fields["flags"]) == (380.0, 12.0, 0)
+    assert (fields["fluxfit"], fields["fluxerr"], fields["flags"]) == (None, None, None)
     assert (fields["apflux"], fields["apfluxerr"]) == (380.0, 12.0)
+
+
+def test_an_unfitted_trigger_ranks_by_its_aperture_snr_under_the_cap():
+    """As it did when 00.09 sent the aperture as its psfFlux; a trigger with no S/N at all ranks last."""
+    def trigger(sid, **flux):
+        return Source(sid=sid, aid=sid, expid=2, sca=8, mjdobs=MJD[2], ra=RA0, dec=DEC0, xfit=1.0,
+                      yfit=1.0, band="W146", xerr=0.1, yerr=0.1, flags=None, field=1, pid=102,
+                      exptime=60.0, **flux)
+    fitted = trigger(1, fluxfit=100.0, fluxerr=10.0)                  # S/N 10
+    aperture = trigger(2, apflux=300.0, apfluxerr=10.0)               # no fit, aperture S/N 30
+    nothing = trigger(3)
+    assert cap_triggers([fitted, aperture, nothing], 1)[0] == [aperture]
+    assert cap_triggers([fitted, aperture, nothing], 2)[0] == [fitted, aperture]
 
 
 def test_a_fitted_xsource_carries_its_fit_and_zero_based_pixels():

@@ -7,21 +7,13 @@
     "fields": [
         {
             "name": "schemaVersion",
-            "type": [
-                "null",
-                "string"
-            ],
-            "default": null,
+            "type": "string",
             "doc": "Version of the alert schema used to serialize this packet"
         },
         {
             "name": "pipelineVersion",
-            "type": [
-                "null",
-                "string"
-            ],
-            "default": null,
-            "doc": "Commit of the RAPID pipeline that produced this alert (null=not recorded)"
+            "type": "string",
+            "doc": "Commit of the RAPID pipeline that produced this alert"
         },
         {
             "name": "timeProcessedMjd",
@@ -52,11 +44,7 @@
         },
         {
             "name": "diaObject",
-            "type": [
-                "null",
-                "rapid.v00_10.diaObject"
-            ],
-            "default": null,
+            "type": "rapid.v00_10.diaObject",
             "doc": "Summary object record"
         },
         {

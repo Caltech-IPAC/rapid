@@ -122,22 +122,38 @@
         },
         {
             "name": "variable",
-            "type": "boolean",
+            "type": [
+                "null",
+                "boolean"
+            ],
+            "default": null,
             "doc": "Gaia phot_variable_flag is VARIABLE (false=constant / not analyzed)"
         },
         {
             "name": "nonSingleStar",
-            "type": "int",
+            "type": [
+                "null",
+                "int"
+            ],
+            "default": null,
             "doc": "Gaia non_single_star binary flags (1=astrometric, 2=spectroscopic, 4=eclipsing)"
         },
         {
             "name": "inQsoCandidates",
-            "type": "boolean",
+            "type": [
+                "null",
+                "boolean"
+            ],
+            "default": null,
             "doc": "Source is in Gaia's quasar-candidates table"
         },
         {
             "name": "inGalaxyCandidates",
-            "type": "boolean",
+            "type": [
+                "null",
+                "boolean"
+            ],
+            "default": null,
             "doc": "Source is in Gaia's galaxy-candidates table"
         },
         {
@@ -169,12 +185,20 @@
         },
         {
             "name": "duplicatedSource",
-            "type": "boolean",
+            "type": [
+                "null",
+                "boolean"
+            ],
+            "default": null,
             "doc": "Gaia removed another source within ~2 arcsec during processing"
         },
         {
             "name": "ipdFracMultiPeak",
-            "type": "int",
+            "type": [
+                "null",
+                "int"
+            ],
+            "default": null,
             "doc": "Percentage of Gaia image windows with more than one peak"
         }
     ]

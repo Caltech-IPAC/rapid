@@ -37,11 +37,7 @@
         },
         {
             "name": "band",
-            "type": [
-                "null",
-                "string"
-            ],
-            "default": null,
+            "type": "string",
             "doc": "Filter band name"
         },
         {

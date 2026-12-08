@@ -439,8 +439,9 @@ def xsource_fields(row: dict) -> dict:
     The PSF fit of `dev`'s extra columns gives ``fluxfit``, ``fluxerr``
     (``fluxfit / snrfit``) and ``flags`` (``flagsfit``); an xsource not
     fitted (``fluxfit`` or ``snrfit`` null or not finite, or ``snrfit``
-    0) takes the 3 px aperture, ``FLUX_APER_1`` and ``FLUXERR_APER_1``,
-    and flags 0. ``apflux``, ``apfluxerr`` are always the 3 px aperture;
+    0) has all three null: psfFlux is never the aperture's (00.10; 00.09
+    sent ``FLUX_APER_1`` and ``FLUXERR_APER_1`` with flags 0, Emily,
+    2026-12-08). ``apflux``, ``apfluxerr`` are always the 3 px aperture;
     ``xfit``, ``yfit`` are ``XWIN_IMAGE``, ``YWIN_IMAGE`` made zero-based.
     ``elongation`` is ``AWIN_IMAGE / BWIN_IMAGE`` (new, not `dev`'s), null
     without both widths. ``xerr``, ``yerr`` are the square roots of
@@ -474,9 +475,9 @@ def xsource_fields(row: dict) -> dict:
     # TODO: evaluate arcsec^2 on the sky's axes (rapid_docs decision-second-moments)
     out.update(ixx=_finite(out.pop("x2win")), iyy=_finite(out.pop("y2win")), ixy=_finite(out.pop("xywin")))
     out.update(xfit=float(x) - 1.0, yfit=float(y) - 1.0, apflux=fluxap, apfluxerr=fluxerrap,
-               fluxfit=fluxfit if fitted else fluxap,
-               fluxerr=fluxfit / snrfit if fitted else fluxerrap,
-               flags=int(flagsfit or 0) if fitted else 0,
+               fluxfit=fluxfit if fitted else None,
+               fluxerr=fluxfit / snrfit if fitted else None,
+               flags=int(flagsfit or 0) if fitted else None,
                elongation=awin / bwin if awin is not None and bwin is not None and bwin > 0 else None)
     return out
 
@@ -657,6 +658,7 @@ class Read:
     refcat_path: Path | None
     reads: list[dict] = dataclasses.field(default_factory=list)  # what was read at execution
     capped: int = 0                              # triggers dropped by [packet] max_alerts
+    revision: str = ""                           # runs.revision of the job's run
 
 
 def cap_triggers(triggers: list[Source], max_alerts: int) -> tuple[list[Source], int]:
@@ -665,11 +667,19 @@ def cap_triggers(triggers: list[Source], max_alerts: int) -> tuple[list[Source],
 
     `dev` ranks by signed S/N with a missing one last; here the absolute
     value, so a negative source (``isdiffpos`` false, once the source set
-    carries them) ranks by its strength. A missing S/N still ranks last.
+    carries them) ranks by its strength. A trigger without a PSF fit ranks
+    by its aperture S/N, as it did when 00.09 sent the aperture as its
+    psfFlux; a missing S/N still ranks last.
     """
     if max_alerts < 0 or len(triggers) <= max_alerts:
         return triggers, 0
-    ranked = sorted(triggers, key=lambda s: (s.snr is None, -abs(s.snr or 0.0)))
+
+    def snr(s: Source) -> float | None:
+        if s.snr is not None:
+            return s.snr
+        return s.apflux / s.apfluxerr if s.apflux is not None and s.apfluxerr else None
+
+    ranked = sorted(triggers, key=lambda s: (snr(s) is None, -abs(snr(s) or 0.0)))
     kept = {s.sid for s in ranked[:max_alerts]}
     return [s for s in triggers if s.sid in kept], len(triggers) - max_alerts
 
@@ -804,7 +814,8 @@ def _read(job: JobContext) -> Read:
             member = as_source(row)
             member.aid = aid
             members.setdefault(aid, []).append((row["source_job"], member))
-            objects[aid][2].add(member.ra, member.dec, member.fluxfit)
+            # the packet reads only the position statistics; an unfitted member has no PSF flux
+            objects[aid][2].add(member.ra, member.dec, 0.0 if member.fluxfit is None else member.fluxfit)
             member_sets.add(row["source_job"])
             exposures[row["dataset"], row["expid"]] = row["exposure_job"]
         reads += [{"product": "exposures", "key": {"dataset": d, "expid": e}, "source_job": j}
@@ -901,6 +912,8 @@ def _read(job: JobContext) -> Read:
                     + _key_where(ref_in["key"], "r")[0] + " ORDER BY c.rfcatid DESC LIMIT 1",
                     (ref_in["source_job"], REFCAT_CATTYPE, *_key_where(ref_in["key"], "r")[1]))
         ref = cur.fetchone()
+        cur.execute("SELECT revision FROM runs WHERE id = %s", (job.run,))
+        revision = cur.fetchone()["revision"]     # NOT NULL; run create refuses an empty one
         conn.rollback()
     if ref is None:  # the reference stage always writes its catalog's row
         raise ValueError(f"job {job.job}: reference {ref_in['key']} of job {ref_in['source_job']}"
@@ -916,7 +929,7 @@ def _read(job: JobContext) -> Read:
                 trigger_image=trigger_image[0], reuse=reuse, coverage=coverage,
                 catalogs={name: _open_catalog(name, catalog_job, location)
                           for name, (catalog_job, location) in locations.items()},
-                refcat_path=get(ref["filename"]), reads=reads)
+                refcat_path=get(ref["filename"]), reads=reads, revision=revision)
 
 
 def reuse_rows(cur, fields: list[int], aids: list[int], pids: list[int],
@@ -1638,15 +1651,19 @@ def run(job: JobContext) -> None:
                                     **{f"packet_{k}": v for k, v in summary["timing_s"].items()}})
 
 
-def pipeline_version() -> str | None:
-    """The alerts' ``pipelineVersion``: the first 8 hex of ``RAPID_SOURCE_REVISION``, else None.
+def pipeline_version(run_revision: str) -> str:
+    """The alerts' ``pipelineVersion``: the first 8 hex of ``RAPID_SOURCE_REVISION``, else of the run's.
 
-    The image sets it to the commit it was built from; ``rapidpipe``'s own
-    version is not used, as it has stayed 0.1.0 (rapid_docs
-    decision-alert-provenance-fields).
+    The image sets ``RAPID_SOURCE_REVISION`` to the commit it was built
+    from; a process without it (``job local`` from a checkout) falls back
+    to ``runs.revision``, which ``run create`` never leaves empty. Never
+    null in 00.10. ``rapidpipe``'s own version is not used, as it has
+    stayed 0.1.0 (rapid_docs decision-alert-provenance-fields).
     """
-    revision = os.environ.get("RAPID_SOURCE_REVISION", "").strip()
-    return revision[:8] or None
+    revision = os.environ.get("RAPID_SOURCE_REVISION", "").strip() or run_revision.strip()
+    if not revision:
+        raise ValueError("no pipeline version: RAPID_SOURCE_REVISION is unset and the run has no revision")
+    return revision[:8]
 
 
 def reliability(settings: dict) -> tuple[float, str]:
@@ -1735,7 +1752,7 @@ def write_set(read: Read, settings: dict, path: Path, prefix: str, dataset: str,
     t0 = time.perf_counter()
     with step("assembly"):
         schema = load_schema()
-        version = pipeline_version()  # one for the set
+        version = pipeline_version(read.revision)  # one for the set
         name = f"{read.key['expid']}-{read.key['sca']}-{read.key['fid']}.avro"
         (path / "packets").mkdir()
         avro = path / "packets" / name

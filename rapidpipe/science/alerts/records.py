@@ -81,7 +81,7 @@ class Source:
     ixy: float | None = None
     fluxfit: float | None = None
     fluxerr: float | None = None
-    flags: int = 0
+    flags: int | None = 0     # the PSF fit's; None when no fit was made
     field: int = 0
     hp6: int = 0
     hp9: int = 0
@@ -392,14 +392,14 @@ class LvsMatch:
     z: float | None = None          # fiducial heliocentric redshift
     z_unc: float | None = None
     z_tech: str | None = None       # SPEC, PHOT, UNKN, INFD, MOD
-    z_qual: bool = False            # True = redshift flagged unreliable
+    z_qual: bool | None = None      # True = redshift flagged unreliable; None = not in the catalog
     DistMpc: float | None = None    # the distance NED-LVS adopts [Mpc]
     DistMpc_unc: float | None = None
     DistMpc_method: str | None = None   # "Redshift" or "zIndependent"
     Diam: float | None = None       # major-axis angular diameter 2a [arcsec]
     Diam_ba: float | None = None    # minor/major axis ratio
     Diam_pa: float | None = None    # ellipse position angle, E of N [deg]
-    Diam_qual: bool = False         # True = diameter flagged highly uncertain
+    Diam_qual: bool | None = None   # True = diameter flagged highly uncertain; None = not in the catalog
     ebv: float | None = None        # foreground E(B-V) [mag]
     m_Ks: float | None = None       # 2MASS Ks, Vega [mag]
     m_Ks_unc: float | None = None
@@ -442,15 +442,16 @@ class GaiaMatch:
     phot_rp_mean_mag: float | None = None   # RP
     bp_rp: float | None = None              # BP - RP colour [mag]
     phot_g_mean_flux_over_error: float | None = None  # G flux S/N; low = variable
-    phot_variable_flag: bool = False        # Gaia's "VARIABLE" flag
-    non_single_star: int = 0                # 0 = none; bit flags for astrometric/spectroscopic/eclipsing binary
-    in_qso_candidates: bool = False
-    in_galaxy_candidates: bool = False
+    # The flag ints and bools are None when the copy does not hold the value (00.10; 0 and False before)
+    phot_variable_flag: bool | None = None  # Gaia's "VARIABLE" flag
+    non_single_star: int | None = None      # 0 = none; bit flags for astrometric/spectroscopic/eclipsing binary
+    in_qso_candidates: bool | None = None
+    in_galaxy_candidates: bool | None = None
     classprob_dsc_combmod_star: float | None = None     # DSC class probabilities
     classprob_dsc_combmod_galaxy: float | None = None
     classprob_dsc_combmod_quasar: float | None = None
-    duplicated_source: bool = False         # another source within ~2" was removed
-    ipd_frac_multi_peak: int = 0            # % of windows with >1 peak (blend)
+    duplicated_source: bool | None = None   # another source within ~2" was removed
+    ipd_frac_multi_peak: int | None = None  # % of windows with >1 peak (blend)
 
 
 @dataclass

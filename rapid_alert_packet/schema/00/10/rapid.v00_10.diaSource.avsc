@@ -106,11 +106,7 @@
         },
         {
             "name": "band",
-            "type": [
-                "null",
-                "string"
-            ],
-            "default": null,
+            "type": "string",
             "doc": "Filter band name"
         },
         {
@@ -399,8 +395,12 @@
         },
         {
             "name": "psfFitFlags",
-            "type": "long",
-            "doc": "Bitmask of PhotUtils PSFPhotometry fit-condition flags"
+            "type": [
+                "null",
+                "long"
+            ],
+            "default": null,
+            "doc": "Bitmask of PhotUtils PSFPhotometry fit-condition flags (null=no PSF fit)"
         },
         {
             "name": "pixelFlags_saturated",

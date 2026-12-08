@@ -232,7 +232,7 @@ def assemble_alert(source: Source, obj: ObjectRecord, prv: list[Source], *,
                    time_proc: float | None = None,
                    reliability: tuple[float | None, str | None] = (None, None),
                    detections: list[Source] | None = None,
-                   pipeline_version: str | None = None) -> dict[str, Any]:
+                   pipeline_version: str) -> dict[str, Any]:
     """`dev`'s ``assemble_alert_for_source``, with the provider's answers passed in.
 
     ``ss_matches`` must come from :func:`~rapidpipe.science.alerts.crossmatch.associate_ss`
@@ -249,7 +249,7 @@ def assemble_alert(source: Source, obj: ObjectRecord, prv: list[Source], *,
     the history is within the window.
 
     ``pipeline_version`` is the set's, given by the packet stage (its
-    ``pipeline_version``); None sends it null.
+    ``pipeline_version``); required, as the field is never null.
     """
     source.aid = obj.aid
     if time_proc is None:

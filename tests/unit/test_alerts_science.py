@@ -34,6 +34,9 @@ WIRE_NAMES = {"program_id": "program", "execution_plan": "plan", "obs_pass": "pa
               "segment": "segment", "observation": "observation", "visit": "visit",
               "exposure": "exposure", "observation_id": "observationId"}
 
+#: A set's pipelineVersion, the image's commit cut to 8 hex.
+PIPELINE_VERSION = "8ac9aa58"
+
 
 def _source(sid, **overrides):
     row = {"sid": sid, "source_job": 77, "expid": 1234, "sca": 7, "mjdobs": 61273.125, "ra": 269.45,
@@ -188,7 +191,8 @@ def _alert(sid=1, *, prv=(), cutout=None, source=None, reliability=(None, None))
     ss = crossmatch.associate_ss(source, None)
     return assemble.assemble_alert(source, obj, list(prv), ss_matches=ss, ref_matches=None,
                                    ned_matches=None, cutouts=Cutouts(difference=cutout),
-                                   time_proc=61274.0, reliability=reliability)
+                                   time_proc=61274.0, reliability=reliability,
+                                   pipeline_version=PIPELINE_VERSION)
 
 
 def test_assemble_alert_is_devs_packet():
@@ -254,7 +258,8 @@ def test_the_statistics_are_over_the_detections_given_not_the_windowed_history()
     source = _source(1)
     obj = ObjectRecord.from_row(_object_row(900, 1, meanra=269.4501, meandec=-28.7701), strict=True)
     alert = assemble.assemble_alert(source, obj, [], ss_matches=None, ref_matches=None, ned_matches=None,
-                                    cutouts=Cutouts(), time_proc=61274.0, detections=[source, old])
+                                    cutouts=Cutouts(), time_proc=61274.0, detections=[source, old],
+                                    pipeline_version=PIPELINE_VERSION)
     assert alert["diaObject"]["F184PsfFluxNdata"] == 2 and alert["diaObject"]["F184PsfFluxMean"] == 200.0
     assert alert["diaObject"]["firstDiaSourceMjd"] == 60000.0   # the real first, outside prv's window
     assert alert["diaObject"]["lastDiaSourceMjd"] == 61273.125
@@ -285,13 +290,15 @@ def test_a_forced_measurement_carries_its_fit_flags():
     assert record["psfFitFlags"] == 4 | 65536
 
 
-def test_the_alert_carries_the_pipeline_version_it_is_given_and_null_without_one():
-    assert _alert()["pipelineVersion"] is None
+def test_the_alert_carries_the_pipeline_version_it_is_given_and_requires_one():
     source, obj = _source(1, aid=900), ObjectRecord.from_row(_object_row(900, 1), strict=True)
     alert = assemble.assemble_alert(source, obj, [], ss_matches=None, ref_matches=None, ned_matches=None,
                                     cutouts=Cutouts(), time_proc=61274.0, pipeline_version="8ac9aa58")
     assert alert["pipelineVersion"] == "8ac9aa58"
     assert "observationReason" not in alert and "targetName" not in alert
+    with pytest.raises(TypeError, match="pipeline_version"):
+        assemble.assemble_alert(source, obj, [], ss_matches=None, ref_matches=None,  # type: ignore[call-arg]
+                                ned_matches=None, cutouts=Cutouts(), time_proc=61274.0)
 
 
 def test_each_detection_carries_its_own_dataset_and_the_alert_none():
@@ -301,7 +308,8 @@ def test_each_detection_carries_its_own_dataset_and_the_alert_none():
     source, obj = _source(1, aid=900), ObjectRecord.from_row(_object_row(900, 1), strict=True)
     earlier = _source(2, aid=900, dataset="flight-1049-ss-ee", mjdobs=61270.0)
     alert = assemble.assemble_alert(source, obj, [earlier], ss_matches=None, ref_matches=None,
-                                    ned_matches=None, cutouts=Cutouts(), time_proc=61274.0)
+                                    ned_matches=None, cutouts=Cutouts(), time_proc=61274.0,
+                                    pipeline_version=PIPELINE_VERSION)
     assert alert["diaSource"]["dataset"] == "flight-1049"
     assert [p["dataset"] for p in alert["prvDiaSources"]] == ["flight-1049-ss-ee"]
     assert "dataset" not in alert
@@ -311,12 +319,38 @@ def test_each_detection_carries_its_own_dataset_and_the_alert_none():
     assert forced["dataset"] == "flight-1049"
 
 
+def test_an_unfitted_source_sends_null_psf_fields_and_its_aperture_flux():
+    unfitted = _source(1, fluxfit=None, fluxerr=None, flags=None, apflux=40.0, apfluxerr=4.0, aid=900)
+    alert = _alert(source=unfitted)
+    fastavro.validation.validate(alert, assemble.load_schema(), raise_errors=True)
+    record = alert["diaSource"]
+    assert (record["psfFlux"], record["psfFluxErr"], record["snr"], record["psfFitFlags"]) == (None,) * 4
+    assert (record["apFlux"], record["apFluxErr"]) == (40.0, 4.0)
+    assert alert["diaObject"]["F184PsfFluxNdata"] is None          # no PSF flux to count
+
+
+def test_a_catalogs_unknown_flags_are_sent_null_not_false_or_0():
+    from rapidpipe.science.alerts.records import GaiaMatch, LvsMatch
+
+    source, obj = _source(1, aid=900), ObjectRecord.from_row(_object_row(900, 1), strict=True)
+    alert = assemble.assemble_alert(
+        source, obj, [], ss_matches=None, ref_matches=None, ned_matches=None, cutouts=Cutouts(),
+        time_proc=61274.0, pipeline_version=PIPELINE_VERSION,
+        gaia_matches=[GaiaMatch(source_id=42, ra=269.45, dec=-28.77, sep=0.1, pa=10.0)],
+        lvs_matches=[LvsMatch(prefname="G1", ra=269.45, dec=-28.77, sep=3.0, pa=20.0)])
+    fastavro.validation.validate(alert, assemble.load_schema(), raise_errors=True)
+    gaia, lvs = alert["gaiaMatches"][0], alert["lvsMatches"][0]
+    assert {gaia[k] for k in ("variable", "nonSingleStar", "inQsoCandidates", "inGalaxyCandidates",
+                              "duplicatedSource", "ipdFracMultiPeak")} == {None}
+    assert (lvs["zQual"], lvs["diamQual"]) == (None, None)
+
+
 def test_the_alert_carries_the_time_it_was_assembled_as_its_diasource_does():
     alert = _alert()
     assert alert["timeProcessedMjd"] == alert["diaSource"]["timeProcessedMjd"]
     source, obj = _source(1, aid=900), ObjectRecord.from_row(_object_row(900, 1), strict=True)
     alert = assemble.assemble_alert(source, obj, [], ss_matches=None, ref_matches=None, ned_matches=None,
-                                    cutouts=Cutouts(), time_proc=61274.5)
+                                    cutouts=Cutouts(), time_proc=61274.5, pipeline_version=PIPELINE_VERSION)
     assert alert["timeProcessedMjd"] == alert["diaSource"]["timeProcessedMjd"] == 61274.5
 
 

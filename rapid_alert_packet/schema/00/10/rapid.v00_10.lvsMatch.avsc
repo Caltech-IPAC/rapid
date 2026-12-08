@@ -68,7 +68,11 @@
         },
         {
             "name": "zQual",
-            "type": "boolean",
+            "type": [
+                "null",
+                "boolean"
+            ],
+            "default": null,
             "doc": "NED-LVS flags the redshift as unreliable"
         },
         {
@@ -127,7 +131,11 @@
         },
         {
             "name": "diamQual",
-            "type": "boolean",
+            "type": [
+                "null",
+                "boolean"
+            ],
+            "default": null,
             "doc": "NED-LVS flags the diameter as highly uncertain"
         },
         {
