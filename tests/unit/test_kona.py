@@ -20,6 +20,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+import logging
 import math
 import os
 import sys
@@ -309,6 +310,19 @@ def test_ingest_day_writes_the_states_the_hg_table_and_the_record(tmp_path, monk
     Orbits.desig = ["433"]
     assert kona.ingest_day(str(tmp_path / "ss"), "20271007", **INGEST) == record
     assert [s.desig for s in reader.load("20271007")[0]] == ["433", "2024 AB"]
+
+
+def test_ketes_log_records_reach_the_pipelines_handlers(caplog):
+    """kete's set_logging() gives its logger a stream handler at import; it is removed, so the
+    records propagate to the pipeline's handlers and are written once, in its format."""
+    kete_log = logging.getLogger("kete")
+    kete_log.addHandler(logging.StreamHandler())          # what kete's import does
+    kete_log.setLevel(logging.INFO)
+    kona._route_kete_logging()
+    assert kete_log.handlers == [] and kete_log.propagate
+    with caplog.at_level(logging.INFO, logger="kete"):
+        logging.getLogger("kete.cache").info("Loaded 7 kernels")
+    assert [r.getMessage() for r in caplog.records] == ["Loaded 7 kernels"]
 
 
 def test_the_orbit_table_converts_on_either_kete_line():
