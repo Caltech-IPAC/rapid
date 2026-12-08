@@ -21,6 +21,18 @@
 # as it stands, matching build.sh's own uncommitted-scratch-run allowance
 # elsewhere in this project.
 #
+# The consumer gate: once the image is built, this script runs it twice
+# with consumer-gate.py mounted in (that file's header says what it
+# proves): once with the host's network, to read the kete kernel set and
+# the real/bogus model from the stores the shipped settings name, with the
+# credentials and region of whoever runs the build; then with no network
+# and the host's strace mounted in, to run the real consumers traced. A
+# gate that fails removes the image's tag and exits 1, so a caller that
+# stops on this script's failure (rapid_systems' pipeline-build, the one
+# build path of a release image) has nothing to push. Only
+# --install-requirements, the CI stand-in, builds without it: that base has
+# no kernel set, model or credentials to read them.
+#
 # Filtering: this script archives the requested commit into a temporary
 # src/ in the build context, which the Containerfile mounts at /code to install
 # from and copies only cdf/, modules/zogy and modules/sfft of to /code
@@ -66,7 +78,8 @@ usage: build.sh <git-ref> [--base <image-ref>] [--tag <name>]
   --install-requirements   install requirements.txt into the base at build
                             time; only for a stand-in base with no science
                             stack (see .github/workflows/container.yml).
-                            Never use for a release build.
+                            Never use for a release build: it is also the
+                            one build that skips the consumer gate.
   --allow-dirty            build the working tree as-is even if it has
                             uncommitted changes
   --python <path>          the base image's Python interpreter path
@@ -141,8 +154,11 @@ build_date="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 build_context="$script_dir"
 src_dir="${build_context}/src"
 
+gate_dir=""
+
 cleanup() {
   rm -rf "$src_dir"
+  if [ -n "$gate_dir" ]; then rm -rf "$gate_dir"; fi
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
@@ -189,6 +205,35 @@ echo "build.sh: building ${tag} with ${engine} (base ${base_image}, source ${sou
   -f "${script_dir}/Containerfile" \
   -t "${tag}" \
   "${build_context}"
+
+# The consumer gate (this file's header, and consumer-gate.py's). Its
+# output goes to standard error: standard output is the three lines below.
+gate() {
+  "$engine" run --rm --security-opt label=disable --entrypoint "$python_path" \
+    -v "${script_dir}/consumer-gate.py:/gate/consumer-gate.py:ro" \
+    -v "${gate_dir}:/gate/inputs" "$@" >&2
+}
+if [ "$install_requirements" -eq 1 ]; then
+  echo "build.sh: a stand-in build: the consumer gate is not run" >&2
+else
+  echo "build.sh: running the consumer gate on ${tag} ..." >&2
+  gate_dir="$(mktemp -d)"
+  gate_passed=0
+  if ! tracer="$(command -v strace)"; then
+    echo "build.sh: no strace on this host, so the consumer gate cannot run" >&2
+  elif gate --network=host -e AWS_DEFAULT_REGION -e AWS_REGION \
+         -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN \
+         "${tag}" /gate/consumer-gate.py fetch /gate/inputs &&
+       gate --network=none -v "${tracer}:/gate/strace:ro" \
+         "${tag}" /gate/consumer-gate.py run /gate/inputs --strace /gate/strace; then
+    gate_passed=1
+  fi
+  if [ "$gate_passed" -ne 1 ]; then
+    echo "build.sh: the consumer gate did not pass: removing ${tag}" >&2
+    "$engine" rmi "${tag}" >&2 || true
+    exit 1
+  fi
+fi
 
 image_id="$("$engine" images --no-trunc --format '{{.ID}}' "${tag}" | head -n1)"
 
