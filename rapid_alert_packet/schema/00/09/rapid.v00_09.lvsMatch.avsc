@@ -8,17 +8,17 @@
         {
             "name": "prefName",
             "type": "string",
-            "doc": "NED preferred object name; joins nedMatch.prefName"
+            "doc": "NED preferred object name (NED-LVS objname)"
         },
         {
             "name": "ra",
             "type": "double",
-            "doc": "Right ascension of the galaxy; ICRS [deg]"
+            "doc": "Right ascension of the NED object; ICRS [deg]"
         },
         {
             "name": "dec",
             "type": "double",
-            "doc": "Declination of the galaxy; ICRS [deg]"
+            "doc": "Declination of the NED object; ICRS [deg]"
         },
         {
             "name": "sep",
@@ -28,16 +28,16 @@
         {
             "name": "pa",
             "type": "float",
-            "doc": "Position angle from the triggering source to the galaxy, East of North [deg]"
+            "doc": "Position angle from the triggering source to the NED object, East of North [deg]"
         },
         {
-            "name": "objType",
+            "name": "type",
             "type": [
                 "null",
                 "string"
             ],
             "default": null,
-            "doc": "NED preferred object type (G, GPair, ...)"
+            "doc": "NED preferred object type (NED-LVS objtype), e.g. G, GPair, QSO (null=unclassified)"
         },
         {
             "name": "z",

@@ -747,7 +747,7 @@ _NED_SRC = ("Computed at assembly from the local NED copy (crossmatch.match_nedc
 
 NED_MATCH_PARAMS = (
     # NED has no stable numeric object id in this product, so the name is the key.
-    Param("prefName",      "string",           "NED preferred object name; the key for any NED lookup",
+    Param("prefName",      "string",           "NED preferred object name",
                         IMPLEMENTED, _NED_SRC, attr="prefname"),
     Param("ra",            "double",           "Right ascension of the NED object; ICRS [deg]",
                         IMPLEMENTED, _NED_SRC),
@@ -790,18 +790,19 @@ _LVS_SRC = "computed at assembly from the local NED-LVS table (crossmatch.match_
 
 LVS_MATCH_PARAMS = (
     # NED-LVS's objname: the same name as nedMatch.prefName, so the two arrays join by it.
-    Param("prefName",      "string",           "NED preferred object name; joins nedMatch.prefName",
+    Param("prefName",      "string",           "NED preferred object name (NED-LVS objname)",
                         IMPLEMENTED, _LVS_SRC, attr="prefname"),
-    Param("ra",            "double",           "Right ascension of the galaxy; ICRS [deg]",
+    Param("ra",            "double",           "Right ascension of the NED object; ICRS [deg]",
                         IMPLEMENTED, _LVS_SRC),
-    Param("dec",           "double",           "Declination of the galaxy; ICRS [deg]",
+    Param("dec",           "double",           "Declination of the NED object; ICRS [deg]",
                         IMPLEMENTED, _LVS_SRC),
     Param("sep",           "float",            "Angular separation from the triggering source position [arcsec]",
                         IMPLEMENTED, _LVS_SRC),
-    Param("pa",            "float",            "Position angle from the triggering source to the galaxy, "
+    Param("pa",            "float",            "Position angle from the triggering source to the NED object, "
                                                "East of North [deg]",
                         IMPLEMENTED, _LVS_SRC),
-    Param("objType",       ["null", "string"], "NED preferred object type (G, GPair, ...)",
+    Param("type",          ["null", "string"], "NED preferred object type (NED-LVS objtype), e.g. G, GPair, QSO "
+                                               "(null=unclassified)",
                         IMPLEMENTED, _LVS_SRC, attr="objtype"),
     Param("z",             ["null", "float"],  "NED-LVS fiducial redshift, heliocentric",
                         IMPLEMENTED, _LVS_SRC),

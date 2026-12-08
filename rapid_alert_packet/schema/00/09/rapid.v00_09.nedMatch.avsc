@@ -8,7 +8,7 @@
         {
             "name": "prefName",
             "type": "string",
-            "doc": "NED preferred object name; the key for any NED lookup"
+            "doc": "NED preferred object name"
         },
         {
             "name": "ra",
