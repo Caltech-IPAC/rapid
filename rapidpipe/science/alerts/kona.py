@@ -45,6 +45,15 @@ is not imported. ``requirements.txt`` pins kete 3.3.0, and the port also
 runs on the 1.x line: :func:`_table_to_states` is the one call that moved
 (``mpc.table_to_states`` became ``conversion.table_to_states`` in 2.0.0).
 A day's states parquet is read by the kete that wrote it.
+
+NOTE (Emily, 2026-12-04): "the MPC orbit catalog" is `dev`'s name, but the
+orbits are not the Minor Planet Center's. The table :func:`ingest_day`
+reads is the one ``kete.horizons.fetch_known_orbit_data()`` asks for, as
+`dev`'s ``rapid_kona.py`` does: JPL's Small-Body Database (SBDB), JPL's own
+orbit fits for the objects the MPC designates, close to the MPC's for
+well-observed asteroids but a different catalog. kete's
+``mpc.fetch_known_orbit_data`` would fetch the MPC's own; switching is a
+science decision, not made here. The designations are the MPC's.
 """
 
 from __future__ import annotations
@@ -53,6 +62,7 @@ import atexit
 import gzip
 import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -82,7 +92,7 @@ DEFAULT_G_PARAM = 0.15
 CONE_RADIUS_DEG = 0.15
 
 #: The Julian dates kete's core planetary kernels (de440s) cover, 1849-12-26 to 2150-01-22. An
-#: orbit whose epoch falls outside (a few hundred ancient comets in the MPC table, "-146 P1"
+#: orbit whose epoch falls outside (a few hundred ancient comets in JPL's SBDB table, "-146 P1"
 #: and the like) cannot be propagated ("SPK files are missing information ... at JD ...",
 #: observed on kete 3.3.0 at JD 2390520.5) and is left out of a day's states, counted in
 #: its record.
@@ -194,7 +204,8 @@ def stage_kernels(location: str, get: Callable[[str], Path] | None = None) -> Pa
 def _kete():
     """kete, imported on first use, its kernel set staged first (:func:`stage_kernels`).
 
-    The one place kete is imported. Without a set named
+    The one place kete is imported, and where its log records are routed
+    (:func:`_route_kete_logging`). Without a set named
     (:func:`use_kernels`), or with one that is not whole, this raises and
     kete is not imported: its import would fetch what is missing.
     """
@@ -206,7 +217,21 @@ def _kete():
         _kete_cache = stage_kernels(locate().rstrip("/"), get)
     os.environ["KETE_CACHE_DIR"] = str(_kete_cache)
     import kete
+    _route_kete_logging()
     return kete
+
+
+def _route_kete_logging() -> None:
+    """kete's log records through the pipeline's handlers (Emily, 2026-12-04).
+
+    kete's ``set_logging()`` runs at import and gives the ``kete`` logger a
+    stream handler of its own, whose lines bypass the pipeline's log
+    format; it is removed so the records propagate to the root's handlers
+    (:func:`rapidpipe.log.configure_root`).
+    """
+    kete_log = logging.getLogger("kete")
+    kete_log.handlers.clear()
+    kete_log.propagate = True
 
 
 def _table_to_states(k, orbits):
