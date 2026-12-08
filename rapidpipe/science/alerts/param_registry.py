@@ -496,6 +496,11 @@ DIA_SOURCE_PARAMS = (
                     IMPLEMENTED, "exposures.exposure", attr="exposure"), #TODO: name something else?
     Param("survey",        ["null", "string"], "Survey title of the program (null=program not associated)",
                     IMPLEMENTED, "surveys.program_title via exposures.program_id", attr="survey"),
+    # The L2 file's meta program category, as the surveys table keeps it (CCS, GAS,
+    # GI, CAL, COM, ENG, ...); SIM for the simulations' negative programs.
+    Param("programCategory", ["null", "string"], "Category of the program, e.g. CCS=core community survey, "
+                                                 "COM=commissioning (null=program not associated)",
+                    IMPLEMENTED, "surveys.category via exposures.program_id", attr="program_category"),
 )
 
 
@@ -540,6 +545,11 @@ DIA_FORCED_SOURCE_PARAMS = (
     Param("pixelAreaFactor",   ["null", "float"], "Pixel area map value at the measured position (null=no map)",
                         IMPLEMENTED, "the L2 file's CRDS area reference (l2files.pixel_area_map), interpolated "
                                      "at the forced position", attr="pixel_area_factor"),
+    # The two fits' masks ORed in packet._measure_image; keeping them apart (Rubin's
+    # psfFlux_flag and scienceFlux_flag) would change the forced table.
+    Param("psfFitFlags",       "long",            "Bitmask of PhotUtils PSFPhotometry fit-condition flags, "
+                                                  "the difference and science fits combined (65536=non-finite fit)",
+                        IMPLEMENTED, "forced.flags (forced_phot.FLAG_NONFINITE is 1 << 16)", attr="flags"),
     # TODO (2026-09-29): decide where the forced-position reference flux lives.
     # Not here for now. It is one number per object per band (per reference
     # version), so the natural home is the diaObject record; the case for
@@ -943,8 +953,12 @@ ALERT_PARAMS = (
     # --- Provenance ---------------------------------------------------------
     Param("schemaVersion",  ["null", "string"], "Version of the alert schema used to serialize this packet",
                         IMPLEMENTED, "param_registry.VERSION (set in assemble.py)"),
-    Param("pipelineVersion", ["null", "string"], "Version of the RAPID pipeline that produced this alert (stub)",
-                        STUB, "pipeline build/release identifier (not plumbed through)"),
+    # The commit alone: rapidpipe.__version__ has stayed 0.1.0 since 2026-09-21 and no
+    # release is cut, so the commit is what tells builds apart (Emily, 2026-12-08).
+    Param("pipelineVersion", ["null", "string"], "Commit of the RAPID pipeline that produced this alert "
+                                                 "(null=not recorded)",
+                        IMPLEMENTED, "stages/packet.py: pipeline_version(), the first 8 hex of "
+                                     "RAPID_SOURCE_REVISION, the commit the image was built from"),
 
     # --- Triggering source detection --------------------------------------------
     # The source set's job and the source's id within the set, packed as
@@ -1030,11 +1044,14 @@ ALERT_PARAMS = (
     Param("cutoutReference",     ["null", "bytes"],   "FITS cutout of reference image (RICE-compressed)",
                         IMPLEMENTED, "cutouts.extract_stamp() in stages/packet.py"),
 
-    # --- Observation metadata (all stubs) ----------------------------------------
-    Param("observationReason",  ["null", "string"],     "Reason for observation (e.g. survey, ToO)",
-                        STUB, "observation metadata (not propagated in pipeline)"),
-    Param("targetName",         ["null", "string"],     "Target name if targeted observation",
-                        STUB, "observation metadata (not propagated in pipeline)"),
+    # --- Observation metadata (dropped, 2026-12-08) --------------------------------
+    # observationReason is diaSource.programCategory, per detection as program and
+    # survey are. No L2 file carries a target name (the nearest cards are the
+    # aperture, WFI_CEN, and TARGRA/TARGDEC).
+    # Param("observationReason",  ["null", "string"],     "Reason for observation (e.g. survey, ToO)",
+    #                     NOT_USED, "replaced by diaSource.programCategory"),
+    # Param("targetName",         ["null", "string"],     "Target name if targeted observation",
+    #                     NOT_USED, "no L2 file carries one"),
 )
 
 

@@ -611,6 +611,17 @@ def test_reliability_is_the_threshold_and_the_models_version_or_the_set_one():
     assert reliability(run) == (0.5134, "named")
 
 
+def test_the_pipeline_version_is_the_images_commit_cut_to_8_hex_and_null_without_one(monkeypatch):
+    from rapidpipe.stages.packet import pipeline_version
+
+    monkeypatch.setenv("RAPID_SOURCE_REVISION", "8ac9aa588e01ab089f096a4ed778b04387c59b02")
+    assert pipeline_version() == "8ac9aa58"
+    monkeypatch.setenv("RAPID_SOURCE_REVISION", "  ")
+    assert pipeline_version() is None
+    monkeypatch.delenv("RAPID_SOURCE_REVISION")
+    assert pipeline_version() is None
+
+
 def _xsource_row(**columns) -> dict:
     """An xsource row as the packet stage reads it, fitted unless ``columns`` say otherwise."""
     return {"source_job": 11, "sid": 3, "x": 50.0, "y": 40.0, "fluxap1": 380.0, "fluxerrap1": 12.0,

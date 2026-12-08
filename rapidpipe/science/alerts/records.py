@@ -124,6 +124,7 @@ class Source:
     exposure: int | None = None
     observation_id: str | None = None
     survey: str | None = None           # surveys.program_title, via program_id
+    program_category: str | None = None  # surveys.category, via program_id
     # real/bogus: the score and label stored with the detection by the
     # science pipeline (sources.rb / sources.rblabel; null = not scored)
     rb: float | None = None

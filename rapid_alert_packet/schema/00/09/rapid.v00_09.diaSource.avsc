@@ -619,6 +619,15 @@
             ],
             "default": null,
             "doc": "Survey title of the program (null=program not associated)"
+        },
+        {
+            "name": "programCategory",
+            "type": [
+                "null",
+                "string"
+            ],
+            "default": null,
+            "doc": "Category of the program, e.g. CCS=core community survey, COM=commissioning (null=program not associated)"
         }
     ]
 }

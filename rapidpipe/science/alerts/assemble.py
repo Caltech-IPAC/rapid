@@ -231,7 +231,8 @@ def assemble_alert(source: Source, obj: ObjectRecord, prv: list[Source], *,
                    forced: list[ForcedPhot] | None = None,
                    time_proc: float | None = None,
                    reliability: tuple[float | None, str | None] = (None, None),
-                   detections: list[Source] | None = None) -> dict[str, Any]:
+                   detections: list[Source] | None = None,
+                   pipeline_version: str | None = None) -> dict[str, Any]:
     """`dev`'s ``assemble_alert_for_source``, with the provider's answers passed in.
 
     ``ss_matches`` must come from :func:`~rapidpipe.science.alerts.crossmatch.associate_ss`
@@ -246,6 +247,9 @@ def assemble_alert(source: Source, obj: ObjectRecord, prv: list[Source], *,
     first and last detection times and per-filter flux statistics are computed (rebuild, not `dev`: `dev` ships
     them null); it defaults to the trigger and ``prv``, the same set when
     the history is within the window.
+
+    ``pipeline_version`` is the set's, given by the packet stage (its
+    ``pipeline_version``); None sends it null.
     """
     source.aid = obj.aid
     if time_proc is None:
@@ -279,7 +283,7 @@ def assemble_alert(source: Source, obj: ObjectRecord, prv: list[Source], *,
 
     alert = {
         "schemaVersion": VERSION,
-        "pipelineVersion": None,
+        "pipelineVersion": pipeline_version,
         "diaSourceId": dia_source_id(source.source_job, source.sid),
         "diaSource": build_dia_source(source),
         "prvDiaSources": prv_dia_sources,
@@ -298,8 +302,6 @@ def assemble_alert(source: Source, obj: ObjectRecord, prv: list[Source], *,
         "cutoutDifference": cutouts.difference,
         "cutoutScience": cutouts.science,
         "cutoutReference": cutouts.template,
-        "observationReason": None,
-        "targetName": None,
     }
 
     expected = {p.name for p in ALERT_PARAMS if p.status is not NOT_USED}

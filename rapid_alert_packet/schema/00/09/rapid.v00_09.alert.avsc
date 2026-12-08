@@ -21,7 +21,7 @@
                 "string"
             ],
             "default": null,
-            "doc": "Version of the RAPID pipeline that produced this alert (stub)"
+            "doc": "Commit of the RAPID pipeline that produced this alert (null=not recorded)"
         },
         {
             "name": "diaSourceId",
@@ -164,24 +164,6 @@
             ],
             "default": null,
             "doc": "FITS cutout of reference image (RICE-compressed)"
-        },
-        {
-            "name": "observationReason",
-            "type": [
-                "null",
-                "string"
-            ],
-            "default": null,
-            "doc": "Reason for observation (e.g. survey, ToO)"
-        },
-        {
-            "name": "targetName",
-            "type": [
-                "null",
-                "string"
-            ],
-            "default": null,
-            "doc": "Target name if targeted observation"
         }
     ]
 }

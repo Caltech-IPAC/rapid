@@ -43,8 +43,9 @@ manifest's ``reads``, which the publisher writes to ``job_inputs``:
   (dataset, expid), the one intake wrote, giving ``exposureTime``, the
   Roman observation identifiers (``program``, ``plan``, ``pass``,
   ``segment``, ``observation``, ``visit``, ``exposure``,
-  ``observation_id``) and, through ``surveys``, ``survey`` (null when the
-  program has no row, as `dev`); ``exposures`` reads, one per exposure;
+  ``observationId``) and, through ``surveys``, ``survey`` and
+  ``programCategory`` (null when the program has no row, as `dev`'s
+  ``survey``); ``exposures`` reads, one per exposure;
 - the forced-photometry window: every difference image of the dataset
   whose difference is official, or the trigger's own, whose L2 ``mjdobs``
   is in ``[trigger - forced_window_days, trigger]`` and whose footprint
@@ -196,6 +197,7 @@ import dataclasses
 import gzip
 import logging
 import math
+import os
 import shutil
 import time
 from collections import Counter
@@ -272,11 +274,12 @@ EXTERNAL_SCHEMA = pa.schema([
 ])
 
 #: A row's band, and from its exposure the exposure time, the Roman observation identifiers and
-#: the program's survey title, as `dev`'s provider selects them (``SOURCE_SELECT``).
+#: the program's survey title and category, as `dev`'s provider selects them (``SOURCE_SELECT``;
+#: the category is not `dev`'s).
 EXPOSURE_COLUMNS = (
     ", f.filter AS band, e.job AS exposure_job, e.exptime,"
     " e.program_id, e.execution_plan, e.pass AS obs_pass, e.segment, e.observation, e.visit,"
-    " e.exposure, e.observation_id, sv.program_title AS survey,"
+    " e.exposure, e.observation_id, sv.program_title AS survey, sv.category AS program_category,"
     " lf.zptmag, lf.pixel_area_map, lf.mjdmid")
 #: The exposure is the official ``exposures`` row of the source's (dataset, expid), the one intake
 #: wrote; the survey is a LEFT JOIN, as `dev`'s, so a program not in ``surveys`` drops nothing.
@@ -1631,6 +1634,17 @@ def run(job: JobContext) -> None:
                                     **{f"packet_{k}": v for k, v in summary["timing_s"].items()}})
 
 
+def pipeline_version() -> str | None:
+    """The alerts' ``pipelineVersion``: the first 8 hex of ``RAPID_SOURCE_REVISION``, else None.
+
+    The image sets it to the commit it was built from; ``rapidpipe``'s own
+    version is not used, as it has stayed 0.1.0 (rapid_docs
+    decision-alert-provenance-fields).
+    """
+    revision = os.environ.get("RAPID_SOURCE_REVISION", "").strip()
+    return revision[:8] or None
+
+
 def reliability(settings: dict) -> tuple[float, str]:
     """A scored trigger's ``(reliabilityThreshold, reliabilityVersion)``, `dev`'s ``[ALERTS]`` rule.
 
@@ -1717,6 +1731,7 @@ def write_set(read: Read, settings: dict, path: Path, prefix: str, dataset: str,
     t0 = time.perf_counter()
     with step("assembly"):
         schema = load_schema()
+        version = pipeline_version()  # one for the set
         name = f"{read.key['expid']}-{read.key['sca']}-{read.key['fid']}.avro"
         (path / "packets").mkdir()
         avro = path / "packets" / name
@@ -1751,7 +1766,8 @@ def write_set(read: Read, settings: dict, path: Path, prefix: str, dataset: str,
                                        gaia_matches=gaia_matches,
                                        cutouts=cutouts, forced=forced, time_proc=time_proc,
                                        reliability=reliability,
-                                       detections=detections_of((read.source_job, source), members))
+                                       detections=detections_of((read.source_job, source), members),
+                                       pipeline_version=version)
                 container.write(alert)
                 container.flush()  # one record per block: the index's locator is exact
                 order.append((source, aid))

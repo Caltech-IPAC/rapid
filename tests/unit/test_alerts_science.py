@@ -42,7 +42,7 @@ def _source(sid, **overrides):
            "hp6": 1, "hp9": 2, "pid": 4242, "isdiffpos": True, "qfit": 0.1, "cfit": 0.1,
            "redchi": 1.0, "npixfit": 25, "sharpness": 0.5, "roundness1": 0.0,
            "roundness2": 0.0, "peak": 12.0, "apflux": None, "apfluxerr": None, "exptime": 139.8, "mjdmid": None, **IDENTIFIERS,
-           "survey": "SOCSIMS", "rb": None, "rblabel": None,
+           "survey": "SOCSIMS", "program_category": "SIM", "rb": None, "rblabel": None,
            "zptmag": 25.801, "pixel_area_map": "roman_wfi_area_0085.asdf", "elongation": 1.1}
     row.update(overrides)
     return Source.from_row(row, strict=True)
@@ -261,16 +261,37 @@ def test_the_statistics_are_over_the_detections_given_not_the_windowed_history()
     assert (alert["diaObject"]["meanRa"], alert["diaObject"]["meanDec"]) == (269.4501, -28.7701)
 
 
-def test_the_diasource_carries_the_exposures_identifiers_and_the_survey():
+def test_the_diasource_carries_the_exposures_identifiers_and_the_survey_and_its_category():
     alert = _alert()
     assert {wire: alert["diaSource"][wire] for wire in WIRE_NAMES.values()} == {
         WIRE_NAMES[k]: v for k, v in IDENTIFIERS.items()}
-    assert alert["diaSource"]["survey"] == "SOCSIMS"
+    assert (alert["diaSource"]["survey"], alert["diaSource"]["programCategory"]) == ("SOCSIMS", "SIM")
 
 
-def test_a_program_with_no_surveys_row_gives_survey_null():
-    source = _source(1, survey=None, aid=900)
-    assert assemble.build_dia_source(source)["survey"] is None
+def test_a_program_with_no_surveys_row_gives_survey_and_category_null():
+    source = _source(1, survey=None, program_category=None, aid=900)
+    record = assemble.build_dia_source(source)
+    assert (record["survey"], record["programCategory"]) == (None, None)
+
+
+def test_a_forced_measurement_carries_its_fit_flags():
+    from rapidpipe.science.alerts import forced as fp
+    from rapidpipe.science.alerts.records import ForcedPhot
+
+    flags = 4 | fp.FLAG_NONFINITE                       # a photutils bit and ours, as packet ORs them
+    record = assemble.build_dia_forced_source(ForcedPhot(
+        forced_id=1, aid=900, expid=1234, sca=7, ra=269.45, dec=-28.77, mjdobs=61273.125,
+        time_proc=61274.0, band="F184", flux=None, fluxerr=None, flags=flags))
+    assert record["psfFitFlags"] == 4 | 65536
+
+
+def test_the_alert_carries_the_pipeline_version_it_is_given_and_null_without_one():
+    assert _alert()["pipelineVersion"] is None
+    source, obj = _source(1, aid=900), ObjectRecord.from_row(_object_row(900, 1), strict=True)
+    alert = assemble.assemble_alert(source, obj, [], ss_matches=None, ref_matches=None, ned_matches=None,
+                                    cutouts=Cutouts(), time_proc=61274.0, pipeline_version="8ac9aa58")
+    assert alert["pipelineVersion"] == "8ac9aa58"
+    assert "observationReason" not in alert and "targetName" not in alert
 
 
 def test_a_negative_source_carries_its_fluxes_and_snr_negative_on_the_wire():
