@@ -335,6 +335,7 @@ regression), run 158 (FAIL on the consumer only: the gate holds all but one of i
 | forced-step-profile | the packet job's forced step profiled on run 298's terminated job 234033, replayed read-only on its recorded inputs with its window as official at its start (1,444 images, the job's log's 1,298 measured images matched in order): 164.3 MB of S3 per window image is the whole gzipped difference, uncertainty and science image; the science image's `error_array` took 2.00 s of 4.35 s per image (two full-image spline zooms, one never read). The error is now computed only about the positions (rapid 689) and two images are fetched ahead (rapid 690): forced step 3.29 → 2.24 s per image on one CPU, `forced.parquet` byte-equal on the whole job; S3 bytes unchanged; 56 % of the job's rows were measured more than once in the run | run 298 (job 234033, replayed, nothing published) | rapid 689, 690; `<outputs root>/298/qa/forced-step-profile/` |
 | reuse-read-rewrite | the packet stage's reuse read (`REUSE_SQL`) probes each `forced_*` child's `aid` index once per distinct object (`LATERAL`, `OFFSET 0`, `ctid` carried out for the order), because `aid` is a position hash and earlier runs' rows of the same stars made the planner scan whole children (run 306: about 4,950 passes over 34 children). Shown on packet job 257648 of run 306, replayed read-only in one `REPEATABLE READ` snapshot on its six children, not proved for every job and child: rows equal in number, content and order on all six (1,464,571); every child's access node an Index Scan on its `aid` index with `aid` equated to the outer object (1,788 probes); buffers 4,589,936 → 223,510, the two scanned children 2,024,382 → 46,967 and 2,483,398 → 40,878, the four bitmap children 3,500 to 25,400 higher (a merge join over the open `packets` bindings and two sorts spilling to temp, outside the child). Not yet run on Batch | run 306 (job 257648, replayed, nothing published) | rapid 694; `<outputs root>/306/qa/reuse-read-rewrite/` |
 | loop-drain | `rapidpipe loop` drains on request: sent SIGUSR1 (under systemd `systemctl --user kill --kill-whom=main --signal=USR1 <unit>`, the loop the unit's main process) it submits no further psf, intake, reference or difference job, the rest of a pass under way included, reruns a dead difference or packet job and no other, keeps submitting the packet job of every difference that publishes, and exits 2 (1 with a failed or refused job) once nothing of the run is pending and no packet job is left, its last stderr line the counts left; every pass from the signal reports `"draining": true` and `left` by stage, a pass before it neither; `--once`, `--stage` and `--dry-run` take no drain, SIGTERM and SIGINT unchanged. Unit tests only (twelve cases); the proof on Batch is loop-drain's task 2. Run 310's loop (kepler-baseline) showed no loop defect: its `--dates` window planned exactly 4,045 differences and drained, exit 1 on its known failures, no rerun in 118 passes; its guard's stop, `systemctl stop` of the loop unit, is what the drain replaces | none (310 read) | PR 703; this PR; rapid_docs 259 |
+| outside-data-stsci | No pipeline job fetches a reference file from STScI: the psf job's ePSF, the intake's distortion file and the packet job's pixel area maps are read from the pipeline's own write-once reference store (the bucket the SSM parameter `/rapid/pipeline/s3/catalogs-bucket` names, under `crds/epsf`, `crds/area`, `crds/distortion`), the flight intake chooses its map from the store's dated index, and `python -m rapidpipe.science.catalogs.store sync-crds --dest <store>` supplies it, one serial process. A missing ePSF or distortion file fails its job by name; a missing map leaves the set issued by zero point alone with the map and images in the manifest. The store holds 567 objects, 42.8 GB: the operational context `roman_0104` (144 ePSF, 90 area, 90 distortion, 15.7 GB) and `roman_0077` (152 ePSF, 90 distortion, 27.1 GB), copied as well because the SOC simulations and program 1049 name its files. On image `31e9f095…-d156d1cb` (`sha256:c457f0b3…`, `rapid-pipeline:17`): flight 1049's four F158 WFI02 epochs (run 323: ePSF `0239` and area map `0082` from the store, the map chosen from the index; 634 packets) and GBTDS gb3 (run 324: ePSF `0147`, distortion `0006`; 6,000 packets, each set's images listed zero-point-only under a null map, a simulation naming none), both CLEAN, run 323 with `min_coverage_fraction` 0.2, a measured reference PSF and the gate's usable fraction at 0.7, run 324 with the gate's fatal mask 0. Runs 318 and 321 are run 323's sample ended early (reference held on coverage 0.338 < 0.5; the difference refusing the imported 25 px reference PSF set against the psf job's 61 px science PSF) and runs 322 and 320 the two samples with their sets held by the gate (validate 6/6, consumer 0/0). VPC flow log, the six runs' 51 job attempts on four nodes, their interfaces taken from the jobs: 0 records naming `130.167.0.0/16` on the nodes' interfaces, accepted or rejected, every 600 s bin with records; the two busy nodes' 29 SKIPDATA windows read at the NAT gateway (the Batch subnets' one route out, its records complete), which shows 0 records to the three addresses `roman-crds.stsci.edu` resolves to and 6,482 to four MAST addresses, 6,480 matched flow for flow to a teammate's workstation's own records and one 215-byte exchange attributed, not matched. Not shown: a large run (the first after promotion), and production, which reads the store only once promoted to an image of `8a37bdf2` or later; a run pinned to an earlier revision still fetches | 318, 320 to 324 | PR 716; this PR; rapid_systems 630; `<outputs root>/324/qa/outside-data-stsci/` |
 
 ## Current procedure
 
@@ -489,6 +490,24 @@ at `run create`, so a run that will also difference locally is created
 with them. The difference stage refuses an `l2files` input keyed under
 another dataset.
 
+**Reference files.** A job reads its ePSF, distortion file and pixel
+area maps from the reference store and from nowhere else: the bucket the
+SSM parameter `/rapid/pipeline/s3/catalogs-bucket` names, under
+`crds/epsf`, `crds/area` and `crds/distortion`, with no `--set` at `run
+create` (`[psf] epsf_cache`, `[pixel_area_map] store` and `[crds_store]
+root` remain a run's own overrides). The store is supplied by
+`python -m rapidpipe.science.catalogs.store sync-crds --dest
+s3://<the catalogs bucket>/crds`, the admin host's daily job, which
+copies what the operational CRDS context names and the store lacks, one
+file at a time, and writes a new dated area index when the selection
+changed; nothing in the store is replaced. A psf job or an intake whose
+file the store lacks fails naming it: an Operator runs `sync-crds
+--context <the context that lists it>` once and resubmits the job
+(`roman_0077` is stored for the SOC simulations and program 1049). A
+packet set whose map is missing is issued by zero point alone and its
+manifest's `packet.calibration.zero_point_only` lists the map and the
+images.
+
 **The check.** `scripts/check_run.sh --run $RUN --inspect DIR` runs
 `inspect_run.py` (the quality numbers and gallery), `validate_run.py`,
 `read_packets.py` on every bound set and `consume_packets.py`, and prints
@@ -625,6 +644,12 @@ run 71's source root.
 Carried from part 13's results (through PR 471), with the earlier parts'
 items no later part closed; each names where its numbers are.
 
+- **The reference store in production** (outside-data-stsci): the
+  production image still fetches from STScI until it is promoted to an
+  image of `8a37bdf2` or later, the admin host's daily `sync-crds` job
+  arrives with the next fleet release, and the flow-log count on a
+  large run is not yet taken (read the NAT gateway's records beside
+  the nodes': the busiest nodes' own are the ones the log skips).
 - **The nightly drift has no baseline**: its comparator runs 238 and
   239 went with `public` on 2026-11-14 (cutover-db-window-2), and
   `rapid-op-nightly-drift` stays disabled (Ben, 2026-11-14 07:29 UTC)
