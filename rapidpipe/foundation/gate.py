@@ -28,6 +28,13 @@ mask, 253952, is bits 13 to 17, the five checks the gate made on
 - 16, 17: ``core_fraction`` or ``ring_fraction`` beyond
   ``core_fraction_max_abs`` or ``ring_fraction_max_abs`` in absolute value.
 
+Bits 18 to 21 grade the resampled reference's PSF and are outside the
+shipped mask (decision-infobitssci-refpsf-bits, 2026-12-08): ``refpsf_stars``
+below ``refpsf_stars_min``; ``ref_sci_added_variance_px2``,
+``ref_sigma_px**2 - sci_star_sigma_px**2``, below
+``ref_sci_added_variance_min_px2`` or above ``ref_sci_added_variance_max_px2``;
+``psf_centroid_offset_radial_px`` above ``psf_centroid_offset_radial_px_max``.
+
 Every bound is the difference's own, read against no other job, so a run's
 first epoch is judged as its last is (decision-gate-xsources-fraction). A
 number the difference job could not compute sets no bit. Nothing is deleted
@@ -51,7 +58,10 @@ DEFAULTS = {"fatal_infobitssci_bit_mask": 253952,
             "sciimage_fwhm_max": 5.0, "maglim_min": 22.0, "sfft_n_pos_sxcat_sources_min": 1000,
             "usable_fraction_min": 0.9, "registration_max_px": 0.25,
             "snr_gt20_fraction_max": 0.32, "snr_gt20_min_read": 100,
-            "core_fraction_max_abs": 0.025, "ring_fraction_max_abs": 0.015}
+            "core_fraction_max_abs": 0.025, "ring_fraction_max_abs": 0.015,
+            "refpsf_stars_min": 20, "ref_sci_added_variance_min_px2": 0.15,
+            "ref_sci_added_variance_max_px2": 0.50,
+            "psf_centroid_offset_radial_px_max": 0.05}
 
 
 def thresholds(settings: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -72,7 +82,7 @@ def thresholds(settings: dict[str, Any] | None = None) -> dict[str, Any]:
 
 
 def grade(measured: dict[str, Any], settings: dict[str, Any] | None = None) -> int:
-    """The ``infobitssci`` bits 6 to 17 of one difference, each set when its condition holds.
+    """The ``infobitssci`` bits 6 to 21 of one difference, each set when its condition holds.
 
     Parameters
     ----------
@@ -82,8 +92,10 @@ def grade(measured: dict[str, Any], settings: dict[str, Any] | None = None) -> i
         [arcsec], ``sciimage_maglim`` [mag], ``sfft_n_pos_sxcat_sources``,
         ``refpsf_failed`` (bool), ``usable_fraction``, ``registration_px``
         [pixels], ``n_xsources_read_positive``, ``n_xsources_snr_gt20``,
-        ``core_fraction`` and ``ring_fraction``. A number absent or None sets
-        no bit.
+        ``core_fraction``, ``ring_fraction``, ``refpsf_stars``,
+        ``ref_sci_added_variance_px2`` [pixels^2] and ``psf_centroid_offset_radial_px``
+        [pixels].
+        A number absent or None sets no bit.
     settings : dict, optional
         The run's ``[gate]`` table (:func:`thresholds`).
 
@@ -116,6 +128,10 @@ def grade(measured: dict[str, Any], settings: dict[str, Any] | None = None) -> i
              and count > float(t["snr_gt20_fraction_max"]) * read),
         16: "core_fraction" in m and abs(m["core_fraction"]) > float(t["core_fraction_max_abs"]),
         17: "ring_fraction" in m and abs(m["ring_fraction"]) > float(t["ring_fraction_max_abs"]),
+        18: below("refpsf_stars", "refpsf_stars_min"),
+        19: below("ref_sci_added_variance_px2", "ref_sci_added_variance_min_px2"),
+        20: above("ref_sci_added_variance_px2", "ref_sci_added_variance_max_px2"),
+        21: above("psf_centroid_offset_radial_px", "psf_centroid_offset_radial_px_max"),
     }
     return sum(1 << bit for bit, holds in conditions.items() if holds)
 

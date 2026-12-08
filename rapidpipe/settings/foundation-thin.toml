@@ -405,6 +405,31 @@ core_fraction_max_abs = 0.025
 ring_fraction_max_abs = 0.015
 usable_fraction_min = 0.9
 registration_max_px = 0.25
+#
+# Bits 18 to 21, the resampled reference's PSF as the difference job
+# measures it under every [difference] reference_psf mode (rapid_docs
+# decision-infobitssci-refpsf-bits, Russ Laher, 2026-12-08): bit 18 when
+# refpsf_stars, the stars its PSF is built from, is below refpsf_stars_min
+# (on too few stars, the stars that passed the cuts); bits 19 and 20 when
+# ref_sci_added_variance_px2, ref_sigma_px**2 - sci_star_sigma_px**2 (the
+# chosen stars' median sigma on the resampled reference less the science
+# image's own stars' at the same positions), the blur the coadd and the
+# resample added, is below ref_sci_added_variance_min_px2 or above
+# ref_sci_added_variance_max_px2 px^2; bit 21 when
+# psf_centroid_offset_radial_px, sqrt(psf_centroid_offset_x_px**2 +
+# psf_centroid_offset_y_px**2), the reference stamp's centroid off the
+# science stamp's, is above psf_centroid_offset_radial_px_max px. The bits
+# are outside fatal_infobitssci_bit_mask. The measurement fails below 10
+# stars (refpsf.MIN_STARS), with bit 12; 20 also sets bit 18 on a
+# measurement built from 10 to 19 stars. The added variance's bounds bracket
+# the one measurement, 0.30 px^2 (run 17 pass 4, F146 SCA 8: awaicgen 0.173
+# and SWarp BILINEAR 0.131), at half and about 1.7 times; LANCZOS3 added
+# 0.13 in all, below the minimum. The ruling's values, to be set from the
+# per-filter distribution diffimmeta records.
+refpsf_stars_min = 20
+ref_sci_added_variance_min_px2 = 0.15
+ref_sci_added_variance_max_px2 = 0.50
+psf_centroid_offset_radial_px_max = 0.05
 
 [kafka]
 # New, not dev's: `rapidpipe publish` produces official packet sets to the

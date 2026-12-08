@@ -80,7 +80,9 @@ manifest's ``refpsf`` records the mode, and with a set the set's name, the
 ``psfs`` row used (``psfid``, ``filename``, ``checksum``) and, for
 ``"measured"``, ``fallback`` (with ``fallback_psf``, ``set`` or ``science``); under every
 mode ``measure_error``, and under ``"science"`` and ``"precomputed"`` the measurement's
-``measured_stars`` and ``measured_sigma_px``. `dev` uses a static
+``measured_stars`` and ``measured_sigma_px``; and under every mode ``measurement``, the
+measurement's numbers (:func:`refpsf_numbers`), which ``diffimmeta`` holds and
+``infobitssci`` bits 18 to 21 grade (rapid_docs decision-infobitssci-refpsf-bits). `dev` uses a static
 offline-compiled reference PSF per detector, which ``"precomputed"``
 restores as an option; ``"measured"`` is a recorded divergence (rapid_docs
 ``decisions.md``, 2026-10-24: the empirical PSF was 15% wider than the
@@ -115,7 +117,7 @@ columns, which here are only in ``xsources``. Declared tables: ``diffimages`` (o
 row, SFFT's positive difference image, ``filename`` the ``.fits.gz``; ``pid`` is drawn from the
 table's identity sequence so the sources can carry it; ``infobitssci`` is
 the difference's grade, the catalog-outcome bits and
-:func:`rapidpipe.foundation.gate.grade`'s bits 6 to 17 against the run's
+:func:`rapidpipe.foundation.gate.grade`'s bits 6 to 21 against the run's
 ``[gate]`` thresholds, which the quality gate reads (rapid_docs
 decision-infobitssci-gate), ``infobitsref`` the reference's infobits; the
 job computes its quality metrics before the trim gzips its products, so the
@@ -164,7 +166,8 @@ named numbers (``refpsf_sigma_px`` and ``sci_psf_sigma_px``, the two
 stamps' second-moment sigma within 4 px, px; ``refpsf_stars``, the stars
 built from; ``psf_centroid_offset_x_px`` and ``_y_px``, the reference
 stamp's centroid minus the science stamp's, px: their relative centring
-is what ZOGY sees; ``ref_sigma_px``, the median second-moment sigma of
+is what ZOGY sees; ``psf_centroid_offset_radial_px``, their quadrature
+sum; ``ref_sigma_px``, the median second-moment sigma of
 the stars the reference PSF was built from, on the resampled reference,
 px, and ``ref_sci_sigma_ratio``, it over ``sci_psf_sigma_px``;
 ``noise_correlation``, the published difference's 4 x 4 block-mean
@@ -360,7 +363,17 @@ DIFFIMMETA_SCHEMA = pa.schema([
     ("core_fraction", pa.float32()), ("ring_fraction", pa.float32()),
     ("sciimage_gmedian", pa.float32()), ("sciimage_gdatascale", pa.float32()),
     ("sciimage_percentpixsat", pa.float32()), ("sciimage_fwhm", pa.float32()),
+    ("refpsf_stars", pa.int32()), ("refpsf_sigma_px", pa.float32()), ("ref_sigma_px", pa.float32()),
+    ("sci_psf_sigma_px", pa.float32()), ("ref_sci_sigma_ratio", pa.float32()),
+    ("psf_centroid_offset_x_px", pa.float32()), ("psf_centroid_offset_y_px", pa.float32()),
+    ("psf_centroid_offset_radial_px", pa.float32()), ("sci_star_sigma_px", pa.float32()),
+    ("ref_sci_added_variance_px2", pa.float32()),
 ])
+
+#: The resampled reference's PSF measurement in ``diffimmeta`` (:func:`refpsf_numbers`).
+REFPSF_NUMBERS = ("refpsf_stars", "refpsf_sigma_px", "ref_sigma_px", "sci_psf_sigma_px",
+                  "ref_sci_sigma_ratio", "psf_centroid_offset_x_px", "psf_centroid_offset_y_px",
+                  "psf_centroid_offset_radial_px", "sci_star_sigma_px", "ref_sci_added_variance_px2")
 
 
 def _fetch_rb_model(rubrat: dict[str, Any]) -> realbogus.Model:
@@ -923,7 +936,7 @@ def run(job: JobContext) -> None:
 
     # The reference PSF: measured on the resampled, background-subtracted reference, or the bound set's.
     with step("refpsf"):
-        refpsf_record, metrics, measured_psf = _measure_reference_psf(
+        refpsf_record, metrics, measured_psf, measurement = _measure_reference_psf(
             kit, w(output_resampled_reference_image), w(output_resampled_reference_cov_map), thresh,
             w(filename_sciimage_psf_normalized), w(REFERENCE_PSF_NAME), settings["reference_psf"],
             inputs.reference_psf)
@@ -948,6 +961,13 @@ def run(job: JobContext) -> None:
             metrics["sci_star_sigma_px"] = sci_star_sigma
             if metrics["sci_psf_sigma_px"] > 0:
                 metrics["sci_star_psf_sigma_ratio"] = sci_star_sigma / metrics["sci_psf_sigma_px"]
+        # The science image's stars at the measurement's own, for the added variance (bits 19, 20).
+        if measurement is not None:
+            at_refpsf_stars = (sci_star_sigma if stars_xy is measurement.stars_xy
+                               else quality.star_sigma(science_pixels, measurement.stars_xy))
+            refpsf_record["measurement"].update(added_variance(refpsf_record["measurement"], at_refpsf_stars))
+            if "refpsf_stars" in metrics and refpsf_record["measurement"]["ref_sci_added_variance_px2"] is not None:
+                metrics["ref_sci_added_variance_px2"] = refpsf_record["measurement"]["ref_sci_added_variance_px2"]
         del science_pixels, reference_pixels
 
     # Gain matching, with the reference zero point the reference was built on.
@@ -1202,7 +1222,7 @@ def run(job: JobContext) -> None:
         metrics["registration_px"] = math.hypot(dx, dy)
     infobits |= gate.grade({
         **science, "sfft_n_pos_sxcat_sources": published_catalogs.sextractor.get("positive"),
-        "refpsf_failed": refpsf_record.get("measure_error") is not None,
+        "refpsf_failed": refpsf_record.get("measure_error") is not None, **refpsf_record["measurement"],
         **{name: metrics.get(name) for name in (
             "usable_fraction", "registration_px", "n_xsources_read_positive", "n_xsources_snr_gt20",
             "core_fraction", "ring_fraction")}}, job.settings.get("gate"))
@@ -1244,7 +1264,8 @@ def run(job: JobContext) -> None:
         pid=inputs.pid, key=key, field=diffimage["field"],
         nsexcatsources=sum(n for n in published_catalogs.sextractor.values() if n is not None),
         scalefacref=scalefacref, gain_match=(dxrmsfin_measured, dyrmsfin_measured, dxmedianfin, dymedianfin),
-        prefiltered=xsources_record["kept"]["positive"] if xsources_record else None, metrics=metrics),
+        prefiltered=xsources_record["kept"]["positive"] if xsources_record else None, metrics=metrics,
+        refpsf_measurement=refpsf_record["measurement"]),
         schema=DIFFIMMETA_SCHEMA), job.path / "diffimmeta.parquet")
     outputs.append(("diffimmeta", "diffimmeta.parquet"))
     with step("associate"):
@@ -1338,7 +1359,7 @@ def stamp_infobits(image: Path, infobitssci: int, pid: int, job: int, thresholds
     """
     with fits.open(image, mode="update") as hdul:
         header = hdul[0].header
-        header["INFOBITS"] = (int(infobitssci), "infobitssci, the bits BIT00VAL to BIT17VAL")
+        header["INFOBITS"] = (int(infobitssci), "infobitssci, the bits BIT00VAL to BIT21VAL")
         header["DBPID"] = (int(pid), "diffimages.pid")
         header["JOBID"] = (int(job), "the difference job")
         for keyword, value, comment in infobitssci_cards(thresholds):
@@ -1349,7 +1370,8 @@ def stamp_infobits(image: Path, infobitssci: int, pid: int, job: int, thresholds
 
 def diffimmeta_row(*, pid: int, key: dict, field: int, nsexcatsources: int, scalefacref: float,
                    gain_match: tuple[float, float, float, float], prefiltered: int | None,
-                   metrics: dict[str, float]) -> dict[str, list]:
+                   metrics: dict[str, float],
+                   refpsf_measurement: dict[str, Any] | None = None) -> dict[str, list]:
     """The difference's one ``diffimmeta`` row: `dev`'s DiffImMeta columns and the quality gate's numbers.
 
     `dev`'s columns are filled as ``registerCompletedJobsInDB.py`` fills them, except
@@ -1383,6 +1405,9 @@ def diffimmeta_row(*, pid: int, key: dict, field: int, nsexcatsources: int, scal
         ``ring_fraction``, the science image's ``sciimage_gmedian``,
         ``sciimage_gdatascale``, ``sciimage_percentpixsat`` and ``sciimage_fwhm``,
         and the registration offset are read.
+    refpsf_measurement : dict, optional
+        The resampled reference's PSF measurement, :func:`refpsf_numbers`; its
+        :data:`REFPSF_NUMBERS` are read, null where absent.
 
     Returns
     -------
@@ -1406,8 +1431,79 @@ def diffimmeta_row(*, pid: int, key: dict, field: int, nsexcatsources: int, scal
            "registration_px": math.hypot(dx, dy) if dx is not None and dy is not None else None,
            "core_fraction": metrics.get("core_fraction"), "ring_fraction": metrics.get("ring_fraction"),
            **{name: metrics.get(name) for name in ("sciimage_gmedian", "sciimage_gdatascale",
-                                                   "sciimage_percentpixsat", "sciimage_fwhm")}}
+                                                   "sciimage_percentpixsat", "sciimage_fwhm")},
+           **{name: (refpsf_measurement or {}).get(name) for name in REFPSF_NUMBERS}}
     return {name: [value] for name, value in row.items()}
+
+
+def refpsf_numbers(measured: refpsf.ReferencePsf | None, sci: tuple[float, float, float],
+                   error: Exception | None) -> dict[str, float | int | None]:
+    """The resampled reference's PSF measurement as ``diffimmeta``'s columns and bits 18 to 21's numbers.
+
+    Under every ``[difference] reference_psf`` mode (rapid_docs decision-infobitssci-refpsf-bits).
+
+    Parameters
+    ----------
+    measured : rapidpipe.science.difference.refpsf.ReferencePsf or None
+        The measurement; None when it failed.
+    sci : tuple of float
+        The science PSF's :func:`rapidpipe.science.difference.refpsf.moments`, ``(x, y, sigma)``
+        [pixels].
+    error : Exception or None
+        The measurement's error.
+
+    Returns
+    -------
+    dict
+        Each of :data:`REFPSF_NUMBERS`: ``refpsf_stars`` the stars the PSF was built from,
+        ``refpsf_sigma_px`` the built stamp's sigma, ``ref_sigma_px`` the chosen stars' median
+        sigma, ``sci_psf_sigma_px`` the science PSF's, ``ref_sci_sigma_ratio`` the
+        stars' over the science PSF's, ``psf_centroid_offset_x_px`` and ``_y_px`` the reference
+        stamp's centroid minus the science stamp's and ``psf_centroid_offset_radial_px``
+        ``sqrt(x**2 + y**2)``; ``sci_star_sigma_px`` and ``ref_sci_added_variance_px2`` None,
+        which :func:`added_variance` fills. When the measurement failed each is None but
+        ``sci_psf_sigma_px``, and ``refpsf_stars``, which on too few stars is the stars that
+        passed the cuts.
+    """
+    numbers: dict[str, float | int | None] = dict.fromkeys(REFPSF_NUMBERS)
+    numbers["sci_psf_sigma_px"] = float(sci[2])
+    if measured is None:
+        if isinstance(error, refpsf.TooFewStars):
+            numbers["refpsf_stars"] = int(error.stars)
+        return numbers
+    dx, dy = measured.centroid_px[0] - sci[0], measured.centroid_px[1] - sci[1]
+    numbers.update(refpsf_stars=int(measured.stars), refpsf_sigma_px=float(measured.sigma_px),
+                   ref_sigma_px=float(measured.star_sigma_px), psf_centroid_offset_x_px=float(dx),
+                   psf_centroid_offset_y_px=float(dy), psf_centroid_offset_radial_px=math.hypot(dx, dy))
+    if sci[2] > 0:
+        numbers["ref_sci_sigma_ratio"] = float(measured.star_sigma_px / sci[2])
+    return numbers
+
+
+def added_variance(numbers: dict[str, Any], sci_star_sigma_px: float | None) -> dict[str, float | None]:
+    """The variance the coadd and the resample added to the science stars, ``ref_sigma_px**2 - sci_star_sigma_px**2``.
+
+    Bits 19 and 20's number (rapid_docs decision-infobitssci-refpsf-bits): variances add
+    under convolution, so it does not depend on the filter as a ratio of widths does.
+
+    Parameters
+    ----------
+    numbers : dict
+        :func:`refpsf_numbers`; its ``ref_sigma_px`` is read.
+    sci_star_sigma_px : float or None
+        The median sigma of the science image's stars at the measurement's chosen stars, with
+        the same stamps and moment window [pixels]; None when none was measurable.
+
+    Returns
+    -------
+    dict
+        ``sci_star_sigma_px`` and ``ref_sci_added_variance_px2`` [pixels^2], each None when
+        not computed.
+    """
+    ref = numbers.get("ref_sigma_px")
+    variance = None if ref is None or sci_star_sigma_px is None else float(ref ** 2 - sci_star_sigma_px ** 2)
+    return {"sci_star_sigma_px": None if sci_star_sigma_px is None else float(sci_star_sigma_px),
+            "ref_sci_added_variance_px2": variance}
 
 
 def associate(job: JobContext, sources: pa.Table, image_field: int) -> tuple[list, dict, dict]:
@@ -1522,7 +1618,7 @@ def _with_neighbours(fields: set[int]) -> set[int]:
 def _measure_reference_psf(kit: Toolkit, reference: Path, coverage: Path, thresh: float,
                            science_psf: Path, target: Path, mode: str = "measured",
                            precomputed: dict | None = None,
-                           ) -> tuple[dict, dict, refpsf.ReferencePsf]:
+                           ) -> tuple[dict, dict, refpsf.ReferencePsf, refpsf.ReferencePsf | None]:
     """Measure the resampled reference's PSF and write the reference PSF the differencers get into ``target``.
 
     The PSF is measured under every mode, its failure being ``infobitssci`` bit 12
@@ -1551,10 +1647,13 @@ def _measure_reference_psf(kit: Toolkit, reference: Path, coverage: Path, thresh
     Returns
     -------
     tuple
-        The manifest's ``refpsf`` record, the metrics, and the measurement (no stars when
-        none was used). The record's ``measure_error`` is the measurement's error, None
+        The manifest's ``refpsf`` record, the metrics, the measurement the differencers were
+        given (no stars when none was used), and the measurement whatever was given (None
+        when it failed). The record's ``measure_error`` is the measurement's error, None
         or absent when it succeeded; ``measured_stars`` and ``measured_sigma_px`` are the
-        measurement's under ``"science"`` and ``"precomputed"``.
+        measurement's under ``"science"`` and ``"precomputed"``; ``measurement`` is
+        :func:`refpsf_numbers` under every mode, and the metrics hold it, less its Nones,
+        when ``"measured"`` used the measurement.
 
     Raises
     ------
@@ -1572,29 +1671,34 @@ def _measure_reference_psf(kit: Toolkit, reference: Path, coverage: Path, thresh
     image = fits.getdata(reference, 0)
     usable = fits.getdata(coverage, 0) >= thresh
     try:
-        measured, error = kit.reference_psf(image, usable, science), None
+        measured, failure = kit.reference_psf(image, usable, science), None
     except Exception as exc:  # noqa: BLE001 - any failure is bit 12, never the job's end
-        measured, error = None, str(exc) or type(exc).__name__
-        logger.warning("reference PSF: the measurement on the resampled reference failed (%s)", error)
+        measured, failure = None, exc
     del image, usable
+    error = None if failure is None else str(failure) or type(failure).__name__
+    if failure is not None:
+        logger.warning("reference PSF: the measurement on the resampled reference failed (%s)", error)
+    numbers = refpsf_numbers(measured, sci, failure)
     if mode != "measured":
         outcome = ({"measure_error": error} if measured is None else
                    {"measure_error": None, "measured_stars": measured.stars,
                     "measured_sigma_px": measured.sigma_px})
+        outcome["measurement"] = numbers
         if mode == "science":
-            return _science_psf(science, sci, target, start, {"mode": "science", **outcome})
-        return _precomputed_psf(precomputed, science, sci, target, start, {"mode": "precomputed", **outcome})
+            return (*_science_psf(science, sci, target, start, {"mode": "science", **outcome}), measured)
+        return (*_precomputed_psf(precomputed, science, sci, target, start, {"mode": "precomputed", **outcome}),
+                measured)
     if measured is None:
         if precomputed is None:
             logger.warning("reference PSF: no reference_psf_set to fall back to; the science PSF")
-            return _science_psf(science, sci, target, start,
-                                {"mode": "measured", "fallback": True, "fallback_psf": "science",
-                                 "measure_error": error})
+            return (*_science_psf(science, sci, target, start,
+                                  {"mode": "measured", "fallback": True, "fallback_psf": "science",
+                                   "measure_error": error, "measurement": numbers}), None)
         logger.warning("reference PSF: falling back to set %s, psfs %d", precomputed["psf_set"], precomputed["psfid"])
         try:
-            return _precomputed_psf(precomputed, science, sci, target, start,
-                                    {"mode": "measured", "fallback": True, "fallback_psf": "set",
-                                     "measure_error": error})
+            return (*_precomputed_psf(precomputed, science, sci, target, start,
+                                      {"mode": "measured", "fallback": True, "fallback_psf": "set",
+                                       "measure_error": error, "measurement": numbers}), None)
         except Exception as fallback_exc:
             logger.error("reference PSF: the measurement failed (%s) and so did the fallback (%s)",
                          error, fallback_exc)
@@ -1612,16 +1716,11 @@ def _measure_reference_psf(kit: Toolkit, reference: Path, coverage: Path, thresh
     record = {"mode": "measured", "stars": measured.stars, "detections": measured.detections,
               "passed_cuts": measured.passed_cuts, "seconds": seconds,
               "centroid_px": list(measured.centroid_px), "science_centroid_px": [sci[0], sci[1]],
-              "measure_error": None}
+              "measure_error": None, "measurement": numbers}
     if precomputed is not None:
         record.update(psf_set=precomputed["psf_set"], fallback=False)
-    metrics = {"refpsf_sigma_px": measured.sigma_px, "refpsf_stars": measured.stars,
-               "ref_sigma_px": measured.star_sigma_px, "sci_psf_sigma_px": sci[2],
-               "psf_centroid_offset_x_px": measured.centroid_px[0] - sci[0],
-               "psf_centroid_offset_y_px": measured.centroid_px[1] - sci[1]}
-    if sci[2] > 0:
-        metrics["ref_sci_sigma_ratio"] = measured.star_sigma_px / sci[2]
-    return record, metrics, measured
+    metrics = {name: value for name, value in numbers.items() if value is not None}
+    return record, metrics, measured, measured
 
 
 def _science_psf(science: np.ndarray, sci: tuple[float, float, float], target: Path, start: float,

@@ -631,7 +631,8 @@ def test_the_manifest_records_the_reference_psf_metrics(tmp_path, files, fakes, 
     recorded = manifest(run_difference(tmp_path, files))
     metrics = recorded["metrics"]
     assert {"refpsf_sigma_px", "refpsf_stars", "sci_psf_sigma_px", "psf_centroid_offset_x_px",
-            "psf_centroid_offset_y_px", "ref_sigma_px", "ref_sci_sigma_ratio", "noise_correlation",
+            "psf_centroid_offset_y_px", "psf_centroid_offset_radial_px", "ref_sigma_px",
+            "ref_sci_sigma_ratio", "noise_correlation",
             "usable_fraction", "n_candidates", "n_sources", "n_sources_snr_gt20",
             "refpsf_s", "pixel_columns_s", "gzip_s"} <= set(metrics)
     # Every metric is a number; one the job cannot make is absent (the fake finds no stars).
@@ -845,6 +846,37 @@ def test_a_job_writes_dev_s_diffimmeta_row_with_the_gates_numbers(tmp_path, file
     assert (meta["core_fraction"], meta["ring_fraction"], meta["registration_px"]) == (None, None, None)
     for name in ("sciimage_gmedian", "sciimage_gdatascale", "sciimage_percentpixsat", "sciimage_fwhm"):
         assert meta[name] == pytest.approx(metrics[name], rel=1e-6), name
+    # The resampled reference's PSF measurement (decision-infobitssci-refpsf-bits).
+    for name in difference.REFPSF_NUMBERS:
+        if d["refpsf"]["measurement"][name] is None:
+            assert meta[name] is None and name not in metrics, name
+            continue
+        assert meta[name] == pytest.approx(d["refpsf"]["measurement"][name], rel=1e-6), name
+        assert meta[name] == pytest.approx(metrics[name], rel=1e-6), name
+    assert meta["refpsf_stars"] == 40
+    # The fake's measurement chose no stars, so no science star was measured.
+    assert (meta["sci_star_sigma_px"], meta["ref_sci_added_variance_px2"]) == (None, None)
+    assert meta["psf_centroid_offset_radial_px"] == pytest.approx(
+        np.hypot(meta["psf_centroid_offset_x_px"], meta["psf_centroid_offset_y_px"]), abs=1e-6)
+
+
+def test_refpsf_numbers_are_the_measurement_and_on_too_few_stars_the_count_that_passed():
+    from rapidpipe.science.difference.refpsf import ReferencePsf, TooFewStars
+
+    measured = ReferencePsf(stamp=np.ones((3, 3)) / 9, stars=38, detections=90, passed_cuts=38, sigma_px=1.08,
+                            centroid_px=(0.04, -0.01), star_sigma_px=1.1)
+    numbers = difference.refpsf_numbers(measured, (0.01, 0.03, 0.947), None)
+    assert set(numbers) == set(difference.REFPSF_NUMBERS)
+    assert (numbers["refpsf_stars"], numbers["refpsf_sigma_px"], numbers["ref_sigma_px"]) == (38, 1.08, 1.1)
+    assert numbers["sci_psf_sigma_px"] == 0.947
+    assert numbers["ref_sci_sigma_ratio"] == pytest.approx(1.1 / 0.947)
+    assert (numbers["psf_centroid_offset_x_px"], numbers["psf_centroid_offset_y_px"]) == pytest.approx((0.03, -0.04))
+    assert numbers["psf_centroid_offset_radial_px"] == pytest.approx(0.05)      # sqrt(0.03**2 + 0.04**2)
+    few = difference.refpsf_numbers(None, (0.0, 0.0, 0.947), TooFewStars(7))
+    assert few == {**dict.fromkeys(difference.REFPSF_NUMBERS), "refpsf_stars": 7, "sci_psf_sigma_px": 0.947}
+    other = difference.refpsf_numbers(None, (0.0, 0.0, 0.947), ValueError("centroid still off"))
+    assert other == {**dict.fromkeys(difference.REFPSF_NUMBERS), "sci_psf_sigma_px": 0.947}
+    assert difference.refpsf_numbers(measured, (0.0, 0.0, 0.0), None)["ref_sci_sigma_ratio"] is None
 
 
 def test_diffimmeta_row_takes_the_registration_offset_and_leaves_what_was_not_computed_null():
@@ -864,7 +896,8 @@ def test_diffimmeta_row_takes_the_registration_offset_and_leaves_what_was_not_co
     assert all(bare[k] == [None] for k in ("n_xsources_read_positive", "n_xsources_prefiltered",
                                             "n_xsources_snr_gt20", "usable_fraction", "registration_px",
                                             "core_fraction", "ring_fraction", "sciimage_gmedian",
-                                            "sciimage_gdatascale", "sciimage_percentpixsat", "sciimage_fwhm"))
+                                            "sciimage_gdatascale", "sciimage_percentpixsat", "sciimage_fwhm",
+                                            *difference.REFPSF_NUMBERS))
     pa.table(row, schema=difference.DIFFIMMETA_SCHEMA)
     pa.table(bare, schema=difference.DIFFIMMETA_SCHEMA)
 
@@ -885,7 +918,8 @@ def _grade_inputs(recorded: dict) -> dict:
         "usable_fraction", "registration_px", "n_xsources_read_positive", "n_xsources_snr_gt20",
         "core_fraction", "ring_fraction")},
         "sfft_n_pos_sxcat_sources": recorded["difference"]["sfft_source_counts"]["sextractor"]["positive"],
-        "refpsf_failed": recorded["difference"]["refpsf"]["measure_error"] is not None}
+        "refpsf_failed": recorded["difference"]["refpsf"]["measure_error"] is not None,
+        **recorded["difference"]["refpsf"]["measurement"]}
 
 
 def test_infobitssci_is_the_grade_of_the_jobs_numbers_and_is_written_in_the_published_header(
@@ -902,8 +936,10 @@ def test_infobitssci_is_the_grade_of_the_jobs_numbers_and_is_written_in_the_publ
     published = prefix / "diff" / "sfftdiffimage_masked.fits.gz"
     header = fits.getheader(published)
     assert (header["INFOBITS"], header["DBPID"], header["JOBID"]) == (row["infobitssci"], PID, 9)
-    assert [header[f"BIT{b:02d}VAL"] for b in range(18)] == [1 << b for b in range(18)]
+    assert [header[f"BIT{b:02d}VAL"] for b in range(22)] == [1 << b for b in range(22)]
     assert header.comments["BIT10VAL"] == "SCIIMG MAGLIM is < 22 mag"
+    assert header.comments["BIT21VAL"] == "RADIAL OFFSET REF-VS-SCI PSFS > 0.05"
+    assert list(header).index("BIT18VAL") == list(header).index("BIT17VAL") + 1
     assert list(header).index("BIT00VAL") == list(header).index("JOBID") + 1
     import hashlib
     assert row["checksum"] == hashlib.md5(published.read_bytes()).hexdigest()
@@ -918,6 +954,58 @@ def test_the_runs_gate_thresholds_move_the_bits_and_the_header_comments(tmp_path
     header = fits.getheader(prefix / "diff" / "sfftdiffimage_masked.fits.gz")
     assert header.comments["BIT06VAL"] == "SCIIMG GMEDIAN > 1e+06 DN/S"
     assert header.comments["BIT10VAL"] == "SCIIMG MAGLIM is < 5 mag"
+
+
+@pytest.mark.parametrize("gate_table, centroid, sci_star_sigma, bit", [
+    ({"refpsf_stars_min": 41}, (0.0, 0.0), None, 18),              # the fake builds from 40 stars
+    ({}, (0.0, 0.0), 1.33, 19),                                     # 1.37**2 - 1.33**2 = 0.108 px^2
+    ({}, (0.0, 0.0), 0.90, 20),                                     # 1.067 px^2
+    ({}, (0.0, 0.0), 1.25, None),                                   # 0.314 px^2, inside both
+    ({}, (0.03, 0.05), None, 21),                                   # 0.058 px off the science PSF's
+])
+def test_the_resampled_references_psf_sets_bits_18_to_21(tmp_path, files, fakes, refpsf, monkeypatch,
+                                                         gate_table, centroid, sci_star_sigma, bit):
+    body = settings()
+    body["gate"] = {"sciimage_gmedian_max": 1.0e6, "maglim_min": 5.0, "sfft_n_pos_sxcat_sources_min": 0,
+                    **gate_table}
+    refpsf.centroid = centroid
+    if sci_star_sigma is not None:      # the science image's stars, at the measurement's own
+        monkeypatch.setattr(difference.quality, "star_sigma", lambda image, stars: sci_star_sigma)
+    prefix = run_difference(tmp_path, files, body=body)
+    (row,) = read(prefix, "diffimages")
+    assert row["infobitssci"] == (0 if bit is None else 1 << bit)
+    (meta,) = read(prefix, "diffimmeta")
+    if bit == 21:
+        assert meta["psf_centroid_offset_radial_px"] > 0.05
+    if sci_star_sigma is not None:
+        assert meta["sci_star_sigma_px"] == pytest.approx(sci_star_sigma)
+        assert meta["ref_sci_added_variance_px2"] == pytest.approx(refpsf.sigma ** 2 - sci_star_sigma ** 2, rel=1e-5)
+        assert manifest(prefix)["metrics"]["ref_sci_added_variance_px2"] == pytest.approx(
+            refpsf.sigma ** 2 - sci_star_sigma ** 2)
+
+
+def test_under_science_the_added_variance_is_measured_at_the_measurements_own_stars(
+        tmp_path, files, fakes, refpsf, monkeypatch):
+    """The science image's stars are measured where the reference PSF's were chosen, not at the
+    catalog stars the residuals use when the measurement was not given to the differencers."""
+    body = settings()
+    body["difference"]["reference_psf"] = "science"
+    refpsf.stars_xy = np.array([[20.0, 20.0], [40.0, 30.0]])
+    monkeypatch.setattr(difference.quality, "star_sigma",
+                        lambda image, stars: 1.25 if stars is refpsf.stars_xy else 9.0)
+    prefix = run_difference(tmp_path, files, body=body)
+    (meta,) = read(prefix, "diffimmeta")
+    assert meta["sci_star_sigma_px"] == pytest.approx(1.25)
+    assert meta["ref_sci_added_variance_px2"] == pytest.approx(1.37 ** 2 - 1.25 ** 2, rel=1e-5)
+    assert "ref_sci_added_variance_px2" not in manifest(prefix)["metrics"]      # not used: not a metric
+
+
+def test_added_variance_is_the_difference_of_the_squares_and_null_without_either():
+    assert difference.added_variance({"ref_sigma_px": 1.100}, 0.952) == {
+        "sci_star_sigma_px": 0.952, "ref_sci_added_variance_px2": pytest.approx(0.303696)}
+    assert difference.added_variance({"ref_sigma_px": 1.1}, None) == {
+        "sci_star_sigma_px": None, "ref_sci_added_variance_px2": None}
+    assert difference.added_variance({"ref_sigma_px": None}, 0.95)["ref_sci_added_variance_px2"] is None
 
 
 @pytest.mark.parametrize("sign, catalog_name", [("positive", "sfftdiffimage_masked.txt"),
@@ -994,6 +1082,11 @@ def test_measured_without_a_set_falls_back_to_the_science_psf_and_sets_bit_12(tm
     (row,) = read(prefix, "diffimages")
     assert row["infobitssci"] & (1 << 12)
     assert "refpsf_stars" not in manifest(prefix)["metrics"]
+    # Too few stars records the count that passed, so bit 18 comes with bit 12; another error records none.
+    (meta,) = read(prefix, "diffimmeta")
+    assert record["measurement"]["refpsf_stars"] == meta["refpsf_stars"] == (None if error else 7)
+    assert bool(row["infobitssci"] & (1 << 18)) == (error is None)
+    assert meta["sci_psf_sigma_px"] is not None and meta["psf_centroid_offset_radial_px"] is None
 
 
 @pytest.mark.parametrize("inputs, message", [
@@ -1077,6 +1170,10 @@ def test_reference_psf_science_gives_zogy_the_science_psf_for_both_and_measures_
     else:
         assert (record["measure_error"], record["measured_stars"]) == (None, stars)
         assert record["measured_sigma_px"] == refpsf.sigma and not row["infobitssci"] & (1 << 12)
+    # diffimmeta holds the measurement under every mode, though the differencers did not get it.
+    (meta,) = read(prefix, "diffimmeta")
+    assert meta["refpsf_stars"] == stars
+    assert (meta["ref_sigma_px"] is None) == (stars < 10)
 
 
 def test_reference_psf_science_takes_the_metrics_stars_from_the_reference_catalog(tmp_path):
