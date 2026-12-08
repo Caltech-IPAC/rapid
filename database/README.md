@@ -118,7 +118,7 @@ the pipeline imports.
   recreated with them), then `2026-12-07-xsources-xfit.sql` (`xfit` and
   `yfit`, the PSF fit's centroid, added to `xsources` and every child,
   `awinworld` and `bwinworld` dropped from both, and `xsources_official`
-  recreated), then `2026-12-08-diffimmeta-refpsf.sql` (eight nullable
+  recreated), then `2026-12-08-diffimmeta-refpsf.sql` (ten nullable
   columns of the resampled reference's PSF measurement on `diffimmeta`,
   and `diffimmeta_official` recreated with them).
 

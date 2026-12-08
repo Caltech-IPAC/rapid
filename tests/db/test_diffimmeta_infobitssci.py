@@ -19,7 +19,8 @@ SCRIPT = DATABASE / "2026-12-06-diffimmeta-infobitssci.sql"
 NEW = ("sciimage_gmedian", "sciimage_gdatascale", "sciimage_percentpixsat", "sciimage_fwhm")
 #: The columns 2026-12-08-diffimmeta-refpsf.sql adds after this file.
 LATER = ("refpsf_stars", "refpsf_sigma_px", "ref_sigma_px", "sci_psf_sigma_px", "ref_sci_sigma_ratio",
-         "psf_centroid_offset_x_px", "psf_centroid_offset_y_px", "psf_centroid_offset_radial_px")
+         "psf_centroid_offset_x_px", "psf_centroid_offset_y_px", "psf_centroid_offset_radial_px",
+         "sci_star_sigma_px", "ref_sci_added_variance_px2")
 
 
 def _columns(cur, table: str) -> list[str]:
