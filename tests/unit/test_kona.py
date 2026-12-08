@@ -1,21 +1,36 @@
 """Tests for rapidpipe.science.alerts.kona: the solar-system predictions, with a fake kete.
 
-The real kete fetches orbits and kernels from the network and integrates
+The real kete fetches kernels from the network at import and integrates
 n-body; ``tests/support/fakekete.py`` stands in, so what these check is the
 port's own work: the ephemeris read from an L2 header, the observer's
 state, the day chosen, the day's files, and the predictions in a cone.
+
+The kernel-set and ingest contracts run the real ``kona._kete`` with
+``import kete`` finding a stand-in module (``standin_kete``): kete is not
+imported unless every file its kernel set lists is on local disk with its
+recorded SHA-256, and the error names the file; with a whole set the import
+follows with ``KETE_CACHE_DIR`` at the staged copy; the ingest asks for the
+orbit table exactly once, with a User-Agent naming the application and the
+contact, hands kete that table, never follows a redirect or retries an
+error, and refuses without a contact before any request.
 """
 
 from __future__ import annotations
 
 import gzip
+import hashlib
 import json
 import math
 import os
+import sys
+import threading
+import urllib.error
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 from astropy.io import fits
 
+from rapidpipe.foundation.prefix import get
 from rapidpipe.science.alerts import kona
 from rapidpipe.stages import import_products
 from tests.support import fakekete
@@ -29,9 +44,86 @@ EPHEMERIS = {"meta exposure mid_time": "2027-10-07T12:00:27.360",
              "meta ephemeris velocity_y": 20.0, "meta ephemeris velocity_z": -5.0}
 
 
+REAL_KETE = kona._kete
+
+#: What a day's record carries from the orbit-table request, for a test that makes none.
+REQUEST = {"fetched_at": "2027-10-07T00:00:00+00:00", "user_agent": "test", "table_bytes": 2,
+           "table_sha256": hashlib.sha256(b"{}").hexdigest()}
+
+
 @pytest.fixture(autouse=True)
-def fake_kete(monkeypatch):
+def fake_kete(monkeypatch, tmp_path):
     monkeypatch.setattr(kona, "_kete", lambda: fakekete)
+    (tmp_path / "kete-cache").mkdir()
+    monkeypatch.setenv("KETE_CACHE_DIR", str(tmp_path / "kete-cache"))
+    monkeypatch.setattr(kona, "fetch_orbit_table", lambda contact, url=None: (b"{}", dict(REQUEST)))
+
+
+@pytest.fixture
+def standin_kete(tmp_path, monkeypatch):
+    """The real ``kona._kete`` and ``fetch_orbit_table``, with ``import kete`` finding a stand-in
+    that has the fake's names and records the cache directory it was imported under."""
+    package = tmp_path / "standin"
+    package.mkdir()
+    (package / "kete.py").write_text(
+        "import os\n"
+        "from tests.support.fakekete import *  # noqa: F401,F403\n"
+        "CACHE_AT_IMPORT = os.environ.get('KETE_CACHE_DIR')\n"
+        "KERNELS_AT_IMPORT = sorted(os.listdir(os.path.join(CACHE_AT_IMPORT, 'kernels', 'core')))\n")
+    monkeypatch.undo()
+    monkeypatch.syspath_prepend(str(package))
+    monkeypatch.delitem(sys.modules, "kete", raising=False)
+    monkeypatch.setattr(kona, "_kernels", None)
+    monkeypatch.setattr(kona, "_kete_cache", None)
+    monkeypatch.delenv("KETE_CACHE_DIR", raising=False)
+    assert kona._kete is REAL_KETE
+    yield
+    sys.modules.pop("kete", None)
+
+
+def kernel_set(root, files={"kernels/core/a.bsp": b"planets", "kernels/core/b.bpc": b"earth"}) -> str:
+    """A kernel set under ``root`` as the store holds one: the files and their SHA256SUMS; its ``file://`` prefix."""
+    for rel, data in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_bytes(data)
+    (root / kona.KERNEL_SUMS).write_text(
+        "".join(f"{hashlib.sha256(data).hexdigest()}  {rel}\n" for rel, data in files.items()))
+    return root.as_uri()
+
+
+class Jpl:
+    """A stand-in for JPL's API on the loopback: each GET is recorded and answered from ``answers`` in turn."""
+
+    def __init__(self, *answers) -> None:
+        self.answers, self.requests = list(answers), []
+        jpl = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                jpl.requests.append((self.path, self.headers.get("User-Agent")))
+                status, body = jpl.answers.pop(0) if jpl.answers else (500, b"")
+                self.send_response(status)
+                if status in (301, 302):
+                    self.send_header("Location", f"http://127.0.0.1:{jpl.server.server_port}/elsewhere")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_port}/sbdb_query.api"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def table(*objects) -> bytes:
+    """An orbit table as JPL answers: ``objects`` are ``(designation, ra, dec)``."""
+    return json.dumps({"fields": ["pdes", "H", "G", "ra", "dec"],
+                       "data": [[d, 11.0, 0.15, ra, dec] for d, ra, dec in objects]}).encode()
 
 
 def l2_header(cards=EPHEMERIS) -> fits.Header:
@@ -131,6 +223,10 @@ def test_the_reader_lists_the_days_picks_one_by_date_and_loads_its_files(tmp_pat
         kona.SsReader((tmp_path / "empty").as_uri())
 
 
+#: ``ingest_day``'s kernel set and contact where the fake kete is patched in and no request is made.
+INGEST = {"kernels": "file:///nowhere/a-set", "contact": "ops@example.org"}
+
+
 def test_ingest_day_writes_the_states_the_hg_table_and_the_record(tmp_path, monkeypatch):
     class Orbits:
         desig = ["433", "2024 AB", "-146 P1"]
@@ -141,18 +237,17 @@ def test_ingest_day_writes_the_states_the_hg_table_and_the_record(tmp_path, monk
         jd = [fakekete.EPOCH_JD, fakekete.EPOCH_JD, 1667909.5]   # an ancient comet: outside the kernels
     monkeypatch.setattr(fakekete.horizons, "fetch_known_orbit_data", staticmethod(lambda: Orbits()))
     with pytest.raises(ValueError, match="yyyymmdd"):
-        kona.ingest_day(str(tmp_path / "ss"), "2027-10-07")
-    record = kona.ingest_day(str(tmp_path / "ss"), "20271007", cache_dir=str(tmp_path / "kete"))
+        kona.ingest_day(str(tmp_path / "ss"), "2027-10-07", **INGEST)
+    record = kona.ingest_day(str(tmp_path / "ss"), "20271007", **INGEST)
     assert record["n_objects"] == 2 and record["epoch_jd"] == kona.noon_jd("20271007") and record["complete"]
-    assert record["n_dropped_epoch"] == 1
+    assert record["n_dropped_epoch"] == 1 and record["kernels"] == "a-set"
     assert json.loads((tmp_path / "ss" / "20271007" / kona.SS_INFO).read_text()) == record
-    assert (tmp_path / "kete").is_dir()
     reader = kona.SsReader(str(tmp_path / "ss"))
     states, hg, _ = reader.load("20271007")
     assert [s.desig for s in states] == ["433", "2024 AB"] and hg["433"] == (11.0, 0.15)
     # a day already written is left as it is (the bucket seals a release create-once)
     Orbits.desig = ["433"]
-    assert kona.ingest_day(str(tmp_path / "ss"), "20271007") == record
+    assert kona.ingest_day(str(tmp_path / "ss"), "20271007", **INGEST) == record
     assert [s.desig for s in reader.load("20271007")[0]] == ["433", "2024 AB"]
 
 
@@ -168,18 +263,76 @@ def test_the_orbit_table_converts_on_either_kete_line():
     assert [s.desig for s in kona._table_to_states(OldKete, Orbits())] == ["433"]
 
 
-def test_ingest_day_sets_the_cache_directory_before_importing_kete(tmp_path, monkeypatch):
-    """kete fetches its core kernels at import, into KETE_CACHE_DIR: the ingest sets it first."""
-    seen = {}
+def test_kete_is_not_imported_when_a_kernel_is_absent_or_altered_and_the_file_is_named(tmp_path, standin_kete):
+    with pytest.raises(kona.KernelSetError, match="no kernel set is named"):
+        kona._kete()
+    location = kernel_set(tmp_path / "set")
+    kona.use_kernels(lambda: location, get)
+    (tmp_path / "set/kernels/core/b.bpc").unlink()
+    with pytest.raises(kona.KernelSetError, match="kernels/core/b.bpc is not in the kernel set"):
+        kona._kete()
+    (tmp_path / "set/kernels/core/b.bpc").write_bytes(b"other bytes")
+    with pytest.raises(kona.KernelSetError, match="kernels/core/b.bpc .* recorded SHA-256"):
+        kona._kete()
+    (tmp_path / "set" / kona.KERNEL_SUMS).unlink()
+    with pytest.raises(kona.KernelSetError, match="SHA256SUMS is not in the kernel set"):
+        kona._kete()
+    assert "kete" not in sys.modules and "KETE_CACHE_DIR" not in os.environ
 
-    def importer():
-        seen["cache"] = os.environ.get("KETE_CACHE_DIR")
-        return fakekete
-    monkeypatch.setattr(kona, "_kete", importer)
-    monkeypatch.setattr(fakekete.horizons, "fetch_known_orbit_data",
-                        staticmethod(lambda: type("O", (), {"desig": [], "H": [], "G": [], "ra": [], "dec": []})()))
-    kona.ingest_day(str(tmp_path / "ss"), "20271007", cache_dir=str(tmp_path / "kete"))
-    assert seen["cache"] == str(tmp_path / "kete")
+
+def test_with_a_whole_set_kete_is_imported_with_its_cache_directory_holding_the_kernels(tmp_path, standin_kete):
+    """The staged copy is the process's own directory, not the store's: kete writes beside its kernels."""
+    location = kernel_set(tmp_path / "set")
+    kona.use_kernels(lambda: location, get)
+    k = kona._kete()
+    assert k.CACHE_AT_IMPORT == os.environ["KETE_CACHE_DIR"] and k.KERNELS_AT_IMPORT == ["a.bsp", "b.bpc"]
+    staged = os.path.join(k.CACHE_AT_IMPORT, "kernels", "core", "b.bpc")
+    assert open(staged, "rb").read() == b"earth" and not staged.startswith(str(tmp_path / "set"))
+    assert kona._kete() is k and os.environ["KETE_CACHE_DIR"] == k.CACHE_AT_IMPORT     # staged once
+
+
+def test_the_ingest_asks_once_with_its_user_agent_and_hands_kete_the_table_it_got(tmp_path, standin_kete):
+    """Each day written is one request and that day's table: the second day's object is in the second only."""
+    first, second = table(("433", 10.0, 5.0)), table(("433", 10.0, 5.0), ("2027 XY", 12.0, 5.0))
+    jpl, kernels = Jpl((200, first), (200, second)), kernel_set(tmp_path / "set")
+    try:
+        records = [kona.ingest_day(str(tmp_path / "ss"), day, kernels=kernels, contact="ops@example.org", url=jpl.url)
+                   for day in ("20271007", "20271008")]
+    finally:
+        jpl.close()
+    assert [path for path, _ in jpl.requests] == ["/sbdb_query.api"] * 2          # one request a day
+    agent = jpl.requests[0][1]
+    assert agent.startswith("rapid-pipeline/") and "ingest-ss" in agent and "(ops@example.org)" in agent
+    for record, body in zip(records, (first, second)):
+        assert record["user_agent"] == agent and record["kernels"] == "set" and record["fetched_at"]
+        assert (record["table_bytes"], record["table_sha256"]) == (len(body), hashlib.sha256(body).hexdigest())
+    reader = kona.SsReader(str(tmp_path / "ss"))
+    assert [[s.desig for s in reader.load(day)[0]] for day in ("20271007", "20271008")] == [
+        ["433"], ["433", "2027 XY"]]
+
+
+@pytest.mark.parametrize("status", [302, 403, 503])
+def test_a_redirect_or_an_error_answer_fails_the_ingest_after_its_one_request(tmp_path, standin_kete, status):
+    jpl, kernels = Jpl((status, b"")), kernel_set(tmp_path / "set")
+    try:
+        with pytest.raises(urllib.error.HTTPError):
+            kona.ingest_day(str(tmp_path / "ss"), "20271007", kernels=kernels, contact="ops@example.org", url=jpl.url)
+    finally:
+        jpl.close()
+    assert len(jpl.requests) == 1 and not (tmp_path / "ss").exists()
+
+
+def test_the_ingest_refuses_without_a_contact_before_kete_or_any_request(tmp_path, standin_kete):
+    jpl, kernels = Jpl((200, table())), kernel_set(tmp_path / "set")
+    try:
+        for contact in ("", "  "):
+            with pytest.raises(ValueError, match="contact"):
+                kona.ingest_day(str(tmp_path / "ss"), "20271007", kernels=kernels, contact=contact, url=jpl.url)
+            with pytest.raises(ValueError, match="contact"):
+                kona.fetch_orbit_table(contact, jpl.url)
+    finally:
+        jpl.close()
+    assert jpl.requests == [] and "kete" not in sys.modules
 
 
 def test_a_days_files_are_conditional_creates_as_the_sealed_bucket_requires(tmp_path, monkeypatch):
@@ -209,7 +362,7 @@ def test_a_days_files_are_conditional_creates_as_the_sealed_bucket_requires(tmp_
     monkeypatch.setattr(Store, "put_bytes", lambda self, rel, data, create_once=False: calls.append((rel, create_once)))
     monkeypatch.setattr(fakekete.horizons, "fetch_known_orbit_data",
                         staticmethod(lambda: type("O", (), {"desig": [], "H": [], "G": [], "ra": [], "dec": []})()))
-    kona.ingest_day(str(tmp_path / "ss"), "20271008")
+    kona.ingest_day(str(tmp_path / "ss"), "20271008", **INGEST)
     assert calls == [(f"20271008/{kona.STATES_NAME}", True), (f"20271008/{kona.HG_NAME}", True),
                      (f"20271008/{kona.SS_INFO}", True)]
 

@@ -1334,12 +1334,16 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--force", action="store_true",
                    help="redo leaves that already have a done marker")
 
-    p = sub.add_parser("ingest-ss", help="the MPC orbits propagated to one day's noon, with their "
-                                         "H and G, under <dest>/<day>/ (rapidpipe.science.alerts.kona)")
+    p = sub.add_parser("ingest-ss", help="JPL's orbits, by one identified request, propagated to one day's "
+                                         "noon, with their H and G, under <dest>/<day>/ "
+                                         "(rapidpipe.science.alerts.kona)")
     p.add_argument("--dest", required=True, help="the ss root: s3://bucket/ss or a local dir")
     p.add_argument("--day", default=None, help="yyyymmdd (default: today, UTC)")
-    p.add_argument("--cache-dir", default=None,
-                   help="kete's download cache (SPICE kernels, the orbit table; default ~/.kete)")
+    p.add_argument("--contact", default="",
+                   help="the address the request's User-Agent gives JPL; required, none is built in")
+    p.add_argument("--kernels", default=None,
+                   help="the prefix of the kernel set kete is imported with (default: the shipped set "
+                        "in the deployment's store, rapidpipe.science.references.kernel_set)")
 
     p = sub.add_parser("sync-crds", help="copy into the reference store every ePSF, area and distortion "
                                          "reference the operational CRDS context names and the store "
@@ -1399,9 +1403,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "ingest-ss":
         from datetime import datetime, timezone
 
+        from rapidpipe.science import references
         from rapidpipe.science.alerts.kona import ingest_day
         day = args.day or datetime.now(timezone.utc).strftime("%Y%m%d")
-        record = ingest_day(args.dest, day, cache_dir=args.cache_dir)
+        record = ingest_day(args.dest, day, kernels=args.kernels or references.kernel_set({}),
+                            contact=args.contact)
         print(json.dumps(record))
         return 0
     if args.command == "sync-crds":

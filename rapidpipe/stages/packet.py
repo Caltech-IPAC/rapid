@@ -228,7 +228,8 @@ from rapidpipe.science.alerts.crossmatch import (
     GAIA_DEFAULT_REF_EPOCH, GAIA_PM_MAX_ARCSEC_PER_YEAR, NED_CONE_SLACK_ARCSEC, SS_CANDIDATE_SEP_ARCSEC,
     build_gaiacat, build_lvscat, build_nedcat, epoch_offset_years, load_refcat, match_gaiacat,
     match_lvscat, match_nedcat, match_refcat, match_ss_predictions)
-from rapidpipe.science.alerts.kona import ephemeris_from_header, l2_primary_header, noon_jd, predict
+from rapidpipe.science.alerts.kona import (
+    ephemeris_from_header, l2_primary_header, noon_jd, predict, use_kernels)
 from rapidpipe.science.catalogs.readers import CATALOG_KINDS, catalog_reader, cone_of_corners
 from rapidpipe.science.alerts.cutouts import CUTOUT_FILES, extract_stamp, load_fits_image
 from rapidpipe.science.alerts.param_registry import midpoint_mjd
@@ -1504,8 +1505,12 @@ def _ss_matches(reader: Any, ra0: float, dec0: float, mjd: float,
     checked, and each trigger associated (:func:`associate_ss`, which
     marks ``isSSCandidate``). The record names the day, its epoch and
     object count, the days from the day's noon to the observation
-    (negative when the day is the later), the cone and the number
-    predicted in it.
+    (negative when the day is the later), the cone, the number
+    predicted in it and the kernel set kete ran on (``[packet]
+    ss_kernels``). kete is imported at the day's load, after its kernel set
+    is staged from the store (:func:`run` names it); a set that is not
+    whole raises there, naming the file, and the match is recorded as not
+    run.
     """
     if trigger is None:
         raise ValueError("the ss match needs the trigger image and its sources")
@@ -1524,6 +1529,7 @@ def _ss_matches(reader: Any, ra0: float, dec0: float, mjd: float,
         matches.append(found)
     record = {"release": day, "epoch_jd": info.get("epoch_jd"), "n_objects": info.get("n_objects"),
               "gap_days": round(mjd + 2400000.5 - noon_jd(day), 3), "mid_time": eph.mid_time, "n_in_cone": len(predictions),
+              "kernels": settings.get("ss_kernels", references.KERNEL_SET),
               "cone": {"ra": ra0, "dec": dec0, "radius_arcsec": float(settings["ss_cone_radius_deg"]) * 3600.0}}
     return matches, record
 
@@ -1605,6 +1611,7 @@ def _best_effort(catalog: CatalogInput, corners: tuple[float, ...], mjd: float,
 
 def run(job: JobContext) -> None:
     t0 = time.perf_counter()
+    use_kernels(lambda: references.kernel_set(job.settings), get)    # read only if the ss match runs
     with step("read"):
         read = _read(job)
     read_s = time.perf_counter() - t0
