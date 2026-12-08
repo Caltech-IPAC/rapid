@@ -37,7 +37,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Predicted V-band magnitude from MPC H/G photometric parameters; null when the object has no catalogued H [mag]"
+            "doc": "Predicted V-band magnitude from MPC H/G (null=no catalogued H) [mag]"
         }
     ]
 }

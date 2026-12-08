@@ -8,7 +8,7 @@
         {
             "name": "prefName",
             "type": "string",
-            "doc": "NED preferred object name; the key for any NED lookup (NED has no stable numeric object id in this product)"
+            "doc": "NED preferred object name; the key for any NED lookup"
         },
         {
             "name": "ra",
@@ -37,7 +37,7 @@
                 "string"
             ],
             "default": null,
-            "doc": "NED preferred object type (G, GPair, QSO, ...); null when NED has not classified the entry."
+            "doc": "NED preferred object type, e.g. G, GPair, QSO (null=unclassified)"
         },
         {
             "name": "z",
@@ -55,7 +55,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Uncertainty in z; null when NED gives none"
+            "doc": "Uncertainty in z (null=unpublished)"
         },
         {
             "name": "zFlag",

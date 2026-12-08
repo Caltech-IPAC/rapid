@@ -76,7 +76,7 @@
                 }
             ],
             "default": null,
-            "doc": "Nearest known solar system objects; null if not run"
+            "doc": "Nearest known solar system objects (null=not run)"
         },
         {
             "name": "refStarMatches",
@@ -88,7 +88,7 @@
                 }
             ],
             "default": null,
-            "doc": "Nearest reference-image sources classified as stars; null if not run"
+            "doc": "Nearest reference-image sources classified as stars (null=not run)"
         },
         {
             "name": "refGalaxyMatches",
@@ -100,7 +100,7 @@
                 }
             ],
             "default": null,
-            "doc": "Nearest reference-image sources classified as galaxies; null if not run"
+            "doc": "Nearest reference-image sources classified as galaxies (null=not run)"
         },
         {
             "name": "nedMatches",
@@ -112,7 +112,7 @@
                 }
             ],
             "default": null,
-            "doc": "Nearest NED objects; null if not run"
+            "doc": "Nearest NED objects (null=not run)"
         },
         {
             "name": "lvsMatches",
@@ -124,7 +124,7 @@
                 }
             ],
             "default": null,
-            "doc": "Nearest NED Local Volume Sample galaxies; null if not run"
+            "doc": "Nearest NED Local Volume Sample galaxies (null=not run)"
         },
         {
             "name": "gaiaMatches",
@@ -136,7 +136,7 @@
                 }
             ],
             "default": null,
-            "doc": "Nearest Gaia DR3 sources, proper-motion corrected; null if not run"
+            "doc": "Nearest Gaia DR3 sources, proper-motion corrected (null=not run)"
         },
         {
             "name": "cutoutDifference",

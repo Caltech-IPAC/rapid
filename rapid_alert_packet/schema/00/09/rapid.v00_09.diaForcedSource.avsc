@@ -18,7 +18,7 @@
         {
             "name": "expId",
             "type": "long",
-            "doc": "RAPID-assigned exposure identifier"
+            "doc": "RAPID pipeline exposure identifier"
         },
         {
             "name": "detector",
@@ -87,7 +87,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "AB zero point of the image the fluxes were measured on: the magnitude of 1 DN/s [mag]"
+            "doc": "AB zero point of the image the fluxes were measured on [mag]"
         },
         {
             "name": "pixelAreaFactor",
@@ -96,7 +96,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Pixel area map value at the measured position, a factor in the fluxes; null when the image has no map"
+            "doc": "Pixel area map value at the measured position (null=no map)"
         },
         {
             "name": "midpointMjd",

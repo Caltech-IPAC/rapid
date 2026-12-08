@@ -143,7 +143,7 @@
         {
             "name": "isNegative",
             "type": "boolean",
-            "doc": "true if source is from negative subtraction (ref-sci)"
+            "doc": "Source is from negative subtraction (ref-sci)"
         },
         {
             "name": "apFlux",
@@ -215,7 +215,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Uncertainty in reference Flux (stub) [nJy]"
+            "doc": "Uncertainty in refFlux (stub) [nJy]"
         },
         {
             "name": "diffimglimmag",
@@ -278,7 +278,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "DAOFIND roundness"
+            "doc": "DAOFIND symmetry roundness (0=round)"
         },
         {
             "name": "roundness2",
@@ -287,7 +287,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "DAOFIND roundness"
+            "doc": "DAOFIND Gaussian-fit roundness (0=round)"
         },
         {
             "name": "elongation",
@@ -296,7 +296,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Ratio of the source's windowed A-axis to B-axes"
+            "doc": "Ratio of the source's windowed A-axis to B-axis (1=round)"
         },
         {
             "name": "peak",
@@ -323,7 +323,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Real/bogus score; 0 (bogus) | 1 (real) | null (unscored)"
+            "doc": "Real/bogus score (0=bogus, 1=real, null=unscored)"
         },
         {
             "name": "reliabilityThreshold",
@@ -350,7 +350,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Windowed second moment of the source along the detector's x axis (X2WIN_IMAGE) [pixel^2]"
+            "doc": "Windowed second moment along the detector's x axis [pixel^2]"
         },
         {
             "name": "iyy",
@@ -359,7 +359,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Windowed second moment of the source along the detector's y axis (Y2WIN_IMAGE) [pixel^2]"
+            "doc": "Windowed second moment along the detector's y axis [pixel^2]"
         },
         {
             "name": "ixy",
@@ -368,7 +368,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Windowed cross moment of the source in the detector's x and y (XYWIN_IMAGE) [pixel^2]"
+            "doc": "Windowed cross moment in the detector's x and y [pixel^2]"
         },
         {
             "name": "ixxErr",
@@ -490,7 +490,7 @@
                 "boolean"
             ],
             "default": null,
-            "doc": "Known solar system object predicted within 0.5 arcsec; null if not run"
+            "doc": "Known solar system object predicted within 0.5 arcsec (null=not run)"
         },
         {
             "name": "firstRefMjd",
@@ -618,7 +618,7 @@
                 "string"
             ],
             "default": null,
-            "doc": "Survey title of the program (null when the program is not yet in the Surveys table)"
+            "doc": "Survey title of the program (null=program not associated)"
         }
     ]
 }

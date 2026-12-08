@@ -77,7 +77,7 @@
                 "double"
             ],
             "default": null,
-            "doc": "MJD of earliest diaSource in this alert's prvDiaSources (UTC scale) [MJD]"
+            "doc": "MJD of earliest associated diaSource (UTC scale) [MJD]"
         },
         {
             "name": "lastDiaSourceMjd",

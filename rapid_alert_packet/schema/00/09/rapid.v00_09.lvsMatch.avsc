@@ -8,7 +8,7 @@
         {
             "name": "prefName",
             "type": "string",
-            "doc": "NED preferred object name (NED-LVS objname); the same name as nedMatch.prefName, so the two arrays join by it"
+            "doc": "NED preferred object name; joins nedMatch.prefName"
         },
         {
             "name": "ra",
@@ -46,7 +46,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "NED-LVS fiducial redshift, heliocentric; null when none"
+            "doc": "NED-LVS fiducial redshift, heliocentric"
         },
         {
             "name": "zUnc",
@@ -55,7 +55,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Uncertainty in z; null when unpublished"
+            "doc": "Uncertainty in z (null=unpublished)"
         },
         {
             "name": "zTech",
@@ -64,12 +64,12 @@
                 "string"
             ],
             "default": null,
-            "doc": "How z was measured: SPEC, PHOT, UNKN, INFD (inferred) or MOD (modelled); the redshift-quality handle"
+            "doc": "How z was measured (SPEC=spectroscopic, PHOT=photometric, INFD=inferred, MOD=modeled, UNKN=unknown)"
         },
         {
             "name": "zQual",
             "type": "boolean",
-            "doc": "NED-LVS redshift quality flag: True = flagged UNRELIABLE (NED-LVS polarity, kept as published)"
+            "doc": "NED-LVS flags the redshift as unreliable"
         },
         {
             "name": "distMpc",
@@ -105,7 +105,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Angular major-axis diameter 2a; null when NED-LVS has no fiducial diameter (~19% of galaxies) [arcsec]"
+            "doc": "Angular major-axis diameter 2a (null=no fiducial diameter) [arcsec]"
         },
         {
             "name": "diamBA",
@@ -128,7 +128,7 @@
         {
             "name": "diamQual",
             "type": "boolean",
-            "doc": "NED-LVS diameter quality flag: True = flagged HIGHLY UNCERTAIN (NED-LVS polarity, kept as published)"
+            "doc": "NED-LVS flags the diameter as highly uncertain"
         },
         {
             "name": "ebv",
