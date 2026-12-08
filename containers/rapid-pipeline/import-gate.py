@@ -12,6 +12,13 @@ built before that dependency was added (or on the CI stand-in base, which
 never installs it) -- see containers/rapid-pipeline/build.sh and
 .github/workflows/container.yml for where each base comes from.
 
+kete is not in the list, though requirements.txt names it: kete 3.3.0
+downloads at import every kernel its cache lacks, and this step has a
+network and no kernel set. It is imported, on its kernel set and with the
+network removed, by ``consumer-gate.py``, which ``build.sh`` runs on the
+built image and which proves what an import cannot: that the consumers run
+without contacting an outside host.
+
 Run as: <python> import-gate.py REQUIREMENTS
 
 The Containerfile mounts this file and the commit's requirements.txt for

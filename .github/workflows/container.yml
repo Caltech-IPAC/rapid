@@ -10,6 +10,11 @@
 # install/import-gate/entrypoint chain) and that the import gate actually
 # fails a build that is missing a dependency; it proves nothing about the
 # production science environment, which only rapid_systems can build.
+# --install-requirements is also the one build that skips build.sh's
+# consumer gate (consumer-gate.py: the real consumers run with no network,
+# traced), which needs the kernel set, the model and credentials this
+# runner does not have; tests/unit/test_consumer_gate.py covers its reading
+# of a trace, its verdicts and build.sh's handling of its failure.
 #
 # psycopg2-binary and numpy/astropy install from wheels on this stand-in
 # base without difficulty, as does healpy, which requirements.txt names.
