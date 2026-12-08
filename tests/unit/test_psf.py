@@ -7,9 +7,11 @@ measurement, not this stage's); the stamp is
 grid is cut at five sigma and spline-interpolated) and its centroid sits at
 the stamp's centre within 0.01 pixel, for odd and even ``size``; every
 header and the manifest carry the reference's name; a reference for
-another detector or filter fails before a manifest. With ``epsf_cache``,
-the reference is read from the cache by its name, and from CRDS only when
-the cache lacks it, the manifest saying which. The fetch is faked.
+another detector or filter fails before a manifest. The reference is read
+by its name from the reference store, or from the run's own ``epsf_cache``
+in its place, the manifest saying which; a reference the store lacks fails
+the job naming the file. Every test refuses the network: no psf job
+contacts CRDS.
 
 With ``[intake] reader = "openuniverse"``, the stem's filter and SCA name
 the stamp galsim.roman draws: no file is read and nothing is fetched, the
@@ -18,7 +20,7 @@ galsim; galsim's own stamp (when galsim imports) is ``size x size`` with
 unit sum. The draw is faked in the plumbing test.
 
 With ``[intake] reader = "rimtimsim"``, the reference ``[psf.epsf]`` names
-for the stem's filter is fetched and reduced, no file read, the row the
+for the stem's filter is read from the store and reduced, no file read, the row the
 stem's filter and SCA's; an empty name refuses.
 """
 
@@ -37,7 +39,9 @@ import pytest
 from astropy.io import fits
 
 from rapidpipe.foundation.local import JobContext
+from rapidpipe.science import references
 from rapidpipe.stages import psf
+from tests.support.network import refuse_network
 
 REPO = Path(__file__).resolve().parents[2]
 STEM = "r0034201001001004001_0001_wfi08_f146"
@@ -78,25 +82,31 @@ def source(tmp_path: Path) -> Path:
     return src
 
 
+def fill_store(tmp_path: Path, reference: Path) -> str:
+    """A reference store under ``tmp_path`` holding ``reference`` as an ePSF; its root's URL."""
+    (tmp_path / "store" / "epsf").mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(reference, tmp_path / "store" / "epsf" / reference.name)
+    return (tmp_path / "store").as_uri()
+
+
 def run_psf(tmp_path: Path, source: Path, monkeypatch, size: int = 15, epsf_cache: str = "",
-            from_crds: bool = True) -> Path:
-    fetched = []
-
-    def fake_fetch(url: str, target: Path) -> Path:
-        fetched.append(url)
-        shutil.copyfile(source / url.rsplit("/", 1)[-1], target)
-        return target
-
-    monkeypatch.setattr(psf, "fetch", fake_fetch)
+            stored: bool = True) -> Path:
+    """Run the job on ``source``'s file, the network refused; ``stored`` puts its ePSF in the store."""
+    attempts = refuse_network(monkeypatch)
     prefix = tmp_path / f"outputs-{size}"
     prefix.mkdir(parents=True)
+    root = fill_store(tmp_path, source / EPSF) if stored else (tmp_path / "store").as_uri()
+    # crds_server: a run created before the store carries it in its settings; no job reads it
     settings = {"intake": {"source_root": source.as_uri() + "/", "unsigned": False},
-                "psf": {"crds_server": "https://crds.example/", "size": size, "epsf_cache": epsf_cache}}
+                "psf": {"crds_server": "https://crds.example/", "size": size, "epsf_cache": epsf_cache},
+                "crds_store": {"root": root}}
     job = JobContext(job=1, run=1, stage="psf", scope={"dataset": "r00342", "file": STEM},
                      survey="HLWAS", dataset="r00342", settings=settings, inputs=[], attempt=1,
                      prefix=prefix.as_uri() + "/", connect=lambda: contextlib.nullcontext(None))
-    psf.run(job)
-    assert fetched == ([f"https://crds.example/unchecked_get/references/roman/{EPSF}"] if from_crds else [])
+    try:
+        psf.run(job)
+    finally:
+        assert attempts == []
     return prefix
 
 
@@ -142,15 +152,27 @@ def test_a_reference_for_another_detector_or_filter_refuses(tmp_path, source, mo
     assert not (tmp_path / "outputs-15" / "manifest.json").exists()
 
 
-def test_the_epsf_cache_is_read_first_and_crds_only_for_a_name_it_lacks(tmp_path, source, monkeypatch):
+def test_the_reference_is_read_from_the_store_and_the_manifest_records_its_name_and_url(
+        tmp_path, source, monkeypatch):
+    prefix = run_psf(tmp_path, source, monkeypatch)
+    recorded = json.loads((prefix / "manifest.json").read_text())["psf"]
+    assert recorded["epsf"] == EPSF
+    assert recorded["fetched_from"] == f"{(tmp_path / 'store').as_uri()}/epsf/{EPSF}"
+
+
+def test_a_runs_own_epsf_cache_is_read_in_place_of_the_store(tmp_path, source, monkeypatch):
     cache = tmp_path / "cache"
     cache.mkdir()
     shutil.copyfile(source / EPSF, cache / EPSF)
-    prefix = run_psf(tmp_path / "hit", source, monkeypatch, epsf_cache=cache.as_uri(), from_crds=False)
+    prefix = run_psf(tmp_path, source, monkeypatch, epsf_cache=cache.as_uri(), stored=False)
     assert json.loads((prefix / "manifest.json").read_text())["psf"]["fetched_from"] == f"{cache.as_uri()}/{EPSF}"
-    (cache / EPSF).unlink()
-    prefix = run_psf(tmp_path / "miss", source, monkeypatch, epsf_cache=cache.as_uri())
-    assert json.loads((prefix / "manifest.json").read_text())["psf"]["fetched_from"].startswith("https://crds")
+
+
+def test_an_epsf_the_store_lacks_fails_the_job_naming_the_file_and_contacts_no_one(tmp_path, source, monkeypatch):
+    with pytest.raises(references.MissingReference, match=EPSF) as failure:
+        run_psf(tmp_path, source, monkeypatch, stored=False)       # run_psf finds no outside request made
+    assert failure.value.name == EPSF and failure.value.store == f"{(tmp_path / 'store').as_uri()}/epsf"
+    assert not (tmp_path / "outputs-15" / "manifest.json").exists()
 
 
 OU_STEM = "roman_tds_H158_1012_wfi10"
@@ -166,15 +188,15 @@ def test_an_openuniverse_stem_names_the_galsim_stamp_and_reads_nothing(tmp_path,
         return stamp, {"source": "galsim.roman 0.0 getPSF", "wavelength_nm": 1579.1, "size": size}
 
     monkeypatch.setattr(psf, "galsim_stamp", fake_stamp)
-    monkeypatch.setattr(psf, "fetch", lambda url, target: pytest.fail("fetched " + url))
+    attempts = refuse_network(monkeypatch)
     settings = {"intake": {"source_root": (tmp_path / "absent").as_uri() + "/", "unsigned": True,
                            "reader": "openuniverse"},
-                "psf": {"crds_server": "https://crds.example/", "size": 15, "epsf_cache": ""}}
+                "psf": {"size": 15, "epsf_cache": ""}}
     job = JobContext(job=1, run=1, stage="psf", scope={"dataset": "ou-tds2", "file": OU_STEM},
                      survey="HLTDS", dataset="ou-tds2", settings=settings, inputs=[], attempt=1,
                      prefix=tmp_path.as_uri() + "/", connect=lambda: contextlib.nullcontext(None))
     psf.run(job)
-    assert drawn == [("H158", 10, 15)]
+    assert drawn == [("H158", 10, 15)] and attempts == []
     rows = pq.read_table(tmp_path / "psfs.parquet").to_pylist()
     assert [(r["kind"], r["fid"], r["sca"]) for r in rows] == [("science", psf.FIDS["H158"], 10)]
     header = fits.getheader(tmp_path / "sciimage_psf_f158_sca10.fits")
@@ -196,23 +218,16 @@ def test_a_rimtimsim_stem_reduces_the_reference_psf_epsf_names_and_reads_no_file
     src = tmp_path / "source"
     src.mkdir()
     write_reference(src / EPSF, detector="WFI02", optical_element="F213")
-    fetched = []
-
-    def fake_fetch(url: str, target: Path) -> Path:
-        fetched.append(url)
-        shutil.copyfile(src / url.rsplit("/", 1)[-1], target)
-        return target
-
-    monkeypatch.setattr(psf, "fetch", fake_fetch)
+    attempts = refuse_network(monkeypatch)
     settings = {"intake": {"source_root": (tmp_path / "absent").as_uri() + "/", "unsigned": False,
                            "reader": "rimtimsim"},
-                "psf": {"crds_server": "https://crds.example/", "size": 15, "epsf_cache": "",
-                        "epsf": {"F087": "", "F213": EPSF}}}
+                "psf": {"size": 15, "epsf_cache": "", "epsf": {"F087": "", "F213": EPSF}},
+                "crds_store": {"root": fill_store(tmp_path, src / EPSF)}}
     job = JobContext(job=1, run=1, stage="psf", scope={"dataset": "rts1", "file": RTS_STEM},
                      survey="GBTDS", dataset="rts1", settings=settings, inputs=[], attempt=1,
                      prefix=tmp_path.as_uri() + "/", connect=lambda: contextlib.nullcontext(None))
     psf.run(job)
-    assert fetched == [f"https://crds.example/unchecked_get/references/roman/{EPSF}"]
+    assert attempts == []
     (row,) = pq.read_table(tmp_path / "psfs.parquet").to_pylist()
     assert (row["fid"], row["sca"], row["kind"]) == (psf.FIDS["K213"], 2, "science")
     assert fits.getheader(tmp_path / "sciimage_psf_f213_sca02.fits")["EPSFREF"] == EPSF
@@ -225,12 +240,11 @@ def test_a_socsims_stem_reduces_the_reference_its_sca_names_in_a_per_sca_list(tm
     src = tmp_path / "source"
     src.mkdir()
     write_reference(src / EPSF, detector="WFI02", optical_element="F146")
-    monkeypatch.setattr(psf, "fetch", lambda url, target: shutil.copyfile(
-        src / url.rsplit("/", 1)[-1], target) and target)
+    refuse_network(monkeypatch)
     settings = {"intake": {"source_root": (tmp_path / "absent").as_uri() + "/", "unsigned": False,
                            "reader": "socsims-lite"},
-                "psf": {"crds_server": "https://crds.example/", "size": 15, "epsf_cache": "",
-                        "epsf": {"F146": ["other.asdf", EPSF]}}}
+                "psf": {"size": 15, "epsf_cache": "", "epsf": {"F146": ["other.asdf", EPSF]}},
+                "crds_store": {"root": fill_store(tmp_path, src / EPSF)}}
     job = JobContext(job=1, run=1, stage="psf",
                      scope={"dataset": "ss1", "file": "r0034001005001003061_0001_wfi02_f146"},
                      survey="GBTDS", dataset="ss1", settings=settings, inputs=[], attempt=1,

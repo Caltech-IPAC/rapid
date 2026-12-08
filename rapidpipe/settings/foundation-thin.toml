@@ -68,7 +68,7 @@ gw_ghost = []
 # position). [0.0, 0.0] is dev's behaviour: the file's WCS unchanged.
 crpix_shift = [0.0, 0.0]
 # Re-derive the gWCS from the file's meta.wcsinfo and its own distortion
-# reference (fetched by name from [psf] crds_server) before the SIP fit:
+# reference (read by name from [crds_store]'s distortion/) before the SIP fit:
 # the GBTDS WCS fix (STScI roman_notebooks fix_gbtds_wcs.py). false is dev's
 # behaviour: the file's gWCS.
 rederive_wcs = false
@@ -92,31 +92,44 @@ F158 = 26.4
 F184 = 25.9
 F213 = 25.4
 
+[crds_store]
+# New, not dev's: the pipeline's own copies of the STScI reference files its
+# jobs read (rapidpipe.science.references): the ePSF, the pixel area map and
+# the distortion reference, each under its CRDS name, written once. No job
+# asks STScI for a file: a job reads the store, and one serial daily job
+# supplies it (python -m rapidpipe.science.catalogs.store sync-crds). The
+# store is the bucket the SSM parameter bucket_parameter holds, under key,
+# one prefix per kind (epsf/, area/, distortion/), as [difference.rubrat]
+# finds its model: the deployment names the bucket, never this file. root,
+# a full s3:// or file:// prefix holding the three, replaces both for a run
+# (--set): a local walkthrough's directory.
+root = ""
+bucket_parameter = "/rapid/pipeline/s3/catalogs-bucket"
+key = "crds"
+
 [pixel_area_map]
 # New, not dev's: CRDS's area reference, one per detector. True (flight's
 # overlay): intake records each file's map by its CRDS name, from the file,
-# else CRDS's best reference, else the store's index. False: none recorded.
+# else from the area store's index: the detector's map that applied at the
+# exposure's start, none when the index has no such entry. False: none
+# recorded.
 # TODO(crds-area-keyword): flight L2 files carry INCOMPLETE in
-# meta.ref_file.area; if CRDS fills it, crds_server and crds_context are no
-# longer read.
+# meta.ref_file.area; if CRDS fills it, the index is no longer read.
 lookup = false
-# A prefix holding each map under its CRDS name, with index.json
-# (scripts/copy_pixel_area_maps.py); a location, so a run's --set, never here.
+# A run's own prefix holding each map under its CRDS name, with an index,
+# read in place of [crds_store]'s area/; a location, so a run's --set,
+# never here.
 store = ""
-crds_server = "https://roman-crds.stsci.edu"
-crds_context = "roman-operational"
 
 [psf]
-# New, not dev's: the psf stage (rapidpipe.stages.psf) fetches the CRDS ePSF
-# reference an L2 file names from this server, by name, and reduces it to a
-# size x size stamp at the detector's pixel scale. size is the copied F146
-# WebbPSF files' NAXIS1 (sciimage_psf_f146_sca08.fits, 61).
-crds_server = "https://roman-crds.stsci.edu"
+# New, not dev's: the psf stage (rapidpipe.stages.psf) reads the CRDS ePSF
+# reference an L2 file names from the reference store, by name, and reduces
+# it to a size x size stamp at the detector's pixel scale. size is the
+# copied F146 WebbPSF files' NAXIS1 (sciimage_psf_f146_sca08.fits, 61).
 size = 61
-# New: a prefix holding copies of the ePSF references by their CRDS names
-# (scripts/copy_epsf.py), read before CRDS; a location, so a run's --set,
-# never here. Empty: CRDS alone. A 178.6 MB reference from CRDS took most of
-# a psf job's time.
+# New: a run's own prefix holding the ePSF references by their CRDS names,
+# read in place of [crds_store]'s epsf/; a location, so a run's --set,
+# never here. A reference the store lacks fails the psf job by name.
 epsf_cache = ""
 # New: the model the PSF fits use (rapidpipe.science.psfmodel): "native", the
 # science PSF, as dev; "oversampled", the stamp the import keeps beside it

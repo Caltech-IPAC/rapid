@@ -51,6 +51,7 @@ from rapidpipe.stages.packet import (
     measure_forced, neighbour, reference_dates, reliability, set_reference_dates, sky_errors,
     window_reach, write_set, xsource_fields)
 from tests.support import fakekete
+from tests.support.network import refuse_network
 from tests.support.catalogs import (
     ra_offset, write_gaia_store, write_hp6_store, write_lvs_store, write_ss_store)
 
@@ -777,9 +778,10 @@ def test_each_flux_is_calibrated_by_its_own_images_zero_point_and_area_map(tmp_p
     assert (rows[201]["psf_flux"], rows[201]["science_flux"]) == (12345.0, 54321.0)
     calibration = summary["calibration"]
     assert calibration["maps"] == ["one.asdf", "two.asdf"] and calibration["sources"] == 4
-    assert calibration["sources_without_zero_point"] == 0
-    assert calibration["sources_without_area_factor"] == 1       # epoch 3's detection of A names no map
-    assert calibration["forced_without_area_factor"] == 0 and "calibration_s" in summary["timing_s"]
+    assert calibration["sources_without_zero_point"] == 0 and calibration["maps_missing"] == []
+    # epoch 3's detection of A is on an image that names no map
+    assert calibration["zero_point_only"] == [{"map": None, "images": [{"expid": 3, "sca": 8}]}]
+    assert "calibration_s" in summary["timing_s"]
 
 
 def test_an_image_without_a_zero_point_gives_null_fluxes_and_the_others_keep_theirs(tmp_path):
@@ -793,15 +795,6 @@ def test_an_image_without_a_zero_point_gives_null_fluxes_and_the_others_keep_the
     assert summary["calibration"]["sources_without_zero_point"] == 2       # the two triggers
 
 
-def test_a_map_that_cannot_be_loaded_leaves_the_zero_point_alone_and_a_null_factor(tmp_path):
-    out, summary, records = build(tmp_path, reuse_first_epoch=False, area_maps={2: "gone.asdf"},
-                                  load_map=lambda name: None)
-    trigger = records[1]["diaSource"]
-    assert trigger["psfFlux"] == 500.0 and trigger["pixelAreaFactor"] is None
-    assert summary["calibration"]["maps"] == ["gone.asdf"]
-    assert summary["calibration"]["sources_without_area_factor"] == 4
-
-
 def _area_map_file(path) -> bytes:
     import asdf
 
@@ -809,42 +802,60 @@ def _area_map_file(path) -> bytes:
     return path.read_bytes()
 
 
-def test_the_loader_reads_a_map_from_the_store(tmp_path):
+def test_a_set_whose_area_map_the_store_lacks_is_issued_by_zero_point_alone_and_its_manifest_names_the_map_and_images(
+        tmp_path, monkeypatch, caplog):
     from rapidpipe.stages import packet
 
-    (tmp_path / "store").mkdir()
-    _area_map_file(tmp_path / "store" / "one.asdf")
-    load = packet.area_map_loader({"pixel_area_map": {"store": (tmp_path / "store").as_uri(), "crds_server": ""}})
-    assert load("one.asdf")[49, 19] == pytest.approx(PLANE[49, 19], rel=1e-6)
-
-
-def test_the_loader_fetches_a_map_the_store_lacks_from_crds_by_name(tmp_path, monkeypatch, caplog):
-    from rapidpipe.stages import packet
-
-    served, asked = _area_map_file(tmp_path / "served.asdf"), []
-
-    def urlopen(url, timeout):
-        asked.append(url)
-        return io.BytesIO(served)
-
-    monkeypatch.setattr(packet.urllib.request, "urlopen", urlopen)
-    (tmp_path / "store").mkdir()
-    load = packet.area_map_loader({"pixel_area_map": {"store": (tmp_path / "store").as_uri(),
-                                                      "crds_server": "https://crds.invalid"}})
+    attempts = refuse_network(monkeypatch)
+    (tmp_path / "store" / "area").mkdir(parents=True)
+    _area_map_file(tmp_path / "store" / "area" / "one.asdf")         # epoch 1's map; epoch 2's, gone.asdf, is absent
+    # crds_server: a run created before the store carries it in its settings; no job reads it
+    load = packet.area_map_loader({"pixel_area_map": {"store": "", "crds_server": "https://crds.invalid"},
+                                   "crds_store": {"root": (tmp_path / "store").as_uri()}})
     with caplog.at_level("WARNING"):
-        assert load("one.asdf").shape == (N, N)
-    assert asked == ["https://crds.invalid/unchecked_get/references/roman/one.asdf"]
-    assert "not read from the store" in caplog.text
+        out, summary, records = build(tmp_path, reuse_first_epoch=True, zptmags={1: 28.9, 2: 26.4},
+                                      area_maps={1: "one.asdf", 2: "gone.asdf"}, load_map=load)
+    assert attempts == [] and "gone.asdf is not in the reference store" in caplog.text
+    close = lambda value: pytest.approx(value, rel=1e-5)         # noqa: E731 - Avro floats are 32-bit
+    assert sorted(records) == [1, 2]                              # the set is issued, both packets
+    for record in records.values():
+        assert fastavro.validation.validate(record, load_schema(), raise_errors=True)
+    # the trigger's image, epoch 2, lacks its map: zero point alone (100 nJy per DN/s), no factor
+    trigger = records[1]["diaSource"]
+    assert (trigger["zeroPoint"], trigger["pixelAreaFactor"]) == (close(26.4), None)
+    assert trigger["psfFlux"] == close(500.0 * 100.0)
+    assert records[2]["diaSource"]["psfFlux"] == close(500.0 * 100.0)             # B, the same image
+    # epoch 1's image has its map: corrected (10 nJy per DN/s at A's position)
+    (previous,) = records[1]["prvDiaSources"]
+    assert (previous["zeroPoint"], previous["pixelAreaFactor"]) == (close(28.9), close(AT_A))
+    assert previous["psfFlux"] == close(500.0 * 10.0 * AT_A)
+    reused, measured = records[1]["prvDiaForcedSources"]
+    assert reused["psfFlux"] == close(12345.0 * 10.0 * AT_A) and measured["pixelAreaFactor"] is None
+    calibration = summary["calibration"]
+    assert calibration["maps"] == ["gone.asdf", "one.asdf"] and calibration["maps_missing"] == ["gone.asdf"]
+    assert calibration["zero_point_only"] == [{"map": None, "images": [{"expid": 3, "sca": 8}]},
+                                              {"map": "gone.asdf", "images": [{"expid": 2, "sca": 8}]}]
 
 
-@pytest.mark.parametrize("settings", [{}, {"pixel_area_map": {"store": "", "crds_server": ""}},
-                                      {"pixel_area_map": {"lookup": True}}])
-def test_the_loader_gives_none_with_a_warning_when_no_source_has_the_map(settings, caplog):
+def test_the_loader_reads_a_runs_own_store_in_place_of_the_deployments(tmp_path, monkeypatch):
     from rapidpipe.stages import packet
 
-    with caplog.at_level("WARNING"):
-        assert packet.area_map_loader(settings)("one.asdf") is None
-    assert "calibrated by their zero points alone" in caplog.text
+    attempts = refuse_network(monkeypatch)
+    (tmp_path / "own").mkdir()
+    _area_map_file(tmp_path / "own" / "one.asdf")
+    load = packet.area_map_loader({"pixel_area_map": {"store": (tmp_path / "own").as_uri() + "/"},
+                                   "crds_store": {"root": (tmp_path / "absent").as_uri()}})
+    assert load("one.asdf")[49, 19] == pytest.approx(PLANE[49, 19], rel=1e-6) and attempts == []
+
+
+def test_a_map_that_is_in_the_store_and_cannot_be_read_fails_the_job(tmp_path):
+    from rapidpipe.stages import packet
+
+    (tmp_path / "area").mkdir()
+    (tmp_path / "area" / "one.asdf").write_bytes(b"not an ASDF file")
+    load = packet.area_map_loader({"crds_store": {"root": tmp_path.as_uri()}})
+    with pytest.raises(Exception, match="(?i)asdf|not"):
+        load("one.asdf")
 
 
 @pytest.mark.parametrize("lookahead", [0, 1, 2])

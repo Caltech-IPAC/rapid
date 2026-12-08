@@ -103,26 +103,25 @@ first carries each star by its proper motion from the copy's ``ref_epoch``
 to the frame's mid-exposure, for a sky that moves (flight).
 
 ``[intake] rederive_wcs`` (false, `dev`'s behaviour: the file's gWCS) is
-the GBTDS WCS fix: the stage fetches the distortion reference the file
-names (``meta.ref_file.distortion``) by name from ``[psf] crds_server``
-and the conversion re-derives the gWCS from it before the SIP fit
+the GBTDS WCS fix: the stage reads the distortion reference the file
+names (``meta.ref_file.distortion``) by name from the pipeline's reference
+store (:mod:`rapidpipe.science.references`), never from CRDS, and fails
+naming the file when the store lacks it; the conversion re-derives the gWCS from it before the SIP fit
 (:func:`rapidpipe.science.intake.rederive_wcs`, romancal's
 ``AssignWcsStep`` body). The file's own reference, not CRDS's current
 one: r00340 names ``roman_wfi_distortion_0003.asdf``, and the current
 context's ``0076`` puts the frame about 1,770 px away. The manifest's
-``wcs`` records the reference and the shift the fix made at the image
+``wcs`` records the reference, the store it was read from and the shift the fix made at the image
 centre (``metrics.wcs_shift_dx_px`` and ``_dy_px``).
 """
 
 from __future__ import annotations
 
 import hashlib
-import json
 import logging
 import re
 import tempfile
 import time
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
@@ -138,7 +137,7 @@ from rapidpipe.foundation.local import JobContext
 from rapidpipe.foundation.loop import stem_ids
 from rapidpipe.foundation.prefix import get
 from rapidpipe.foundation.steps import step
-from rapidpipe.science import crds, intake_openuniverse, intake_rimtimsim
+from rapidpipe.science import intake_openuniverse, intake_rimtimsim, references
 from rapidpipe.science.alerts.crossmatch import (
     GAIA_DEFAULT_REF_EPOCH, GAIA_PM_MAX_ARCSEC_PER_YEAR, epoch_offset_years, propagate_positions)
 from rapidpipe.science.catalogs.readers import cone_of_corners, gaia_reader
@@ -190,7 +189,7 @@ def run(job: JobContext) -> None:
     # A run made before the [pixel_area_map] table has none in its settings: no lookup, as before.
     area_settings = job.settings.get("pixel_area_map", {"lookup": False})
     if area_settings["lookup"] and reader != "soc-l2":
-        raise ValueError(f"[pixel_area_map] lookup asks CRDS by a file's detector and start time, "
+        raise ValueError(f"[pixel_area_map] lookup chooses a map by a file's detector and start time, "
                          f"which only soc-l2 files carry, not {reader!r}'s")
     ids = READERS[reader]["parse_stem"](stem)
     expid = _check_expid(job, stem)
@@ -209,7 +208,7 @@ def run(job: JobContext) -> None:
     area_map = area_source = None
     if area_settings["lookup"]:
         with step("pixel_area_map"):
-            area_map, area_source = pixel_area_map(asdf_path, area_settings)
+            area_map, area_source = pixel_area_map(asdf_path, job.settings)
         lap("pixel_area_map")
 
     fits_name = f"{stem}_cal.fits.gz"
@@ -217,9 +216,8 @@ def run(job: JobContext) -> None:
         fits_path = Path(scratch) / f"{stem}_cal.fits"
         distortion = None
         if settings["rederive_wcs"]:
-            with step("distortion"):
-                distortion = fetch_reference(job.settings["psf"]["crds_server"],
-                                             ref_file(asdf_path, "distortion"), Path(scratch))
+            distortion_store = references.location(job.settings, "distortion")
+            distortion = references.read(distortion_store, ref_file(asdf_path, "distortion"), get)
             lap("distortion")
         with step("convert"):
             conversion = READERS[reader]["convert"](
@@ -283,9 +281,9 @@ def run(job: JobContext) -> None:
     wcs = {"rederived": distortion is not None}
     if distortion is not None:
         dx, dy = conversion["wcs_shift_px"]
-        wcs |= {"distortion": distortion.name, "shift_px": [round(dx, 4), round(dy, 4)]}
+        wcs |= {"distortion": distortion.name, "store": distortion_store, "shift_px": [round(dx, 4), round(dy, 4)]}
         metrics |= {"wcs_shift_dx_px": dx, "wcs_shift_dy_px": dy}
-    area = {"pixel_area_map": {"name": area_map, "source": area_source}} if area_settings["lookup"] else {}
+    area = {"pixel_area_map": {"name": area_map, **area_source}} if area_settings["lookup"] else {}
     job.write_manifest(
         outputs, source=source,
         provenance={**ids,
@@ -321,40 +319,35 @@ def ref_file(path: Path, reftype: str) -> str:
         return PurePosixPath(str(af["roman"]["meta"]["ref_file"][reftype])).name
 
 
-def fetch_reference(server: str, name: str, directory: Path) -> Path:
-    """The CRDS reference file ``name``, fetched by name from ``server`` into ``directory``."""
-    target = directory / name
-    url = server.rstrip("/") + "/unchecked_get/references/roman/" + name
-    with urllib.request.urlopen(url, timeout=60) as reply, target.open("wb") as stream:
-        stream.write(reply.read())
-    return target
+def pixel_area_map(asdf_path: Path, settings: dict) -> tuple[str | None, dict]:
+    """The CRDS name of an L2 file's pixel area map, and where the name came from.
 
-
-def pixel_area_map(asdf_path: Path, table: dict) -> tuple[str | None, str | None]:
-    """The CRDS name of an L2 file's pixel area map, and which source gave it.
-
-    The first of three that gives a name: the file's own
-    ``meta.ref_file.area`` (``file``), CRDS's best ``area`` reference for the
-    file's detector and exposure start (``crds``), and the store's
-    ``index.json`` (``index``). No source failing raises: an intake never
-    fails for want of a map.
+    The file's own ``meta.ref_file.area`` when it names a file, else the
+    area store's newest index (:func:`rapidpipe.science.references.area_index`):
+    the detector's map with the latest date at or before the exposure's
+    start. CRDS is never asked. An exposure with no applicable entry, or a
+    store with no index, is unresolved: no map is recorded for the image,
+    never the nearest one, and the manifest says why. An intake does not
+    fail for want of a map; an index that is there and cannot be read fails it.
 
     TODO(crds-area-keyword): flight L2 files carry ``INCOMPLETE`` in
-    ``meta.ref_file.area``, so the first source gives none today. If CRDS
-    fills it, the query and the index below can be retired.
+    ``meta.ref_file.area``, so the file gives none today. If CRDS fills
+    it, the index can be retired.
 
     Parameters
     ----------
     asdf_path : pathlib.Path
         The L2 ASDF file.
-    table : dict
-        The run's ``[pixel_area_map]`` settings.
+    settings : dict
+        The run's settings.
 
     Returns
     -------
-    tuple of (str or None, str or None)
-        The map's name, e.g. ``roman_wfi_area_0085.asdf``, and ``file``,
-        ``crds`` or ``index``; both None when no source gave a name.
+    tuple of (str or None, dict)
+        The map's name, e.g. ``roman_wfi_area_0085.asdf``, and the
+        manifest's record of it: ``source`` (``file`` or ``index``; None
+        when unresolved), with ``index`` the index's URL when one was
+        read and ``unresolved`` the reason when no name was found.
     """
     with asdf.open(asdf_path, lazy_load=True, memmap=False) as af:
         meta = af["roman"]["meta"]
@@ -362,35 +355,20 @@ def pixel_area_map(asdf_path: Path, table: dict) -> tuple[str | None, str | None
         detector = str(meta["instrument"]["detector"])
         start = meta["exposure"]["start_time"]
     if named.endswith(".asdf"):
-        return named, "file"
+        return named, {"source": "file"}
     start = str(getattr(start, "isot", start))[:19]
+    store = references.location(settings, "area")
     try:
-        return crds.best_reference(table["crds_server"], table["crds_context"], detector, start, "area"), "crds"
-    except crds.CRDSError as error:
-        log.warning("pixel area map: %s", error)
-    if table["store"]:
-        try:
-            index = json.loads(get(table["store"].rstrip("/") + "/index.json").read_text())
-            name = _latest_in_index(index, detector, start)
-        except Exception as error:  # a missing or unreadable index never fails an intake
-            log.warning("pixel area map: the store's index.json: %s: %s", type(error).__name__, error)
-        else:
-            if name is not None:
-                log.warning("pixel area map: %s from the store's index, not CRDS", name)
-                return name, "index"
-    log.warning("pixel area map: no name found for %s at %s; none recorded", detector, start)
-    return None, None
-
-
-def _latest_in_index(index: dict, detector: str, start: str) -> str | None:
-    """The name of ``detector``'s map with the latest ``useafter`` at or before ``start``, or None.
-
-    ``index`` is the store's ``index.json``: ``{"maps": [{"detector":
-    "WFI16", "useafter": "2026-10-13T00:00:00", "name": ...}, ...]}``.
-    """
-    usable = [(entry["useafter"][:19], entry["name"]) for entry in index["maps"]
-              if entry["detector"] == detector and entry["useafter"][:19] <= start]
-    return max(usable)[1] if usable else None
+        index, index_name = references.area_index(store, get)
+    except references.MissingReference as error:
+        log.warning("pixel area map: unresolved for %s at %s: %s", detector, start, error)
+        return None, {"source": None, "unresolved": str(error)}
+    name = references.area_map_at(index, detector, start)
+    if name is None:
+        reason = f"{store}/{index_name} has no area map for {detector} at or before {start}"
+        log.warning("pixel area map: unresolved: %s", reason)
+        return None, {"source": None, "index": f"{store}/{index_name}", "unresolved": reason}
+    return name, {"source": "index", "index": f"{store}/{index_name}"}
 
 
 def primary_fit(primary) -> dict:
