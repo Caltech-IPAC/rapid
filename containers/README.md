@@ -1,8 +1,27 @@
 # Containers
 
 `rapid-pipeline/` holds the recipe for the pipeline application image:
-`Containerfile`, `build.sh` and the `import-gate.py` helper it runs at build
-time.
+`Containerfile`, `build.sh` and the two gates a build must pass:
+`import-gate.py`, run inside the build, and `consumer-gate.py`, which
+`build.sh` runs on the built image.
+
+## The consumer gate
+
+A library can import cleanly and still contact an outside host when it is
+used, so `build.sh` runs the image's real consumers (the solar-system
+match on kete, one real/bogus inference, the flight header's time
+conversion) with no network, each under the build host's `strace`, and
+fails the build on any connection, addressed send or name lookup to a host
+outside the loopback, by any thread or child process. It also requires the
+match with a kernel file withheld to end as not run, and its own trace to
+catch a deliberate attempt, so a gate that sees nothing fails. A failed
+gate removes the image's tag and `build.sh` exits 1. The kernel set and the
+model are read first, with the network, from the stores the shipped
+settings name, so the build needs credentials that read them and `strace`
+on its host. `consumer-gate.py`'s header describes each case.
+
+Only a build with `--install-requirements` (CI's stand-in base, which has
+no kernel set, model or credentials) skips it.
 
 ## Building locally
 

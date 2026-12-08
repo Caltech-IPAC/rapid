@@ -87,6 +87,8 @@ COPY src/modules/sfft/ /code/modules/sfft/
 # see that file's header for why it is not hard-coded here. Both files are
 # mounted for the step; what the imports leave (matplotlib's font list,
 # onnxruntime's device id) is the runtime cache a job would otherwise make.
+# An import proves a module loads, not that it stays inside the network:
+# build.sh runs consumer-gate.py on the built image for that.
 RUN --mount=type=bind,source=import-gate.py,target=/tmp/import-gate.py \
     --mount=type=bind,source=src/requirements.txt,target=/tmp/requirements.txt \
     ${RAPID_PYTHON} /tmp/import-gate.py /tmp/requirements.txt && \

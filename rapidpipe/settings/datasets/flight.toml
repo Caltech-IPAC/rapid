@@ -83,7 +83,8 @@ F213 = 25.29
 
 [pixel_area_map]
 # Pixel area varies by 2.5% (WFI01) to 3.3% (WFI16) across a detector, and
-# the files name no map, so intake asks CRDS for each (Emily, 2026-11-20).
+# the files name no map, so intake takes each from the area store's index
+# (Emily, 2026-11-20).
 lookup = true
 
 [reference.selection]

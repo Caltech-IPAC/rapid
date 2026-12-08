@@ -12,7 +12,8 @@ IAU HG model. The port splits that into the two steps the rebuild runs
 (Emily, 2026-11-12):
 
 - :func:`ingest_day`, once a day, anywhere with network: the orbits fetched
-  from the MPC and propagated to the day's noon, saved as kete's states
+  from JPL (:func:`fetch_orbit_table`: one identified request, the only one
+  of ours to JPL) and propagated to the day's noon, saved as kete's states
   parquet with the H and G parameters beside it and a record, under
   ``<catalogs prefix>/ss/<yyyymmdd>/``. The ``ss`` catalog is registered
   once per dataset at the ``ss/`` root (an import job with the ``ss``
@@ -33,26 +34,42 @@ fetched in the packet job; nothing is written back to the ASDF (`dev`
 disabled that too). kete is imported on first use, so the alerts package
 loads without it.
 
-TODO (Emily, 2026-11-12): return to IPAC's kete 1.x line (Caltech-IPAC/kete,
-the line `dev` runs and the one carrying Joe's MPC-epoch TT fix, 1.1.4)
-once it is installable in the pipeline image: as of 2026-11-12 its wheels
-stop at CPython 3.13 and its ``requires-python`` is ``<3.14`` while the
-image is on 3.14, so ``requirements.txt`` pins kete 3.3.0 (stable-ABI
-wheels). The port runs on either line: :func:`_table_to_states` is the one
-call that moved (``mpc.table_to_states`` became ``conversion.table_to_states``
-in 2.0.0); every other call has the same signature on both. A day's
-states parquet is read by the kete that wrote it, so switching lines means
-ingesting from that day on, not re-reading old days.
+kete fetches nothing here. kete 3.3.0 downloads, at import, every kernel
+its cache lacks (from JPL and GitHub), so :func:`_kete`, the one place it
+is imported, first puts a kernel set on local disk: the files the set's
+``SHA256SUMS`` lists, read from the pipeline's own store, each checked
+against its sum, laid out as kete looks for them, ``KETE_CACHE_DIR`` set.
+The caller names the set with :func:`use_kernels`; a set with a file
+absent or altered raises :class:`KernelSetError` naming the file, and kete
+is not imported. ``requirements.txt`` pins kete 3.3.0, and the port also
+runs on the 1.x line: :func:`_table_to_states` is the one call that moved
+(``mpc.table_to_states`` became ``conversion.table_to_states`` in 2.0.0).
+A day's states parquet is read by the kete that wrote it.
+
+NOTE (Emily, 2026-12-04): "the MPC orbit catalog" is `dev`'s name, but the
+orbits are not the Minor Planet Center's. The table :func:`ingest_day`
+reads is the one ``kete.horizons.fetch_known_orbit_data()`` asks for, as
+`dev`'s ``rapid_kona.py`` does: JPL's Small-Body Database (SBDB), JPL's own
+orbit fits for the objects the MPC designates, close to the MPC's for
+well-observed asteroids but a different catalog. kete's
+``mpc.fetch_known_orbit_data`` would fetch the MPC's own; switching is a
+science decision, not made here. The designations are the MPC's.
 """
 
 from __future__ import annotations
 
+import atexit
 import gzip
+import hashlib
 import json
+import logging
 import math
 import os
 import re
+import shutil
 import tempfile
+import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -64,6 +81,8 @@ import pyarrow.parquet as pq
 from astropy.io import fits
 from astropy.time import Time
 
+from rapidpipe import __version__
+from rapidpipe.products import storage
 from rapidpipe.science.catalogs.store import Store
 
 #: IAU HG model default slope parameter, used when the orbit table has no G (`dev`).
@@ -73,7 +92,7 @@ DEFAULT_G_PARAM = 0.15
 CONE_RADIUS_DEG = 0.15
 
 #: The Julian dates kete's core planetary kernels (de440s) cover, 1849-12-26 to 2150-01-22. An
-#: orbit whose epoch falls outside (a few hundred ancient comets in the MPC table, "-146 P1"
+#: orbit whose epoch falls outside (a few hundred ancient comets in JPL's SBDB table, "-146 P1"
 #: and the like) cannot be propagated ("SPK files are missing information ... at JD ...",
 #: observed on kete 3.3.0 at JD 2390520.5) and is left out of a day's states, counted in
 #: its record.
@@ -99,10 +118,120 @@ EPHEMERIS_CARDS = {"time": "meta ephemeris time", "frame": "meta ephemeris ephem
 _DAY = re.compile(r"^\d{8}$")
 
 
+#: A kernel set's list: ``sha256sum`` lines, each path relative to the set's prefix.
+KERNEL_SUMS = "SHA256SUMS"
+
+#: The orbit table kete's ``horizons.fetch_known_orbit_data`` asks JPL for (kete 3.3.0
+#: ``horizons.py``), and the file under its cache directory it reads in place of asking.
+ORBITS_URL = ("https://ssd-api.jpl.nasa.gov/sbdb_query.api?fields="
+              "pdes,name,spkid,orbit_id,rms,H,G,diameter,spec_T,spec_B,epoch,"
+              "e,i,q,w,tp,om,A1,A2,A3,DT,M1,M2,K1,K2,PC,rot_per,H_sigma,soln_date"
+              "&full-prec=1&sb-xfrag=1")
+ORBITS_CACHE = "horizons_orbits.json.gz"
+
+_kernels: "tuple[Callable[[], str], Callable[[str], Path] | None] | None" = None   # use_kernels
+_kete_cache: Path | None = None                                                    # the staged set
+
+
+class KernelSetError(RuntimeError):
+    """kete's kernel set is not whole on local disk, so kete is not imported; the message names the file."""
+
+
+def use_kernels(locate: Callable[[], str], get: Callable[[str], Path] | None = None) -> None:
+    """Name the kernel set kete is imported with: nothing is read until kete is first needed.
+
+    ``locate`` gives the set's prefix (``file://`` or ``s3://``;
+    :func:`rapidpipe.science.references.kernel_set`). ``get`` gives a local
+    path for a file URL and raises ``FileNotFoundError`` for an absent one
+    (a job's :func:`rapidpipe.foundation.prefix.get`); without it the files
+    are read through :func:`_open_url`.
+    """
+    global _kernels
+    _kernels = (locate, get)
+
+
+def _download(url: str, into: Path) -> Path:
+    """``url``'s file copied under ``into``; ``FileNotFoundError`` when there is none."""
+    path = into / url.rsplit("/", 1)[1]
+    into.mkdir(parents=True, exist_ok=True)
+    try:
+        stream = _open_url(url)
+    except Exception as exc:  # noqa: BLE001 - ClientError-shaped
+        if isinstance(exc, FileNotFoundError) or storage.is_not_found(exc):
+            raise FileNotFoundError(url) from exc
+        raise
+    with stream, open(path, "wb") as out:
+        shutil.copyfileobj(stream, out)
+    return path
+
+
+def stage_kernels(location: str, get: Callable[[str], Path] | None = None) -> Path:
+    """The kernel set at ``location`` on local disk as kete looks for it: the directory for ``KETE_CACHE_DIR``.
+
+    Every file ``SHA256SUMS`` lists is fetched and its SHA-256 compared;
+    the directory is new and this process's own (kete writes its orbit
+    table beside the kernels), each file a link to what ``get`` returned,
+    and it is removed when the process exits. :class:`KernelSetError`
+    names the first file absent or altered.
+    """
+    cache = Path(tempfile.mkdtemp(prefix="kete-"))
+    atexit.register(shutil.rmtree, cache, ignore_errors=True)
+    fetch = get or (lambda url: _download(url, cache / "fetched"))
+
+    def have(rel: str) -> Path:
+        try:
+            path = fetch(f"{location}/{rel}")
+        except FileNotFoundError:
+            path = None
+        if path is None or not path.is_file():      # a file:// set gives its own path unread
+            raise KernelSetError(f"{rel} is not in the kernel set {location}")
+        return path
+
+    listed = [line.split(maxsplit=1) for line in have(KERNEL_SUMS).read_text().splitlines() if line.strip()]
+    if not listed:
+        raise KernelSetError(f"{KERNEL_SUMS} of the kernel set {location} lists no file")
+    for digest, name in listed:
+        rel = name.strip().lstrip("*")
+        path = have(rel)
+        with open(path, "rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+                raise KernelSetError(f"{rel} of the kernel set {location} does not have its recorded SHA-256")
+        (cache / rel).parent.mkdir(parents=True, exist_ok=True)
+        (cache / rel).symlink_to(path.resolve())
+    return cache
+
+
 def _kete():
-    """kete, imported on first use."""
+    """kete, imported on first use, its kernel set staged first (:func:`stage_kernels`).
+
+    The one place kete is imported, and where its log records are routed
+    (:func:`_route_kete_logging`). Without a set named
+    (:func:`use_kernels`), or with one that is not whole, this raises and
+    kete is not imported: its import would fetch what is missing.
+    """
+    global _kete_cache
+    if _kete_cache is None:
+        if _kernels is None:
+            raise KernelSetError("no kernel set is named (kona.use_kernels): kete is not imported without one")
+        locate, get = _kernels
+        _kete_cache = stage_kernels(locate().rstrip("/"), get)
+    os.environ["KETE_CACHE_DIR"] = str(_kete_cache)
     import kete
+    _route_kete_logging()
     return kete
+
+
+def _route_kete_logging() -> None:
+    """kete's log records through the pipeline's handlers (Emily, 2026-12-04).
+
+    kete's ``set_logging()`` runs at import and gives the ``kete`` logger a
+    stream handler of its own, whose lines bypass the pipeline's log
+    format; it is removed so the records propagate to the root's handlers
+    (:func:`rapidpipe.log.configure_root`).
+    """
+    kete_log = logging.getLogger("kete")
+    kete_log.handlers.clear()
+    kete_log.propagate = True
 
 
 def _table_to_states(k, orbits):
@@ -225,29 +354,65 @@ def noon_jd(day: str) -> float:
     return 2400000.5 + (date - datetime(1858, 11, 17, tzinfo=timezone.utc)).days + 0.5
 
 
-def ingest_day(dest: str, day: str, cache_dir: str | None = None) -> dict:
-    """Write ``<dest>/<day>/``: the MPC orbits propagated to the day's noon, their H and G, the record.
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect is an error answer, not a second request."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def fetch_orbit_table(contact: str, url: str = ORBITS_URL) -> tuple[bytes, dict]:
+    """JPL's orbit table by one identified request: its bytes and the request's record.
+
+    JPL's API policy asks an automated client for one request at a time and
+    a User-Agent naming the application, its version and a contact; kete
+    sends none, so the ingest asks itself. Exactly one request: a redirect
+    or an error answer raises (``urllib.error.HTTPError``) and nothing is
+    retried. ``contact`` has no default: an empty one raises ``ValueError``
+    before any request.
+    """
+    if not contact.strip():
+        raise ValueError("the orbit-table request needs a contact for its User-Agent (ingest-ss --contact): "
+                         "JPL's API policy asks for one and none is built in")
+    agent = f"rapid-pipeline/{__version__} ingest-ss ({contact.strip()})"
+    requested_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    request = urllib.request.Request(url, headers={"User-Agent": agent})
+    with urllib.request.build_opener(_NoRedirect).open(request, timeout=240) as response:
+        body = response.read()
+    return body, {"fetched_at": requested_at, "user_agent": agent, "table_bytes": len(body),
+                  "table_sha256": hashlib.sha256(body).hexdigest()}
+
+
+def ingest_day(dest: str, day: str, kernels: str, contact: str, url: str = ORBITS_URL) -> dict:
+    """Write ``<dest>/<day>/``: JPL's orbits propagated to the day's noon, their H and G, the record.
 
     `dev`'s ``kona(mpc_save=..., median_jd=...)``. ``dest`` is the ``ss``
     root (``s3://bucket/ss`` or a directory). A day already written is
     left as it is and its record returned, and its files are written by
     conditional creates: a packet's read of a day must stay
     reconstructible (the catalogs bucket denies deletes and keeps every
-    version of an overwritten key). ``cache_dir`` points kete's download cache
-    (SPICE kernels, the orbit table) somewhere other than ``~/.kete``.
-    Returns the record.
+    version of an overwritten key). ``kernels`` is the prefix of the kernel
+    set kete is imported with. The table is fetched new for every day
+    written (:func:`fetch_orbit_table`, with ``contact``) and handed to kete
+    as the cache file it reads in place of asking JPL, so kete makes no
+    request; the record carries the request's time, its User-Agent and the
+    answer's size and SHA-256. Returns the record.
     """
     if not _DAY.match(day):
         raise ValueError(f"day {day!r} is not yyyymmdd")
+    if not contact.strip():
+        raise ValueError("ingest-ss needs --contact, the address its User-Agent gives JPL: none is built in")
     store = Store(_root(dest))
     if store.exists(f"{day}/{SS_INFO}"):
         return json.loads(store.read_text(f"{day}/{SS_INFO}"))
-    if cache_dir:                    # before the import: kete fetches its core kernels at import
-        os.makedirs(cache_dir, exist_ok=True)
-        os.environ["KETE_CACHE_DIR"] = cache_dir
-    k = _kete()
-    fetched_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    orbits = k.horizons.fetch_known_orbit_data()
+    use_kernels(lambda: kernels)
+    k = _kete()                      # before the request: a set that is not whole costs JPL nothing
+    table, request = fetch_orbit_table(contact, url)
+    with gzip.open(Path(os.environ["KETE_CACHE_DIR"]) / ORBITS_CACHE, "wb") as out:
+        out.write(table)
+    fetch = k.horizons.fetch_known_orbit_data
+    getattr(fetch, "cache_clear", lambda: None)()    # kete memoises the table for the process
+    orbits = fetch()
     states = _table_to_states(k, orbits)
     lo, hi = KERNEL_JD_RANGE
     placeable = [s for s in states if lo <= float(s.jd) <= hi]
@@ -265,7 +430,8 @@ def ingest_day(dest: str, day: str, cache_dir: str | None = None) -> dict:
         pq.write_table(hg, Path(tmp) / HG_NAME)
         store.put_bytes(f"{day}/{HG_NAME}", (Path(tmp) / HG_NAME).read_bytes(), create_once=True)
     record = {"release": day, "epoch_jd": epoch, "n_objects": len(moved),
-              "n_dropped_epoch": len(states) - len(placeable), "fetched_at": fetched_at,
+              "n_dropped_epoch": len(states) - len(placeable), **request,
+              "kernels": kernels.rstrip("/").rsplit("/", 1)[-1],
               "tool": "rapidpipe.science.alerts.kona", "complete": True}
     store.write_text(f"{day}/{SS_INFO}", json.dumps(record, indent=1), create_once=True)
     return record
@@ -385,6 +551,7 @@ def read_days(location: str) -> list[str]:
     return days_of(Store(_root(location)))
 
 
-__all__ = ["CONE_RADIUS_DEG", "DEFAULT_G_PARAM", "Ephemeris", "HG_NAME", "SS_INFO", "SS_RELEASE",
-           "STATES_NAME", "SsReader", "day_of", "day_to_read", "days_of", "ephemeris_from_header", "ingest_day",
-           "l2_primary_header", "noon_jd", "observer_state", "predict", "read_days"]
+__all__ = ["CONE_RADIUS_DEG", "DEFAULT_G_PARAM", "Ephemeris", "HG_NAME", "KernelSetError", "ORBITS_URL",
+           "SS_INFO", "SS_RELEASE", "STATES_NAME", "SsReader", "day_of", "day_to_read", "days_of",
+           "ephemeris_from_header", "fetch_orbit_table", "ingest_day", "l2_primary_header", "noon_jd",
+           "observer_state", "predict", "read_days", "stage_kernels", "use_kernels"]

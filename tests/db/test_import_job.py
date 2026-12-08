@@ -10,6 +10,8 @@ foundation.yml against database/schema.sql.
 
 from __future__ import annotations
 
+from decimal import Decimal
+
 from rapidpipe.foundation import create_job, publish
 from rapidpipe.stages import import_products
 from tests.db.foundation_helpers import DATASET, new_run
@@ -46,4 +48,7 @@ def test_an_imported_epochs_both_signs_and_xsources_publish_and_are_official(con
     assert _rows(conn, "SELECT xsid, num, isdiffpos, rb FROM xsources_official WHERE job = %s"
                        " ORDER BY xsid", (job,)) == [(1, 1, True, 0.8), (2, 4, True, None),
                                                      (3, 1, False, 0.6)]
+    assert _rows(conn, "SELECT xsid, round(xfit::numeric, 2), round(yfit::numeric, 2)"
+                       " FROM xsources_official WHERE job = %s ORDER BY xsid", (job,)) == [
+        (1, Decimal("9.02"), Decimal("19.03")), (2, None, None), (3, Decimal("0.50"), Decimal("0.50"))]
     assert _rows(conn, "SELECT count(*) FROM ONLY xsources") == [(0,)]

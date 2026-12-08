@@ -181,8 +181,13 @@ the zero point and the pixel area map of its own image's ``l2files`` row
 (:func:`area_map_loader`), before assembly, so the object's flux statistics
 are of calibrated fluxes. Each record carries its ``zeroPoint`` and
 ``pixelAreaFactor``. The ``forced`` table and the source tables keep
-instrumental fluxes. The summary's ``calibration`` records the maps used
-and how many fluxes had no zero point (null) or no factor (zero point alone).
+instrumental fluxes. A map is read from the pipeline's reference store
+(:mod:`rapidpipe.science.references`) and never from CRDS; a set whose map
+the store lacks is still issued, the fluxes on that map's images
+calibrated by zero point alone. The summary's ``calibration`` records the
+maps named, those the store lacked, how many fluxes had no zero point
+(null), and under ``zero_point_only`` each such map with its images (by
+``expid`` and ``sca``), the images that name no map under a null ``map``.
 """
 
 from __future__ import annotations
@@ -214,7 +219,7 @@ from rapidpipe.foundation.steps import add as add_count
 from rapidpipe.foundation.steps import step
 from rapidpipe.products import storage
 from rapidpipe.exitcodes import CommandExit, ExitCode
-from rapidpipe.science import psfmodel
+from rapidpipe.science import psfmodel, references
 from rapidpipe.science.alerts import calibration
 from rapidpipe.science.alerts import forced as fp
 from rapidpipe.science.alerts.assemble import (
@@ -223,7 +228,8 @@ from rapidpipe.science.alerts.crossmatch import (
     GAIA_DEFAULT_REF_EPOCH, GAIA_PM_MAX_ARCSEC_PER_YEAR, NED_CONE_SLACK_ARCSEC, SS_CANDIDATE_SEP_ARCSEC,
     build_gaiacat, build_lvscat, build_nedcat, epoch_offset_years, load_refcat, match_gaiacat,
     match_lvscat, match_nedcat, match_refcat, match_ss_predictions)
-from rapidpipe.science.alerts.kona import ephemeris_from_header, l2_primary_header, noon_jd, predict
+from rapidpipe.science.alerts.kona import (
+    ephemeris_from_header, l2_primary_header, noon_jd, predict, use_kernels)
 from rapidpipe.science.catalogs.readers import CATALOG_KINDS, catalog_reader, cone_of_corners
 from rapidpipe.science.alerts.cutouts import CUTOUT_FILES, extract_stamp, load_fits_image
 from rapidpipe.science.alerts.param_registry import midpoint_mjd
@@ -1381,8 +1387,11 @@ def calibrate_fluxes(read: Read, forced_rows: list[dict],
         ``forced_id`` to ``(zptmag, factor)`` of the row's image and
         position, for :func:`_forced_phot`.
     dict
-        The manifest's record: the maps used and the counts calibrated
-        without a zero point or a factor.
+        The manifest's record: the maps named and those that could not be
+        had, the counts without a zero point, and ``zero_point_only``:
+        each map that could not be had with the images it serves, and
+        under a null ``map`` the images that name none. Those images'
+        fluxes carry no area factor.
     """
     image_of = {i.rid: i for i in read.images}
     sources = {id(s): s for s in read.triggers}
@@ -1395,7 +1404,22 @@ def calibrate_fluxes(read: Read, forced_rows: list[dict],
         # a forced row's x and y are 1-based (FITS); a source's xfit and yfit are zero-based
         positions["forced", row["forced_id"]] = (image.pixel_area_map if image else None,
                                                  row["x"] - 1.0, row["y"] - 1.0)
-    factors = calibration.area_factors(positions, load_map)
+    had: dict[str, bool] = {}
+
+    def load(name: str) -> np.ndarray | None:
+        area_map = load_map(name)
+        had[name] = area_map is not None
+        return area_map
+
+    factors = calibration.area_factors(positions, load)
+    map_of = {(s.expid, s.sca): s.pixel_area_map for s in sources.values()}
+    for row in forced_rows:
+        image = image_of.get(row["rid"])
+        map_of[row["expid"], row["sca"]] = image.pixel_area_map if image else None
+    without: dict[str | None, list[dict]] = {}
+    for (expid, sca), name in sorted(map_of.items()):
+        if not name or not had[name]:
+            without.setdefault(name or None, []).append({"expid": expid, "sca": sca})
     no_zero_point = 0
     for key, s in sources.items():
         scale = calibration.njy_per_dn_s(s.zptmag)
@@ -1407,11 +1431,11 @@ def calibrate_fluxes(read: Read, forced_rows: list[dict],
                                  factors.get(("forced", row["forced_id"]))) for row in forced_rows}
     record = {"maps": sorted({name for name, _, _ in positions.values() if name}),
               "sources": len(sources), "sources_without_zero_point": no_zero_point,
-              "sources_without_area_factor": sum(1 for s in sources.values()
-                                                 if s.pixel_area_factor is None),
               "forced_without_zero_point": sum(1 for z, _ in forced.values()
                                                if calibration.njy_per_dn_s(z) is None),
-              "forced_without_area_factor": sum(1 for _, f in forced.values() if f is None)}
+              "maps_missing": sorted(name for name, found in had.items() if not found),
+              "zero_point_only": [{"map": name, "images": without[name]}
+                                  for name in sorted(without, key=lambda n: n or "")]}
     if no_zero_point or record["forced_without_zero_point"]:
         logger.warning("calibration: %d sources and %d forced rows have no zero point; their fluxes"
                        " are null", no_zero_point, record["forced_without_zero_point"])
@@ -1421,33 +1445,24 @@ def calibrate_fluxes(read: Read, forced_rows: list[dict],
 def area_map_loader(settings: dict) -> Callable[[str], np.ndarray | None]:
     """A loader of pixel area maps by CRDS name, for :func:`calibrate_fluxes`.
 
-    A map is read from ``[pixel_area_map] store`` when the run names one.
-    It is never fetched from CRDS here: a map is about 67 MB and a packet
-    job may need one per detector in its forced-photometry window, so every
-    packet job of a night would download them again. When the store is
-    unset or lacks the map the loader warns and returns None, and the fluxes
-    on that map's images are calibrated by their zero points alone: a
-    missing map never fails a packet job. A run whose settings predate the
-    ``[pixel_area_map]`` table has no store and loads none.
-
-    TODO(area-map-store): the store is unset until rapid_systems PR 558's
-    ``roman-rapid-calibration`` bucket is deployed and filled by
-    ``scripts/copy_pixel_area_maps.py``; then pass
-    ``--set pixel_area_map.store=`` on flight runs (or a temporary prefix
-    until then) so the maps come from inside AWS.
+    A map is read from the reference store's area prefix
+    (:func:`rapidpipe.science.references.location`: ``[pixel_area_map]
+    store`` when the run names one, else the deployment's) and from nowhere
+    else. A map the store lacks is None with a warning, and the fluxes on
+    its images are calibrated by their zero points alone: a missing map
+    never fails a packet job. A map that is there and cannot be read does.
     """
-    store = settings.get("pixel_area_map", {}).get("store", "")
+    store: list[str] = []                       # resolved at the first map: a set that names none needs no store
 
     def load(name: str) -> np.ndarray | None:
-        if store:
-            try:
-                return calibration.load_area_map(get(store.rstrip("/") + "/" + name))
-            except Exception as error:  # noqa: BLE001 - a missing map never fails a packet job
-                logger.warning("pixel area map %s: not read from the store: %s: %s",
-                               name, type(error).__name__, error)
-        logger.warning("pixel area map %s: not available; its images' fluxes are calibrated by"
-                       " their zero points alone", name)
-        return None
+        if not store:
+            store.append(references.location(settings, "area"))
+        try:
+            return calibration.load_area_map(references.read(store[0], name, get))
+        except references.MissingReference as error:
+            logger.warning("pixel area map: %s; its images' fluxes are calibrated by their zero"
+                           " points alone", error)
+            return None
 
     return load
 
@@ -1490,8 +1505,12 @@ def _ss_matches(reader: Any, ra0: float, dec0: float, mjd: float,
     checked, and each trigger associated (:func:`associate_ss`, which
     marks ``isSSCandidate``). The record names the day, its epoch and
     object count, the days from the day's noon to the observation
-    (negative when the day is the later), the cone and the number
-    predicted in it.
+    (negative when the day is the later), the cone, the number
+    predicted in it and the kernel set kete ran on (``[packet]
+    ss_kernels``). kete is imported at the day's load, after its kernel set
+    is staged from the store (:func:`run` names it); a set that is not
+    whole raises there, naming the file, and the match is recorded as not
+    run.
     """
     if trigger is None:
         raise ValueError("the ss match needs the trigger image and its sources")
@@ -1510,6 +1529,7 @@ def _ss_matches(reader: Any, ra0: float, dec0: float, mjd: float,
         matches.append(found)
     record = {"release": day, "epoch_jd": info.get("epoch_jd"), "n_objects": info.get("n_objects"),
               "gap_days": round(mjd + 2400000.5 - noon_jd(day), 3), "mid_time": eph.mid_time, "n_in_cone": len(predictions),
+              "kernels": settings.get("ss_kernels", references.KERNEL_SET),
               "cone": {"ra": ra0, "dec": dec0, "radius_arcsec": float(settings["ss_cone_radius_deg"]) * 3600.0}}
     return matches, record
 
@@ -1591,6 +1611,7 @@ def _best_effort(catalog: CatalogInput, corners: tuple[float, ...], mjd: float,
 
 def run(job: JobContext) -> None:
     t0 = time.perf_counter()
+    use_kernels(lambda: references.kernel_set(job.settings), get)    # read only if the ss match runs
     with step("read"):
         read = _read(job)
     read_s = time.perf_counter() - t0

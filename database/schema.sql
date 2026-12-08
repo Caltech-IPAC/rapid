@@ -612,8 +612,6 @@ CREATE TABLE xsources (
     fluxerrap3 real NOT NULL,
     fluxerrap4 real NOT NULL,
     fluxerrap5 real NOT NULL,
-    awinworld real NOT NULL,                         -- AWIN_WORLD
-    bwinworld real NOT NULL,                         -- BWIN_WORLD
     awinimage real NOT NULL,                         -- AWIN_IMAGE
     bwinimage real NOT NULL,                         -- BWIN_IMAGE
     fwhmimage real NOT NULL,                         -- FWHM_IMAGE
@@ -646,6 +644,8 @@ CREATE TABLE xsources (
     x2win real,                                      -- X2WIN_IMAGE, pixel^2; null: published before the column
     y2win real,                                      -- Y2WIN_IMAGE
     xywin real,                                      -- XYWIN_IMAGE
+    xfit real,                                       -- the PSF fit's x_fit (zero-based); null: not fitted
+    yfit real,                                       -- the PSF fit's y_fit (zero-based)
     UNIQUE (job, xsid)
 );
 

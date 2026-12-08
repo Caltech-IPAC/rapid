@@ -115,7 +115,10 @@ the pipeline imports.
   backfilled), then `2026-12-06-diffimmeta-infobitssci.sql`
   (`registration_offset` renamed `registration_px`, four nullable
   columns of the science image's numbers, and `diffimmeta_official`
-  recreated with them).
+  recreated with them), then `2026-12-07-xsources-xfit.sql` (`xfit` and
+  `yfit`, the PSF fit's centroid, added to `xsources` and every child,
+  `awinworld` and `bwinworld` dropped from both, and `xsources_official`
+  recreated).
 
   Applying one is one command, run by whoever merges the pull request that
   adds it, from an Operator host, with no database login of their own: in a

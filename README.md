@@ -12,7 +12,7 @@ Two worked examples, in plain commands, each ending in a result you can check: [
 
 - A RAPID workstation ([Connecting from a laptop](#connecting-from-a-laptop) is how you reach yours), with `podman` (or `docker` under the same commands) and this checkout, your shell at its top. Its instance role carries the image pull, the reads of the public buckets and the RuBR-AT model, and, for the flight example, the team's database and Batch.
 - At least 16 GB of memory (the difference peaked at 15.2 GB) and 3 GB of disk beside the image.
-- Network access to the public bucket `s3://stpubdata` (read unsigned) and to `https://roman-crds.stsci.edu` (the PSF stage's reference).
+- Network access to the public bucket `s3://stpubdata` (read unsigned). The PSF stage's reference comes from the pipeline's own reference store, which the workstation's role reads; no stage contacts `roman-crds.stsci.edu`.
 
 ### Connecting from a laptop
 
