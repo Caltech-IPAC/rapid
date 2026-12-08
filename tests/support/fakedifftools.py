@@ -409,11 +409,14 @@ class FakePsfCatalog:
 class FakeReferencePsf:
     """Stands in for ``refpsf.measure``: a 61 x 61 Gaussian of ``sigma``, ``stars`` too few, or ``error``.
 
+    ``centroid`` is the measured stamp's centroid off its central pixel, as reported.
+
     Records each call's image shape, usable count and science PSF shape.
     """
 
     sigma: float = 1.1
     stars: int = 40
+    centroid: tuple[float, float] = (0.0, 0.0)
     calls: list[dict[str, Any]] = field(default_factory=list)
     #: Raised by every call when set: a measurement error other than too few stars.
     error: Exception | None = None
@@ -427,7 +430,7 @@ class FakeReferencePsf:
             raise TooFewStars(self.stars)
         stamp = _gaussian(61, 30, 30, self.sigma)
         return ReferencePsf(stamp=stamp / stamp.sum(), stars=self.stars, detections=2 * self.stars,
-                            passed_cuts=self.stars, sigma_px=self.sigma, centroid_px=(0.0, 0.0),
+                            passed_cuts=self.stars, sigma_px=self.sigma, centroid_px=self.centroid,
                             star_sigma_px=self.sigma)
 
 
