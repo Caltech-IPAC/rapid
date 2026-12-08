@@ -13,7 +13,7 @@
         {
             "name": "ra",
             "type": "double",
-            "doc": "Right ascension of the source at the triggering source's epoch; ICRS [deg]"
+            "doc": "Right ascension of the source PROPAGATED by proper motion to the triggering source's epoch (mjdobs); ICRS [deg]"
         },
         {
             "name": "dec",
@@ -73,7 +73,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Renormalized unit weight error of the astrometric fit"
+            "doc": "Renormalised unit weight error of the astrometric fit; > 1.4 suggests a poor single-star fit (binary, blend)"
         },
         {
             "name": "magG",
@@ -118,27 +118,27 @@
                 "float"
             ],
             "default": null,
-            "doc": "Mean G flux divided by its error"
+            "doc": "Mean G flux divided by its error; low values at a given magnitude indicate variability"
         },
         {
             "name": "variable",
             "type": "boolean",
-            "doc": "Gaia phot_variable_flag is VARIABLE (false=constant / not analyzed)"
+            "doc": "True if Gaia's variability analysis classified the source as VARIABLE (phot_variable_flag); False also when not analysed"
         },
         {
             "name": "nonSingleStar",
             "type": "int",
-            "doc": "Gaia non_single_star binary flags (1=astrometric, 2=spectroscopic, 4=eclipsing)"
+            "doc": "Gaia non_single_star bit flags: 0 none, 1 astrometric binary, 2 spectroscopic binary, 4 eclipsing binary"
         },
         {
             "name": "inQsoCandidates",
             "type": "boolean",
-            "doc": "Source is in Gaia's quasar-candidates table"
+            "doc": "True if the source is in Gaia's quasar-candidates table"
         },
         {
             "name": "inGalaxyCandidates",
             "type": "boolean",
-            "doc": "Source is in Gaia's galaxy-candidates table"
+            "doc": "True if the source is in Gaia's galaxy-candidates table"
         },
         {
             "name": "probStar",
@@ -170,12 +170,12 @@
         {
             "name": "duplicatedSource",
             "type": "boolean",
-            "doc": "Gaia removed another source within ~2 arcsec during processing"
+            "doc": "True if Gaia removed another source within ~2 arcsec during processing (possible blend or duplicate)"
         },
         {
             "name": "ipdFracMultiPeak",
             "type": "int",
-            "doc": "Percentage of Gaia image windows with more than one peak"
+            "doc": "Percentage of Gaia image windows with more than one peak; high values indicate a blend or resolved pair"
         }
     ]
 }

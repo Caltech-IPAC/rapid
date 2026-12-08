@@ -2,7 +2,7 @@
 """The alert schema's parameter registry, ported from `dev`.
 
 Source: `origin/dev`'s ``alerts/param_registry.py`` (Emily Everetts, 07/2026),
-schema 00.07, edited in the rebuild since (schema 00.09); the
+schema 00.07, edited in the rebuild since (schema 00.10); the
 three reliability params (``reliability``, ``reliabilityThreshold``,
 ``reliabilityVersion``) are `dev`'s since rb-port, their sources the
 rebuild's (``[packet]`` for `dev`'s ``[ALERTS]``, ``[difference.rubrat]``
@@ -53,7 +53,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Callable, TypeAlias
 
-VERSION = "00.09"
+VERSION = "00.10"
 
 # Keep for type checking and function hints
 AvroType: TypeAlias = str | list["AvroType"] | dict[str, Any]
@@ -151,22 +151,15 @@ NOT_USED = Status.NOT_USED
 # Shared stub-source descriptions
 _FP = "forced photometry at the trigger's position (not measured for the trigger)"
 
-# PhotUtils PSFPhotometry bitwise fit-condition flags (sources.flags), as
-# defined in photutils/psf/flags.py for photutils 3.1 (requirements.txt
-# allows any 3.x, so revisit these on upgrades).
-# Bits not named here: 1 partial fit region, 64 no overlap with data,
-# 128 fully masked, 256 too few pixels, 2048 non-finite local background,
-# 4096 fitted position outside the fit_shape box (new in photutils 3.1.0).
-_PSF_FLAG_POS_OUTSIDE_IMAGE = 1 << 1   # fitted position outside image bounds
-_PSF_FLAG_NONPOS_FLUX = 1 << 2         # non-positive flux
-_PSF_FLAG_NO_CONVERGENCE = 1 << 3      # possible non-convergence
-_PSF_FLAG_NO_COVARIANCE = 1 << 4       # missing parameter covariance
-_PSF_FLAG_POS_AT_BOUND = 1 << 5        # position near a positional bound
-_PSF_FLAG_NONFINITE_POS = 1 << 9       # non-finite fitted position
-_PSF_FLAG_NONFINITE_FLUX = 1 << 10     # non-finite fitted flux
-
-# RAPID-defined semantics for the derived boolean flag params; keeps alert
-# consumers insulated from photutils bit-layout changes.
+# PhotUtils PSFPhotometry bitwise fit-condition flags (sources.flags,
+# psfFitFlags), as defined in photutils/psf/flags.py for photutils 3.1
+# (requirements.txt allows any 3.x, so revisit these on upgrades):
+# 2 fitted position outside image bounds, 4 non-positive flux, 8 possible
+# non-convergence, 16 missing parameter covariance, 32 position near a
+# positional bound, 512 non-finite fitted position, 1024 non-finite fitted
+# flux; and 1 partial fit region, 64 no overlap with data, 128 fully masked,
+# 256 too few pixels, 2048 non-finite local background, 4096 fitted position
+# outside the fit_shape box (new in photutils 3.1.0).
 #
 # RAPID's own bit, 1 << 14, the bright-reference-source footprint, rides in
 # psfFitFlags too; it is informational (rapidpipe.products.diffimage), so a
@@ -174,13 +167,8 @@ _PSF_FLAG_NONFINITE_FLUX = 1 << 10     # non-finite fitted flux
 #
 # A packet's triggers are xsources cut on SExtractor's FLAGS ([associate]
 # xsource_flags = 0), not on these PSF-fit flags, so a detection whose fit
-# failed is alerted and both derived booleans below can be true (161 of
-# 1,620 schema 00.08 alerts had psfFlux_flag set). The 2026-09-16 note that
-# they were always false described dev's sources-table cut.
-_CENTROID_FAIL_BITS = (_PSF_FLAG_POS_OUTSIDE_IMAGE | _PSF_FLAG_POS_AT_BOUND
-                       | _PSF_FLAG_NONFINITE_POS)
-_PSFFLUX_FAIL_BITS = (_PSF_FLAG_NONPOS_FLUX | _PSF_FLAG_NO_CONVERGENCE
-                      | _PSF_FLAG_NO_COVARIANCE | _PSF_FLAG_NONFINITE_FLUX)
+# failed is alerted (161 of 1,620 schema 00.08 alerts had a failed-flux bit
+# set). The 2026-09-16 note that none was set described dev's sources-table cut.
 
 
 # ---------------------------------------------------------------------------
@@ -243,8 +231,12 @@ DIA_SOURCE_PARAMS = (
                     IMPLEMENTED, "sources.expid",  attr="expid"),
     Param("detector",      "int",              "Detector (SCA) number",
                     IMPLEMENTED, "sources.sca",    attr="sca"),
-    Param("diaObjectId",   "long",   "Associated diaObject identifier",
-                    IMPLEMENTED, "merges_<field>.aid", attr="aid"),
+    # Per detection, not once per alert: an object's detections may come from more than one
+    # dataset once association spans them (Emily, 2026-12-08), and expId, pid and diaSourceId
+    # are unique only within their own.
+    Param("dataset",       "string",           "RAPID dataset of this detection",
+                    IMPLEMENTED, "xsources.dataset"),
+    # diaObjectId (00.09): every one equals the alert's diaObject.diaObjectId (Emily, 2026-12-08).
     # Param("ssObjectId",    ["null", "long"],   "Associated solar system object identifier",
     #                 NOT_USED, "superseded by top-level ssMatches array (MPC designations are strings)"),
 
@@ -423,16 +415,10 @@ DIA_SOURCE_PARAMS = (
                     STUB, "pixel-mask analysis (not run)"),
     Param("pixelFlags_cr",        ["null", "boolean"], "Source has cosmic ray pixels (stub)",
                     STUB, "pixel-mask analysis (not run)"),
-    Param("centroid_flag", ["null", "boolean"], "Centroid measurement failed (position outside image, "
-                                                "at a fit bound, or non-finite)",
-                    IMPLEMENTED, "derived from sources.flags (PhotUtils bits 2|32|512)",
-                    getter=lambda d: bool(d.flags & _CENTROID_FAIL_BITS)),
+    # centroid_flag and psfFlux_flag (00.09) were fixed functions of psfFitFlags
+    # (bits 2|32|512 and 4|8|16|1024); 00.10 sends the mask alone (Emily, 2026-12-08).
     Param("apFlux_flag",   ["null", "boolean"], "Aperture flux measurement failed (stub)",
                     STUB, "may fold into flags bitmask (spreadsheet: 'flags dict?')"),
-    Param("psfFlux_flag",  ["null", "boolean"], "PSF flux measurement failed (non-positive or non-finite "
-                                                "flux, non-convergence, or missing covariance)",
-                    IMPLEMENTED, "derived from sources.flags (PhotUtils bits 4|8|16|1024)",
-                    getter=lambda d: bool(d.flags & _PSFFLUX_FAIL_BITS)),
     Param("scienceFlux_flag",  ["null", "boolean"], "Science flux measurement failed (stub)",
                     STUB, "may fold into flags bitmask (spreadsheet: 'flags dict?')"),
     Param("refFlux_flag",  ["null", "boolean"], "Reference flux measurement failed (stub)",
@@ -513,12 +499,14 @@ DIA_FORCED_SOURCE_PARAMS = (
     Param("diaForcedSourceId", "long",            "Unique identifier for this forced source measurement",
                         IMPLEMENTED, "forced_phot: 63-bit hash of (rid, aid, position used); "
                                      "a re-run at a new position is a new measurement", attr="forced_id"),
-    Param("diaObjectId",       "long",            "Associated diaObject identifier",
-                        IMPLEMENTED, "astroobjects.aid (the position the photometry was forced at)", attr="aid"),
+    # diaObjectId (00.09): every one equals the alert's diaObject.diaObjectId (Emily, 2026-12-08).
     Param("expId",             "long",            "RAPID pipeline exposure identifier",
                         IMPLEMENTED, "diffimages.expid of the measured epoch", attr="expid"),
     Param("detector",          "int",             "Detector (SCA) number",
                         IMPLEMENTED, "diffimages.sca of the measured epoch", attr="sca"),
+    Param("dataset",           "string",          "RAPID dataset of the measured image",
+                        IMPLEMENTED, "the packet job's dataset (the forced table keeps none, "
+                                     "and the window reads only its job's dataset)"),
 
     # --- Position ---
     Param("ra",                "double",          "Right ascension of forced measurement position; ICRS [deg]",
@@ -959,6 +947,8 @@ ALERT_PARAMS = (
                                                  "(null=not recorded)",
                         IMPLEMENTED, "stages/packet.py: pipeline_version(), the first 8 hex of "
                                      "RAPID_SOURCE_REVISION, the commit the image was built from"),
+    Param("timeProcessedMjd", "double",       "Time the alert was assembled (UTC scale) [MJD]",
+                        IMPLEMENTED, "set at assembly time; the same value as diaSource.timeProcessedMjd"),
 
     # --- Triggering source detection --------------------------------------------
     # The source set's job and the source's id within the set, packed as

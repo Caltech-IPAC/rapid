@@ -63,6 +63,9 @@ class Source:
     # the source set's job (an xsource row's ``job``, read as ``source_job``): with ``sid`` the
     # pair the packet's diaSourceId packs (param_registry.dia_source_id)
     source_job: int | None = None
+    # the RAPID dataset the source was detected in (xsources.dataset): the scope of its expid,
+    # pid and diaSourceId; each previous detection carries its own
+    dataset: str | None = None
     # alert-assembly timestamp (timeProcessedMjd), stamped by
     # assemble.assemble_alert(); never a storage column
     time_proc: float | None = None
@@ -286,6 +289,9 @@ class ForcedPhot:
     science_flux: float | None = None
     science_fluxerr: float | None = None
     flags: int = 0
+    # the RAPID dataset of the measured image, the scope of its expid: the packet job's, since the
+    # forced table keeps no dataset and the window reads only its job's dataset
+    dataset: str | None = None
     # midpointMjd is the row's own mjdmid, its image's stored mid-time (decision-exposure-midpoint);
     # a row measured before the column has none, and mjdobs + exptime / 2 stands in, the exposure
     # time passed by the packet stage from the window image's l2files row

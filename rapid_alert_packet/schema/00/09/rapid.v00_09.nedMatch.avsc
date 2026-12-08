@@ -1,14 +1,14 @@
 {
     "namespace": "rapid.v00_09",
     "name": "nedMatch",
-    "doc": "NED object near the triggering source",
+    "doc": "NED candidate host galaxy near the triggering source",
     "version": "00.09",
     "type": "record",
     "fields": [
         {
             "name": "prefName",
             "type": "string",
-            "doc": "NED preferred object name"
+            "doc": "NED preferred object name; the key for any NED lookup (NED has no stable numeric object id in this product)"
         },
         {
             "name": "ra",
@@ -37,7 +37,7 @@
                 "string"
             ],
             "default": null,
-            "doc": "NED preferred object type, e.g. G, GPair, QSO (null=unclassified)"
+            "doc": "NED preferred object type (G, GPair, QSO, ...); null when NED has not classified the entry."
         },
         {
             "name": "z",
@@ -46,7 +46,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "NED-preferred redshift (see zFlag)"
+            "doc": "NED preferred redshift; null when NED has none. Frame is as published (assumed heliocentric, not CMB-corrected -- NED does not document this); check zFlag before using"
         },
         {
             "name": "zUnc",
@@ -55,7 +55,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Uncertainty in z (null=unpublished)"
+            "doc": "Uncertainty in z; null when NED gives none"
         },
         {
             "name": "zFlag",
@@ -64,7 +64,7 @@
                 "string"
             ],
             "default": null,
-            "doc": "NED redshift code; leading 'S' (spectroscopic), 'P' (photometric), or 'M' (modeled)"
+            "doc": "NED redshift code: technique (S = spectroscopic, P = photometric, M = modelled) + 2-char method + optional '?' (uncertain), e.g. 'SLS'. Require zFlag[0] == 'S' for a secure host redshift; without this z is not interpretable"
         }
     ]
 }

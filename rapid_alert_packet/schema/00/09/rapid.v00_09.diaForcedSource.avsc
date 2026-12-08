@@ -18,7 +18,7 @@
         {
             "name": "expId",
             "type": "long",
-            "doc": "RAPID pipeline exposure identifier"
+            "doc": "RAPID-assigned exposure identifier"
         },
         {
             "name": "detector",
@@ -69,7 +69,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Forced PSF flux on science image [nJy]"
+            "doc": "Forced PSF flux on science image (stub) [nJy]"
         },
         {
             "name": "scienceFluxErr",
@@ -78,7 +78,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Uncertainty in scienceFlux [nJy]"
+            "doc": "Uncertainty in scienceFlux (stub) [nJy]"
         },
         {
             "name": "zeroPoint",
@@ -87,7 +87,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "AB zero point of the image the fluxes were measured on [mag]"
+            "doc": "AB zero point of the image the fluxes were measured on: the magnitude of 1 DN/s [mag]"
         },
         {
             "name": "pixelAreaFactor",
@@ -96,17 +96,12 @@
                 "float"
             ],
             "default": null,
-            "doc": "Pixel area map value at the measured position (null=no map)"
-        },
-        {
-            "name": "psfFitFlags",
-            "type": "long",
-            "doc": "Bitmask of PhotUtils PSFPhotometry fit-condition flags, the difference and science fits combined (65536=non-finite fit)"
+            "doc": "Pixel area map value at the measured position, a factor in the fluxes; null when the image has no map"
         },
         {
             "name": "midpointMjd",
             "type": "double",
-            "doc": "Mid-observation time of the measured exposure (UTC scale) [MJD]"
+            "doc": "Mid-observation time of the measured exposure, as its L2 file gives it (UTC scale) [MJD]"
         },
         {
             "name": "timeProcessedMjd",

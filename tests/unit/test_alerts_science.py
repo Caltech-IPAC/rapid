@@ -42,7 +42,7 @@ def _source(sid, **overrides):
            "hp6": 1, "hp9": 2, "pid": 4242, "isdiffpos": True, "qfit": 0.1, "cfit": 0.1,
            "redchi": 1.0, "npixfit": 25, "sharpness": 0.5, "roundness1": 0.0,
            "roundness2": 0.0, "peak": 12.0, "apflux": None, "apfluxerr": None, "exptime": 139.8, "mjdmid": None, **IDENTIFIERS,
-           "survey": "SOCSIMS", "program_category": "SIM", "rb": None, "rblabel": None,
+           "survey": "SOCSIMS", "program_category": "SIM", "dataset": "flight-1049", "rb": None, "rblabel": None,
            "zptmag": 25.801, "pixel_area_map": "roman_wfi_area_0085.asdf", "elongation": 1.1}
     row.update(overrides)
     return Source.from_row(row, strict=True)
@@ -57,9 +57,9 @@ def _object_row(object_id, sid, **overrides):
 
 def test_packaged_schema_matches_the_registry():
     assert assemble.schema_problems() == []
-    assert assemble.SCHEMA_VERSION == VERSION == "00.09"
+    assert assemble.SCHEMA_VERSION == VERSION == "00.10"
     schema = assemble.load_schema()
-    assert schema["name"] == "rapid.v00_09.alert"
+    assert schema["name"] == "rapid.v00_10.alert"
 
 
 def test_schema_problems_names_a_drifted_file(tmp_path):
@@ -68,7 +68,7 @@ def test_schema_problems_names_a_drifted_file(tmp_path):
         target = root / path.relative_to(assemble.SCHEMA_ROOT)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(path.read_text())
-    alert = root / "00" / "09" / "rapid.v00_09.alert.avsc"
+    alert = root / "00" / "10" / "rapid.v00_10.alert.avsc"
     data = json.loads(alert.read_text())
     data["fields"] = data["fields"][:-1]
     alert.write_text(json.dumps(data))
@@ -85,7 +85,7 @@ def _copy_packaged_schema(root):
 
 
 def test_gen_schema_reproduces_the_packaged_files_byte_for_byte(tmp_path):
-    """The checked-in 00.09 files are exactly what the writer makes from the registry."""
+    """The checked-in 00.10 files are exactly what the writer makes from the registry."""
     assert gen_schema.generate(schema_root=tmp_path, out=io.StringIO()) is True
     for path in assemble.schema_paths():
         written = tmp_path / path.relative_to(assemble.SCHEMA_ROOT)
@@ -97,15 +97,15 @@ def test_gen_schema_check_flags_a_type_change(tmp_path):
     root = tmp_path / "schema"
     _copy_packaged_schema(root)
     assert gen_schema.main(["--check", "--schema-root", str(root)]) == 0
-    source = root / "00" / "09" / "rapid.v00_09.diaSource.avsc"
+    source = root / "00" / "10" / "rapid.v00_10.diaSource.avsc"
     data = json.loads(source.read_text())
     field = next(f for f in data["fields"] if f["name"] == "ra")
     field["type"] = "float"
     source.write_text(json.dumps(data))
-    assert assemble.schema_problems(root) == ["rapid.v00_09.diaSource.avsc differs from the registry"]
+    assert assemble.schema_problems(root) == ["rapid.v00_10.diaSource.avsc differs from the registry"]
     out = io.StringIO()
     assert gen_schema.generate(schema_root=root, check=True, out=out) is False
-    assert "DIFFERS  rapid.v00_09.diaSource.avsc" in out.getvalue()
+    assert "DIFFERS  rapid.v00_10.diaSource.avsc" in out.getvalue()
     assert '-      "type": "float"' in out.getvalue()
     assert gen_schema.main(["--check", "--schema-root", str(root)]) == 1
 
@@ -195,8 +195,8 @@ def test_assemble_alert_is_devs_packet():
     earlier = _source(2, mjdobs=61200.0, aid=900)
     alert = _alert(prv=[earlier], cutout=b"FITS")
     assert set(alert) == {p.name for p in ALERT_PARAMS if p.status is not NOT_USED}
-    assert alert["schemaVersion"] == "00.09"
-    assert alert["diaSource"]["diaObjectId"] == 900
+    assert alert["schemaVersion"] == "00.10"
+    assert alert["diaObject"]["diaObjectId"] == 900 and "diaObjectId" not in alert["diaSource"]
     assert alert["diaSource"]["isNegative"] is False
     assert alert["diaSource"]["isSSCandidate"] is None
     assert alert["diaObject"]["firstDiaSourceMjd"] == 61200.0
@@ -281,7 +281,7 @@ def test_a_forced_measurement_carries_its_fit_flags():
     flags = 4 | fp.FLAG_NONFINITE                       # a photutils bit and ours, as packet ORs them
     record = assemble.build_dia_forced_source(ForcedPhot(
         forced_id=1, aid=900, expid=1234, sca=7, ra=269.45, dec=-28.77, mjdobs=61273.125,
-        time_proc=61274.0, band="F184", flux=None, fluxerr=None, flags=flags))
+        time_proc=61274.0, band="F184", flux=None, fluxerr=None, flags=flags, dataset="flight-1049"))
     assert record["psfFitFlags"] == 4 | 65536
 
 
@@ -292,6 +292,32 @@ def test_the_alert_carries_the_pipeline_version_it_is_given_and_null_without_one
                                     cutouts=Cutouts(), time_proc=61274.0, pipeline_version="8ac9aa58")
     assert alert["pipelineVersion"] == "8ac9aa58"
     assert "observationReason" not in alert and "targetName" not in alert
+
+
+def test_each_detection_carries_its_own_dataset_and_the_alert_none():
+    """An object's detections may come from more than one dataset, so each record names its own."""
+    from rapidpipe.science.alerts.records import ForcedPhot
+
+    source, obj = _source(1, aid=900), ObjectRecord.from_row(_object_row(900, 1), strict=True)
+    earlier = _source(2, aid=900, dataset="flight-1049-ss-ee", mjdobs=61270.0)
+    alert = assemble.assemble_alert(source, obj, [earlier], ss_matches=None, ref_matches=None,
+                                    ned_matches=None, cutouts=Cutouts(), time_proc=61274.0)
+    assert alert["diaSource"]["dataset"] == "flight-1049"
+    assert [p["dataset"] for p in alert["prvDiaSources"]] == ["flight-1049-ss-ee"]
+    assert "dataset" not in alert
+    forced = assemble.build_dia_forced_source(ForcedPhot(
+        forced_id=1, aid=900, expid=1234, sca=7, ra=269.45, dec=-28.77, mjdobs=61273.125,
+        time_proc=61274.0, band="F184", flux=None, fluxerr=None, dataset="flight-1049"))
+    assert forced["dataset"] == "flight-1049"
+
+
+def test_the_alert_carries_the_time_it_was_assembled_as_its_diasource_does():
+    alert = _alert()
+    assert alert["timeProcessedMjd"] == alert["diaSource"]["timeProcessedMjd"]
+    source, obj = _source(1, aid=900), ObjectRecord.from_row(_object_row(900, 1), strict=True)
+    alert = assemble.assemble_alert(source, obj, [], ss_matches=None, ref_matches=None, ned_matches=None,
+                                    cutouts=Cutouts(), time_proc=61274.5)
+    assert alert["timeProcessedMjd"] == alert["diaSource"]["timeProcessedMjd"] == 61274.5
 
 
 def test_a_negative_source_carries_its_fluxes_and_snr_negative_on_the_wire():

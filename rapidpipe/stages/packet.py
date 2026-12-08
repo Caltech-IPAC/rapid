@@ -1338,8 +1338,11 @@ def _measure_image(image: WindowImage, todo: list[fp.Position], local: dict[str,
 
 
 def _forced_phot(row: dict, exptime: float | None, zptmag: float | None = None,
-                 factor: float | None = None) -> ForcedPhot:
+                 factor: float | None = None, *, dataset: str | None = None) -> ForcedPhot:
     """The forced record of a ``forced`` row, its fluxes in nJy, with its image's exposure time.
+
+    ``dataset`` is the packet job's: the ``forced`` table keeps none, and
+    the window reads only the job's dataset's difference images.
 
     The row's fluxes are instrumental and stay so; the record's are
     calibrated by the measured image's zero point ``zptmag`` and its pixel
@@ -1357,7 +1360,8 @@ def _forced_phot(row: dict, exptime: float | None, zptmag: float | None = None,
                       sca=row["sca"], ra=row["ra"], dec=row["dec"], mjdobs=row["mjdobs"],
                       exptime=exptime, mjdmid=row.get("mjdmid"),
                       time_proc=row["time_proc"], band=row["band"] or None,
-                      flags=row["flags"], zptmag=zptmag, pixel_area_factor=factor, **fluxes)
+                      flags=row["flags"], zptmag=zptmag, pixel_area_factor=factor,
+                      dataset=dataset, **fluxes)
 
 
 def calibrate_fluxes(read: Read, forced_rows: list[dict],
@@ -1758,7 +1762,8 @@ def write_set(read: Read, settings: dict, path: Path, prefix: str, dataset: str,
                                          for kind, (pixels, header) in stamps.items()})
                 cutout_s += time.perf_counter() - c0
                 lo = trigger_mjd - float(settings["forced_window_days"])
-                forced = [_forced_phot(r, exptime_of.get(r["rid"]), *forced_calibration[r["forced_id"]])
+                forced = [_forced_phot(r, exptime_of.get(r["rid"]), *forced_calibration[r["forced_id"]],
+                                       dataset=read.key["dataset"])
                           for r in forced_by_aid.get(aid, [])
                           if lo <= r["mjdobs"] <= source.mjdobs + TRIGGER_EPSILON_DAYS]
                 alert = assemble_alert(source, obj, prv, ss_matches=ss_matches, ref_matches=ref_matches,

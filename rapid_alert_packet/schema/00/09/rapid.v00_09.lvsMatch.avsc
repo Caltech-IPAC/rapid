@@ -8,17 +8,17 @@
         {
             "name": "prefName",
             "type": "string",
-            "doc": "NED preferred object name (NED-LVS objname)"
+            "doc": "NED preferred object name (NED-LVS objname); the same name as nedMatch.prefName, so the two arrays join by it"
         },
         {
             "name": "ra",
             "type": "double",
-            "doc": "Right ascension of the NED object; ICRS [deg]"
+            "doc": "Right ascension of the galaxy; ICRS [deg]"
         },
         {
             "name": "dec",
             "type": "double",
-            "doc": "Declination of the NED object; ICRS [deg]"
+            "doc": "Declination of the galaxy; ICRS [deg]"
         },
         {
             "name": "sep",
@@ -28,16 +28,16 @@
         {
             "name": "pa",
             "type": "float",
-            "doc": "Position angle from the triggering source to the NED object, East of North [deg]"
+            "doc": "Position angle from the triggering source to the galaxy, East of North [deg]"
         },
         {
-            "name": "type",
+            "name": "objType",
             "type": [
                 "null",
                 "string"
             ],
             "default": null,
-            "doc": "NED preferred object type (NED-LVS objtype), e.g. G, GPair, QSO (null=unclassified)"
+            "doc": "NED preferred object type (G, GPair, ...)"
         },
         {
             "name": "z",
@@ -46,7 +46,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "NED-LVS fiducial redshift, heliocentric"
+            "doc": "NED-LVS fiducial redshift, heliocentric; null when none"
         },
         {
             "name": "zUnc",
@@ -55,7 +55,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Uncertainty in z (null=unpublished)"
+            "doc": "Uncertainty in z; null when unpublished"
         },
         {
             "name": "zTech",
@@ -64,12 +64,12 @@
                 "string"
             ],
             "default": null,
-            "doc": "How z was measured (SPEC=spectroscopic, PHOT=photometric, INFD=inferred, MOD=modeled, UNKN=unknown)"
+            "doc": "How z was measured: SPEC, PHOT, UNKN, INFD (inferred) or MOD (modelled); the redshift-quality handle"
         },
         {
             "name": "zQual",
             "type": "boolean",
-            "doc": "NED-LVS flags the redshift as unreliable"
+            "doc": "NED-LVS redshift quality flag: True = flagged UNRELIABLE (NED-LVS polarity, kept as published)"
         },
         {
             "name": "distMpc",
@@ -96,7 +96,7 @@
                 "string"
             ],
             "default": null,
-            "doc": "Source of distMpc: 'Redshift' or 'zIndependent'"
+            "doc": "Which measurement distMpc came from: 'Redshift' (from z; 99% of galaxies) or 'zIndependent' (a NED-D measurement -- Cepheids, TRGB, SNe Ia, ...; distMpc is then that value)"
         },
         {
             "name": "diam",
@@ -105,7 +105,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Angular major-axis diameter 2a (null=no fiducial diameter) [arcsec]"
+            "doc": "Angular major-axis diameter 2a; null when NED-LVS has no fiducial diameter (~19% of galaxies) [arcsec]"
         },
         {
             "name": "diamBA",
@@ -128,7 +128,7 @@
         {
             "name": "diamQual",
             "type": "boolean",
-            "doc": "NED-LVS flags the diameter as highly uncertain"
+            "doc": "NED-LVS diameter quality flag: True = flagged HIGHLY UNCERTAIN (NED-LVS polarity, kept as published)"
         },
         {
             "name": "ebv",

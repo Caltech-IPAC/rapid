@@ -33,12 +33,12 @@
         {
             "name": "classStar",
             "type": "float",
-            "doc": "SExtractor CLASS_STAR star/galaxy score (1=point-like, 0=extended)"
+            "doc": "SExtractor CLASS_STAR star/galaxy score (1 = point-like); the star/galaxy array split uses providers.REFCAT_STAR_MIN_CLASS, recorded here so consumers can re-cut"
         },
         {
             "name": "flags",
             "type": "int",
-            "doc": "SExtractor extraction FLAGS bitmask of the reference source"
+            "doc": "SExtractor extraction FLAGS bitmask of the reference source (2 = blended, 4 = saturated, ...)"
         },
         {
             "name": "magAuto",
@@ -47,7 +47,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "SExtractor MAG_AUTO, Kron-like aperture magnitude [mag]"
+            "doc": "Kron-like automatic-aperture magnitude MAG_AUTO (AB, on the reference image's MAGZP); null when the measurement failed [mag]"
         },
         {
             "name": "magErrAuto",
@@ -56,7 +56,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Uncertainty in magAuto [mag]"
+            "doc": "Uncertainty in magAuto; null with magAuto [mag]"
         },
         {
             "name": "elong",
@@ -83,7 +83,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Radius enclosing half of the source flux [arcsec]"
+            "doc": "Radius enclosing half of the source flux (FLUX_RADIUS at fraction 0.5); with magAuto, supports size-normalized host separations [arcsec]"
         },
         {
             "name": "kronRadius",
@@ -92,7 +92,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "SExtractor KRON_RADIUS, Kron aperture scale factor"
+            "doc": "Kron aperture scale factor (KRON_RADIUS, dimensionless; multiplies the profile's A_IMAGE per SExtractor convention)"
         }
     ]
 }

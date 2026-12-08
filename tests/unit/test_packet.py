@@ -1,6 +1,6 @@
 """The packet stage's assembly (``write_set``) on a synthetic object set and two small images.
 
-Contracts: every record is valid 00.09; a member detected after the
+Contracts: every record is valid 00.10; a member detected after the
 trigger is not a previous detection and is not counted in nDiaSources;
 each index row's offset and length hold exactly its record; the three
 cutouts are (2 half width + 1) pixels square with off-chip pixels zero;
@@ -144,7 +144,7 @@ def source(epoch: int, sid: int, x: float, y: float, aid: int, zptmag: float | N
     return Source(sid=sid, source_job=SOURCE_JOB[epoch] if job is None else job, aid=aid, expid=epoch, sca=8, mjdobs=MJD[epoch], ra=float(ra[0]),
                   dec=float(dec[0]), xfit=x - 1, yfit=y - 1, band="W146", xerr=0.1, yerr=0.1,
                   fluxfit=500.0, fluxerr=10.0, flags=0, field=1, pid=100 + epoch, exptime=60.0,
-                  zptmag=zptmag, pixel_area_map=area_map)
+                  zptmag=zptmag, pixel_area_map=area_map, dataset="D")
 
 
 def build(tmp_path, reuse_first_epoch: bool, gzipped: bool = False, unreadable: str | None = None,
@@ -257,6 +257,8 @@ def test_records_are_valid_and_history_is_bounded_by_the_trigger(tmp_path):
     assert [p["midpointMjd"] for p in a["prvDiaSources"]] == [pytest.approx(MJD[1] + 30.0 / 86400.0)]
     assert a["diaSource"]["midpointMjd"] == pytest.approx(MJD[2] + 30.0 / 86400.0)
     assert [f["midpointMjd"] for f in a["prvDiaForcedSources"]] == [pytest.approx(MJD[e] + 30.0 / 86400.0) for e in (1, 2)]
+    # the forced table keeps no dataset: each record is the job's, the only one its window reads
+    assert {f["dataset"] for f in a["prvDiaForcedSources"]} == {"D"}
     assert a["diaObject"]["nDiaSources"] == 2
     assert records[2]["prvDiaSources"] is None and records[2]["diaObject"]["nDiaSources"] == 1
     # the coverage count the read made, beside the detections, as ZTF's ncovhist and ndethist

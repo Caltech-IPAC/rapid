@@ -284,6 +284,7 @@ def assemble_alert(source: Source, obj: ObjectRecord, prv: list[Source], *,
     alert = {
         "schemaVersion": VERSION,
         "pipelineVersion": pipeline_version,
+        "timeProcessedMjd": float(time_proc),
         "diaSourceId": dia_source_id(source.source_job, source.sid),
         "diaSource": build_dia_source(source),
         "prvDiaSources": prv_dia_sources,
