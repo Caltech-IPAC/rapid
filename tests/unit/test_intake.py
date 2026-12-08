@@ -30,8 +30,10 @@ in the manifest; the HLWAS overlay's bits are #238's names without
 SATURATED; ``[intake] crpix_shift`` (default ``[0, 0]``) is added to
 ``CRPIX1`` and ``CRPIX2`` and recorded in the manifest, and the HLWAS overlay
 carries the measured translation (rapid_docs measurements.md); ``[intake] rederive_wcs``
-(default false, `dev`'s behaviour) fetches nothing and keeps the file's
-gWCS, and on fetches the distortion reference the file names and writes
+(default false, `dev`'s behaviour) reads no reference and keeps the file's
+gWCS, and on reads the distortion reference the file names from the
+reference store (failing by the file's name when the store lacks it, CRDS
+never asked) and writes
 the SIP fit of the re-derived gWCS, the manifest naming the reference and
 the shift at the centre; the GBTDS overlay turns it on and HLWAS's does not;
 ``[intake] gaia_proper_motion`` on, a Gaia star that moved by its proper
@@ -64,8 +66,10 @@ from astropy.wcs import WCS
 
 from rapidpipe.foundation import loop
 from rapidpipe.foundation.local import JobContext
+from rapidpipe.science import references
 from rapidpipe.stages import intake
 from tests.support.catalogs import write_gaia_store
+from tests.support.network import refuse_network
 
 REPO = Path(__file__).resolve().parents[2]
 STEM = "r0034201001001004001_0001_wfi08_f146"
@@ -213,6 +217,7 @@ def run_intake(tmp_path: Path, source: Path, stem: str = STEM, *,
                                        "rederive_wcs": rederive_wcs, "program_id": program_id}}
     if pixel_area_map is not None:
         settings["pixel_area_map"] = pixel_area_map
+    settings["crds_store"] = {"root": (tmp_path / "store").as_uri()}
     expects = [{"kind": "expects", "product": "l2files", "key": {}, "source_job": None,
                 "binding": None}]
     if expects_exposure:
@@ -562,7 +567,7 @@ SHIFT_PX = 3.0
 
 @pytest.fixture()
 def fake_romancal(monkeypatch, tmp_path):
-    """romancal's ``load_wcs`` faked to assign a moved gWCS, and the CRDS fetch to a local file."""
+    """romancal's ``load_wcs`` faked to assign a moved gWCS, the file's distortion reference in the store."""
     calls = []
 
     def load_wcs(model, reference_files):
@@ -576,12 +581,8 @@ def fake_romancal(monkeypatch, tmp_path):
         monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
     monkeypatch.setitem(sys.modules, "romancal.assign_wcs.assign_wcs", module)
 
-    def fetch_reference(server, name, directory):
-        calls.append((server, name))
-        (directory / name).write_bytes(b"distortion")
-        return directory / name
-
-    monkeypatch.setattr(intake, "fetch_reference", fetch_reference)
+    (tmp_path / "store" / "distortion").mkdir(parents=True)
+    (tmp_path / "store" / "distortion" / DISTORTION).write_bytes(b"distortion")
     return calls
 
 
@@ -593,11 +594,12 @@ def test_rederive_wcs_defaults_to_devs_behaviour_the_files_own_gwcs(tmp_path, so
     assert "wcs_shift_dx_px" not in manifest["metrics"]
 
 
-def test_rederive_wcs_fits_the_gwcs_rederived_from_the_files_own_distortion_reference(
-        tmp_path, source, fake_romancal):
+def test_rederive_wcs_fits_the_gwcs_rederived_from_the_files_own_distortion_reference_read_from_the_store(
+        tmp_path, source, fake_romancal, monkeypatch):
+    attempts = refuse_network(monkeypatch)
     prefix = run_intake(tmp_path, source, rederive_wcs=True)
-    assert fake_romancal[0] == ("https://crds.invalid", DISTORTION)
-    assert Path(fake_romancal[1]["distortion"]).name == DISTORTION
+    assert attempts == []
+    assert Path(fake_romancal[0]["distortion"]) == tmp_path / "store" / "distortion" / DISTORTION
     header, _, _ = science_header(prefix)
     moved = distorted_gwcs(dec=-45.2 + SHIFT_PX * 0.11 / 3600)
     centre = (N - 1) / 2
@@ -607,8 +609,19 @@ def test_rederive_wcs_fits_the_gwcs_rederived_from_the_files_own_distortion_refe
         < SETTINGS["intake"]["sip_max_pix_error"]
     manifest = json.loads((prefix / "manifest.json").read_text())
     assert manifest["wcs"]["rederived"] and manifest["wcs"]["distortion"] == DISTORTION
+    assert manifest["wcs"]["store"] == f"{(tmp_path / 'store').as_uri()}/distortion"
     shift = np.hypot(manifest["metrics"]["wcs_shift_dx_px"], manifest["metrics"]["wcs_shift_dy_px"])
     assert shift == pytest.approx(SHIFT_PX, abs=0.05)
+
+
+def test_a_distortion_reference_the_store_lacks_fails_the_intake_naming_the_file_and_contacts_no_one(
+        tmp_path, source, fake_romancal, monkeypatch):
+    (tmp_path / "store" / "distortion" / DISTORTION).unlink()
+    attempts = refuse_network(monkeypatch)
+    with pytest.raises(references.MissingReference, match=DISTORTION) as failure:
+        run_intake(tmp_path, source, rederive_wcs=True)
+    assert failure.value.name == DISTORTION and attempts == [] and fake_romancal == []
+    assert not (tmp_path / "outputs" / "manifest.json").exists()
 
 
 def test_the_gbtds_overlay_rederives_the_wcs_and_hlwas_does_not():
@@ -714,99 +727,140 @@ def test_an_unreadable_masked_node_fails_intake_and_an_unknown_extra_is_skipped(
     assert asdf_table_nodes(_Nodes(nodes, {"extra"})) == []
 
 
-# The pixel area map's name: the file's own, else CRDS's best reference, else the store's index.
+# The pixel area map's name: the file's own, else the area store's index; CRDS is never asked.
 
-AREA_MAP = "roman_wfi_area_0085.asdf"
-AREA_SETTINGS = {"lookup": True, "store": "", "crds_server": "https://crds.invalid",
-                 "crds_context": "roman-operational"}
-
-
-def crds_answers(monkeypatch, answer) -> list:
-    """Replace the CRDS query: it returns ``answer``, or raises it when it is an exception. Returns its calls."""
-    calls = []
-
-    def best_reference(*args):
-        calls.append(args)
-        if isinstance(answer, Exception):
-            raise answer
-        return answer
-
-    monkeypatch.setattr(intake.crds, "best_reference", best_reference)
-    return calls
+AREA_MAP = "roman_wfi_area_0101.asdf"
+AREA_SETTINGS = {"lookup": True, "store": ""}
+#: WFI08's area references change on 2027-03-01 and 2027-09-01; the synthetic file starts 2027-07-01.
+INDEX = {"maps": [
+    {"detector": "WFI08", "useafter": "2026-10-13T00:00:00", "name": "roman_wfi_area_0080.asdf"},
+    {"detector": "WFI08", "useafter": "2027-03-01T00:00:00", "name": AREA_MAP},
+    {"detector": "WFI08", "useafter": "2027-09-01T00:00:00", "name": "roman_wfi_area_0120.asdf"},
+    {"detector": "WFI16", "useafter": "2027-06-01T00:00:00", "name": "roman_wfi_area_0116.asdf"}]}
+INDEX_NAME = "index-20270901T142000Z-0123456789ab.json"
 
 
-def test_the_area_map_name_is_the_files_own_when_it_names_one_and_crds_is_not_asked(
+def area_store(tmp_path: Path, index: dict | None = INDEX, name: str = INDEX_NAME) -> dict:
+    """Settings whose reference store is under ``tmp_path``, its area prefix holding ``index`` as ``name``."""
+    (tmp_path / "store" / "area").mkdir(parents=True, exist_ok=True)
+    if index is not None:
+        (tmp_path / "store" / "area" / name).write_text(json.dumps(index))
+    return {"pixel_area_map": AREA_SETTINGS, "crds_store": {"root": (tmp_path / "store").as_uri()}}
+
+
+def started(source: Path, target: Path, start: str) -> Path:
+    """A copy of the synthetic file whose exposure starts at ``start``."""
+    from astropy.time import Time
+    from roman_datamodels import datamodels
+
+    with datamodels.open(source / f"{STEM}_cal.asdf") as model:
+        model.meta.exposure.start_time = Time(start)
+        model.save(target)
+    return target
+
+
+def test_the_area_map_name_is_the_files_own_when_it_names_one_and_no_index_is_read(
         tmp_path, source, monkeypatch):
     from roman_datamodels import datamodels
 
     named = tmp_path / "named.asdf"
     with datamodels.open(source / f"{STEM}_cal.asdf") as model:
-        model.meta.ref_file.area = f"crds://{AREA_MAP}"
+        model.meta.ref_file.area = "crds://roman_wfi_area_0085.asdf"
         model.save(named)
-    calls = crds_answers(monkeypatch, AssertionError("CRDS was asked"))
-    assert intake.pixel_area_map(named, AREA_SETTINGS) == (AREA_MAP, "file")
-    assert calls == []
+    attempts = refuse_network(monkeypatch)
+    settings = area_store(tmp_path, index=None)
+    assert intake.pixel_area_map(named, settings) == ("roman_wfi_area_0085.asdf", {"source": "file"})
+    assert attempts == []
 
 
-def test_a_file_naming_no_area_map_asks_crds_by_its_detector_and_start_time(source, monkeypatch):
-    calls = crds_answers(monkeypatch, AREA_MAP)
-    assert intake.pixel_area_map(source / f"{STEM}_cal.asdf", AREA_SETTINGS) == (AREA_MAP, "crds")
-    assert calls == [("https://crds.invalid", "roman-operational", "WFI08", "2027-07-01T15:28:47", "area")]
+@pytest.mark.parametrize("start, name", [("2027-08-31T23:59:59", AREA_MAP),
+                                         ("2027-09-01T00:00:00", "roman_wfi_area_0120.asdf"),
+                                         ("2027-09-01T00:00:01", "roman_wfi_area_0120.asdf")])
+def test_an_exposure_either_side_of_a_change_of_area_reference_gets_the_map_of_its_own_side(
+        tmp_path, source, monkeypatch, start, name):
+    attempts = refuse_network(monkeypatch)
+    settings = area_store(tmp_path)
+    found = intake.pixel_area_map(started(source, tmp_path / "dated.asdf", start), settings)
+    index = f"{(tmp_path / 'store').as_uri()}/area/{INDEX_NAME}"
+    assert found == (name, {"source": "index", "index": index}) and attempts == []
 
 
-def test_when_crds_does_not_answer_the_stores_index_gives_the_detectors_latest_map_at_the_start(
-        tmp_path, source, monkeypatch):
-    store = tmp_path / "store"
-    store.mkdir()
-    (store / "index.json").write_text(json.dumps({"maps": [
-        {"detector": "WFI08", "useafter": "2026-10-13T00:00:00", "name": "roman_wfi_area_0080.asdf"},
-        {"detector": "WFI08", "useafter": "2027-03-01T00:00:00", "name": "roman_wfi_area_0101.asdf"},
-        {"detector": "WFI08", "useafter": "2027-09-01T00:00:00", "name": "roman_wfi_area_0120.asdf"},
-        {"detector": "WFI16", "useafter": "2027-06-01T00:00:00", "name": "roman_wfi_area_0116.asdf"}]}))
-    crds_answers(monkeypatch, intake.crds.CRDSError("no answer"))
-    found = intake.pixel_area_map(source / f"{STEM}_cal.asdf", {**AREA_SETTINGS, "store": store.as_uri()})
-    assert found == ("roman_wfi_area_0101.asdf", "index")
-
-
-@pytest.mark.parametrize("store", ["", "missing", "later"])
-def test_when_no_source_gives_a_name_none_is_returned_with_a_warning(
-        tmp_path, source, monkeypatch, caplog, store):
-    if store:
-        (tmp_path / "later").mkdir()
-        (tmp_path / "later" / "index.json").write_text(json.dumps({"maps": [
-            {"detector": "WFI08", "useafter": "2027-09-01T00:00:00", "name": "roman_wfi_area_0120.asdf"}]}))
-        store = (tmp_path / store).as_uri()
-    crds_answers(monkeypatch, intake.crds.CRDSError("no answer"))
+def test_an_exposure_before_every_entry_of_its_detector_is_unresolved_and_never_given_the_nearest_map(
+        tmp_path, source, monkeypatch, caplog):
+    attempts = refuse_network(monkeypatch)
+    settings = area_store(tmp_path)
     with caplog.at_level("WARNING"):
-        found = intake.pixel_area_map(source / f"{STEM}_cal.asdf", {**AREA_SETTINGS, "store": store})
-    assert found == (None, None)
-    assert "no name found for WFI08" in caplog.text
+        name, record = intake.pixel_area_map(started(source, tmp_path / "early.asdf", "2026-10-12T23:00:00"),
+                                             settings)
+    assert name is None and record["source"] is None and attempts == []
+    assert "WFI08" in record["unresolved"] and "2026-10-12T23:00:00" in record["unresolved"]
+    assert record["unresolved"] in caplog.text
+
+
+def test_a_store_with_no_index_leaves_the_map_unresolved_and_says_so(tmp_path, source, monkeypatch):
+    attempts = refuse_network(monkeypatch)
+    name, record = intake.pixel_area_map(source / f"{STEM}_cal.asdf", area_store(tmp_path, index=None))
+    assert name is None and record["source"] is None and "index-*.json" in record["unresolved"]
+    assert attempts == []
+
+
+def test_the_newest_index_is_the_one_read(tmp_path, source):
+    older = {"maps": [{"detector": "WFI08", "useafter": "2026-10-13T00:00:00", "name": "roman_wfi_area_0080.asdf"}]}
+    area_store(tmp_path, older, "index-20270301T142000Z-ffffffffffff.json")
+    area_store(tmp_path, older, "index.json")
+    name, record = intake.pixel_area_map(source / f"{STEM}_cal.asdf", area_store(tmp_path))
+    assert name == AREA_MAP and record["index"].endswith(INDEX_NAME)
+
+
+def test_a_run_whose_settings_carry_crds_server_and_its_own_store_reads_that_stores_index_json_and_contacts_no_one(
+        tmp_path, source, monkeypatch):
+    own = tmp_path / "own"
+    own.mkdir()
+    (own / "index.json").write_text(json.dumps(INDEX))
+    attempts = refuse_network(monkeypatch)
+    settings = {"pixel_area_map": {"lookup": True, "store": own.as_uri() + "/",
+                                   "crds_server": "https://crds.invalid", "crds_context": "roman-operational"},
+                "psf": {"crds_server": "https://crds.invalid"}}
+    found = intake.pixel_area_map(source / f"{STEM}_cal.asdf", settings)
+    assert found == (AREA_MAP, {"source": "index", "index": f"{own.as_uri()}/index.json"})
+    assert attempts == []
 
 
 def test_under_lookup_the_name_is_the_pamref_keyword_the_l2files_column_and_in_the_manifest(
         tmp_path, source, monkeypatch):
-    crds_answers(monkeypatch, AREA_MAP)
+    attempts = refuse_network(monkeypatch)
+    area_store(tmp_path)
     prefix = run_intake(tmp_path, source, pixel_area_map=AREA_SETTINGS)
     with gzip.open(prefix / f"{STEM}_cal.fits.gz") as stream, fits.open(stream) as hdul:
         assert hdul[0].header["PAMREF"] == AREA_MAP
     (l2file,) = pq.read_table(prefix / "l2files.parquet").to_pylist()
     assert l2file["pixel_area_map"] == AREA_MAP
     manifest = json.loads((prefix / "manifest.json").read_text())
-    assert manifest["pixel_area_map"] == {"name": AREA_MAP, "source": "crds"}
-    assert "pixel_area_map" in manifest["conversion"]["timings_s"]
+    assert manifest["pixel_area_map"] == {"name": AREA_MAP, "source": "index",
+                                          "index": f"{(tmp_path / 'store').as_uri()}/area/{INDEX_NAME}"}
+    assert "pixel_area_map" in manifest["conversion"]["timings_s"] and attempts == []
+
+
+def test_an_unresolved_map_is_null_in_the_row_and_named_with_its_reason_in_the_manifest(
+        tmp_path, source, monkeypatch):
+    attempts = refuse_network(monkeypatch)
+    prefix = run_intake(tmp_path, source, pixel_area_map=AREA_SETTINGS)        # the store has no index
+    (l2file,) = pq.read_table(prefix / "l2files.parquet").to_pylist()
+    recorded = json.loads((prefix / "manifest.json").read_text())["pixel_area_map"]
+    assert l2file["pixel_area_map"] is None and recorded["name"] is None
+    assert "index-*.json" in recorded["unresolved"] and attempts == []
 
 
 @pytest.mark.parametrize("table", [None, {**AREA_SETTINGS, "lookup": False}])
-def test_without_lookup_or_its_settings_table_crds_is_not_asked_and_no_name_is_recorded(
+def test_without_lookup_or_its_settings_table_no_index_is_read_and_no_name_is_recorded(
         tmp_path, source, monkeypatch, table):
-    calls = crds_answers(monkeypatch, AssertionError("CRDS was asked"))
+    monkeypatch.setattr(references, "area_index", lambda store, get: pytest.fail("the index was read"))
     prefix = run_intake(tmp_path, source, pixel_area_map=table)
     with gzip.open(prefix / f"{STEM}_cal.fits.gz") as stream, fits.open(stream) as hdul:
         assert "PAMREF" not in hdul[0].header
     (l2file,) = pq.read_table(prefix / "l2files.parquet").to_pylist()
     assert l2file["pixel_area_map"] is None
     assert "pixel_area_map" not in json.loads((prefix / "manifest.json").read_text())
-    assert calls == []
 
 
 def test_lookup_under_a_reader_other_than_soc_l2_is_refused(tmp_path):

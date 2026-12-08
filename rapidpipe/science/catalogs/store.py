@@ -1341,6 +1341,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--cache-dir", default=None,
                    help="kete's download cache (SPICE kernels, the orbit table; default ~/.kete)")
 
+    p = sub.add_parser("sync-crds", help="copy into the reference store every ePSF, area and distortion "
+                                         "reference the operational CRDS context names and the store "
+                                         "lacks, one request at a time (rapidpipe.science.crds)")
+    p.add_argument("--dest", required=True, help="the store's root: s3://bucket/crds or a local dir")
+    p.add_argument("--server", default=None, help="the CRDS server (default: Roman's)")
+    p.add_argument("--context", default="", help="a context, e.g. roman_0077.pmap (default: the operational one)")
+    p.add_argument("--max-gb", type=float, default=100.0,
+                   help="copy nothing and fail when the files to download total more than this")
+
     p = sub.add_parser("ingest-lvs", help="stream the current NED-LVS FITS into "
                                           "the store and convert it to parquet")
     p.add_argument("--dest", required=True, help="s3://bucket/prefix or a local dir")
@@ -1394,6 +1403,12 @@ def main(argv: list[str] | None = None) -> int:
         day = args.day or datetime.now(timezone.utc).strftime("%Y%m%d")
         record = ingest_day(args.dest, day, cache_dir=args.cache_dir)
         print(json.dumps(record))
+        return 0
+    if args.command == "sync-crds":
+        from rapidpipe.science import crds
+        record = crds.sync(args.dest, server=args.server or crds.SERVER, context=args.context,
+                           max_bytes=int(args.max_gb * 10 ** 9))
+        print(json.dumps(record, indent=1))
         return 0
     if args.command == "ingest-lvs":
         info = ingest_lvs(args.dest, url=args.url, force=args.force)

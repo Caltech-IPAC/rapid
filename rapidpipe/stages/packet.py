@@ -181,8 +181,13 @@ the zero point and the pixel area map of its own image's ``l2files`` row
 (:func:`area_map_loader`), before assembly, so the object's flux statistics
 are of calibrated fluxes. Each record carries its ``zeroPoint`` and
 ``pixelAreaFactor``. The ``forced`` table and the source tables keep
-instrumental fluxes. The summary's ``calibration`` records the maps used
-and how many fluxes had no zero point (null) or no factor (zero point alone).
+instrumental fluxes. A map is read from the pipeline's reference store
+(:mod:`rapidpipe.science.references`) and never from CRDS; a set whose map
+the store lacks is still issued, the fluxes on that map's images
+calibrated by zero point alone. The summary's ``calibration`` records the
+maps named, those the store lacked, how many fluxes had no zero point
+(null), and under ``zero_point_only`` each such map with its images (by
+``expid`` and ``sca``), the images that name no map under a null ``map``.
 """
 
 from __future__ import annotations
@@ -192,9 +197,7 @@ import gzip
 import logging
 import math
 import shutil
-import tempfile
 import time
-import urllib.request
 from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -216,7 +219,7 @@ from rapidpipe.foundation.steps import add as add_count
 from rapidpipe.foundation.steps import step
 from rapidpipe.products import storage
 from rapidpipe.exitcodes import CommandExit, ExitCode
-from rapidpipe.science import psfmodel
+from rapidpipe.science import psfmodel, references
 from rapidpipe.science.alerts import calibration
 from rapidpipe.science.alerts import forced as fp
 from rapidpipe.science.alerts.assemble import (
@@ -1383,8 +1386,11 @@ def calibrate_fluxes(read: Read, forced_rows: list[dict],
         ``forced_id`` to ``(zptmag, factor)`` of the row's image and
         position, for :func:`_forced_phot`.
     dict
-        The manifest's record: the maps used and the counts calibrated
-        without a zero point or a factor.
+        The manifest's record: the maps named and those that could not be
+        had, the counts without a zero point, and ``zero_point_only``:
+        each map that could not be had with the images it serves, and
+        under a null ``map`` the images that name none. Those images'
+        fluxes carry no area factor.
     """
     image_of = {i.rid: i for i in read.images}
     sources = {id(s): s for s in read.triggers}
@@ -1397,7 +1403,22 @@ def calibrate_fluxes(read: Read, forced_rows: list[dict],
         # a forced row's x and y are 1-based (FITS); a source's xfit and yfit are zero-based
         positions["forced", row["forced_id"]] = (image.pixel_area_map if image else None,
                                                  row["x"] - 1.0, row["y"] - 1.0)
-    factors = calibration.area_factors(positions, load_map)
+    had: dict[str, bool] = {}
+
+    def load(name: str) -> np.ndarray | None:
+        area_map = load_map(name)
+        had[name] = area_map is not None
+        return area_map
+
+    factors = calibration.area_factors(positions, load)
+    map_of = {(s.expid, s.sca): s.pixel_area_map for s in sources.values()}
+    for row in forced_rows:
+        image = image_of.get(row["rid"])
+        map_of[row["expid"], row["sca"]] = image.pixel_area_map if image else None
+    without: dict[str | None, list[dict]] = {}
+    for (expid, sca), name in sorted(map_of.items()):
+        if not name or not had[name]:
+            without.setdefault(name or None, []).append({"expid": expid, "sca": sca})
     no_zero_point = 0
     for key, s in sources.items():
         scale = calibration.njy_per_dn_s(s.zptmag)
@@ -1409,11 +1430,11 @@ def calibrate_fluxes(read: Read, forced_rows: list[dict],
                                  factors.get(("forced", row["forced_id"]))) for row in forced_rows}
     record = {"maps": sorted({name for name, _, _ in positions.values() if name}),
               "sources": len(sources), "sources_without_zero_point": no_zero_point,
-              "sources_without_area_factor": sum(1 for s in sources.values()
-                                                 if s.pixel_area_factor is None),
               "forced_without_zero_point": sum(1 for z, _ in forced.values()
                                                if calibration.njy_per_dn_s(z) is None),
-              "forced_without_area_factor": sum(1 for _, f in forced.values() if f is None)}
+              "maps_missing": sorted(name for name, found in had.items() if not found),
+              "zero_point_only": [{"map": name, "images": without[name]}
+                                  for name in sorted(without, key=lambda n: n or "")]}
     if no_zero_point or record["forced_without_zero_point"]:
         logger.warning("calibration: %d sources and %d forced rows have no zero point; their fluxes"
                        " are null", no_zero_point, record["forced_without_zero_point"])
@@ -1423,37 +1444,24 @@ def calibrate_fluxes(read: Read, forced_rows: list[dict],
 def area_map_loader(settings: dict) -> Callable[[str], np.ndarray | None]:
     """A loader of pixel area maps by CRDS name, for :func:`calibrate_fluxes`.
 
-    A map is read from ``[pixel_area_map] store`` when the run names one,
-    else, or when the store lacks it, fetched by name from ``crds_server``.
-    When neither gives it the loader warns and returns None, and the fluxes
-    on that map's images are calibrated by their zero points alone: a
-    missing map never fails a packet job. A run whose settings predate the
-    ``[pixel_area_map]`` table has neither and loads none.
+    A map is read from the reference store's area prefix
+    (:func:`rapidpipe.science.references.location`: ``[pixel_area_map]
+    store`` when the run names one, else the deployment's) and from nowhere
+    else. A map the store lacks is None with a warning, and the fluxes on
+    its images are calibrated by their zero points alone: a missing map
+    never fails a packet job. A map that is there and cannot be read does.
     """
-    table = settings.get("pixel_area_map", {})
-    store, server = table.get("store", ""), table.get("crds_server", "")
+    store: list[str] = []                       # resolved at the first map: a set that names none needs no store
 
     def load(name: str) -> np.ndarray | None:
-        if store:
-            try:
-                return calibration.load_area_map(get(store.rstrip("/") + "/" + name))
-            except Exception as error:  # noqa: BLE001 - a missing map never fails a packet job
-                logger.warning("pixel area map %s: not read from the store: %s: %s",
-                               name, type(error).__name__, error)
-        if server:
-            try:
-                with tempfile.TemporaryDirectory(prefix="rapidpipe-area-map-") as scratch:
-                    path = Path(scratch) / name
-                    url = server.rstrip("/") + "/unchecked_get/references/roman/" + name
-                    with urllib.request.urlopen(url, timeout=120) as reply, path.open("wb") as stream:
-                        shutil.copyfileobj(reply, stream, 1 << 20)
-                    return calibration.load_area_map(path)
-            except Exception as error:  # noqa: BLE001
-                logger.warning("pixel area map %s: not fetched from CRDS: %s: %s",
-                               name, type(error).__name__, error)
-        logger.warning("pixel area map %s: not available; its images' fluxes are calibrated by"
-                       " their zero points alone", name)
-        return None
+        if not store:
+            store.append(references.location(settings, "area"))
+        try:
+            return calibration.load_area_map(references.read(store[0], name, get))
+        except references.MissingReference as error:
+            logger.warning("pixel area map: %s; its images' fluxes are calibrated by their zero"
+                           " points alone", error)
+            return None
 
     return load
 

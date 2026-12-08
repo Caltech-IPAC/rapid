@@ -71,7 +71,8 @@ from pathlib import Path
 TIMERS = {"difference": ["rb_s", "xsources_s", "refpsf_s", "gzip_s", "pixel_columns_s"],
           "packet": ["packet_read_s", "packet_forced_s", "packet_matching_s", "packet_cutouts_s",
                      "packet_assembly_s"]}
-#: The steps counted as a job's fixed cost: what it reads and loads before its sources matter.
+#: The steps counted as a job's fixed cost: what it reads and loads before its sources matter. The last
+#: two are of runs before the reference store, whose jobs fetched from CRDS; a store read is an s3_read.
 FIXED_STEPS = ("step_read_inputs_s", "step_rb_model_load_s", "step_stage_inputs_s", "step_read_s",
                "step_s3_read_s", "step_catalog_mirror_s", "step_crds_fetch_s", "step_distortion_s")
 #: A stage's source count for the per-source cost.

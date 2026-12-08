@@ -10,15 +10,16 @@ the run's ``[intake] source_root``::
     {"dataset": "r00342", "file": "r0034201001001004001_0001_wfi08_f146"}
 
 The stage reads that ``_cal.asdf`` (anonymously when ``[intake]
-unsigned``), takes the basename of its ``meta.ref_file.epsf`` and fetches
-that reference **by name** from ``[psf] crds_server``
-(``<server>/unchecked_get/references/roman/<name>``): the name is the
-identity, with no rmap match and no CRDS context. With ``[psf]
-epsf_cache`` set (a prefix holding copies by the same names,
-``scripts/copy_epsf.py``), the stage reads ``<epsf_cache>/<name>`` first and
-CRDS only for a name the cache lacks; the manifest's ``psf.fetched_from``
-says which. The default, empty, is CRDS alone. The reference's
-``meta.instrument`` must name the file's detector and filter.
+unsigned``), takes the basename of its ``meta.ref_file.epsf`` and reads
+that reference **by name** from the pipeline's reference store
+(:mod:`rapidpipe.science.references`: ``[psf] epsf_cache`` when the run
+names a prefix of its own, else the deployment's store): the name is the
+identity, with no rmap match and no CRDS context. The stage never asks
+CRDS: a reference the store lacks fails the job, the failure naming the
+file and the store (the daily ``sync-crds`` job supplies the store). The
+manifest's ``psf.epsf`` is the name read and ``psf.fetched_from`` its URL.
+The reference's ``meta.instrument`` must name the file's detector and
+filter.
 
 The reduction, fixed: the reference's ``psf[focus 0, spectral type G2V]``
 grid as a photutils ``GriddedPSFModel`` (as ``romanisim.psf`` builds it),
@@ -66,10 +67,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
-import shutil
-import tempfile
 import time
-import urllib.request
 from pathlib import Path, PurePosixPath
 
 import asdf
@@ -83,7 +81,7 @@ from rapidpipe.foundation.local import JobContext
 from rapidpipe.foundation.prefix import get
 from rapidpipe.foundation.steps import step
 from rapidpipe.products.filters import RAPID_TO_ROMAN_FILTER_NAMES, rapid_filter_name
-from rapidpipe.science import intake_rimtimsim
+from rapidpipe.science import intake_rimtimsim, references
 from rapidpipe.science.intake_openuniverse import parse_stem
 
 log = logging.getLogger(__name__)
@@ -138,34 +136,21 @@ def run(job: JobContext) -> None:
         cal = cal_meta(get(source, unsigned=bool(source_settings["unsigned"])))
         lap("read_cal")
     name = PurePosixPath(cal["epsf"]).name
-    url = settings["crds_server"].rstrip("/") + "/unchecked_get/references/roman/" + name
     size = int(settings["size"])
-    with tempfile.TemporaryDirectory(prefix="rapidpipe-psf-") as scratch:
-        reference, fetched_from = None, url
-        if settings["epsf_cache"]:
-            try:
-                fetched_from = settings["epsf_cache"].rstrip("/") + "/" + name
-                reference = get(fetched_from)
-                if not reference.is_file():         # a file:// cache returns its path unread
-                    raise FileNotFoundError(fetched_from)
-            except FileNotFoundError:
-                reference = None
-                log.warning("psf: %s is not in the ePSF cache; fetching it from CRDS", name)
-                fetched_from = url
-        if reference is None:
-            with step("crds_fetch"):
-                reference = fetch(url, Path(scratch) / name)
-        lap("fetch")
-        reference_bytes = reference.stat().st_size
-        with asdf.open(reference, lazy_load=True, memmap=False) as af:
-            meta = af["roman"]["meta"]
-            own = (str(meta["instrument"]["detector"]), str(meta["instrument"]["optical_element"]))
-            if own != (cal["detector"], cal["filter"]):
-                raise ValueError(f"{name} is for {own[0]} {own[1]}, not the file's "
-                                 f"{cal['detector']} {cal['filter']}")
-            oversample = int(meta["oversample"])
-            model = gridded_model(np.asarray(af["roman"]["psf"]), meta)
-        lap("model")
+    store = references.location(job.settings, "epsf")
+    reference = references.read(store, name, get)       # MissingReference names the file: the job fails
+    fetched_from = f"{store}/{name}"
+    lap("fetch")
+    reference_bytes = reference.stat().st_size
+    with asdf.open(reference, lazy_load=True, memmap=False) as af:
+        meta = af["roman"]["meta"]
+        own = (str(meta["instrument"]["detector"]), str(meta["instrument"]["optical_element"]))
+        if own != (cal["detector"], cal["filter"]):
+            raise ValueError(f"{name} is for {own[0]} {own[1]}, not the file's "
+                             f"{cal['detector']} {cal['filter']}")
+        oversample = int(meta["oversample"])
+        model = gridded_model(np.asarray(af["roman"]["psf"]), meta)
+    lap("model")
     with step("reduce"):
         stamp, recorded = reduce(model, oversample, size)
     lap("reduce")
@@ -249,13 +234,6 @@ def named_epsf(stem: str, names: dict) -> dict[str, str]:
     if not name:
         raise ValueError(f"{stem}: the file names no ePSF reference and [psf.epsf] {ids['filter']} is empty")
     return {"epsf": name, "context": "", "detector": f"WFI{int(ids['sca']):02d}", "filter": str(ids["filter"])}
-
-
-def fetch(url: str, target: Path) -> Path:
-    """Download ``url`` to ``target``."""
-    with urllib.request.urlopen(url, timeout=60) as reply, target.open("wb") as stream:
-        shutil.copyfileobj(reply, stream, 1 << 20)
-    return target
 
 
 def gridded_model(psf: np.ndarray, meta):
