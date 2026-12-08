@@ -155,6 +155,44 @@ def test_a_flight_header_without_mid_time_takes_the_mean_of_start_and_end():
         kona.ephemeris_from_header(l2_header(cards))
 
 
+def test_a_flight_header_s_mid_time_asks_no_outside_host_when_the_leap_second_table_has_expired(monkeypatch, tmp_path):
+    """The pipeline never asks astropy to download. The flight branch does arithmetic on UTC
+    times, where astropy looks for a newer leap-second table once the installed one has expired
+    and, left to itself, downloads one. With the tables treated as expired (today moved far past
+    every expiry) and the download cache empty: under the setting the pipeline's import leaves in
+    force the branch makes no request, and with astropy's own default restored it does, which
+    shows the test would see one."""
+    import warnings
+
+    from astropy.config import set_temp_cache
+    from astropy.time import Time
+    from astropy.time import core as time_core
+    from astropy.utils import iers
+
+    from tests.support.network import refuse_network
+
+    cards = {k: v for k, v in EPHEMERIS.items() if k != "meta exposure mid_time"}
+    flight = l2_header(dict(cards, **{"meta exposure start_time": "2026-10-24T10:56:43.838",
+                                      "meta exposure end_time": "2026-10-24T10:57:47.086"}))
+    far_future = Time("2099-01-01", scale="tai")      # built before the patch: Time itself checks leap seconds
+    monkeypatch.setattr(iers.LeapSeconds, "_today", staticmethod(lambda: far_future))
+    attempts = refuse_network(monkeypatch)
+
+    def mid_time_with_the_leap_second_check_still_to_run():
+        monkeypatch.setattr(time_core, "_LEAP_SECONDS_CHECK", time_core._LeapSecondsCheck.NOT_STARTED)
+        del attempts[:]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")           # astropy warns that the table is expired
+            return kona.ephemeris_from_header(flight).mid_time
+
+    with set_temp_cache(tmp_path):
+        assert mid_time_with_the_leap_second_check_still_to_run() == "2026-10-24T10:57:15.462"
+        assert attempts == []
+        with iers.conf.set_temp("auto_download", True):
+            mid_time_with_the_leap_second_check_still_to_run()
+            assert attempts != []
+
+
 def test_the_primary_header_is_read_from_a_plain_or_gzipped_file_without_the_data(tmp_path):
     """Only the header's blocks are read: a gzipped L2 streams up to its END card."""
     hdus = fits.HDUList([fits.PrimaryHDU(header=l2_header()),
