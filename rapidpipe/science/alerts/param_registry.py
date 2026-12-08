@@ -635,8 +635,8 @@ DIA_OBJECT_PARAMS = (
     Param("nDiaCoverage",  ["null", "int"],    "Number of L2 images whose footprint held the object position, "
                                                "over the whole history",
                         IMPLEMENTED, "the packet stage's count over the dataset's official l2files", attr="ncoverage"),
-    # first/lastDiaSourceMjd span the trigger and prvDiaSources, so they are bounded by
-    # [packet] prv_window_days, while nDiaSources counts every detection.
+    # first/lastDiaSourceMjd span every detection nDiaSources counts, not only
+    # prvDiaSources, which [packet] prv_window_days cuts.
     Param("firstDiaSourceMjd", ["null", "double"], "MJD of earliest associated diaSource (UTC scale) [MJD]",
                         IMPLEMENTED, "computed from source history", attr="first_mjd"),
     Param("lastDiaSourceMjd",  ["null", "double"], "MJD of latest associated diaSource (UTC scale) [MJD]",

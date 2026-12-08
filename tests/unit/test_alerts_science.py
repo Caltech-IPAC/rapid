@@ -256,7 +256,8 @@ def test_the_statistics_are_over_the_detections_given_not_the_windowed_history()
     alert = assemble.assemble_alert(source, obj, [], ss_matches=None, ref_matches=None, ned_matches=None,
                                     cutouts=Cutouts(), time_proc=61274.0, detections=[source, old])
     assert alert["diaObject"]["F184PsfFluxNdata"] == 2 and alert["diaObject"]["F184PsfFluxMean"] == 200.0
-    assert alert["diaObject"]["firstDiaSourceMjd"] == 61273.125                 # first/last stay the window's
+    assert alert["diaObject"]["firstDiaSourceMjd"] == 60000.0   # the real first, outside prv's window
+    assert alert["diaObject"]["lastDiaSourceMjd"] == 61273.125
     assert (alert["diaObject"]["meanRa"], alert["diaObject"]["meanDec"]) == (269.4501, -28.7701)
 
 

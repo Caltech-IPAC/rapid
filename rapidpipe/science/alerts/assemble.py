@@ -243,7 +243,7 @@ def assemble_alert(source: Source, obj: ObjectRecord, prv: list[Source], *,
 
     ``detections`` is every detection of the object up to and including
     the trigger, the set ``nDiaSources`` counts, over which the diaObject's
-    per-filter flux statistics are computed (rebuild, not `dev`: `dev` ships
+    first and last detection times and per-filter flux statistics are computed (rebuild, not `dev`: `dev` ships
     them null); it defaults to the trigger and ``prv``, the same set when
     the history is within the window.
     """
@@ -256,12 +256,14 @@ def assemble_alert(source: Source, obj: ObjectRecord, prv: list[Source], *,
 
     prv_dia_sources = [build_dia_source(p) for p in prv] if prv else None
 
-    mjds = [source.mjdobs] + [p.mjdobs for p in prv]
+    if detections is None:
+        detections = [source, *prv]
+    # Over every detection nDiaSources counts, not only prv's window, so the
+    # first is the object's real first detection.
+    mjds = [d.mjdobs for d in detections]
     obj.first_mjd = min(mjds)
     obj.last_mjd = max(mjds)
     obj.validity_mjd = source.mjdobs
-    if detections is None:
-        detections = [source, *prv]
     obj.flux_stats = flux_statistics((d.band, d.mjdobs, d.fluxfit, d.fluxerr, d.isdiffpos)
                                      for d in detections)
     dia_object = build_dia_object(obj)
