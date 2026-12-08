@@ -155,6 +155,66 @@ def test_a_flight_header_without_mid_time_takes_the_mean_of_start_and_end():
         kona.ephemeris_from_header(l2_header(cards))
 
 
+#: A fresh process (astropy checks its leap-second table once, at the first UTC time it handles)
+#: with the tables treated as expired (today moved far past every expiry), an empty download
+#: cache and every way out refused and recorded: the flight branch's mid-time, then the attempts.
+FLIGHT_MID_TIME_PROCESS = """
+import sys, warnings
+import pytest
+from astropy.config import set_temp_cache
+from astropy.io import fits
+from astropy.time import Time
+from astropy.utils import iers
+from rapidpipe.science.alerts import kona
+from tests.support.network import refuse_network
+
+if sys.argv[2] == "astropy-default":
+    iers.conf.auto_download = True
+iers.LeapSeconds._today = staticmethod(lambda: Time("2099-01-01", scale="tai"))
+attempts = refuse_network(pytest.MonkeyPatch())
+header = fits.Header()
+for card, value in {"meta exposure start_time": "2026-10-24T10:56:43.838",
+                    "meta exposure end_time": "2026-10-24T10:57:47.086",
+                    "meta ephemeris time": 61685.5, "meta ephemeris ephemeris_reference_frame": "?",
+                    "meta ephemeris spatial_x": 1.0, "meta ephemeris spatial_y": 1.0, "meta ephemeris spatial_z": 1.0,
+                    "meta ephemeris velocity_x": 1.0, "meta ephemeris velocity_y": 1.0,
+                    "meta ephemeris velocity_z": 1.0}.items():
+    header[card] = value
+with set_temp_cache(sys.argv[1]), warnings.catch_warnings():
+    warnings.simplefilter("ignore")
+    print("mid_time", kona.ephemeris_from_header(header).mid_time)
+print("attempts", len(attempts))
+import astropy.time.core
+print("automatic_check", hasattr(astropy.time.core, "_check_leapsec"))
+"""
+
+
+def test_a_flight_header_s_mid_time_asks_no_outside_host_when_the_leap_second_table_has_expired(tmp_path):
+    """The pipeline never asks astropy to download. The flight branch does arithmetic on UTC
+    times, where astropy looks for a newer leap-second table once the installed one has expired
+    and, left to itself, downloads one (astropy through 8.0.2, the image's; 8.0.3 dropped the
+    automatic look). With the tables treated as expired: under the setting the pipeline's import
+    leaves in force the branch makes no request; and where astropy still looks by itself, the
+    same branch with astropy's own default restored does make one, which shows the test would
+    see it."""
+    import subprocess
+
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+    def lines(setting):
+        done = subprocess.run([sys.executable, "-c", FLIGHT_MID_TIME_PROCESS, str(tmp_path / setting), setting],
+                              capture_output=True, text=True, cwd=root, env={**os.environ, "PYTHONPATH": root})
+        assert done.returncode == 0, done.stderr
+        return done.stdout.splitlines()
+
+    mid_time, attempts, _ = lines("as-the-pipeline-sets-it")
+    assert (mid_time, attempts) == ("mid_time 2026-10-24T10:57:15.462", "attempts 0")
+    mid_time, attempts, automatic_check = lines("astropy-default")
+    assert mid_time == "mid_time 2026-10-24T10:57:15.462"
+    if automatic_check == "automatic_check True":
+        assert attempts != "attempts 0"
+
+
 def test_the_primary_header_is_read_from_a_plain_or_gzipped_file_without_the_data(tmp_path):
     """Only the header's blocks are read: a gzipped L2 streams up to its END card."""
     hdus = fits.HDUList([fits.PrimaryHDU(header=l2_header()),

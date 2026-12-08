@@ -25,7 +25,8 @@ Three things differ from `dev`:
   `dev` skips the columns with a warning.
 
 The classifier runs in the stage's own process on ``onnxruntime``
-(:func:`load_classifier`): the model is the training checkpoint exported
+(:func:`load_classifier`; its telemetry is off for the process, set by
+``import rapidpipe``): the model is the training checkpoint exported
 to ONNX (``modules/rubrat/training/export_onnx.py``), and TensorFlow and
 Keras are not in the pipeline environment (rapid_docs ``decisions.md``,
 ``decision-reliability-scored``). The difference stage loads it once per
