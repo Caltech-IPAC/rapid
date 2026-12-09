@@ -176,27 +176,31 @@ BATCH_ENDED = ("SUCCEEDED", "FAILED")
 
 
 def container_ended(conn, batch_client: Callable[[], Any], jobs: list[int]) -> list[int]:
-    """Those of ``jobs`` whose latest Batch job has ended, or is one Batch no longer lists.
+    """Those of ``jobs`` every one of whose Batch jobs has ended, or is one Batch no longer lists.
 
-    ``batch_client()`` makes a client with boto3 Batch's ``describe_jobs(jobs=[...])``, asked
-    100 ids at a time; it is called only when one of ``jobs`` has a ``batch_job_id``. A job
-    without one (run here, not on Batch) is never returned: only the clock speaks for it. When
-    the client cannot be made or a describe call fails, the jobs it would have answered for are
-    not returned, and that is logged: their sets wait out their window as before.
+    A job's Batch jobs are its ``batch_job_id`` and every submission ``jobs.attempts`` records
+    (a hedged straggler is terminated and its job submitted again, and the terminated container
+    may outlive the call that ended it). ``batch_client()`` makes a client with boto3 Batch's
+    ``describe_jobs(jobs=[...])``, asked 100 ids at a time; it is called only when one of
+    ``jobs`` has a ``batch_job_id``. A job without one (run here, not on Batch) is never
+    returned: only the clock speaks for it. When the client cannot be made or a describe call
+    fails, none is returned, and that is logged: the sets wait out their window as before.
     """
-    ids = {r["batch_job_id"]: r["id"] for r in _query(
-        conn, "SELECT id, batch_job_id FROM jobs WHERE id = ANY(%s) AND batch_job_id IS NOT NULL", (list(jobs),))}
-    ended, batch_ids = [], sorted(ids)
+    rows = _query(conn, "SELECT id, batch_job_id, ARRAY(SELECT jsonb_object_keys(attempts)) AS submitted"
+                        " FROM jobs WHERE id = ANY(%s) AND batch_job_id IS NOT NULL", (list(jobs),))
+    of = {r["id"]: {r["batch_job_id"], *r["submitted"]} for r in rows}
+    batch_ids = sorted(set().union(*of.values())) if of else []
+    running: set[str] = set()
     try:
         client = batch_client() if batch_ids else None
         for i in range(0, len(batch_ids), 100):
-            asked = batch_ids[i:i + 100]
-            running = {b["jobId"] for b in client.describe_jobs(jobs=asked)["jobs"] if b["status"] not in BATCH_ENDED}
-            ended.extend(ids[b] for b in asked if b not in running)
-    except Exception as error:  # noqa: BLE001 - whatever Batch said, the clock still stands for the rest
-        logger.warning("Batch did not answer for %d of %d jobs (%s: %s); their sets keep their send window",
-                       len(batch_ids) - len(ended), len(batch_ids), type(error).__name__, error)
-    return sorted(ended)
+            running.update(b["jobId"] for b in client.describe_jobs(jobs=batch_ids[i:i + 100])["jobs"]
+                           if b["status"] not in BATCH_ENDED)
+    except Exception as error:  # noqa: BLE001 - whatever Batch said, the clock still stands for these sets
+        logger.warning("Batch did not answer for %d jobs (%s: %s); their sets keep their send window",
+                       len(of), type(error).__name__, error)
+        return []
+    return sorted(job for job, ids in of.items() if not ids & running)
 
 
 def set_index(conn, job: int) -> list[dict]:

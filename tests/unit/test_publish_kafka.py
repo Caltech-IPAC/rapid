@@ -373,9 +373,9 @@ def window(outbox, tmp_path, monkeypatch):
     index, rows = publish_kafka.set_index, _outbox(tmp_path, 11, [110])
     monkeypatch.setattr(publish_kafka, "set_index", lambda conn, job: rows if job == 11 else index(conn, job))
 
-    def batch_ids(ids: dict) -> None:
+    def batch_ids(ids: dict, submitted: tuple = ()) -> None:
         monkeypatch.setattr(publish_kafka, "_query", lambda conn, sql, params=(): [
-            {"id": job, "batch_job_id": ids[job]} for job in params[0] if ids.get(job)])
+            {"id": job, "batch_job_id": ids[job], "submitted": list(submitted)} for job in params[0] if ids.get(job)])
     batch_ids({11: "b-11"})
     return batch_ids
 
@@ -417,3 +417,9 @@ def test_a_held_set_whose_container_ended_is_held_not_sent(outbox, window, held)
     held.add(11)
     result = _sweep(outbox, Batch({"b-11": "SUCCEEDED"}))
     assert (result["held"], result["waiting"]) == ([11], []) and ("send", b"11:110") not in outbox
+
+
+def test_a_set_with_an_earlier_submission_still_running_is_left_to_it(outbox, window):
+    window({11: "b-11"}, submitted=("b-straggler", "b-11"))      # hedged: the straggler was terminated, not yet gone
+    assert _sweep(outbox, Batch({"b-11": "SUCCEEDED", "b-straggler": "RUNNING"}))["waiting"] == [11]
+    assert 11 in _sweep(outbox, Batch({"b-11": "SUCCEEDED", "b-straggler": "FAILED"}))["sets"]
