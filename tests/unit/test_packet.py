@@ -144,7 +144,7 @@ def source(epoch: int, sid: int, x: float, y: float, aid: int, zptmag: float | N
     return Source(sid=sid, source_job=SOURCE_JOB[epoch] if job is None else job, aid=aid, expid=epoch, sca=8, mjdobs=MJD[epoch], ra=float(ra[0]),
                   dec=float(dec[0]), xfit=x - 1, yfit=y - 1, band="W146", xerr=0.1, yerr=0.1,
                   fluxfit=500.0, fluxerr=10.0, flags=0, field=1, pid=100 + epoch, exptime=60.0,
-                  zptmag=zptmag, pixel_area_map=area_map, dataset="D")
+                  zptmag=zptmag, pixel_area_map=area_map)
 
 
 def build(tmp_path, reuse_first_epoch: bool, gzipped: bool = False, unreadable: str | None = None,

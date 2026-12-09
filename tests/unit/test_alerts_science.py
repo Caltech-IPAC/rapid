@@ -48,7 +48,7 @@ def _source(sid, **overrides):
            "hp6": 1, "hp9": 2, "pid": 4242, "isdiffpos": True, "qfit": 0.1, "cfit": 0.1,
            "redchi": 1.0, "npixfit": 25, "sharpness": 0.5, "roundness1": 0.0,
            "roundness2": 0.0, "peak": 12.0, "apflux": None, "apfluxerr": None, "exptime": 139.8, "mjdmid": None, **IDENTIFIERS,
-           "survey": "SOCSIMS", "program_category": "SIM", "dataset": "flight-1049", "rb": None, "rblabel": None,
+           "survey": "SOCSIMS", "program_category": "SIM", "rb": None, "rblabel": None,
            "zptmag": 25.801, "pixel_area_map": "roman_wfi_area_0085.asdf", "elongation": 1.1}
     row.update(overrides)
     return Source.from_row(row, strict=True)
@@ -312,7 +312,7 @@ def test_a_forced_measurement_carries_its_fit_flags():
     flags = 4 | fp.FLAG_NONFINITE                       # a photutils bit and ours, as packet ORs them
     record = assemble.build_dia_forced_source(ForcedPhot(
         forced_id=1, aid=900, expid=1234, sca=7, ra=269.45, dec=-28.77, mjdobs=61273.125,
-        time_proc=61274.0, band="F184", flux=None, fluxerr=None, flags=flags, dataset="flight-1049"))
+        time_proc=61274.0, band="F184", flux=None, fluxerr=None, flags=flags))
     assert record["psfFitFlags"] == 4 | 65536
 
 
