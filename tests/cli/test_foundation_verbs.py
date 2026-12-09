@@ -145,6 +145,19 @@ def test_run_show_refuses_a_run_that_does_not_exist(capsys, conn):
     assert "run 999999 does not exist" in err
 
 
+def test_run_account_exits_0_on_a_run_with_nothing_to_report_2_while_a_job_is_pending_and_64_on_no_run(
+        capsys, conn):
+    run = new_run(conn, live=True)
+    code, out, err = _run(capsys, "run", "account", "--run", str(run))
+    assert (code, err) == (ExitCode.SUCCESS, "")
+    assert (json.loads(out)["attention"], json.loads(out)["outstanding"]) == ([], [])
+    new_job(conn, run)                                          # recorded, launched, not ended
+    code, out, err = _run(capsys, "run", "account", "--run", str(run))
+    assert code == ExitCode.INCOMPLETE and json.loads(out)["outstanding"] == ["1 jobs are launched or running"]
+    code, out, err = _run(capsys, "run", "account", "--run", "999999")
+    assert (code, out) == (ExitCode.USAGE, "") and "run 999999 does not exist" in err
+
+
 def test_job_show_prints_the_job_with_its_inputs(capsys, conn):
     run = new_run(conn)
     job = new_job(conn, run, expects=[{"product": "objects", "key": FIELD_KEY, "binding": None}])
