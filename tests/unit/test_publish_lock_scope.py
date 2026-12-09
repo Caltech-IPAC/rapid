@@ -3,8 +3,10 @@
 Run 313 (2026-12-05) held its differences' field locks for 12,272 s and waited 4.15 million s
 on them. Three contracts shorten the hold without changing a row: a catalog the job founded no
 object in is neither locked nor read; a table with no field children loads before the locks,
-with ``sources`` and ``xsources``; and the job's read goes to ``job_inputs`` in one statement,
-under the locks, since a load before them is made again by every try that loses one.
+with ``sources`` and ``xsources``, at the job's first try, and under them once the job has lost
+a try, since a load before the locks is thrown away by a try that loses one (77,006 s of
+``xsources`` loads in run 313, publish-retry); and the job's read goes to ``job_inputs`` in one
+statement, under the locks.
 """
 
 from __future__ import annotations
@@ -155,14 +157,8 @@ def test_a_job_that_founded_nothing_takes_no_lock_and_reads_no_catalog(tmp_path,
     assert sorted(e[1] for e in events if e[0] == "copy") == ["memberships", "xmemberships"]
 
 
-def test_a_difference_loads_its_image_rows_before_its_locks_and_its_catalogs_and_read_under_them(
-        tmp_path, monkeypatch):
-    """The order of one publish whose first try loses a lock: each try loads sources, xsources and
-    the tables with no children before it tries the locks, and the lost try's loads roll back;
-    under the locks come the reconcile's read, the catalogs' rows, job_fields, and the job's read
-    as one job_inputs statement however long it is; one commit ends it."""
-    events: list = []
-    _catalogs(monkeypatch, events, locks=[False, True])
+def _difference(tmp_path, monkeypatch, events, locks):
+    _catalogs(monkeypatch, events, locks=locks)
     reads = [{"product": "xobjects", "key": {"dataset": "D"}, "source_job": 100 + i}
              for i in range(250)]
     source = {"mjdobs": 61348.7, "sca": 3}
@@ -170,18 +166,44 @@ def test_a_difference_loads_its_image_rows_before_its_locks_and_its_catalogs_and
                                  "xobjects": [XOBJECT], "xmemberships": [XMEMBER],
                                  "diffimmeta": [{"pid": 1}]}, monkeypatch, events,
                       reads=reads, xcatalog={"dataset": "D", "fields": [5, 6], "radius": 1e-4})
-
     metrics = publisher.publish(_connection(events), 1, 1, prefix)["metrics"]
+    return events[events.index(("commit", None)) + 1:], metrics   # after the children's transaction
 
-    events = events[events.index(("commit", None)) + 1:]        # after the children's transaction
-    before = [("insert", "diffimages"), ("copy", "sources"), ("copy", "xsources"),
-              ("insert", "diffimmeta"), ("lock", ("D", [5, 6]))]
-    assert events == [*before, ("rollback", None), *before,
-                      ("between", ("xobjects", list(range(100, 350)))),
-                      ("copy", "xobjects"), ("copy", "xmemberships"), ("job_fields", None),
-                      ("job_inputs", 250), ("commit", None)]
-    assert metrics["publish_lock_tries"] == 2
+
+UNPROTECTED = [("insert", "diffimages"), ("copy", "sources"), ("copy", "xsources"),
+               ("insert", "diffimmeta")]
+LOCK = ("lock", ("D", [5, 6]))
+UNDER = [("between", ("xobjects", list(range(100, 350)))), ("copy", "xobjects"),
+         ("copy", "xmemberships"), ("job_fields", None), ("job_inputs", 250), ("commit", None)]
+
+
+def test_a_first_try_loads_what_no_lock_protects_before_its_locks(tmp_path, monkeypatch):
+    """The order of a publish that takes its locks at its first try: sources, xsources and the
+    tables with no children load before the locks; under them come the reconcile's read, the
+    catalogs' rows, job_fields, and the job's read as one job_inputs statement however long it
+    is; one commit ends it. Those loads are no step of the hold."""
+    events, metrics = _difference(tmp_path, monkeypatch, [], locks=[True])
+
+    assert events == [*UNPROTECTED, LOCK, *UNDER]
+    assert metrics["publish_lock_tries"] == 1
     assert {"publish_load_diffimages_s", "publish_load_diffimmeta_s", "publish_load_sources_s",
             "publish_load_xsources_s"} <= metrics.keys()
     assert {k for k in metrics if k.startswith("publish_hold_load_")} == {
         "publish_hold_load_xobjects_s", "publish_hold_load_xmemberships_s"}
+
+
+def test_a_job_that_has_lost_a_try_takes_its_locks_before_it_loads(tmp_path, monkeypatch):
+    """The first try loads and loses a lock, so its loads roll back; the second loses again and
+    has loaded nothing; the third takes the locks and only then makes those loads, once, under
+    them, as steps of the hold that still sum to it (publish-retry)."""
+    events, metrics = _difference(tmp_path, monkeypatch, [], locks=[False, False, True])
+
+    assert events == [*UNPROTECTED, LOCK, ("rollback", None), LOCK, ("rollback", None),
+                      LOCK, *UNPROTECTED, *UNDER]
+    assert metrics["publish_lock_tries"] == 3
+    steps = {k for k in metrics if k.startswith("publish_hold_") and k != "publish_hold_s"}
+    assert {"publish_hold_load_diffimages_s", "publish_hold_load_sources_s",
+            "publish_hold_load_xsources_s", "publish_hold_load_diffimmeta_s",
+            "publish_hold_load_xobjects_s", "publish_hold_load_xmemberships_s"} <= steps
+    assert sum(metrics[k] for k in steps) <= metrics["publish_hold_s"] + 0.001 * len(steps)
+    assert metrics["publish_lock_wait_s"] >= 0

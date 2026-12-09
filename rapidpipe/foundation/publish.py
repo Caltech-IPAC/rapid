@@ -68,22 +68,32 @@ waits between tries included and the verification before it and the
 loads below not; ``publish_load_sources_s`` and ``publish_load_xsources_s``,
 the ``COPY`` of the tables of :data:`DATE_SCA_CHILDREN`, which no field
 lock protects and so load in the publishing transaction before the locks
-are taken (publish-hold-trim: 58.0 % of run 234's hold), summed over the
-tries that loaded them, and likewise ``publish_load_<table>_s`` for each
+are taken (publish-hold-trim: 58.0 % of run 234's hold), at the job's first
+try, and likewise ``publish_load_<table>_s`` for each
 table with no field children (a difference's ``diffimages`` and
 ``diffimmeta``), whose ``INSERT`` no field lock protects either
 (publish-lock); ``publish_hold_s``, the locks taken to the commit's return, when they are
 released; and that hold split by the steps run under the locks, each
 ``publish_hold_<step>_s``: ``between`` (reading the objects founded since
 the read), ``attach`` (the reconcile's match), ``load_<table>`` (the
-``COPY`` of each table of :data:`FIELD_CHILDREN`), ``record`` (``job_fields``,
+``COPY`` of each table of :data:`FIELD_CHILDREN`, and of every other table
+when the locks were not taken at the first try), ``record`` (``job_fields``,
 ``job_inputs`` and the job row), ``bind`` (the automatic binding) and
 ``commit``, which sum to ``publish_hold_s`` but for the few statements
-between them. ``job_inputs`` stays under the locks, in one statement: a load
-before them is made again by every try that finds its fields free and then
-loses a lock (run 313's ``xsources`` loads summed to 77,006 s against 12,272 s
-of hold), and a job's read grows with its run where a difference image's
-rows do not. Seconds are wall seconds of ``time.perf_counter``. A job
+between them.
+
+A job that has lost a try takes its locks before it loads (publish-retry).
+The first try loads before the locks, which keeps the hold short when
+nothing contends. A load before the locks is thrown away when the try then
+loses one, and under contention nearly every load was: run 313's
+``xsources`` loads summed to 77,006 s over its tries, an estimated 73,000
+to 76,000 s of it rolled back, against 12,272 s of hold. So from the second try on a job
+looks, takes its locks, and makes those loads under them, once; they are
+then steps of the hold (``publish_hold_load_<table>_s``), and the
+``publish_load_<table>_s`` of such a job is its first try's load, lost, or
+absent when the first try found a lock held. ``job_inputs`` is under the
+locks at every try, in one statement: a job's read grows with its run
+where a difference image's rows do not. Seconds are wall seconds of ``time.perf_counter``. A job
 found published by the loop records none.
 """
 
@@ -163,7 +173,8 @@ def publish(conn, job_id: int, attempt: int, prefix: str) -> dict[str, Any]:
     children by ``COPY`` and each output with no children into its
     table, and take those locks, all or none; when any is
     held roll back, those loads with it, and try again after a jittered
-    wait (never waiting on a lock while holding a connection); reconcile
+    wait (never waiting on a lock while holding a connection), from then
+    on taking the locks first and making those loads under them; reconcile
     its catalogs; load each output with field children into them
     by ``COPY``, with ``job`` set; record the attempt, manifest,
     state and ``ended`` (the commit's moment, which the caller moves to
@@ -224,18 +235,11 @@ def publish(conn, job_id: int, attempt: int, prefix: str) -> dict[str, Any]:
                     return {"job": job_id, "attempt": published_attempt, "published": False,
                             "group": None, "refusal": refusal, "live": None}
                 if not object_catalog.held(cur, dataset, locked):
-                    # What no field lock protects and the reconcile does not change loads here,
-                    # in the manifest's order; a try that loses a lock below makes these loads again.
-                    for output in manifest["outputs"]:
-                        table = output["table"]
-                        if table in FIELD_CHILDREN:
-                            continue
-                        with _held(unlocked, f"load_{table}"):
-                            if table in DATE_SCA_CHILDREN:
-                                _copy(cur, table, children.setdefault(table, {}), rows[table],
-                                      job_id)
-                            else:
-                                _insert(cur, table, rows[table], job_id)
+                    # What no field lock protects and the reconcile does not change loads here
+                    # at the first try, which a lost lock below rolls back; a job that has lost
+                    # a try takes its locks first and makes these loads under them, once.
+                    if not tries:
+                        _load_unprotected(cur, manifest, rows, children, job_id, unlocked)
                     if object_catalog.try_lock(cur, dataset, locked):
                         break
             conn.rollback()
@@ -245,6 +249,8 @@ def publish(conn, job_id: int, attempt: int, prefix: str) -> dict[str, Any]:
             logging.getLogger(__name__).info("job %d: the locks of its %d fields taken at try %d",
                                              job_id, len(locked), tries + 1)
         with conn.cursor() as cur:
+            if tries:
+                _load_unprotected(cur, manifest, rows, children, job_id, hold)
             reads = manifest.get("reads", [])
             if "catalog" in manifest or "xcatalog" in manifest:
                 _reconcile(cur, job_id, manifest, reads, rows, hold)
@@ -294,6 +300,27 @@ def publish(conn, job_id: int, attempt: int, prefix: str) -> dict[str, Any]:
     return {"job": job_id, "attempt": attempt, "published": True, "group": group,
             "refusal": refusal, "live": live,
             "metrics": {k: round(v, 3) if k.endswith("_s") else v for k, v in metrics.items()}}
+
+
+def _load_unprotected(cur, manifest: dict, rows: dict[str, list[dict]],
+                      children: dict[str, dict[Any, str]], job_id: int,
+                      seconds: dict[str, float]) -> None:
+    """Load the outputs no field lock protects, in the manifest's order.
+
+    Those are every table but :data:`FIELD_CHILDREN`: ``sources`` and
+    ``xsources`` by ``COPY`` into their children, the rest by ``INSERT``. Each
+    load's wall seconds are added to ``seconds`` as ``load_<table>``: the
+    publish's unlocked seconds at a first try, its hold's after a lost one.
+    """
+    for output in manifest["outputs"]:
+        table = output["table"]
+        if table in FIELD_CHILDREN:
+            continue
+        with _held(seconds, f"load_{table}"):
+            if table in DATE_SCA_CHILDREN:
+                _copy(cur, table, children.setdefault(table, {}), rows[table], job_id)
+            else:
+                _insert(cur, table, rows[table], job_id)
 
 
 @contextmanager

@@ -5,6 +5,7 @@ Run by foundation.yml against database/schema.sql; db-migrations.yml ignores it.
 
 from __future__ import annotations
 
+import importlib
 import json
 import shutil
 import threading
@@ -366,6 +367,41 @@ def test_a_job_that_founded_nothing_publishes_while_another_holds_its_fields_loc
         cur.execute("SELECT parent, field FROM job_fields WHERE job = %s ORDER BY 1, 2", (c,))
         assert cur.fetchall() == [("memberships", 1)]
     conn.commit()
+
+
+def test_a_job_that_lost_a_try_loads_under_its_locks_and_its_rows_are_there_once(
+        connect, tmp_path, monkeypatch):
+    """A founding job with a table no field lock protects (a catalogs row): its first try finds
+    its fields free, loads that table and loses the locks, so the load rolls back; its second try
+    takes the locks first and loads under them. The row is there once, the first load is reported
+    as made before the locks and the second as a step of the hold (publish-retry)."""
+    conn = connect()
+    job = new_job(conn, new_run(conn))
+    root = tmp_path / f"job-{job}" / "attempt-1"
+    write_attempt(root, {
+        "catalogs": [{"dataset": DATASET, "name": "gaia", "version": "dr3", "location": "s3://b/gaia"}],
+        "objects": [{"aid": 7, "dataset": DATASET, "field": 1, "ra0": 10.0, "dec0": -5.0}],
+        "memberships": [_member(job, job, 7, 1)]})
+    manifest = json.loads((root / "manifest.json").read_text())
+    manifest["catalog"] = {"dataset": DATASET, "fields": [1, 2], "radius": 1e-4}
+    (root / "manifest.json").write_text(json.dumps(manifest))
+    taking, order = object_catalog.try_lock, []
+
+    def try_lock(cur, dataset, fields):
+        cur.execute("SELECT count(*) FROM catalogs WHERE job = %s", (job,))
+        order.append(cur.fetchone()[0])                 # the rows loaded when the locks are tried
+        return len(order) > 1 and taking(cur, dataset, fields)
+
+    monkeypatch.setattr(object_catalog, "try_lock", try_lock)
+    monkeypatch.setattr(importlib.import_module("rapidpipe.foundation.publish"), "lock_wait",
+                        lambda tries: 0.0)
+
+    result = publish(conn, job, 1, root.as_uri())
+
+    assert result["published"] and result["metrics"]["publish_lock_tries"] == 2
+    assert order == [1, 0]              # loaded before the first try's locks, not before the second's
+    assert _count(conn, "catalogs", job) == 1 and _count(conn, "objects", job) == 1
+    assert {"publish_load_catalogs_s", "publish_hold_load_catalogs_s"} <= result["metrics"].keys()
 
 
 def _x_attempt(tmp_path, job, founded, memberships, xfounded, xmemberships, xreads, fields):
