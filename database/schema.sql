@@ -799,7 +799,10 @@ CREATE TABLE forced (
     UNIQUE (job, forced_id)
 );
 
-CREATE INDEX forced_aid_idx ON forced (aid);
+-- The packet stage's reuse read probes each object's rows on its window's
+-- images: aid is a position hash, so every run and dataset of the same sky
+-- has rows of the object here, and pid keeps the probe off their heap pages.
+CREATE INDEX forced_aid_pid_idx ON forced (aid, pid);
 
 ALTER TABLE forced ADD CONSTRAINT forced_holds_no_rows CHECK (false) NO INHERIT;
 

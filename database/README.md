@@ -118,7 +118,10 @@ the pipeline imports.
   recreated with them), then `2026-12-07-xsources-xfit.sql` (`xfit` and
   `yfit`, the PSF fit's centroid, added to `xsources` and every child,
   `awinworld` and `bwinworld` dropped from both, and `xsources_official`
-  recreated).
+  recreated), then `2026-12-09-forced-aid-pid-index.sql` (`forced`'s
+  `(aid)` index replaced by `(aid, pid)` on the parent and every child, for
+  the packet stage's reuse read; applied after flight-kepler-9 is deleted,
+  while the children are nearly empty, with no packet job running).
 
   Applying one is one command, run by whoever merges the pull request that
   adds it, from an Operator host, with no database login of their own: in a
