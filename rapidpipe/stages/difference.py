@@ -151,7 +151,8 @@ fields and their neighbours as they stand, records that read in the manifest's
 wherever on the image it falls (the field rule, runbook part 12 step 1),
 and publishes the objects it founded and its memberships, which the
 publisher reconciles under the touched fields' locks against those founded
-since the read, :mod:`rapidpipe.foundation.catalog`), and
+since the read when the job founded any, and loads with no lock and no
+reconcile when it founded none, :mod:`rapidpipe.foundation.catalog`), and
 ``xobjects`` and ``xmemberships`` (:func:`xassociate`, `dev`'s
 crossMatchXSources: the same over the xsources, reconciled the same way
 under the manifest's ``xcatalog``), and
@@ -1427,9 +1428,10 @@ def associate(job: JobContext, sources: pa.Table, image_field: int) -> tuple[lis
     its own field. Writes ``objects.parquet`` (founded here, each with its
     field) and ``memberships.parquet`` (this epoch's, onto existing objects
     too) under ``job.path``; returns the manifest's ``reads``, its
-    ``catalog`` (what the publisher locks and reconciles under: ``fields``,
-    every field that gains an object or a membership and each one's
-    neighbours) and the counts, with ``sources_out_of_field``, the accepted
+    ``catalog`` (what the publisher locks and reconciles under when the job
+    founded an object, and neither locks nor reads when it founded none:
+    ``fields``, every field that gains an object or a membership and each
+    one's neighbours) and the counts, with ``sources_out_of_field``, the accepted
     sources outside ``image_field``, the image's own (the geometry `dev`'s
     rule left unfounded).
     """
@@ -1478,8 +1480,9 @@ def xassociate(job: JobContext, xsources: pa.Table) -> tuple[list, dict, dict]:
     ``fluxap`` as ``flux0``. Writes ``xobjects.parquet`` and
     ``xmemberships.parquet`` under ``job.path`` (each membership filed under
     its xobject's field); returns the manifest's ``reads``, its ``xcatalog``
-    (the fields the publisher locks and reconciles the xobjects under) and
-    the counts.
+    (the fields the publisher locks and reconciles the xobjects under when
+    the job founded an xobject, and neither locks nor reads when it founded
+    none) and the counts.
     """
     settings = job.settings["associate"]
     radius = float(settings["match_radius"])

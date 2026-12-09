@@ -49,7 +49,12 @@ the pipeline imports.
   `xobjects_in(fields, dataset)` the dataset's rows of them, of every run
   (the dataset's filter inside each child's query, so the readers hold no
   other dataset's rows; a difference job matches every run's objects of its
-  dataset), the packet
+  dataset), `objects_unseen(fields, dataset, own, seen)` and
+  `xobjects_unseen(fields, dataset, own, seen)` those of them founded by jobs
+  other than `own` and `seen` (the publisher's reconcile read: the founding
+  jobs of each field from `job_fields`, of the dataset's runs, then each
+  child read by job, so its work follows what was founded outside the read
+  and not the fields' whole catalog), the packet
   stage's `packet_origin_rows`, `packet_membership_rows` and
   `packet_reuse_rows` the rows its three reads keep, of every run (each read's
   filter inside each child's query), `<parent>_of(jobs)` the rows those
@@ -123,7 +128,12 @@ the pipeline imports.
   every write to `job_inputs` until it commits, and `job_inputs_job_idx
   (job, kind)`, its prefix, dropped under a brief ACCESS EXCLUSIVE lock, so
   applied with no run in flight and no loop running; not purely additive,
-  it drops an index and keeps every row).
+  it drops an index and keeps every row),
+  then `2026-12-09-job-fields-field-index.sql` (an index on
+  `job_fields (parent, field, job)` and the functions `field_unseen_rows`,
+  `objects_unseen` and `xobjects_unseen`, the publisher's reconcile read by
+  founding job; it only adds, it is applied with no run in flight, and the
+  release whose publisher calls the functions needs it applied first).
 
   Applying one is one command, run by whoever merges the pull request that
   adds it, from an Operator host, with no database login of their own: in a

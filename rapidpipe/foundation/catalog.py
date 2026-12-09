@@ -15,13 +15,21 @@ lock and serialise, of one run or two; a job that finds one held (:func:`held`,
 or :func:`try_lock` refused) rolls back and tries again, never waiting on it
 while it holds a pool connection), reads the dataset's objects in those
 fields, of every run, founded by jobs outside the job's recorded read
-(:func:`between`, those published since the read), and :func:`attach` gives each founded object within the
+(:func:`between`, those published since the read, found through ``job_fields``
+so the read's work follows them and not the fields' whole catalog), and :func:`attach` gives each founded object within the
 match radius of one of them to that object instead: its memberships are
 attached to the existing object, each one whose source is within the
 radius of it, and the founded object is not inserted. Object ids never
 change after publication. A job matches every run's objects of its dataset,
 not its own run's alone (objects-across-runs): surveys overlap, and an
 object's members may come from runs of more than one survey.
+
+A job that founded nothing in a catalog has nothing to reconcile there:
+:func:`attach` with no founded object returns its memberships as they are,
+and a membership onto an object already published needs no lock (the object
+never changes, and its field's child is loaded by ``COPY``, which waits for
+no other loader). The publisher therefore neither locks that catalog's
+fields nor reads them (publish-lock, run 313).
 
 A membership's sums are its source's offsets from the object's founding
 position (:mod:`rapidpipe.science.statistics.sums`), so an attached
@@ -97,8 +105,16 @@ def between(cur, job: int, catalog: dict, read_jobs: list[int],
     A job publishes all its objects in one transaction, so a founding job
     the read saw had published every object it has; one founded since is
     one whose job the read did not see, of any run. Read from those fields'
-    children of ``table`` (``objects_in`` or ``xobjects_in`` of the
-    dataset), never the parent.
+    children of ``table``, never the parent, by ``objects_unseen`` or
+    ``xobjects_unseen`` (``schema.sql``): the jobs that filed rows of
+    ``table`` under those fields (``job_fields``, written in the transaction
+    that loads the rows), of the dataset's runs, less the job and its read,
+    and then those jobs' rows in each field's child, of the dataset. The
+    rows are those the read of every object of the dataset in the fields,
+    filtered to the same jobs, gave (``objects_in``, to 2026-12-09), which
+    held the fields' whole catalog under the locks to return what was
+    founded since the read: equal on 45 published differences of run 313,
+    both catalogs, up to 3.4 million rows (publish-lock).
 
     Parameters
     ----------
@@ -122,8 +138,8 @@ def between(cur, job: int, catalog: dict, read_jobs: list[int],
     # as, the test of each row walked the whole list (thousands of jobs on overlapping sky, 12 s
     # for job 188378 of run 289 under its locks) where bigint[] is hashed once (0.7 s).
     ident = CATALOGS[table][2]
-    cur.execute(f"SELECT o.job, o.{ident}, o.ra0, o.dec0, o.field FROM {table}_in(%s::integer[], %s) o"
-                f" WHERE o.job <> %s AND NOT o.job = ANY(%s::bigint[]) ORDER BY o.job, o.{ident}",
+    cur.execute(f"SELECT o.job, o.{ident}, o.ra0, o.dec0, o.field"
+                f" FROM {table}_unseen(%s::integer[], %s, %s, %s::bigint[]) o ORDER BY o.job, o.{ident}",
                 (fields(catalog), catalog["dataset"], job, list(read_jobs)))
     return cur.fetchall()
 
