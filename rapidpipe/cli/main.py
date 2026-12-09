@@ -892,7 +892,8 @@ def _publish(args: argparse.Namespace) -> int:
         if args.dataset is not None:
             result = publish_kafka.copy(connection, args.dataset, producer, args.topic)
         else:
-            result = publish_kafka.publish(connection, args.run, producer, endpoint["topic"])
+            result = publish_kafka.publish(connection, args.run, producer, endpoint["topic"],
+                                           batch_client=launch.batch_client)
     finally:
         producer.close(timeout=publish_kafka.ACK_TIMEOUT_S)
     _print_json({**result, "max_request_bytes": endpoint["max_request_bytes"]})
