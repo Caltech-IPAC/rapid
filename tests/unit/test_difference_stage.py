@@ -120,8 +120,9 @@ def settings(**tables) -> dict:
     return {"difference": body, "associate": copy.deepcopy(THIN["associate"])}
 
 
-def fake_connect(files: dict[str, Path], queries: list):
-    """A connection answering the named rows by table, and ``nextval``."""
+def fake_connect(files: dict[str, Path], queries: list, catalogs: dict | None = None):
+    """A connection answering the named rows by table, and ``nextval``; ``catalogs`` gives the
+    ``objects`` and ``xobjects`` reads' rows (``(job, aid, field, ra0, dec0)``), empty when absent."""
     class Cursor:
         def __enter__(self):
             return self
@@ -142,9 +143,9 @@ def fake_connect(files: dict[str, Path], queries: list):
             elif "FROM psfs" in statement:
                 self.row = (files["science_psf"].as_uri(),)
             elif "FROM objects" in statement:
-                self.rows = []                  # the field's catalog: empty, every source founds
+                self.rows = (catalogs or {}).get("objects", [])    # empty: every source founds
             elif "FROM xobjects" in statement:
-                self.rows = []                  # the xsources' catalog: empty, every xsource founds
+                self.rows = (catalogs or {}).get("xobjects", [])   # empty: every xsource founds
             else:
                 assert "nextval" in statement
                 self.row = (PID,)
@@ -198,14 +199,14 @@ def files(tmp_path) -> dict[str, Path]:
     return write_epoch(tmp_path / "inputs")
 
 
-def run_difference(tmp_path: Path, files, *, body=None, inputs=None, queries=None) -> Path:
+def run_difference(tmp_path: Path, files, *, body=None, inputs=None, queries=None, catalogs=None) -> Path:
     prefix = tmp_path / "prefix"
     prefix.mkdir(exist_ok=True)
     job = JobContext(job=9, run=3, stage="difference",
                      scope={"expid": KEY["expid"], "sca": KEY["sca"], "fid": KEY["fid"]},
                      survey="S", dataset="D", settings=body or settings(),
                      inputs=inputs or named_inputs(), attempt=1, prefix=prefix.as_uri() + "/",
-                     connect=fake_connect(files, [] if queries is None else queries))
+                     connect=fake_connect(files, [] if queries is None else queries, catalogs))
     difference.run(job)
     return prefix
 
@@ -308,6 +309,20 @@ def test_a_job_cross_matches_its_xsources_into_xobjects_and_records_the_read(tmp
     assert [r for r in recorded["reads"] if r["product"] == "xobjects"] == []
     assert recorded["metrics"]["n_xobjects_founded"] == len(founded)
     assert recorded["metrics"]["n_xmemberships"] == len(members)
+
+
+def test_a_catalog_read_is_recorded_as_one_input_per_founding_job_keyed_by_the_dataset(
+        tmp_path, files, fakes):
+    """rapid_docs decision-catalog-reads-by-job: each catalogue's read is one input per founding job
+    it saw, keyed by the dataset alone, however many fields that job's objects were read in. The
+    catalogue's objects sit far from every source, so nothing else about the job changes."""
+    body = settings()
+    body["associate"]["min_snr"] = 1.0
+    far = [(4, 1, 100, 0.0, 0.0), (4, 2, 101, 0.0, 0.1), (6, 3, 100, 0.1, 0.0), (6, 4, 100, 0.1, 0.1)]
+    prefix = run_difference(tmp_path, files, body=body, catalogs={"objects": far, "xobjects": far[:3]})
+    reads = manifest(prefix)["reads"]
+    assert reads == [{"product": product, "key": {"dataset": "D"}, "source_job": owner}
+                     for product in ("objects", "xobjects") for owner in (4, 6)]
 
 
 def test_the_job_publishes_the_kept_set_gzipped_and_nothing_else(tmp_path, files, fakes):

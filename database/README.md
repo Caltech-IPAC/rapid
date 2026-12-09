@@ -118,7 +118,10 @@ the pipeline imports.
   recreated with them), then `2026-12-07-xsources-xfit.sql` (`xfit` and
   `yfit`, the PSF fit's centroid, added to `xsources` and every child,
   `awinworld` and `bwinworld` dropped from both, and `xsources_official`
-  recreated).
+  recreated), then `2026-12-09-job-inputs-product-index.sql` (the index
+  `job_inputs (job, kind, product)`, built with a SHARE lock that holds
+  every write to `job_inputs` until it commits, so applied with no run in
+  flight and no loop running).
 
   Applying one is one command, run by whoever merges the pull request that
   adds it, from an Operator host, with no database login of their own: in a

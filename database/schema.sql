@@ -238,9 +238,12 @@ CREATE INDEX official_opened_group_idx ON official (opened_group);
 CREATE INDEX official_closed_group_idx ON official (closed_group);
 
 -- A job's inputs, chosen at launch, or recorded at its read by the publisher
--- from the manifest's `reads` (a difference job's object catalog: one
--- `objects` row per founding job whose objects it read; a packet job's
--- members and forced window):
+-- from the manifest's `reads` (a difference job's object catalogs: one
+-- `objects` or `xobjects` row per founding job whose objects it read, keyed
+-- by the dataset alone, whatever fields it read them in, rapid_docs
+-- decision-catalog-reads-by-job; rows recorded before it hold one per field
+-- and founding job, keyed by dataset and field; a packet job's members and
+-- forced window):
 --   input     a set the job reads (product, key, source_job)
 --   expects   per output key, the open binding the job expects to replace
 --             (binding), or none (binding null)
@@ -256,6 +259,10 @@ CREATE TABLE job_inputs (
 
 CREATE INDEX job_inputs_job_idx ON job_inputs (job, kind);
 CREATE INDEX job_inputs_source_job_idx ON job_inputs (source_job);
+-- A job's inputs of one product: the packet stage's reference and PSF lookups
+-- (JOB_REFERENCES_SQL, IMAGE_PSFS_SQL) over hundreds of jobs reach only their
+-- product's rows, not every row those jobs own.
+CREATE INDEX job_inputs_job_product_idx ON job_inputs (job, kind, product);
 
 -- The exposure ids: the producer's own name for an exposure, unique within a
 -- dataset, and the integer the database handed out for it (rapid_docs

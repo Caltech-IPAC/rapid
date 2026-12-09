@@ -110,6 +110,10 @@ KEYS = {
     "xobjects": ("dataset", "field"),
     "catalogs": ("dataset", "name", "version"),
 }
+#: Products whose input rows may name part of their rows' key: a difference job's catalogue read is
+#: one row per founding job keyed by the dataset alone (rapid_docs decision-catalog-reads-by-job), and
+#: rows recorded before it name the field too, so such a row resolves to a row whose key contains it.
+PARTIAL_INPUT_KEYS = frozenset({"objects", "xobjects"})
 TABLES = ("exposures", "l2files", "refimages", "refimimages", "refimcatalogs", "refimmeta", "diffimages",
           "diffimmeta", "psfs", "sources", "xsources", "objects", "memberships", "xobjects", "xmemberships",
           "packets", "forced", "external", "catalogs")
@@ -223,12 +227,13 @@ def check_lineage(run: int) -> bool:
         # 3,647 source jobs, so reading them per row never returned (5,375 s on one product).
         ins = ("FROM job_inputs i JOIN jobs rj ON rj.id = i.job"
                " WHERE rj.run = %(run)s AND i.kind = 'input' AND i.product = %(product)s")
+        match = "<@" if product in PARTIAL_INPUT_KEYS else "="
         rows = q(f"""WITH pairs AS MATERIALIZED (SELECT DISTINCT i.source_job, i.key {ins}),
                      resolved AS MATERIALIZED (
                        SELECT p.source_job, p.key FROM pairs p
                        WHERE EXISTS (SELECT 1 FROM {rows_of(product, 'ARRAY[p.source_job]')} t
                                      JOIN jobs pj ON pj.id = t.job AND pj.state = 'published'
-                                     WHERE t.job = p.source_job AND p.key = {keyed(product)})),
+                                     WHERE t.job = p.source_job AND p.key {match} {keyed(product)})),
                      empty AS MATERIALIZED (
                        SELECT s.source_job FROM (SELECT DISTINCT source_job FROM pairs) s
                        JOIN jobs sj ON sj.id = s.source_job
