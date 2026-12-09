@@ -82,10 +82,11 @@ Per trigger, the packet (`dev`'s ``assemble_alert_for_source``):
   ``nDiaSources`` is the count as of the trigger, the members with
   ``mjdobs <= trigger``, the trigger counted. The schema's doc string is
   `dev`'s ("Total number"), kept verbatim with the 00.07 files.
-  ``nDiaCoverage`` (00.08, for 00.07's ``ncovhist`` stub; ZTF's
-  ``ncovhist``) is the read's count of the dataset's official L2 files
-  whose footprint holds the object's founding position, over the whole
-  history as ``nDiaSources`` is (:data:`COVERAGE_SQL`,
+  ``nCoverage`` (``nDiaCoverage`` in 00.08 and 00.09, for 00.07's
+  ``ncovhist`` stub; ZTF's ``ncovhist``) is the read's count of the
+  dataset's official L2 files whose footprint holds the object's founding
+  position, up to and including the trigger's image, the span
+  ``nDiaSources`` counts (00.10; :data:`COVERAGE_SQL`,
   :func:`coverage_counts`): how often the position was observed against
   how often it was detected. The forced list stays the 30-day window.
 - ``firstRefMjd``, ``lastRefMjd`` (not `dev`'s; rapid_docs
@@ -498,14 +499,15 @@ WINDOW_SQL = (
     " AND o.product = 'diffimages' AND o.job = d.job))"
     " ORDER BY l.mjdobs, d.expid, d.sca, d.fid")
 
-#: The dataset's official L2 files that may hold the triggers' objects, over the whole history
-#: (ZTF's ``ncovhist``, the alert's ``nDiaCoverage``): those listing an object's field among the
-#: fields they overlap, by the GIN index; :func:`coverage` counts those whose footprint holds each
-#: object. The L2 record, not the difference images: whether the sky was observed there, not
-#: whether the pipeline differenced it.
+#: The dataset's official L2 files that may hold the triggers' objects, up to and including the
+#: trigger's image (ZTF's ``ncovhist``, the alert's ``nCoverage``, over the span ``nDiaSources``
+#: counts: Emily, 2026-12-08): those listing an object's field among the fields they overlap, by
+#: the GIN index; :func:`coverage` counts those whose footprint holds each object. The L2 record,
+#: not the difference images: whether the sky was observed there, not whether the pipeline
+#: differenced it.
 COVERAGE_SQL = (
     "SELECT l.ra1, l.dec1, l.ra2, l.dec2, l.ra3, l.dec3, l.ra4, l.dec4 FROM l2files l"
-    " WHERE l.dataset = %(dataset)s"
+    " WHERE l.dataset = %(dataset)s AND l.mjdobs <= %(hi)s"
     " AND (l.overlapfields && %(fields)s::integer[] OR l.field = ANY(%(fields)s::integer[]))"
     " AND EXISTS (SELECT 1 FROM official o WHERE o.closed_at IS NULL"
     " AND o.product = 'l2files' AND o.job = l.job)")
@@ -801,7 +803,10 @@ def _read(job: JobContext) -> Read:
         fields = sorted({field_of[a] for a in aids})
         cur.execute(catalog.sql(ORIGINS_SQL), (fields, [object_job[a] for a in aids], aids))
         origin = {r["aid"]: (r["ra0"], r["dec0"]) for r in cur.fetchall()}
-        cur.execute(COVERAGE_SQL, {"dataset": key["dataset"], "fields": fields})
+        # The triggers share one image, so one cut serves them all: nDiaSources' span (history()).
+        trigger_mjd = max((s.mjdobs for s in triggers), default=0.0)
+        cur.execute(COVERAGE_SQL, {"dataset": key["dataset"], "fields": fields,
+                                   "hi": trigger_mjd + TRIGGER_EPSILON_DAYS})
         coverage = dict(zip(aids, coverage_counts(cur.fetchall(), [origin[a] for a in aids])))
 
         members: dict[int, list[tuple[int, Source]]] = {}

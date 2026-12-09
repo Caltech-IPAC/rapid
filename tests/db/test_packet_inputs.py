@@ -531,12 +531,13 @@ def test_a_run_body_naming_the_retired_sources_path_is_refused(connect, tmp_path
     assert query(conn, "SELECT state FROM jobs WHERE id = %s", (job,)) == [("failed",)]
 
 
-def test_the_coverage_count_is_the_official_l2_files_holding_the_object_over_the_whole_history(
+def test_the_coverage_count_is_the_official_l2_files_holding_the_object_up_to_the_trigger(
         connect, tmp_path):
-    """``nDiaCoverage`` (ZTF's ncovhist): the trigger's own L2 file and one a year before it on
+    """``nCoverage`` (ZTF's ncovhist): the trigger's own L2 file and one a year before it on
     the same footprint, outside both the forced and the prv windows, count; an official L2 file
-    of the field whose footprint is elsewhere, and one on the footprint that is not official
-    (another recipe's), do not. ``nDiaSources`` stays the detections."""
+    of the field whose footprint is elsewhere, one on the footprint that is not official
+    (another recipe's), and one on the footprint after the trigger (00.10: the span
+    ``nDiaSources`` counts) do not. ``nDiaSources`` stays the detections."""
     conn = connect()
     job, *_ = packet_job(conn, tmp_path)
     live, other = (r[0] for r in query(conn, "SELECT id FROM runs ORDER BY id"))
@@ -544,7 +545,8 @@ def test_the_coverage_count_is_the_official_l2_files_holding_the_object_over_the
     shifted = {k: l2[k] + 0.5 for k in ("ra0", "ra1", "ra2", "ra3", "ra4")}  # half a degree east
     for run, expid, rid, extra in ((live, 2, 502, {"mjdobs": MJD[1] - 365.0}),
                                    (live, 3, 503, shifted),
-                                   (other, 4, 504, {"mjdobs": MJD[1] - 2.0})):
+                                   (other, 4, 504, {"mjdobs": MJD[1] - 2.0}),
+                                   (live, 5, 505, {"mjdobs": MJD[1] + 10.0})):
         key = {"dataset": DATASET, "expid": expid, "sca": 8, "fid": 8}
         image_job = create_job(conn, run, "import", {},
                                expects=[{"product": "l2files", "key": key, "binding": None}])
@@ -552,11 +554,11 @@ def test_the_coverage_count_is_the_official_l2_files_holding_the_object_over_the
             "l2files": [{**l2, **extra, "expid": expid, "rid": rid}]}))
     official = query(conn, "SELECT (key ->> 'expid')::int FROM official WHERE product = 'l2files'"
                            " AND closed_at IS NULL ORDER BY 1")
-    assert [e for (e,) in official] == [1, 2, 3]                   # the other recipe's is not
+    assert [e for (e,) in official] == [1, 2, 3, 5]                # the other recipe's is not
     result = run_job(lambda: contextlib.closing(connect()), job, tmp_path.as_uri(), packet.run)
     assert result["published"] and result["refusal"] is None
     (record,) = _records(conn, job).values()
-    assert record["diaObject"]["nDiaCoverage"] == 2 and record["diaObject"]["nDiaSources"] == 1
+    assert record["diaObject"]["nCoverage"] == 2 and record["diaObject"]["nDiaSources"] == 1
 
 
 def test_a_detection_carries_the_dates_of_its_own_references_frames_that_hold_it(connect, tmp_path):

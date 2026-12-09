@@ -306,7 +306,7 @@ DIA_SOURCE_PARAMS = (
                     IMPLEMENTED, "xsources.fluxerrap1 (FLUXERR_APER_1), calibrated as psfFlux", attr="apfluxerr"),
     Param("zeroPoint",     ["null", "float"],  "AB zero point of the image the fluxes were measured on [mag]", # the magnitude of 1 DN/s
                     IMPLEMENTED, "l2files.zptmag of the difference image's L2 file", attr="zptmag"),
-    Param("pixelAreaFactor", ["null", "float"], "Pixel area map value at the source position",
+    Param("pixelAreaFactor", ["null", "float"], "Pixel area map value at the source position (null=no map)",
                     IMPLEMENTED, "the L2 file's CRDS area reference (l2files.pixel_area_map), interpolated "
                                  "at (xfit, yfit)", attr="pixel_area_factor"),
     # --- Forced Photometry ---------------------------------------------------- #TODO
@@ -629,23 +629,27 @@ DIA_OBJECT_PARAMS = (
     Param("dec0",           "double",           "Declination of the object's first associated detection; ICRS [deg]",
                         IMPLEMENTED, "astroobjects_<field>.dec0", attr="dec0"),
     # ra and dec were meanRa and meanDec in 00.09; renamed to Rubin's diaObject names (Emily, 2026-12-08)
-    Param("ra",                ["null", "double"], "Mean right ascension of object centroid; ICRS [deg]",
+    # ra, dec, raSigma and decSigma are non-null in 00.10: the trigger is always one of the sums'
+    # members (a standard deviation over one detection is 0) (Emily, 2026-12-08)
+    Param("ra",                "double",           "Mean right ascension of object centroid; ICRS [deg]",
                         IMPLEMENTED, "the object's position sums over its members (the same as raSigma's)",
                         attr="meanra"),
-    Param("dec",               ["null", "double"], "Mean declination of object centroid; ICRS [deg]",
+    Param("dec",               "double",           "Mean declination of object centroid; ICRS [deg]",
                         IMPLEMENTED, "the object's position sums over its members (the same as decSigma's)",
                         attr="meandec"),
-    Param("raSigma",         ["null", "float"],  "Standard deviation of associated right ascensions [deg]",
-                        IMPLEMENTED, "astroobjectsmeta_<field>.stdevra (null until statistics run)", attr="stdevra"),
-    Param("decSigma",        ["null", "float"],  "Standard deviation of associated declinations [deg]",
-                        IMPLEMENTED, "astroobjectsmeta_<field>.stdevdec (null until statistics run)", attr="stdevdec"),
+    Param("raSigma",         "float",            "Standard deviation of associated right ascensions, times cos(dec) [deg]",
+                        IMPLEMENTED, "the object's position sums (statistics.sums.Sums.statistics)", attr="stdevra"),
+    Param("decSigma",        "float",            "Standard deviation of associated declinations [deg]",
+                        IMPLEMENTED, "the object's position sums (statistics.sums.Sums.statistics)", attr="stdevdec"),
 
     # --- Source history ----------------------------------------------------
-    Param("nDiaSources",   "int",              "Total number of associated DIASources, over the whole history",
+    Param("nDiaSources",   "int",              "Number of associated DIASources, up to and including the trigger",
                         IMPLEMENTED, "astroobjectsmeta_<field>.nsources, else merges_<field> count", attr="nsources"),
-    Param("nDiaCoverage",  ["null", "int"],    "Number of L2 images whose footprint held the object position, "
-                                               "over the whole history",
-                        IMPLEMENTED, "the packet stage's count over the dataset's official l2files", attr="ncoverage"),
+    # nCoverage was nDiaCoverage in 00.09 (Emily, 2026-12-08)
+    Param("nCoverage",     ["null", "int"],    "Number of L2 images whose footprint holds the object position, "
+                                               "up to and including the trigger's",
+                        IMPLEMENTED, "the packet stage's count over the dataset's official l2files up to the "
+                                     "trigger's mjdobs, the span nDiaSources counts", attr="ncoverage"),
     # first/lastDiaSourceMjd span every detection nDiaSources counts, not only
     # prvDiaSources, which [packet] prv_window_days cuts.
     Param("firstDiaSourceMjd", "double",           "MJD of earliest associated diaSource (UTC scale) [MJD]",
@@ -654,8 +658,10 @@ DIA_OBJECT_PARAMS = (
     Param("lastDiaSourceMjd",  ["null", "double"], "MJD of latest associated diaSource (UTC scale) [MJD]",
                         IMPLEMENTED, "computed from source history, each detection's midpointMjd",
                         attr="last_mjd"),
-    Param("validityStartMjd",  "double",    "Start of validity interval for this object summary (UTC scale) [MJD]",
-                        IMPLEMENTED, "the triggering diaSource's midpointMjd", attr="validity_mjd"),
+    # Out of 00.10 until reprocessing is designed: Rubin's validityStart is a processing time, ours
+    # was the trigger's midpoint, equal to diaSource.midpointMjd (Emily, 2026-12-08)
+    # Param("validityStartMjd",  "double",    "Start of validity interval for this object summary (UTC scale) [MJD]",
+    #                     IMPLEMENTED, "the triggering diaSource's midpointMjd", attr="validity_mjd"),
 
     # --- Photometric redshift (stubs, 2026-11-16) -------------------------------
     Param("photoZ",        ["null", "float"],  "Photometric redshift of the object or its host (stub)",

@@ -175,7 +175,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Pixel area map value at the source position"
+            "doc": "Pixel area map value at the source position (null=no map)"
         },
         {
             "name": "scienceFlux",

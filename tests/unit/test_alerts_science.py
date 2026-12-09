@@ -55,8 +55,9 @@ def _source(sid, **overrides):
 
 
 def _object_row(object_id, sid, **overrides):
+    # One detection's position statistics: the mean at ra0, dec0, a standard deviation of 0
     row = {"sid": sid, "merges_aid": object_id, "association_set": "A1", "aid": object_id, "ra0": 269.45, "dec0": -28.77,
-           "stdevra": None, "stdevdec": None, "nsources": 1}
+           "meanra": 269.45, "meandec": -28.77, "stdevra": 0.0, "stdevdec": 0.0, "nsources": 1}
     row.update(overrides)
     return row
 
@@ -218,8 +219,8 @@ def test_assemble_alert_is_devs_packet():
     assert alert["diaSource"]["isNegative"] is False
     assert alert["diaSource"]["isSSCandidate"] is None
     assert alert["diaObject"]["firstDiaSourceMjd"] == pytest.approx(61200.0 + HALF_EXPOSURE_DAYS)
-    assert alert["diaObject"]["validityStartMjd"] == pytest.approx(61273.125 + HALF_EXPOSURE_DAYS)
-    assert alert["diaObject"]["validityStartMjd"] == alert["diaSource"]["midpointMjd"]
+    assert alert["diaObject"]["lastDiaSourceMjd"] == alert["diaSource"]["midpointMjd"]
+    assert "validityStartMjd" not in alert["diaObject"]     # out of 00.10 until reprocessing is designed
     assert len(alert["prvDiaSources"]) == 1
     assert alert["ssMatches"] is None and alert["refStarMatches"] is None
     decoded = fastavro.schemaless_reader(
@@ -265,7 +266,16 @@ def test_the_diaobject_carries_the_per_filter_statistics_of_the_detections():
         "F146PsfFluxMean": -50.0, "F146PsfFluxMeanErr": 5.0, "F146PsfFluxSigma": 0.0, "F146PsfFluxNdata": 1,
         "F146PsfFluxMin": -50.0, "F146PsfFluxMax": -50.0, "F146PsfFluxMaxSlope": None, "F146PsfFluxErrMean": 5.0}
     assert all(v is None for v in _flux_block(obj, "F062").values())
-    assert obj["ra"] is None and obj["dec"] is None       # the record carried no position sums
+    assert (obj["ra"], obj["dec"], obj["raSigma"], obj["decSigma"]) == (269.45, -28.77, 0.0, 0.0)
+
+
+def test_an_object_without_a_mean_position_is_refused_not_sent_null():
+    """00.10: ra, dec, raSigma and decSigma are non-null; the trigger is always a member of the sums."""
+    source = _source(1)
+    obj = ObjectRecord.from_row(_object_row(900, 1, meanra=None, meandec=None), strict=True)
+    with pytest.raises(ValueError, match="'ra'"):
+        assemble.assemble_alert(source, obj, [], ss_matches=None, ref_matches=None, ned_matches=None,
+                                cutouts=Cutouts(), time_proc=61274.0, pipeline_version=PIPELINE_VERSION)
 
 
 def test_the_statistics_are_over_the_detections_given_not_the_windowed_history():

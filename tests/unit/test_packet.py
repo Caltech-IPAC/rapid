@@ -265,7 +265,7 @@ def test_records_are_valid_and_history_is_bounded_by_the_trigger(tmp_path):
     assert a["diaObject"]["nDiaSources"] == 2
     assert records[2]["prvDiaSources"] == [] and records[2]["diaObject"]["nDiaSources"] == 1   # empty, not null
     # the coverage count the read made, beside the detections, as ZTF's ncovhist and ndethist
-    assert a["diaObject"]["nDiaCoverage"] == 2 and records[2]["diaObject"]["nDiaCoverage"] == 1
+    assert a["diaObject"]["nCoverage"] == 2 and records[2]["diaObject"]["nCoverage"] == 1
     # the F146 statistics over A's two detections up to the trigger (epoch 3's excluded), B's one;
     # the mean position from the object's sums
     obj = a["diaObject"]

@@ -22,53 +22,37 @@
         },
         {
             "name": "ra",
-            "type": [
-                "null",
-                "double"
-            ],
-            "default": null,
+            "type": "double",
             "doc": "Mean right ascension of object centroid; ICRS [deg]"
         },
         {
             "name": "dec",
-            "type": [
-                "null",
-                "double"
-            ],
-            "default": null,
+            "type": "double",
             "doc": "Mean declination of object centroid; ICRS [deg]"
         },
         {
             "name": "raSigma",
-            "type": [
-                "null",
-                "float"
-            ],
-            "default": null,
-            "doc": "Standard deviation of associated right ascensions [deg]"
+            "type": "float",
+            "doc": "Standard deviation of associated right ascensions, times cos(dec) [deg]"
         },
         {
             "name": "decSigma",
-            "type": [
-                "null",
-                "float"
-            ],
-            "default": null,
+            "type": "float",
             "doc": "Standard deviation of associated declinations [deg]"
         },
         {
             "name": "nDiaSources",
             "type": "int",
-            "doc": "Total number of associated DIASources, over the whole history"
+            "doc": "Number of associated DIASources, up to and including the trigger"
         },
         {
-            "name": "nDiaCoverage",
+            "name": "nCoverage",
             "type": [
                 "null",
                 "int"
             ],
             "default": null,
-            "doc": "Number of L2 images whose footprint held the object position, over the whole history"
+            "doc": "Number of L2 images whose footprint holds the object position, up to and including the trigger's"
         },
         {
             "name": "firstDiaSourceMjd",
@@ -83,11 +67,6 @@
             ],
             "default": null,
             "doc": "MJD of latest associated diaSource (UTC scale) [MJD]"
-        },
-        {
-            "name": "validityStartMjd",
-            "type": "double",
-            "doc": "Start of validity interval for this object summary (UTC scale) [MJD]"
         },
         {
             "name": "photoZ",
