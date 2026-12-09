@@ -31,7 +31,7 @@
             "doc": "Position angle from the triggering source to the object, East of North [deg]"
         },
         {
-            "name": "predVMag",
+            "name": "magV",
             "type": [
                 "null",
                 "float"

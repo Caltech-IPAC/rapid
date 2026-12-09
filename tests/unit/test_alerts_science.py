@@ -345,7 +345,7 @@ def test_a_catalogs_unknown_flags_are_sent_null_not_false_or_0():
         lvs_matches=[LvsMatch(prefname="G1", ra=269.45, dec=-28.77, sep=3.0, pa=20.0)])
     fastavro.validation.validate(alert, assemble.load_schema(), raise_errors=True)
     gaia, lvs = alert["gaiaMatches"][0], alert["lvsMatches"][0]
-    assert {gaia[k] for k in ("variable", "nonSingleStar", "inQsoCandidates", "inGalaxyCandidates",
+    assert {gaia[k] for k in ("photVariableFlag", "nonSingleStar", "inQsoCandidates", "inGalaxyCandidates",
                               "duplicatedSource", "ipdFracMultiPeak")} == {None}
     assert (lvs["zQual"], lvs["diamQual"]) == (None, None)
 

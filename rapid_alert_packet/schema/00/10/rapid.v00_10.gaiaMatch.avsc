@@ -31,7 +31,7 @@
             "doc": "Position angle from the triggering source to the Gaia source, East of North [deg]"
         },
         {
-            "name": "pmRA",
+            "name": "pmRa",
             "type": [
                 "null",
                 "float"
@@ -58,7 +58,7 @@
             "doc": "Parallax [mas]"
         },
         {
-            "name": "parallaxUnc",
+            "name": "parallaxErr",
             "type": [
                 "null",
                 "float"
@@ -121,13 +121,13 @@
             "doc": "Mean G flux divided by its error"
         },
         {
-            "name": "variable",
+            "name": "photVariableFlag",
             "type": [
                 "null",
                 "boolean"
             ],
             "default": null,
-            "doc": "Gaia phot_variable_flag is VARIABLE (false=constant / not analyzed)"
+            "doc": "Gaia phot_variable_flag is VARIABLE (false=any other value: not analyzed, or not variable)"
         },
         {
             "name": "nonSingleStar",

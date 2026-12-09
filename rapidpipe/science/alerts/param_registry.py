@@ -464,8 +464,8 @@ DIA_SOURCE_PARAMS = (
                     IMPLEMENTED, "sources.hp6"),
     Param("hp9",           "int",              "HEALPix index at nside=512 (order 9)",
                     IMPLEMENTED, "sources.hp9"),
-    Param("pid",           "long",             "Processing ID for difference image",
-                    IMPLEMENTED, "sources.pid"),
+    Param("diffImageId",   "long",             "Processing ID for difference image",
+                    IMPLEMENTED, "sources.pid (pid in 00.09)", attr="pid"),
 
     # Roman observation ID hierarchy (meta.observation in the L2 ASDF files):
     # program > plan > pass > segment > observation > visit > exposure.
@@ -685,8 +685,8 @@ SS_MATCH_PARAMS = (
                         IMPLEMENTED, _SS_SRC),
     Param("pa",            "float",            "Position angle from the triggering source to the object, East of North [deg]",
                         IMPLEMENTED, _SS_SRC),
-    Param("predVMag",      ["null", "float"],  "Predicted V-band magnitude from MPC H/G (null=no catalogued H) [mag]",
-                        IMPLEMENTED, _SS_SRC, attr="predvmag"),
+    Param("magV",          ["null", "float"],  "Predicted V-band magnitude from MPC H/G (null=no catalogued H) [mag]",
+                        IMPLEMENTED, _SS_SRC + " (predVMag in 00.09)", attr="predvmag"),
 )
 
 
@@ -729,8 +729,8 @@ REF_MATCH_PARAMS = (
                         IMPLEMENTED, _REF_SRC, attr="mag_auto"),
     Param("magErrAuto",    ["null", "float"],  "Uncertainty in magAuto [mag]",
                         IMPLEMENTED, _REF_SRC, attr="mag_err_auto"),
-    Param("elong",         ["null", "float"],  "SExtractor ELONGATION (major/minor axis ratio)",
-                        IMPLEMENTED, _REF_SRC),
+    Param("elongation",    ["null", "float"],  "SExtractor ELONGATION (major/minor axis ratio)",
+                        IMPLEMENTED, _REF_SRC + " (elong in 00.09)", attr="elong"),
     Param("fwhm",          ["null", "float"],  "FWHM assuming a Gaussian core (FWHM_IMAGE) [arcsec]",
                         IMPLEMENTED, _REF_SRC),
     # FLUX_RADIUS at fraction 0.5; with magAuto, supports size-normalized
@@ -901,14 +901,14 @@ GAIA_MATCH_PARAMS = (
     Param("pa",            "float",            "Position angle from the triggering source to the Gaia source, "
                                                "East of North [deg]",
                         IMPLEMENTED, _GAIA_SRC),
-    Param("pmRA",          ["null", "float"],  "Proper motion in right ascension, pmra*cos(dec) [mas/yr]",
-                        IMPLEMENTED, _GAIA_SRC, attr="pmra"),
+    Param("pmRa",          ["null", "float"],  "Proper motion in right ascension, pmra*cos(dec) [mas/yr]",
+                        IMPLEMENTED, _GAIA_SRC + " (pmRA in 00.09)", attr="pmra"),
     Param("pmDec",         ["null", "float"],  "Proper motion in declination [mas/yr]",
                         IMPLEMENTED, _GAIA_SRC, attr="pmdec"),
     Param("parallax",      ["null", "float"],  "Parallax [mas]",
                         IMPLEMENTED, _GAIA_SRC),
-    Param("parallaxUnc",   ["null", "float"],  "Uncertainty in parallax [mas]",
-                        IMPLEMENTED, _GAIA_SRC, attr="parallax_error"),
+    Param("parallaxErr",   ["null", "float"],  "Uncertainty in parallax [mas]",
+                        IMPLEMENTED, _GAIA_SRC + " (parallaxUnc in 00.09)", attr="parallax_error"),
     # ruwe > 1.4 suggests a poor single-star fit (binary, blend).
     Param("ruwe",          ["null", "float"],  "Renormalized unit weight error of the astrometric fit",
                         IMPLEMENTED, _GAIA_SRC),
@@ -923,8 +923,9 @@ GAIA_MATCH_PARAMS = (
     # Low fluxOverErrG for a source's magnitude indicates variability.
     Param("fluxOverErrG",  ["null", "float"],  "Mean G flux divided by its error",
                         IMPLEMENTED, _GAIA_SRC, attr="phot_g_mean_flux_over_error"),
-    Param("variable",      ["null", "boolean"], "Gaia phot_variable_flag is VARIABLE (false=constant / not analyzed)",
-                        IMPLEMENTED, _GAIA_SRC, attr="phot_variable_flag"),
+    Param("photVariableFlag", ["null", "boolean"], "Gaia phot_variable_flag is VARIABLE (false=any other value: "
+                                                   "not analyzed, or not variable)",
+                        IMPLEMENTED, _GAIA_SRC + " (variable in 00.09)", attr="phot_variable_flag"),
     Param("nonSingleStar", ["null", "int"],    "Gaia non_single_star binary flags (1=astrometric, 2=spectroscopic, "
                                                "4=eclipsing)",
                         IMPLEMENTED, _GAIA_SRC, attr="non_single_star"),

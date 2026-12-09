@@ -454,7 +454,7 @@
             "doc": "HEALPix index at nside=512 (order 9)"
         },
         {
-            "name": "pid",
+            "name": "diffImageId",
             "type": "long",
             "doc": "Processing ID for difference image"
         },

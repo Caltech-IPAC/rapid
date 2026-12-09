@@ -59,7 +59,7 @@
             "doc": "Uncertainty in magAuto [mag]"
         },
         {
-            "name": "elong",
+            "name": "elongation",
             "type": [
                 "null",
                 "float"
