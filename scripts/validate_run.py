@@ -18,24 +18,14 @@ jobs of ``--run``:
 - ``tables``: the run has a published job; every published job's declared
   Parquet outputs hold as many rows as its table rows, match their manifest
   checksums, and no table holds rows of the job that it did not declare.
-- ``catalog``: the object catalog's contract (plan amendment 2026-10-24):
-  every official source of the run that the association accepts (its
-  ``[associate]`` flags and S/N), wherever on its image it falls, is a
-  member of an object in its own field or a neighbouring one (the field
-  rule, runbook part 12 step 1); every membership's source is within the match radius of
-  its object's founding position; no two objects of the run founded by
-  different jobs are within the radius of each other, in one field or
-  either side of a boundary (no duplicate founders); ``memberships_official`` holds no membership of a source set
-  that is not official; every ``objects_official`` row's sums are its
-  official members' aggregated directly. Its summary counts the official
-  ``sources`` sets declared empty, which it checks nothing of.
 - ``packets``: every packet set of the run decodes, by its index, to the
   records of its sid, object and trigger, its source set is its recorded
   input and its trigger a member of the object, every history detection
   precedes the trigger, ``nDiaSources`` counts the object's members in the
   source sets the job recorded reading, at or before the trigger, every cutout
   opens at the run's stamp size and every forced entry is its set's
-  ``forced.parquet`` row; then ``read_packets.py`` on the bound sets.
+  ``forced.parquet`` row. ``read_packets.py``'s contracts are its own, run
+  beside this one (``check_run.sh``, ``check.py``), not from here.
 - ``forced``: a packet set's forced rows of an (object, image) pair that a
   recorded predecessor set also holds are a predecessor's measurement,
   value for value, ``time_proc`` included: reused, never re-measured. Two
@@ -54,6 +44,12 @@ jobs of ``--run``:
   loop's under the same run and is reported, not counted (two loops on one
   run raced this check, 2026-10-24); a job naming no SCA always counts.
 
+Nothing here checks the object catalog any longer: the ``catalog`` check
+(of ``sources``, ``objects`` and ``memberships``) was cut on 2026-12-09
+because under ``[packet] alert_catalog = "xsources"`` those sets are
+declared empty and it passed on zero rows, and nothing yet checks the
+``xobjects`` and ``xmemberships`` catalog's contract.
+
 The night's checks 7 to 10 (one group makes a night official, a
 replacement, undo, two groups at once) are operations, checked as they
 ran; they have no read-only form over a run and are not here.
@@ -66,7 +62,7 @@ read and hashed, every packet decoded.
 
 Usage::
 
-    python scripts/validate_run.py --run N [--only lineage,catalog] [--twice A,B]
+    python scripts/validate_run.py --run N [--only lineage,tables] [--twice A,B]
 
 with the database named as for every rapidpipe command
 (``rapidpipe.db.connection``: the ``PG*`` variables, else
@@ -80,7 +76,6 @@ import contextlib
 import hashlib
 import io
 import json
-import math
 import re
 import sys
 import threading
@@ -98,10 +93,7 @@ from rapid_alert_packet import read_cutout
 from rapidpipe.db.connection import connect
 from rapidpipe.foundation.prefix import get
 from rapidpipe.products import storage
-from rapidpipe.products.diffimage import INFORMATIONAL_SOURCE_FLAGS
-from rapidpipe.products.spatial import within
 from rapidpipe.science.alerts.param_registry import dia_source_id
-from rapidpipe.science.spatial import field_neighbours
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import read_packets as rpk  # noqa: E402 - a sibling script, not a package
@@ -346,91 +338,6 @@ def check_tables(run: int) -> bool:
                   f" {n_rows} rows: counts equal, checksums match", t0)
 
 
-def check_catalog(run: int) -> bool:
-    t0, bad = time.perf_counter(), []
-    (row,) = q("SELECT settings -> 'associate' AS a FROM runs WHERE id = %s", (run,))
-    radius, flags, snr = (float(row["a"]["match_radius"]), int(row["a"]["source_flags"]),
-                          float(row["a"]["min_snr"]))
-    unmatched = q("""WITH sets AS (SELECT ARRAY(SELECT o.job FROM official o
-                         JOIN jobs oj ON oj.id = o.job WHERE o.closed_at IS NULL
-                         AND o.product = 'sources' AND oj.run = %s) jobs),
-                     m AS MATERIALIZED (SELECT job, sid FROM memberships_of((SELECT jobs FROM sets)))
-                     SELECT s.job, s.sid FROM sources_of((SELECT jobs FROM sets)) s
-                     WHERE s.flags & ~%s = %s
-                     AND s.fluxerr > 0 AND s.fluxfit / s.fluxerr >= %s
-                     AND NOT EXISTS (SELECT 1 FROM m WHERE m.job = s.job AND m.sid = s.sid)""",
-                  (run, INFORMATIONAL_SOURCE_FLAGS, flags, snr))
-    bad += [f"source ({r['job']}, {r['sid']}) is accepted and a member of nothing" for r in unmatched[:5]]
-    (r,) = q("""SELECT count(*) n FROM official o JOIN jobs oj ON oj.id = o.job
-                WHERE o.closed_at IS NULL AND o.product = 'sources' AND oj.run = %s
-                  AND coalesce(oj.manifest -> 'empty_ok' ? 'sources', false)
-                  AND NOT EXISTS (SELECT 1 FROM sources_of(ARRAY[o.job]) s WHERE s.job = o.job)""",
-             (run,))
-    declared_empty = r["n"]
-    members = q(f"""WITH m AS MATERIALIZED (SELECT * FROM memberships_of({RUN_JOBS}))
-                   SELECT m.job, m.sid, m.object_job, m.aid, s.ra, s.dec, s.field, o.ra0, o.dec0,
-                          o.field AS object_field
-                   FROM m
-                   JOIN sources_of(ARRAY(SELECT DISTINCT source_job FROM m)) s
-                     ON s.job = m.source_job AND s.sid = m.sid
-                   JOIN objects_in(ARRAY(SELECT DISTINCT field FROM m)) o
-                     ON o.job = m.object_job AND o.aid = m.aid""", {"run": run})
-    far = [m for m in members if not within(m["ra"], m["dec"], m["ra0"], m["dec0"], radius)]
-    bad += [f"membership ({m['job']}, {m['sid']}) of object ({m['object_job']}, {m['aid']}) is outside"
-            " the radius" for m in far[:5]]
-    near = {f: {f, *field_neighbours(f)} for f in {m["field"] for m in members}}
-    astray = [m for m in members if m["object_field"] not in near[m["field"]]]
-    bad += [f"membership ({m['job']}, {m['sid']}) in field {m['field']} is of object"
-            f" ({m['object_job']}, {m['aid']}) in field {m['object_field']}, not it or a neighbour"
-            for m in astray[:5]]
-    objects = q(f"SELECT o.job, o.aid, o.field, o.ra0, o.dec0 FROM objects_of({RUN_JOBS}) o"
-                " ORDER BY o.ra0", {"run": run})
-    duplicates = 0
-    for i, a in enumerate(objects):     # sorted by ra0: a pair within the radius is within it in RA too
-        for b in objects[i + 1:]:
-            if b["ra0"] - a["ra0"] > radius / max(math.cos(math.radians(abs(a["dec0"]) + radius)), 1e-9):
-                break
-            if a["job"] != b["job"] and within(a["ra0"], a["dec0"], b["ra0"], b["dec0"], radius):
-                duplicates += 1
-                if duplicates <= 5:
-                    bad.append(f"objects ({a['job']}, {a['aid']}) and ({b['job']}, {b['aid']}),"
-                               " founded by two jobs, are within the radius")
-    (r,) = q(f"""SELECT count(*) n FROM memberships_of({RUN_JOBS}) m
-                JOIN official b ON b.closed_at IS NULL AND b.product = 'sources' AND b.job = m.job
-                WHERE NOT EXISTS (SELECT 1 FROM official o WHERE o.closed_at IS NULL
-                AND o.product = 'sources' AND o.job = m.job)""", {"run": run})
-    if r["n"]:
-        bad.append(f"{r['n']} official memberships of a source set that is not official")
-    (r,) = q(f"""SELECT count(*) n FROM memberships_of({RUN_JOBS}) m
-                WHERE NOT EXISTS (SELECT 1 FROM official o WHERE o.closed_at IS NULL
-                AND o.product = 'sources' AND o.job = m.job)""", {"run": run})
-    superseded = r["n"]
-    # The run's objects' fields' children: an object's memberships are filed under its field.
-    sums = q(f"""WITH f AS (SELECT job_fields_of('objects', {RUN_JOBS}) fields),
-                m AS MATERIALIZED (SELECT m.* FROM memberships_in((SELECT fields FROM f)) m
-                    JOIN official b ON b.closed_at IS NULL AND b.product = 'sources' AND b.job = m.job)
-                SELECT o.job, o.aid, o.nsources, o.sumra, o.sumdec, o.sumflux,
-                       count(*) n, sum(s.ra - o.ra0) ra, sum(s.dec - o.dec0) dec, sum(s.fluxfit) flux
-                FROM objects_official_in((SELECT fields FROM f)) o
-                JOIN m ON m.object_job = o.job AND m.aid = o.aid
-                JOIN sources_of(ARRAY(SELECT DISTINCT source_job FROM m)) s
-                  ON s.job = m.source_job AND s.sid = m.sid
-                WHERE o.run = %(run)s GROUP BY 1, 2, 3, 4, 5, 6""", {"run": run})
-    off = [x for x in sums if x["nsources"] != x["n"]
-           or not math.isclose(x["sumflux"], x["flux"], rel_tol=1e-6)
-           or not math.isclose(x["sumra"], x["ra"], rel_tol=1e-6, abs_tol=1e-12)
-           or not math.isclose(x["sumdec"], x["dec"], rel_tol=1e-6, abs_tol=1e-12)]
-    bad += [f"object ({x['job']}, {x['aid']}): sums {x['nsources']} members, the direct aggregation"
-            f" {x['n']}" for x in off[:5]]
-    return report("catalog", bad, f"{declared_empty} official sources sets declared empty (empty_ok,"
-                  f" no rows), so not checked; {len(objects)} objects in"
-                  f" {len({o['field'] for o in objects})} fields,"
-                  f" {len(members)} memberships within the radius ({superseded} of source sets not official,"
-                  " out of the view), every accepted source a member of an object in its own field or a"
-                  f" neighbour; no duplicate founders; {len(sums)} official"
-                  " objects' sums = their members'", t0)
-
-
 def members_by_aid(job: int, pairs: list[tuple[int, int]], x: str = "") -> dict:
     """(object_job, aid) -> {(source job, sid): mjdobs}: the objects' members in the source sets
     packet job ``job`` recorded reading; ``x`` ``"x"``: the xobjects' xmembers, by xaid and xsid."""
@@ -533,46 +440,45 @@ def check_packets(run: int) -> bool:
     for b, c in each(packet_set_failures, sets):
         bad += b
         total += c
-    read = [r["job"] for r in q("SELECT DISTINCT o.job FROM official o JOIN job_fields f ON f.job = o.job"
-                                " AND f.parent = 'packets' WHERE o.closed_at IS NULL"
-                                " AND o.product = 'packets' AND o.job = ANY(%s) ORDER BY o.job", (sets,))]
-    reader = "no bound set with packets for read_packets.py"
-    if read:
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            code = rpk.main([a for job in read for a in ("--job", str(job))])
-        reader = f"read_packets.py exit {code}: {out.getvalue().splitlines()[0]}"
-        if code:
-            bad.append(reader)
     return report("packets", bad, f"{len(sets)} sets, {total['packets']} packets, {total['history']} history"
                   f" detections, {total['cutouts']} cutouts, {total['forced']} forced entries, each"
-                  f" against its own recorded inputs; {reader}", t0)
+                  " against its own recorded inputs", t0)
+
+
+def forced_pairs(job: int) -> dict:
+    """A packet set's forced rows, ``(aid, rid)`` -> the :data:`FORCED_COMPARED` values, from its Parquet."""
+    return {(r["aid"], r["rid"]): tuple(r[f] for f in FORCED_COMPARED)
+            for r in read_output(job, "forced").to_pylist()}
+
+
+def reuse_failures(job: int, own: dict, pairs_of) -> tuple[list[str], int]:
+    """The ``forced`` contract on one set: its failures and how many of its rows a predecessor holds.
+
+    ``own`` is the set's :func:`forced_pairs`; ``pairs_of(job)`` gives a
+    recorded predecessor's.
+    """
+    bad, held = [], defaultdict(list)            # pair -> the recorded predecessors' measurements of it
+    for r in q("SELECT source_job FROM job_inputs WHERE job = %s AND kind = 'input'"
+               " AND product = 'packets'", (job,)):
+        pred = pairs_of(r["source_job"])
+        for pair in own.keys() & pred.keys():
+            held[pair].append((r["source_job"], pred[pair]))
+    for pair, preds in held.items():
+        if not any(all(rpk._same(a, b) for a, b in zip(own[pair], m)) for _, m in preds):
+            bad.append(f"object {pair[0]} image rid {pair[1]}: set {job} measured it again,"
+                       f" differently from its predecessors {[j for j, _ in preds]}")
+    return bad, len(held)
 
 
 def check_forced(run: int) -> bool:
-    t0, bad, n_rows, n_reused = time.perf_counter(), [], 0, 0
-    rows = {}
-    for job in run_jobs(run, "packet"):
-        rows[job] = {(r["aid"], r["rid"]): tuple(r[f] for f in FORCED_COMPARED)
-                     for r in read_output(job, "forced").to_pylist()}
-        n_rows += len(rows[job])
+    t0, bad, n_reused = time.perf_counter(), [], 0
+    rows = {job: forced_pairs(job) for job in run_jobs(run, "packet")}
     for job, own in rows.items():
-        held = defaultdict(list)                  # pair -> the recorded predecessors' measurements of it
-        for r in q("SELECT source_job FROM job_inputs WHERE job = %s AND kind = 'input'"
-                   " AND product = 'packets'", (job,)):
-            pred = rows.get(r["source_job"])
-            if pred is None:
-                pred = {(x["aid"], x["rid"]): tuple(x[f] for f in FORCED_COMPARED)
-                        for x in read_output(r["source_job"], "forced").to_pylist()}
-            for pair in own.keys() & pred.keys():
-                held[pair].append((r["source_job"], pred[pair]))
-        for pair, preds in held.items():
-            n_reused += 1
-            if not any(all(rpk._same(a, b) for a, b in zip(own[pair], m)) for _, m in preds):
-                bad.append(f"object {pair[0]} image rid {pair[1]}: set {job} measured it again,"
-                           f" differently from its predecessors {[j for j, _ in preds]}")
-    return report("forced", bad, f"{n_rows} forced rows in {len(rows)} sets; {n_reused} rows shared with a"
-                  " recorded predecessor, every one a predecessor's measurement", t0)
+        b, n = reuse_failures(job, own, lambda j: rows[j] if j in rows else forced_pairs(j))
+        bad += b
+        n_reused += n
+    return report("forced", bad, f"{sum(map(len, rows.values()))} forced rows in {len(rows)} sets; {n_reused}"
+                  " rows shared with a recorded predecessor, every one a predecessor's measurement", t0)
 
 
 def check_twice(a: int, b: int) -> bool:
@@ -651,7 +557,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     scas = {int(x) for x in args.scas.split(",")} if args.scas else None
     checks = {"lineage": lambda: check_lineage(args.run), "tables": lambda: check_tables(args.run),
-              "catalog": lambda: check_catalog(args.run), "packets": lambda: check_packets(args.run),
+              "packets": lambda: check_packets(args.run),
               "forced": lambda: check_forced(args.run), "counts": lambda: check_counts(args.run, scas)}
     if args.twice:
         a, b = (int(x) for x in args.twice.split(","))

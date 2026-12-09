@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# The October 2026 acceptance suite of the rebuilt foundation: not to be run after production runs (about 88 h at run 298's size); scripts/check.py is the on-request tool.
 #
 # check_run.sh: run one run's three checks and print one verdict line.
 #
