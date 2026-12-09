@@ -462,8 +462,9 @@ def test_an_xsources_packet_set_is_made_from_the_xsources_their_xobjects_and_xme
         connect, tmp_path):
     """rapid_docs decision-packets-from-xsources: the triggers are the set's xmember xsources with
     flags = [associate] xsource_flags, the index names their xobjects and xsids, never the sources'
-    object 100; a fitted xsource carries its fit in psfFlux, an unfitted one the 3 px aperture,
-    both the aperture in apFlux; x and y are zero-based; history counts official xmemberships
+    object 100; a fitted xsource carries its fit in psfFlux, an unfitted one psfFlux and
+    psfFitFlags null (rapid_docs decision-psfflux-never-aperture), both the aperture in apFlux;
+    x and y are zero-based; history counts official xmemberships
     only; the source sets read are recorded as sources reads, and the run's checks pass."""
     conn = connect()
     xsources = [
@@ -494,14 +495,17 @@ def test_an_xsources_packet_set_is_made_from_the_xsources_their_xobjects_and_xme
     assert (source["psfQfit"], source["peak"], source["xErr"]) == (None, None, None)
     assert source["reliability"] == 0.875
     source = aperture["diaSource"]
-    assert (source["psfFlux"], source["psfFluxErr"], source["apFlux"]) == (60.0, 10.0, 60.0)
-    assert (source["psfFitFlags"], source["psfRChi2"]) == (0, 1.0)
+    assert (source["psfFlux"], source["psfFluxErr"], source["snr"], source["apFlux"]) == (
+        None, None, None, 60.0)                                     # no fit: never the aperture's
+    assert (source["psfFitFlags"], source["psfRChi2"]) == (None, 1.0)
     # the diaObject's per-filter statistics over the detections read (fid 8 is W146, F146 on the
-    # wire) and its mean position from the xobject's sums
-    for record, flux, err in ((fitted, 400.0, 10.0), (aperture, 60.0, 10.0)):
+    # wire) and its mean position from the xobject's sums; an unfitted detection has no PSF flux
+    obj = fitted["diaObject"]
+    assert (obj["F146PsfFluxNdata"], obj["F146PsfFluxMean"], obj["F146PsfFluxMeanErr"]) == (1, 400.0, 10.0)
+    assert obj["F146PsfFluxSigma"] == 0.0 and obj["F146PsfFluxMaxSlope"] is None
+    assert aperture["diaObject"]["F146PsfFluxNdata"] is None
+    for record in (fitted, aperture):
         obj = record["diaObject"]
-        assert (obj["F146PsfFluxNdata"], obj["F146PsfFluxMean"], obj["F146PsfFluxMeanErr"]) == (1, flux, err)
-        assert obj["F146PsfFluxSigma"] == 0.0 and obj["F146PsfFluxMaxSlope"] is None
         assert obj["F184PsfFluxNdata"] is None
         assert obj["meanRa"] == pytest.approx(obj["ra0"], abs=1e-9) and obj["meanDec"] is not None
     recorded = query(conn, "SELECT product, source_job FROM job_inputs WHERE job = %s"
@@ -598,8 +602,9 @@ def test_a_detection_carries_the_dates_of_its_own_references_frames_that_hold_it
     assert (trigger["firstRefMjd"], trigger["lastRefMjd"]) == (None, None)
     (previous,) = record["prvDiaSources"]
     assert previous["midpointMjd"] < trigger["midpointMjd"]
+    half = 30.0 / 86400.0                                           # each frame's midpoint: 60 s exposures
     assert (previous["firstRefMjd"], previous["lastRefMjd"]) == (
-        pytest.approx(MJD[1] - 400.0), pytest.approx(MJD[1] - 300.0))
+        pytest.approx(MJD[1] - 400.0 + half, abs=1e-9), pytest.approx(MJD[1] - 300.0 + half, abs=1e-9))
     recorded = query(conn, "SELECT source_job FROM job_inputs WHERE job = %s AND kind = 'input'"
                            " AND product = 'refimages' ORDER BY source_job", (job,))
     assert [j for (j,) in recorded] == sorted([founder, reference])  # the named input, and the one read
