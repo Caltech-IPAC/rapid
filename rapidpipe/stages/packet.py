@@ -152,7 +152,7 @@ trigger's difference and science images, read by both, and a science PSF
 shared by several window images, are not decompressed again.
 
 Outputs under the prefix: ``packets/<expid>-<sca>-<fid>.avro`` (one Avro
-object container, deflate level 1, one record per block), declared tables
+object container, deflate level 6, one record per block), declared tables
 ``packets`` (``packets.parquet``, the index: each record's block offset and
 length from ``fastavro.block_reader``), ``forced`` (``forced.parquet``,
 every row the packets carry, measured or reused, so the set is
@@ -522,25 +522,31 @@ REFERENCE_FRAMES_SQL = (
     " JOIN l2files l ON l.rid = m.rid"
     " WHERE (m.job, m.rfid) IN (SELECT * FROM unnest(%s::bigint[], %s::integer[]))")
 
+#: The columns of a reused forced row: its set's job, then the row as ``forced.parquet`` holds it.
+REUSE_COLUMNS = ("job", *FORCED_SCHEMA.names)
+
 #: Official packet sets' forced rows of the triggers' objects on the window's images, from one
 #: field's child of ``forced`` (a forced row is filed under its object's field), each with its set's
-#: key, the key of its open binding, in the child's physical order. Only these rows can be reused: a
+#: job, in no order (:func:`reuse_rows` chooses among copies). Only these rows can be reused: a
 #: pair's ``forced_id`` hashes its object. Run 277's job 160585 read every object's rows on its
 #: images, 3.8 M of which 19,650 were reused, and died at 5,120 MiB (packet-window-lean).
-#: The child is probed through its ``aid`` index once per distinct object (``LATERAL`` with
+#: The child is probed through its ``(aid, pid)`` index once per distinct object (``LATERAL`` with
 #: ``OFFSET 0``, so the probe cannot be flattened into a join), because ``aid`` is a position hash and
-#: every earlier run of the same stars has rows of the same objects there: as ``aid = ANY(...)`` the
-#: planner overestimated the matches about 6.4-fold and chose a parallel scan of the whole child on
-#: some children. Run 306 made about 4,950 such passes over 34 children; on its packet job 257648 the
-#: per-object probe read 44,478 buffers on ``forced_869814`` where the scan read 2.02 M
-#: (reuse-read-plan). The row's ``ctid`` is carried out of the probe only to keep the order.
-REUSE_SQL = ("SELECT (r.f).*, o.key ->> 'dataset' AS p_dataset, (o.key ->> 'expid')::integer AS p_expid,"
-             " (o.key ->> 'sca')::smallint AS p_sca, (o.key ->> 'fid')::smallint AS p_fid"
-             " FROM (SELECT DISTINCT unnest(%(aids)s::bigint[]) AS aid) a CROSS JOIN LATERAL"
-             " (SELECT f, f.ctid AS row_ctid FROM {child} f"
+#: every earlier run and dataset of the same stars has rows of the same objects there: as
+#: ``aid = ANY(...)`` the planner overestimated the matches about 6.4-fold and chose a parallel scan of
+#: the whole child on some children (run 306, reuse-read-plan). With ``pid`` in the index the probe
+#: passes over the index entries of the object's other rows and visits the heap only for the
+#: window's; on an ``aid``-only index (before database/2026-12-09-forced-aid-pid-index.sql) it
+#: visits every row of each object, about one heap page each, and drops the others by ``pid``.
+#: The columns are named, not the whole row, and there is no ``ORDER BY``: a sort of whole-row
+#: values by ``ctid`` spilled about 166 MB to temporary files a call in run 313, where the read
+#: was 24 % of the database's time (db-load).
+REUSE_SQL = ("SELECT " + ", ".join(f"r.{c}" for c in REUSE_COLUMNS)
+             + " FROM (SELECT DISTINCT unnest(%(aids)s::bigint[]) AS aid) a CROSS JOIN LATERAL"
+             " (SELECT " + ", ".join(f"f.{c}" for c in REUSE_COLUMNS) + " FROM {child} f"
              " WHERE f.aid = a.aid AND f.pid = ANY(%(pids)s::integer[]) OFFSET 0) r"
-             " JOIN official o ON o.closed_at IS NULL AND o.product = 'packets' AND o.job = (r.f).job"
-             " ORDER BY r.row_ctid")
+             " WHERE EXISTS (SELECT 1 FROM official o WHERE o.closed_at IS NULL"
+             " AND o.product = 'packets' AND o.job = r.job)")
 
 #: The official packet sets holding any forced row on the window's images in the given fields'
 #: children, with their keys: the ``packets`` reads the manifest records, one row per set, in one
@@ -924,11 +930,11 @@ def reuse_rows(cur, fields: list[int], aids: list[int], pids: list[int],
     (:data:`REUSE_SQL`), each held once, as a plain dict without its set's job. The sets, by job
     with their keys, are every official set holding a row on those images in the objects'
     fields (:data:`REUSE_SETS_SQL`), the ``packets`` reads the stage has always recorded.
-    A ``forced_id`` several sets hold (sets that measured the pair at once) takes the row
-    last in its child's storage order: the copies differ only in their own ``time_proc``, and
-    the whole-field read this replaces took whichever its scan met last, which varied from run
-    to run (two reads of run 277's job 160585 on one cutoff chose differently for 66 of its
-    19,650 reused pairs; packet-window-lean).
+    A ``forced_id`` several sets hold (every set that carried the pair holds a copy) takes the
+    copy of the latest ``time_proc``, then of the highest set job: the copies differ only in
+    their own ``time_proc`` (run 313, db-load), so the choice decides only a reused row's
+    ``time_proc``, its ``prvDiaForcedSources`` entry's ``timeProcessedMjd``, and it does not
+    depend on where the rows lie in the child. The read before this one took the copy last in the child's storage order.
 
     Parameters
     ----------
@@ -960,12 +966,15 @@ def reuse_rows(cur, fields: list[int], aids: list[int], pids: list[int],
     for row in cur.fetchall():
         sets[row["job"]] = {"dataset": row["p_dataset"], "expid": row["p_expid"],
                             "sca": row["p_sca"], "fid": row["p_fid"]}
+    rank: dict[int, tuple[float, int]] = {}      # forced_id -> its chosen copy's (time_proc, job)
     for child in children:
         cur.execute(sql.SQL(REUSE_SQL).format(child=sql.Identifier(child)), params)
         for row in cur:                          # one row object at a time, never a list of them
-            for name in ("job", "p_dataset", "p_expid", "p_sca", "p_fid"):
-                del row[name]
-            reuse[row["forced_id"]] = dict(row)
+            order = (row["time_proc"], row.pop("job"))
+            held = rank.get(row["forced_id"])
+            if held is None or order > held:
+                rank[row["forced_id"]] = order
+                reuse[row["forced_id"]] = dict(row)
     return reuse, sets
 
 

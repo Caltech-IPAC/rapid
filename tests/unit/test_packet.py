@@ -930,3 +930,37 @@ def test_an_image_whose_pairs_are_all_reused_is_never_fetched(tmp_path, monkeypa
                                     {forced_id: {"forced_id": forced_id, "aid": 7}}, 61000.0)
     # the reused row had no mid-time (measured before the column) and is given its image's
     assert (rows, measured) == ([{"forced_id": forced_id, "aid": 7, "mjdmid": MJD[1]}], 0) and s3.calls == []
+
+
+def test_a_reused_pair_held_by_several_sets_takes_the_latest_processed_copy_in_any_row_order():
+    """Copies of one forced_id differ in their set's job and time_proc: the read keeps the copy
+    of the latest time_proc, then of the highest job, whatever order the child returns them in,
+    and the kept row carries no job."""
+    from itertools import permutations
+
+    from rapidpipe.stages.packet import REUSE_COLUMNS, reuse_rows
+
+    def row(forced_id, job, time_proc):
+        return {**{c: 0 for c in REUSE_COLUMNS}, "forced_id": forced_id, "job": job, "time_proc": time_proc}
+
+    copies = [row(1, 30, 61000.5), row(1, 10, 61000.9), row(1, 20, 61000.9), row(2, 40, 61000.1)]
+
+    class Cursor:
+        def __init__(self, rows):
+            self.calls, self.rows = 0, rows
+
+        def execute(self, query, params):
+            self.calls += 1
+
+        def fetchall(self):                      # the children present, then the sets read
+            return [{"c": "forced_7"}] if self.calls == 1 else []
+
+        def __iter__(self):
+            return iter([dict(r) for r in self.rows])
+
+    for order in permutations(copies):
+        reuse, sets = reuse_rows(Cursor(order), [7], [1], [4], [99])
+        assert sets == {}
+        assert sorted(reuse) == [1, 2]
+        assert reuse[1] == {k: v for k, v in row(1, 20, 61000.9).items() if k != "job"}, order
+        assert reuse[2]["time_proc"] == 61000.1 and "job" not in reuse[2]
