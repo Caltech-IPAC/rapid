@@ -20,6 +20,14 @@ does not sweep: a pass that sent sets one at a time held submission
 behind them (run 292, 2026-12-03: 58 sets in 43 minutes), so the sweep
 is run beside the loop, as its own process.
 
+``rapidpipe publish --dataset <name> --topic <topic>`` is the copy
+(:func:`copy`): every official packet set of the dataset, whichever run
+made it and whether or not it was ever sent, goes to the named topic
+through the same send boundary, so the gate holds there what it holds
+here. A copy never reads or writes the stamp, which records the set's
+send to its run's own topic and nothing else; nothing records a copy, so
+a second copy sends every set again and a consumer keys on the identity.
+
 Each packet of a set is read from the outbox (the container the
 ``packets`` index names, through :func:`rapidpipe.foundation.prefix.get`;
 a download is removed from the cache once read, and a set sent again is
@@ -145,6 +153,14 @@ def late_sets(conn, run: int, settle_s: float = SETTLE_S) -> int:
                   (run, settle_s))[0]["n"]
 
 
+def official_sets(conn, dataset: str) -> list[int]:
+    """Every official packet set of ``dataset`` (an open ``packets`` binding whose key names it),
+    stamped or not, of whichever run."""
+    return [r["job"] for r in _query(conn, "SELECT DISTINCT o.job FROM official o WHERE o.closed_at IS NULL"
+                                           " AND o.product = 'packets' AND o.key ->> 'dataset' = %s"
+                                           " ORDER BY o.job", (dataset,))]
+
+
 def set_index(conn, job: int) -> list[dict]:
     """One packet set's index rows: ``sid``, ``filename``, ``byte_offset``, ``byte_length``, ``schema_version``.
 
@@ -205,9 +221,10 @@ def messages(index: list[dict]) -> list[tuple[int, bytes]]:
     return out
 
 
-def deliver(conn, job: int, producer: Any, topic: str, answer: dict | None = None) -> dict[str, Any]:
+def deliver(conn, job: int, producer: Any, topic: str, answer: dict | None = None,
+            stamped: bool = True) -> dict[str, Any]:
     """Unless the quality gate holds it, send packet set ``job``, flush, read every
-    acknowledgement and stamp the set.
+    acknowledgement and stamp the set; a copy (``stamped`` false) leaves the stamp as it is.
 
     ``answer`` is the gate's answer for the set when the caller read it already
     (:func:`publish`, for a pass's sets at once); without one the gate is asked here.
@@ -239,9 +256,11 @@ def deliver(conn, job: int, producer: Any, topic: str, answer: dict | None = Non
               "partition": next(iter(partitions), None),
               "first": min((a.offset for a in acks), default=None),
               "last": max((a.offset for a in acks), default=None)}
-    stamp(conn, job, result["partition"], result["first"], result["last"])
-    logger.info("packet set %d: %d packets, %d bytes acknowledged in partition %s offsets %s..%s; stamped",
-                job, result["packets"], result["bytes"], result["partition"], result["first"], result["last"])
+    if stamped:
+        stamp(conn, job, result["partition"], result["first"], result["last"])
+    logger.info("packet set %d: %d packets, %d bytes acknowledged on %s in partition %s offsets %s..%s; %s",
+                job, result["packets"], result["bytes"], topic, result["partition"], result["first"],
+                result["last"], "stamped" if stamped else "a copy, not stamped")
     return result
 
 
@@ -294,6 +313,35 @@ def publish(connect: Callable[[], Any], run: int, producer: Any, topic: str) -> 
     return {"run": run, "topic": topic, "sets": sets, "packets": packets, "bytes": total,
             "largest_message": largest, "waiting": waiting, "held": held, "late": late,
             "seconds": round(time.monotonic() - started, 3)}
+
+
+def copy(connect: Callable[[], Any], dataset: str, producer: Any, topic: str) -> dict[str, Any]:
+    """Send every official packet set of ``dataset`` (:func:`official_sets`) to ``topic`` through
+    :func:`deliver`, one set at a time, stamping none.
+
+    ``connect`` and ``producer`` are :func:`publish`'s. Each set's gate is its own run's, asked
+    as the set is reached. Returns the sets sent, packets, bytes, the largest message, the sets
+    the gate ``held`` and the wall time. The first set that fails stops the copy:
+    :class:`PublishError` names it and the sets already sent.
+    """
+    started = time.monotonic()
+    sets, held, packets, total, largest = [], [], 0, 0, 0
+    with connect() as conn:
+        for job in official_sets(conn, dataset):
+            try:
+                sent = deliver(conn, job, producer, topic, stamped=False)
+            except Exception as error:  # noqa: BLE001 - whatever stopped the send, the copy is incomplete
+                raise PublishError(f"dataset {dataset}: the copy to {topic} stopped at packet set {job}"
+                                   f" ({type(error).__name__}: {error}); sent {sets}") from error
+            if "held" in sent:
+                held.append(job)
+                continue
+            sets.append(job)
+            packets += sent["packets"]
+            total += sent["bytes"]
+            largest = max(largest, sent["largest"])
+    return {"dataset": dataset, "topic": topic, "sets": sets, "packets": packets, "bytes": total,
+            "largest_message": largest, "held": held, "seconds": round(time.monotonic() - started, 3)}
 
 
 #: The job environment that stands for the ``[kafka]`` table's three SSM parameters, as a
