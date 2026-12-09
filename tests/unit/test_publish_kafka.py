@@ -254,7 +254,7 @@ def test_a_sweeps_pass_asks_the_gate_once_for_all_its_sets(outbox, held, monkeyp
                         lambda conn, jobs, settings: asked.append(list(jobs)) or {j: _answer(j) for j in jobs})
     held.add(9)
     result = publish_kafka.publish(_connect, 3, Producer(outbox), "topic")
-    assert asked == [[7, 9]] and (result["sets"], result["held"]) == ([7], [9])
+    assert asked == [[11, 7, 9]] and (result["sets"], result["held"]) == ([7], [9])     # 11 is inside its window
 
 
 def test_a_held_set_is_not_sent_by_its_own_packet_job(packet_job, outbox, held, monkeypatch):
@@ -336,3 +336,16 @@ def test_the_verb_refuses_a_dataset_without_a_topic_and_a_topic_with_a_run(datas
     producer = Producer(dataset_sets)
     assert _verb(monkeypatch, tmp_path, producer, *argv) == ExitCode.USAGE
     assert not producer.sent
+
+
+def test_a_set_the_gate_holds_inside_its_send_window_is_reported_held_at_once_and_is_not_waiting(outbox, held):
+    held.add(11)        # run 3's set 11 is inside its job's send window (the outbox fixture)
+    result = publish_kafka.publish(_connect, 3, Producer(outbox), "topic")
+    assert (result["waiting"], result["held"], result["sets"]) == ([], [11], [7, 9])
+    assert not [e for e in outbox if e[0] == "send" and e[1].startswith(b"11:")]
+
+
+def test_a_set_the_gate_would_send_is_still_left_to_its_job_inside_the_send_window(outbox, held):
+    result = publish_kafka.publish(_connect, 3, Producer(outbox), "topic")
+    assert (result["waiting"], result["held"]) == ([11], [])
+    assert not [e for e in outbox if e[0] == "send" and e[1].startswith(b"11:")]

@@ -15,7 +15,9 @@ recovery sweep for a container that died between its database publish and
 its acknowledgements, so the set is sent without rerunning its science.
 The sweep leaves a set alone for :data:`SETTLE_S` after its job ended,
 the container's own window to send it, so the two paths do not both send
-one set; a set inside that window is reported as ``waiting``. The loop
+one set; a set inside that window is reported as ``waiting``, unless the
+gate holds it, which is known at once and reported as ``held``: the window
+is for a send, and a held set has none coming. The loop
 does not sweep: a pass that sent sets one at a time held submission
 behind them (run 292, 2026-12-03: 58 sets in 43 minutes), so the sweep
 is run beside the loop, as its own process.
@@ -272,7 +274,8 @@ def publish(connect: Callable[[], Any], run: int, producer: Any, topic: str) -> 
     the pass; ``producer`` has kafka-python's ``send(topic, key=, value=,
     headers=)`` returning a future and ``flush(timeout=)``. Returns the sets
     stamped, packets, bytes, the largest message, the sets left ``waiting``
-    in their settle window, the sets the quality gate ``held``, the run's ``late`` count
+    in their settle window (those the gate would send; one it holds is not waiting for
+    anything), the sets the quality gate ``held``, inside the window or past it, the run's ``late`` count
     (:func:`late_sets`, this pass's sends included) and the wall time. A set with a failed
     acknowledgement is left unstamped and the next set is tried; a flush
     that times out leaves its set and every later one unstamped; then
@@ -281,11 +284,14 @@ def publish(connect: Callable[[], Any], run: int, producer: Any, topic: str) -> 
     from an earlier pass.
     """
     started = time.monotonic()
-    sets, held, failed, packets, total, largest = [], [], {}, 0, 0, 0
+    sets, failed, packets, total, largest = [], {}, 0, 0, 0
     with connect() as conn:
-        waiting = settling_sets(conn, run)
+        settling = settling_sets(conn, run)
         due = unpublished_sets(conn, run)
-        answers = gate.decide_all(conn, due, set_gate(conn, due[0])) if due else {}
+        unstamped = settling + due
+        answers = gate.decide_all(conn, unstamped, set_gate(conn, unstamped[0])) if unstamped else {}
+        waiting = [job for job in settling if answers[job]["send"]]
+        held = [job for job in settling if not answers[job]["send"]]
         for job in due:
             try:
                 sent = deliver(conn, job, producer, topic, answers.get(job))
@@ -311,7 +317,7 @@ def publish(connect: Callable[[], Any], run: int, producer: Any, topic: str) -> 
         raise PublishError(f"run {run}: packet sets {sorted(failed)} left unstamped after a failed"
                            f" acknowledgement ({named}); stamped {sets}")
     return {"run": run, "topic": topic, "sets": sets, "packets": packets, "bytes": total,
-            "largest_message": largest, "waiting": waiting, "held": held, "late": late,
+            "largest_message": largest, "waiting": waiting, "held": sorted(held), "late": late,
             "seconds": round(time.monotonic() - started, 3)}
 
 
