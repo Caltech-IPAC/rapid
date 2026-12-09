@@ -514,13 +514,15 @@ def test_run_cleanup_lists_without_removing_and_removes_with_delete(capsys, conn
 
 
 def _fake_stage(job) -> None:
-    """A stand-in for intake, difference and packet: its stage's minimal rows and manifest."""
+    """A stand-in for intake, difference and packet: its stage's minimal rows on its file's key, and manifest."""
     import pyarrow as pa
     import pyarrow.parquet as pq
 
-    from tests.db.test_reprocess import stage_outputs
+    from rapidpipe.foundation import loop
+    from tests.db.test_reprocess import key_of, stage_outputs
 
-    tables, empty = stage_outputs(job.stage)
+    sca = job.scope["sca"] if "sca" in job.scope else loop.stem_ids(job.scope["file"])["sca"]
+    tables, empty = stage_outputs(job.stage, key_of(sca))
     for table, rows in tables.items():
         pq.write_table(pa.Table.from_pylist(rows), job.path / f"{table}.parquet")
     job.write_manifest([(table, f"{table}.parquet") for table in tables], empty_ok=empty)
@@ -565,3 +567,35 @@ def test_reprocess_local_runs_the_chain_here_and_binds_each_job_under_the_live_r
     assert w.rows("SELECT product, job FROM official WHERE closed_at IS NULL AND key = %s::jsonb"
                   " ORDER BY product", (json.dumps(KEY),)) == [
         ("diffimages", jobs[1]), ("l2files", jobs[0]), ("packets", jobs[2]), ("sources", jobs[1])]
+
+
+def test_reprocess_a_selection_lists_its_files_on_a_dry_run_reprocesses_each_here_and_bad_terms_exit_64(
+        capsys, connect, tmp_path, monkeypatch):
+    from rapidpipe.cli import main as cli
+    from tests.db.test_reprocess import STEM, world
+
+    w, run, _ = world(connect, tmp_path, others=(4,))
+    monkeypatch.setattr(cli.launch, "batch_client", _never_batch)
+    code, out, err = _run(capsys, "reprocess", "--run", str(run), "--scas", "3,4", "--dry-run")
+    assert (code, err) == (ExitCode.SUCCESS, "")
+    plan = json.loads(out)
+    assert plan["count"] == 2 and sorted(f["key"]["sca"] for f in plan["files"]) == [3, 4]
+    assert w.rows("SELECT count(*) FROM jobs WHERE run = %s", (run,)) == [(9,)]
+    for argv, said in ((("--stem", STEM, "--scas", "3"), "two ways"), ((), "name the file"),
+                       (("--scas", "9"), "admits no official l2files row")):
+        code, out, err = _run(capsys, "reprocess", "--run", str(run), *argv, "--dry-run")
+        assert (code, out) == (ExitCode.USAGE, "") and said in err
+
+    monkeypatch.setenv("RAPIDPIPE_OUTPUTS_ROOT", (tmp_path / "outputs").as_uri())
+    monkeypatch.setattr(cli, "_stage_run", lambda stage: _fake_stage)
+    monkeypatch.setattr(cli, "_send_own_set", lambda connect_job, job_id: {"held": True})   # no Kafka here
+    code, out, err = _run(capsys, "reprocess", "--run", str(run), "--scas", "3,4", "--local")
+    assert code == ExitCode.SUCCESS, err
+    result = json.loads(out)
+    assert [f["outcome"] for f in result["files"]] == ["complete", "complete"]
+    for f in result["files"]:
+        jobs = {j["stage"]: j["job"] for j in f["jobs"]}
+        assert w.rows("SELECT product, job FROM official WHERE closed_at IS NULL AND key = %s::jsonb"
+                      " ORDER BY product", (json.dumps(f["key"]),)) == [
+            ("diffimages", jobs["difference"]), ("l2files", jobs["intake"]), ("packets", jobs["packet"]),
+            ("sources", jobs["difference"])]

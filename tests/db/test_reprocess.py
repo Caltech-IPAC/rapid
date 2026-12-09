@@ -9,7 +9,9 @@ which reads the official L2 row; under a run that is not live every job is
 published unbound and the official bindings stay; a failed job stops the
 chain with nothing after it recorded; a file with no official row is
 ``NotFound``, a job of the run pending on the key is ``Refused``, and a dry
-run records nothing. The stages stand in through ``execute``, which writes
+run records nothing. :func:`~rapidpipe.foundation.reprocess.reprocess_selection`
+reprocesses every file its selection admits, each key's bindings moving once
+to the file's new jobs. The stages stand in through ``execute``, which writes
 each stage's minimal rows and publishes them. Run by foundation.yml against
 database/schema.sql.
 """
@@ -22,7 +24,7 @@ import json
 
 import pytest
 
-from rapidpipe.foundation import NotFound, Refused, create_job, publish, reprocess
+from rapidpipe.foundation import NotFound, Refused, create_job, loop, publish, reprocess
 from tests.db.foundation_helpers import write_attempt
 from tests.db.proof.fixture import CURRENT, DATASET, World
 
@@ -37,31 +39,40 @@ REF_KEY = {"dataset": DATASET, "field": FIELD, "fid": FID}
 PSF_KEY = {"dataset": DATASET, "fid": FID, "sca": SCA, "kind": "science"}
 
 
-def l2file() -> dict:
+def key_of(sca: int) -> dict:
+    """The L2 key of the file of ``sca`` in exposure 5."""
+    return {**KEY, "sca": sca}
+
+
+def stem_of(sca: int) -> str:
+    return STEM.replace("wfi03", f"wfi{sca:02d}")
+
+
+def l2file(key: dict = KEY) -> dict:
     ra, dec = 10.0, -5.0
-    return {**KEY, "field": FIELD, "hp6": 0, "hp9": 0, "dateobs": datetime.datetime(2026, 10, 5),
+    return {**key, "field": FIELD, "hp6": 0, "hp9": 0, "dateobs": datetime.datetime(2026, 10, 5),
             "mjdobs": 61005.0, "exptime": 60.0, "filename": "l2.fits", "checksum": "0" * 32, "status": 1,
             "crval1": ra, "crval2": dec, "crpix1": 1.0, "crpix2": 1.0, "cd11": 1e-5, "cd12": 0.0,
             "cd21": 0.0, "cd22": 1e-5, "ra": ra, "dec": dec, "overlapfields": [FIELD],
             **{f"{c}{n}": v for n in range(5) for c, v in (("ra", ra), ("dec", dec))}}
 
 
-def diffimage() -> dict:
-    return {**KEY, "field": FIELD, "jd": 2461005.5, "infobitssci": 0, "infobitsref": 0, "status": 1,
+def diffimage(key: dict = KEY) -> dict:
+    return {**key, "field": FIELD, "jd": 2461005.5, "infobitssci": 0, "infobitsref": 0, "status": 1,
             "filename": "diff.fits", **{f"{c}{n}": v for n in range(5) for c, v in (("ra", 10.0), ("dec", -5.0))}}
 
 
-def stage_outputs(stage: str) -> tuple[dict, list[str]]:
-    """The tables a stand-in job of ``stage`` publishes, and those it declares empty_ok."""
+def stage_outputs(stage: str, key: dict = KEY) -> tuple[dict, list[str]]:
+    """The tables a stand-in job of ``stage`` publishes on ``key``, and those it declares empty_ok."""
     if stage == "intake":
-        return {"l2files": [l2file()]}, []
+        return {"l2files": [l2file(key)]}, []
     if stage == "difference":
-        return {"diffimages": [diffimage()]}, ["sources"]
+        return {"diffimages": [diffimage(key)]}, ["sources"]
     return {}, ["packets"]
 
 
-def publish_stage(w: World, job: int, stage: str) -> None:
-    tables, empty = stage_outputs(stage)
+def publish_stage(w: World, job: int, stage: str, key: dict = KEY) -> None:
+    tables, empty = stage_outputs(stage, key)
     root = w.root / f"job-{job}" / "attempt-1"
     write_attempt(root, tables)
     manifest = json.loads((root / "manifest.json").read_text())
@@ -69,10 +80,11 @@ def publish_stage(w: World, job: int, stage: str) -> None:
     publish(w.conn, job, 1, w.prefix(job, 1))
 
 
-def world(connect, tmp_path) -> tuple[World, int, dict]:
-    """A live run whose dataset holds the file's intake, PSF, reference, difference and packet set, all bound.
+def world(connect, tmp_path, others: tuple[int, ...] = ()) -> tuple[World, int, dict]:
+    """A live run whose dataset holds the file's intake, PSF, reference, difference and packet set, all bound,
+    and the same for the file of each SCA of ``others`` in the same exposure and field.
 
-    Returns the world, the run and the first jobs by stage (and ``exposure``, the intake's).
+    Returns the world, the run and the first file's jobs by stage (and ``exposure``, the intake's).
     """
     w = World(connect(), tmp_path)
     run = w.run("first", SETTINGS, live=True)
@@ -94,6 +106,17 @@ def world(connect, tmp_path) -> tuple[World, int, dict]:
                          [{"product": p, "key": KEY, "binding": None} for p in products])
         publish_stage(w, job, stage)
         jobs[stage] = job
+    for sca in others:
+        key, psf_key = key_of(sca), {**PSF_KEY, "sca": sca}
+        w.job(run, "psf", {"dataset": DATASET, "file": stem_of(sca)}, {"psfs": [{
+            **psf_key, "filename": "psf.fits", "checksum": "0" * 32, "status": 1}]},
+            expects=[{"product": "psfs", "key": psf_key, "binding": CURRENT}])
+        w.job(run, "intake", {"dataset": DATASET, "file": stem_of(sca), "expid": EXPID}, {"l2files": [l2file(key)]},
+              expects=[{"product": "l2files", "key": key, "binding": CURRENT}])
+        for stage in ("difference", "packet"):
+            job = create_job(w.conn, run, stage, {"expid": EXPID, "sca": sca, "fid": FID}, (),
+                             [{"product": p, "key": key, "binding": None} for p in reprocess.PRODUCTS[stage]])
+            publish_stage(w, job, stage, key)
     return w, run, jobs
 
 
@@ -107,7 +130,7 @@ def executor(w: World, run: int, fail: str | None = None):
             w.rows("UPDATE jobs SET state = 'failed', refusal = 'stand-in failure' WHERE id = %s RETURNING id",
                    (job,))
         else:
-            publish_stage(w, job, item["stage"])
+            publish_stage(w, job, item["stage"], item["expects"][0]["key"])
         return job
     execute.items = []
     return execute
@@ -201,3 +224,38 @@ def test_a_file_without_an_official_row_a_pending_job_and_a_dry_run(connect, tmp
     pending = create_job(w.conn, run, "difference", {"expid": EXPID, "sca": SCA, "fid": FID})
     with pytest.raises(Refused, match=f"job {pending} of run {run} is still pending on {STEM}"):
         reprocess.reprocess(factory(connect), run, STEM, executor(w, run))
+
+
+def test_a_selection_reprocesses_every_file_it_admits_and_each_keys_bindings_move_once(connect, tmp_path):
+    w, run, _ = world(connect, tmp_path, others=(4,))
+    products = ("l2files", "diffimages", "sources", "packets")
+    old = {(sca, p): w.binding(p, key_of(sca)) for sca in (SCA, 4) for p in products}
+    execute = executor(w, run)
+    result = reprocess.reprocess_selection(factory(connect), run, loop.Selection.parse(filters="F184"),
+                                           execute, None)
+
+    assert result["complete"] and result["count"] == 2 and result["not_started"] == []
+    assert [i["stage"] for i in execute.items] == ["intake", "intake", "difference", "difference",
+                                                   "packet", "packet"]
+    assert sorted(f["stem"] for f in result["files"]) == [stem_of(SCA), stem_of(4)]
+    for f in result["files"]:
+        assert f["outcome"] == "complete"
+        jobs = {j["stage"]: j["job"] for j in f["jobs"]}
+        assert [bound(w, p, f["key"]) for p in products] == [
+            jobs["intake"], jobs["difference"], jobs["difference"], jobs["packet"]]
+        for p in products:
+            history = w.rows("SELECT id, closed_at IS NULL FROM official WHERE product = %s AND key = %s::jsonb"
+                             " ORDER BY id", (p, json.dumps(f["key"])))
+            assert history[0] == (old[f["key"]["sca"], p], False) and [s for _, s in history] == [False, True]
+
+
+def test_a_selection_that_admits_nothing_is_not_found_and_a_pending_file_is_not_started(connect, tmp_path):
+    w, run, _ = world(connect, tmp_path, others=(4,))
+    with pytest.raises(NotFound, match="admits no official l2files row"):
+        reprocess.reprocess_selection(factory(connect), run, loop.Selection.parse(scas="9"), None, None,
+                                      dry_run=True)
+    pending = create_job(w.conn, run, "difference", {"expid": EXPID, "sca": 4, "fid": FID})
+    plan = reprocess.reprocess_selection(factory(connect), run, loop.Selection.parse(filters="F184"), None, None,
+                                         dry_run=True)
+    assert plan["files"] == [{"stem": STEM, "key": KEY}] and plan["count"] == 1
+    assert [(n["stem"], str(pending) in n["reason"]) for n in plan["not_started"]] == [(stem_of(4), True)]

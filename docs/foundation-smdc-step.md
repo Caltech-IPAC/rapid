@@ -530,14 +530,18 @@ the only code of ours that asks JPL: one request a run, refused
 without a contact, never retried; a failed day is left for the next
 day's run, not repeated by hand in a loop.
 
-**The check.** `scripts/check_run.sh --run $RUN --inspect DIR` runs
-`inspect_run.py` (the quality numbers and gallery), `validate_run.py`,
-`read_packets.py` on every bound set and `consume_packets.py`, and prints
-`Check run N: CLEAN|FAIL validate p/n reader c/s consumer m/m`. It
-FAILs a run with a failed job (so a run that fails on purpose reads
-FAIL) and a run with no stamped packet set or none holding a packet (so
-a run whose every set the gate held reads FAIL). The Kafka topic keeps 7
-days; a consumer check holds only inside them.
+**The check.** After every run, `rapidpipe run account`. For a closer
+look at a run on request, typically a test run, `scripts/check.py --run
+$RUN` runs any of the checks (`--list` names each with its contract and
+cost) on a deterministic sample or `--full`, with a `--budget` in
+seconds, and reports each as `passed`, `sample passed`, `failed`, `not
+completed` or `not applicable` with what it examined; it gives no
+overall verdict. `scripts/check_run.sh`, the October acceptance suite
+(`inspect_run.py`, `validate_run.py`, `read_packets.py` on every bound
+set, `consume_packets.py`, one CLEAN or FAIL line), is not run after
+production runs: at run 298's size it is about 88 hours and its
+`forced` check cannot finish. The Kafka topic keeps 7 days; a check of
+the topic holds only inside them.
 
 **The gate.** `[gate]` holds a packet set at the send boundary when its
 difference's `n_xsources_snr_gt20` exceeds 0.32 times its
@@ -606,10 +610,12 @@ exported it.
 
 ## Validation
 
-The ten checks a night meets. Checks 1 to 6 are `scripts/validate_run.py
+The ten checks a night meets. Checks 1 to 6 were `scripts/validate_run.py
 --run <id>` at the tip (lineage, tables, catalog, packets, forced, and
 `--twice A,B`; `counts` beside them fails a run with a failed job);
-`check_run.sh` runs it with the reader and the consumer. Checks 7 to 10
+`check_run.sh` runs it with the reader and the consumer. The catalog
+check was cut on 2026-12-09: under `alert_catalog = "xsources"` it
+examined nothing, and nothing yet checks the xobjects catalog. Checks 7 to 10
 are operations, checked as they run. The outcomes are part 6's, on runs
 9 and 10 (2026-10-21); the catalog check replaced the chain check with
 part 11 step 7.

@@ -13,9 +13,15 @@ official packet set of the run (an open ``packets`` binding) whose
 ``jobs.kafka_published_at`` is null: the re-publication verb, and the
 recovery sweep for a container that died between its database publish and
 its acknowledgements, so the set is sent without rerunning its science.
-The sweep leaves a set alone for :data:`SETTLE_S` after its job ended,
-the container's own window to send it, so the two paths do not both send
-one set; a set inside that window is reported as ``waiting``, unless the
+The sweep leaves a set alone while its job's container may still send it,
+so the two paths do not both send one set. The job records its end when it
+publishes, before its send, so that end starts a window of :data:`SETTLE_S`;
+but what the sweep waits for is a fact, the container having ended, and
+Batch states it: a set whose Batch job has ended (:func:`container_ended`;
+the stamp is committed before the process exits, so an unstamped set of an
+ended container is one nobody will send) is the sweep's at once. The clock
+stands only where Batch cannot answer: a job run here with no Batch job,
+or a describe call that failed. A set still its container's is reported as ``waiting``, unless the
 gate holds it, which is known at once and reported as ``held``: the window
 is for a send, and a held set has none coming. The loop
 does not sweep: a pass that sent sets one at a time held submission
@@ -148,7 +154,9 @@ def settling_sets(conn, run: int, settle_s: float = SETTLE_S) -> list[int]:
 
 def late_sets(conn, run: int, settle_s: float = SETTLE_S) -> int:
     """How many of the run's official packet sets were stamped more than ``settle_s`` after their job
-    ended: sent by a sweep, not by their own job (its send failed, or the gate held the set then)."""
+    ended: sent by a sweep, not by their own job (its send failed, or the gate held the set then).
+    A lower bound since the sweep takes a set as soon as its container has ended: such a set is
+    stamped inside the window and is not counted here."""
     return _query(conn, "SELECT count(*) AS n FROM jobs j JOIN official o ON o.closed_at IS NULL"
                         " AND o.product = 'packets' AND o.job = j.id WHERE j.run = %s AND j.stage = 'packet'"
                         " AND j.kafka_published_at > j.ended + make_interval(secs => %s)",
@@ -161,6 +169,38 @@ def official_sets(conn, dataset: str) -> list[int]:
     return [r["job"] for r in _query(conn, "SELECT DISTINCT o.job FROM official o WHERE o.closed_at IS NULL"
                                            " AND o.product = 'packets' AND o.key ->> 'dataset' = %s"
                                            " ORDER BY o.job", (dataset,))]
+
+
+#: Batch's states for a job whose container has ended.
+BATCH_ENDED = ("SUCCEEDED", "FAILED")
+
+
+def container_ended(conn, batch_client: Callable[[], Any], jobs: list[int]) -> list[int]:
+    """Those of ``jobs`` every one of whose Batch jobs has ended, or is one Batch no longer lists.
+
+    A job's Batch jobs are its ``batch_job_id`` and every submission ``jobs.attempts`` records
+    (a hedged straggler is terminated and its job submitted again, and the terminated container
+    may outlive the call that ended it). ``batch_client()`` makes a client with boto3 Batch's
+    ``describe_jobs(jobs=[...])``, asked 100 ids at a time; it is called only when one of
+    ``jobs`` has a ``batch_job_id``. A job without one (run here, not on Batch) is never
+    returned: only the clock speaks for it. When the client cannot be made or a describe call
+    fails, none is returned, and that is logged: the sets wait out their window as before.
+    """
+    rows = _query(conn, "SELECT id, batch_job_id, ARRAY(SELECT jsonb_object_keys(attempts)) AS submitted"
+                        " FROM jobs WHERE id = ANY(%s) AND batch_job_id IS NOT NULL", (list(jobs),))
+    of = {r["id"]: {r["batch_job_id"], *r["submitted"]} for r in rows}
+    batch_ids = sorted(set().union(*of.values())) if of else []
+    running: set[str] = set()
+    try:
+        client = batch_client() if batch_ids else None
+        for i in range(0, len(batch_ids), 100):
+            running.update(b["jobId"] for b in client.describe_jobs(jobs=batch_ids[i:i + 100])["jobs"]
+                           if b["status"] not in BATCH_ENDED)
+    except Exception as error:  # noqa: BLE001 - whatever Batch said, the clock still stands for these sets
+        logger.warning("Batch did not answer for %d jobs (%s: %s); their sets keep their send window",
+                       len(of), type(error).__name__, error)
+        return []
+    return sorted(job for job, ids in of.items() if not ids & running)
 
 
 def set_index(conn, job: int) -> list[dict]:
@@ -266,9 +306,12 @@ def deliver(conn, job: int, producer: Any, topic: str, answer: dict | None = Non
     return result
 
 
-def publish(connect: Callable[[], Any], run: int, producer: Any, topic: str) -> dict[str, Any]:
+def publish(connect: Callable[[], Any], run: int, producer: Any, topic: str,
+            batch_client: Callable[[], Any] | None = None) -> dict[str, Any]:
     """Send every unstamped official packet set of ``run`` to ``topic`` through :func:`deliver`,
-    one set at a time, except those inside their job's :data:`SETTLE_S`.
+    one set at a time, except those still their container's to send: inside their job's
+    :data:`SETTLE_S` and, when ``batch_client`` is given, not shown by Batch to have ended
+    (:func:`container_ended`; the client is made only when such a set has a Batch job).
 
     ``connect()`` is a context manager yielding a connection, opened once for
     the pass; ``producer`` has kafka-python's ``send(topic, key=, value=,
@@ -288,6 +331,10 @@ def publish(connect: Callable[[], Any], run: int, producer: Any, topic: str) -> 
     with connect() as conn:
         settling = settling_sets(conn, run)
         due = unpublished_sets(conn, run)
+        if settling and batch_client is not None:
+            over = container_ended(conn, batch_client, settling)
+            settling = [job for job in settling if job not in over]
+            due = sorted(due + over)
         unstamped = settling + due
         answers = gate.decide_all(conn, unstamped, set_gate(conn, unstamped[0])) if unstamped else {}
         waiting = [job for job in settling if answers[job]["send"]]

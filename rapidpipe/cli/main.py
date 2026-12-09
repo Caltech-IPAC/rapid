@@ -137,7 +137,14 @@ The foundation verbs (foundation plan v5, milestone 0, and those added since) wr
   1 when one failed or was refused its binding under the live run, or a job
   of the run is already pending on the file or its key, 2 when a Batch job
   has not ended within ``--timeout``, and 64 when the file has no official
-  ``l2files`` row of the dataset;
+  ``l2files`` row of the dataset; with the loop's selection terms in place
+  of ``--stem`` it processes again every official L2 file of the dataset
+  the selection admits (``reprocess.reprocess_selection``), stage by stage
+  in chunks under the run's ``[batch]`` ceilings, a file that fails stopping
+  alone; it prints each file's outcome, exit 0 when every file completed, 1
+  when one failed, was refused or was not started, 2 when the rest
+  completed but one had a job not ended, 64 when the selection admits no
+  official row;
 - ``exposure id --dataset D --name N`` prints the ``expid`` the database
   holds for the exposure name ``N`` in dataset ``D``, assigning one when it
   has none (``rapidpipe.foundation.loop.exposure_ids``, the loop's own
@@ -173,6 +180,7 @@ Plain argparse; no third-party CLI library.
 from __future__ import annotations
 
 import argparse
+import collections
 import dataclasses
 import datetime
 import getpass
@@ -398,43 +406,7 @@ def _build_parser() -> argparse.ArgumentParser:
                     "--signal=USR1 UNIT. With --once, --stage or --dry-run the loop makes one pass and "
                     "SIGUSR1 is not taken as a drain.")
     loop_parser.add_argument("--run", required=True, type=int)
-    terms = loop_parser.add_argument_group(
-        "selection",
-        "Every term is 'all' when left out, and terms combine: a file or row is selected when every "
-        "term admits it. Each says what it bounds: the files taken in from the source root, the "
-        "official L2 rows the later stages work from, or both. A term that reads a file's name "
-        "bounds a row through the file its intake read, so it selects no imported row, which has none.")
-    terms.add_argument("--filters", default="all",
-                       help="Filter names, comma-separated (F146,F158), or 'all' (default). "
-                            "Bounds files and rows.")
-    terms.add_argument("--scas", default="all",
-                       help="SCA numbers, comma-separated (1,8), or 'all' (default). Bounds files and rows.")
-    terms.add_argument("--pointings", default="all",
-                       help="Visit and exposure as VVV_EEEE, comma-separated (001_0001), or the observing "
-                            "sequence's rows for an OpenUniverse run, or 'all' (default). Bounds files "
-                            "and rows, by the file's name.")
-    terms.add_argument("--passes", default="all",
-                       help="Survey pass numbers, comma-separated (1,2,3,4), or 'all' (default). "
-                            "Bounds files and rows, by the file's name.")
-    terms.add_argument("--exposures", default="all",
-                       help="Prefixes of the exposure's name, the stem without its detector and file-kind "
-                            "suffix, comma-separated (r0034201002 is pass 2 of r00342 whole, "
-                            "r0034201005001003061 one visit), or 'all' (default). Bounds files and rows, "
-                            "by the file's name.")
-    terms.add_argument("--programs", default="all",
-                       help="Program numbers, comma-separated (1049,1018 or -2), or 'all' (default). "
-                            "Bounds files, by the program intake writes for them, and rows, by their "
-                            "exposure's official program_id.")
-    terms.add_argument("--stems", default="all",
-                       help="L2 file stems, the name without _cal.asdf, comma-separated, or @FILE with one "
-                            "per line, or 'all' (default). Bounds files and rows, by the file's name.")
-    window = terms.add_mutually_exclusive_group()
-    window.add_argument("--mjd", default="all", metavar="LO-HI",
-                        help="A window of mjdobs, both ends included (61352-61354), or 'all' (default). "
-                             "Bounds rows only: a file not yet taken in carries no date.")
-    window.add_argument("--dates", default="all", metavar="YYYY-MM-DD..YYYY-MM-DD",
-                        help="The same window as UTC dates, both days included (2026-11-08..2026-11-09), "
-                             "or 'all' (default). Bounds rows only, as --mjd.")
+    _selection_terms(loop_parser, _LOOP_TERMS)
     mode = loop_parser.add_mutually_exclusive_group()
     mode.add_argument("--local", action="store_true",
                       help="Run each planned job here under RAPIDPIPE_OUTPUTS_ROOT, one at a time in "
@@ -466,19 +438,32 @@ def _build_parser() -> argparse.ArgumentParser:
                                   "refused its binding; 64 when the first pass admits nothing.")
 
     reprocess_parser = subparsers.add_parser(
-        "reprocess", help="Process one L2 file of the run's dataset again: intake, difference, packet.",
-        description="Process one L2 file of the run's dataset again, one job per stage in order, each "
-                    "recorded once the one before it is published and expecting the binding open on its "
-                    "key then: intake, difference and packet, or difference and packet with --skip-intake. "
+        "reprocess", help="Process L2 files of the run's dataset again: intake, difference, packet.",
+        description="Process one L2 file of the run's dataset again (--stem), or every one a selection "
+                    "admits, one job per stage in order, each recorded once the file's one before it is "
+                    "published and expecting the binding open on its key then: intake, difference and "
+                    "packet, or difference and packet with --skip-intake. "
                     "The file must have an official l2files row read from --stem (exit 64 otherwise). "
                     "Under the live run each job replaces its predecessor's binding; under a run that is "
                     "not live each is an unbound candidate for a change group. Prints the jobs as JSON; "
                     "exit 1 when a job fails or is refused its binding under the live run, or a job of "
                     "the run is already pending on the file or its key, and 2 when a Batch job has not "
-                    "ended within --timeout.")
+                    "ended within --timeout. "
+                    "With a selection instead of --stem, the files go stage by stage: every intake, "
+                    "then every difference, then every packet, each stage in chunks of at most the run's "
+                    "[batch] max_submissions_per_pass, and differences of at most its "
+                    "max_differences_in_flight, each chunk waited for before the next; a file that "
+                    "fails stops there and the rest go on. Exit 64 when the selection admits no "
+                    "official row, 1 when a file failed, was refused or was not started, 2 when one "
+                    "had a job not ended within --timeout.")
     reprocess_parser.add_argument("--run", required=True, type=int)
-    reprocess_parser.add_argument("--stem", required=True,
-                                  help="The L2 file's stem, as its intake job read it (without _cal.asdf).")
+    reprocess_parser.add_argument("--stem",
+                                  help="The L2 file's stem, as its intake job read it (without _cal.asdf); "
+                                       "not with a selection.")
+    _selection_terms(reprocess_parser,
+                     "In place of --stem, at least one term other than 'all'; terms combine as the "
+                     "loop's do. Every term bounds the official L2 rows of the run's dataset, by the file "
+                     "each row's intake read; an imported row is never selected.")
     reprocess_parser.add_argument("--skip-intake", action="store_true",
                                   help="Start at the difference, which reads the file's official l2files row.")
     mode = reprocess_parser.add_mutually_exclusive_group()
@@ -486,14 +471,16 @@ def _build_parser() -> argparse.ArgumentParser:
                       help="Run each job here under RAPIDPIPE_OUTPUTS_ROOT instead of on Batch.")
     mode.add_argument("--dry-run", action="store_true",
                       help="Print the jobs as JSON and record none; a job naming one the chain would "
-                           "record has source_job null.")
+                           "record has source_job null. With a selection, print the count and the files' "
+                           "stems and keys, and those that would not be started, with why.")
     reprocess_parser.add_argument("--job-definition",
                                   help="The Batch job definition, by a numbered revision (required without "
                                        "--local or --dry-run).")
     reprocess_parser.add_argument("--job-queue",
                                   help="The Batch job queue (default RAPIDPIPE_BATCH_JOB_QUEUE).")
     reprocess_parser.add_argument("--timeout", type=float, default=7000.0,
-                                  help="Seconds to wait for each Batch job before exit 2 (default 7000).")
+                                  help="Seconds to wait for each Batch job, or with a selection each "
+                                       "chunk of jobs, before giving it up as not ended (default 7000).")
     reprocess_parser.add_argument("--interval", type=float, default=30.0,
                                   help="Seconds between checks on a Batch job (default 30).")
 
@@ -611,6 +598,61 @@ def _stems_argument(text: str) -> str | list[str]:
         return [line.strip() for line in Path(text[1:]).read_text().splitlines() if line.strip()]
     except OSError as exc:
         raise CommandExit(int(ExitCode.USAGE), f"cannot read the stems file {text[1:]}: {exc}") from exc
+
+
+#: The loop's description of its selection terms.
+_LOOP_TERMS = ("Every term is 'all' when left out, and terms combine: a file or row is selected when every "
+               "term admits it. Each says what it bounds: the files taken in from the source root, the "
+               "official L2 rows the later stages work from, or both. A term that reads a file's name "
+               "bounds a row through the file its intake read, so it selects no imported row, which has none.")
+
+
+def _selection_terms(parser: argparse.ArgumentParser, description: str) -> None:
+    """The loop's selection terms on ``parser`` (``loop`` and ``reprocess``), under ``description``."""
+    terms = parser.add_argument_group("selection", description)
+    terms.add_argument("--filters", default="all",
+                       help="Filter names, comma-separated (F146,F158), or 'all' (default). "
+                            "Bounds files and rows.")
+    terms.add_argument("--scas", default="all",
+                       help="SCA numbers, comma-separated (1,8), or 'all' (default). Bounds files and rows.")
+    terms.add_argument("--pointings", default="all",
+                       help="Visit and exposure as VVV_EEEE, comma-separated (001_0001), or the observing "
+                            "sequence's rows for an OpenUniverse run, or 'all' (default). Bounds files "
+                            "and rows, by the file's name.")
+    terms.add_argument("--passes", default="all",
+                       help="Survey pass numbers, comma-separated (1,2,3,4), or 'all' (default). "
+                            "Bounds files and rows, by the file's name.")
+    terms.add_argument("--exposures", default="all",
+                       help="Prefixes of the exposure's name, the stem without its detector and file-kind "
+                            "suffix, comma-separated (r0034201002 is pass 2 of r00342 whole, "
+                            "r0034201005001003061 one visit), or 'all' (default). Bounds files and rows, "
+                            "by the file's name.")
+    terms.add_argument("--programs", default="all",
+                       help="Program numbers, comma-separated (1049,1018 or -2), or 'all' (default). "
+                            "Bounds files, by the program intake writes for them, and rows, by their "
+                            "exposure's official program_id.")
+    terms.add_argument("--stems", default="all",
+                       help="L2 file stems, the name without _cal.asdf, comma-separated, or @FILE with one "
+                            "per line, or 'all' (default). Bounds files and rows, by the file's name.")
+    window = terms.add_mutually_exclusive_group()
+    window.add_argument("--mjd", default="all", metavar="LO-HI",
+                        help="A window of mjdobs, both ends included (61352-61354), or 'all' (default). "
+                             "Bounds rows only: a file not yet taken in carries no date.")
+    window.add_argument("--dates", default="all", metavar="YYYY-MM-DD..YYYY-MM-DD",
+                        help="The same window as UTC dates, both days included (2026-11-08..2026-11-09), "
+                             "or 'all' (default). Bounds rows only, as --mjd.")
+
+
+def _selection(args: argparse.Namespace, intake: dict) -> loop.Selection:
+    """The selection the terms name, for the run's ``[intake]`` table; a malformed term exits 64."""
+    dated = args.dates != "all"
+    try:
+        return loop.Selection.parse(args.filters, args.scas, args.pointings, args.passes,
+                                    intake.get("reader", "soc-l2"), args.exposures, args.programs,
+                                    intake.get("program_id", ""), _stems_argument(args.stems),
+                                    _dates_window(args.dates) if dated else args.mjd, mjd_hi_exclusive=dated)
+    except ValueError as exc:
+        raise CommandExit(int(ExitCode.USAGE), str(exc)) from exc
 
 
 def _stage_run(stage: str):
@@ -787,23 +829,38 @@ def _reprocess(args: argparse.Namespace) -> int:
         raise CommandExit(int(ExitCode.USAGE), "--job-definition is required without --local or --dry-run")
     if here and args.job_queue:
         raise CommandExit(int(ExitCode.USAGE), "--job-queue names a Batch queue: not with --local or --dry-run")
+    terms = [f"--{term}" for term in (*_FILE_TERMS, "mjd", "dates") if getattr(args, term) != "all"]
+    if (args.stem is None) == (not terms):
+        raise CommandExit(int(ExitCode.USAGE), f"--stem and {', '.join(terms)} name the files two ways: give one"
+                          if terms else "name the file with --stem or the files with a selection term")
     root = os.environ.get("RAPIDPIPE_OUTPUTS_ROOT")
     if args.local and not root:
         raise CommandExit(int(ExitCode.USAGE), "RAPIDPIPE_OUTPUTS_ROOT is not set")
     logger = logging.getLogger("rapidpipe.cli")
-    execute = None                      # a dry run records nothing
+    with connect_reprocess() as conn:
+        settings = foundation.run_show(conn, args.run)["settings"]
+    submit = wait = None                # a dry run records nothing; --local runs each job to its end
     if args.local:
-        def execute(item: dict) -> int:
+        def submit(item: dict) -> int:
             return _run_item_here(connect_reprocess, args.run, root, item)
     elif not args.dry_run:
-        with connect_reprocess() as conn:
-            settings = foundation.run_show(conn, args.run)["settings"]
         batch = launch.batch_client()
 
-        def execute(item: dict) -> int:
+        def submit(item: dict) -> int:
             job_id = _submit_item(connect_reprocess, args.run, settings, item, args.job_definition, args.job_queue)
-            logger.info("job %d (%s): submitted; waiting for it to end", job_id, item["stage"])
-            loop.wait(connect_reprocess, [job_id], batch, args.timeout, args.interval)
+            logger.info("job %d (%s): submitted", job_id, item["stage"])
+            return job_id
+
+        def wait(jobs: list[int]) -> None:
+            loop.wait(connect_reprocess, jobs, batch, args.timeout, args.interval)
+    if terms:
+        return _reprocess_selection(args, connect_reprocess, _selection(args, settings.get("intake", {})), submit, wait)
+    execute = None
+    if submit is not None:
+        def execute(item: dict) -> int:
+            job_id = submit(item)
+            if wait is not None:
+                wait([job_id])
             return job_id
     result = reprocess.reprocess(connect_reprocess, args.run, args.stem, execute,
                                  skip_intake=args.skip_intake, dry_run=args.dry_run)
@@ -819,6 +876,22 @@ def _reprocess(args: argparse.Namespace) -> int:
     sys.stderr.write(f"rapidpipe reprocess: {last['stage']} job {last['job']} {why}; "
                      "nothing after it was recorded\n")
     return int(ExitCode.FAILURE)
+
+
+def _reprocess_selection(args: argparse.Namespace, connect_fn, selection: loop.Selection, submit, wait) -> int:
+    """``reprocess`` with a selection: print the result, exit 1 when a file failed, was refused or not
+    started, 2 when none did but one had a job not ended (``rapidpipe.foundation.reprocess.reprocess_selection``)."""
+    result = reprocess.reprocess_selection(connect_fn, args.run, selection, submit, wait,
+                                           skip_intake=args.skip_intake, dry_run=args.dry_run)
+    _print_json(result)
+    if args.dry_run or result["complete"]:
+        return int(ExitCode.SUCCESS)
+    outcomes = collections.Counter(f["outcome"] for f in result["files"])
+    outcomes["not started"] = len(result["not_started"])
+    sys.stderr.write("rapidpipe reprocess: " + ", ".join(f"{n} {o}" for o, n in sorted(outcomes.items()) if n)
+                     + f" of {len(result['files']) + len(result['not_started'])} files\n")
+    stopped = outcomes["failed"] + outcomes["binding refused"] + outcomes["not started"]
+    return int(ExitCode.FAILURE if stopped else ExitCode.INCOMPLETE)
 
 
 def _print_json(value: Any) -> None:
@@ -841,7 +914,8 @@ def _publish(args: argparse.Namespace) -> int:
         if args.dataset is not None:
             result = publish_kafka.copy(connection, args.dataset, producer, args.topic)
         else:
-            result = publish_kafka.publish(connection, args.run, producer, endpoint["topic"])
+            result = publish_kafka.publish(connection, args.run, producer, endpoint["topic"],
+                                           batch_client=launch.batch_client)
     finally:
         producer.close(timeout=publish_kafka.ACK_TIMEOUT_S)
     _print_json({**result, "max_request_bytes": endpoint["max_request_bytes"]})
@@ -867,15 +941,7 @@ def _loop(args: argparse.Namespace) -> int:
         raise foundation.Stopped(stopped_message(args.run, run["stopped"], run["stopped_by"], run["stopped_why"]))
     settings = run["settings"]
     intake = settings["intake"]
-    dated = args.dates != "all"
-    mjd = _dates_window(args.dates) if dated else args.mjd
-    try:
-        selection = loop.Selection.parse(args.filters, args.scas, args.pointings, args.passes,
-                                         intake.get("reader", "soc-l2"), args.exposures, args.programs,
-                                         intake.get("program_id", ""), _stems_argument(args.stems), mjd,
-                                         mjd_hi_exclusive=dated)
-    except ValueError as exc:
-        raise CommandExit(int(ExitCode.USAGE), str(exc)) from exc
+    selection = _selection(args, intake)
     s3 = storage.s3_client(unsigned=bool(intake.get("unsigned")))
     if args.dry_run:
         stems = loop.list_stems(s3, intake["source_root"], selection)

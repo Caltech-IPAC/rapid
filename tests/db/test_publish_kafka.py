@@ -94,3 +94,25 @@ def test_a_datasets_official_sets_are_its_open_packet_bindings_of_any_run_stampe
     conn.commit()
     assert publish_kafka.official_sets(conn, "D") == sorted([first, stamped, second_run])
     assert publish_kafka.official_sets(conn, "E") == [other_dataset]
+
+
+def test_container_ended_names_the_jobs_all_of_whose_batch_jobs_ended_and_none_without_a_batch_job(connect):
+    conn = connect()
+    with conn.cursor() as cur:
+        register_datasets(cur, "D")
+        cur.execute("INSERT INTO runs (who, why, revision, settings, survey, dataset)"
+                    " VALUES ('t', 't', 'r', '{}', 'S', 'D') RETURNING id")
+        run = cur.fetchone()[0]
+        ended, running, unlisted, here, hedged = (_job(cur, run) for _ in range(5))
+        for job, batch_id in ((ended, "b-ended"), (running, "b-running"), (unlisted, "b-unlisted"), (hedged, "b-second")):
+            cur.execute("UPDATE jobs SET batch_job_id = %s, attempts = %s WHERE id = %s",
+                        (batch_id, Json({batch_id: {}}), job))
+        cur.execute("UPDATE jobs SET attempts = attempts || %s WHERE id = %s", (Json({"b-straggler": {}}), hedged))
+    conn.commit()
+
+    class Batch:
+        def describe_jobs(self, jobs):
+            states = {"b-ended": "SUCCEEDED", "b-running": "RUNNING", "b-second": "SUCCEEDED", "b-straggler": "RUNNING"}
+            return {"jobs": [{"jobId": b, "status": states[b]} for b in jobs if b in states]}
+    asked = [ended, running, unlisted, here, hedged]
+    assert publish_kafka.container_ended(conn, Batch, asked) == sorted([ended, unlisted])

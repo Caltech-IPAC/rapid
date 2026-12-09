@@ -349,3 +349,77 @@ def test_a_set_the_gate_would_send_is_still_left_to_its_job_inside_the_send_wind
     result = publish_kafka.publish(_connect, 3, Producer(outbox), "topic")
     assert (result["waiting"], result["held"]) == ([11], [])
     assert not [e for e in outbox if e[0] == "send" and e[1].startswith(b"11:")]
+
+
+class Batch:
+    """Batch's ``describe_jobs`` over a ``{batch job id: status}`` map; an id it lacks is one Batch no longer lists."""
+
+    def __init__(self, statuses: dict, fail: bool = False):
+        self.statuses, self.fail, self.asked = statuses, fail, []
+
+    def describe_jobs(self, jobs):
+        self.asked.append(list(jobs))
+        if self.fail:
+            raise RuntimeError("throttled")
+        return {"jobs": [{"jobId": b, "status": self.statuses[b]} for b in jobs if b in self.statuses]}
+
+
+@pytest.fixture()
+def window(outbox, tmp_path, monkeypatch):
+    """Run 3's set 11, inside its send window in the ``outbox`` fixture, given one packet and a Batch job.
+
+    Returns a function that sets which of the run's jobs have a ``batch_job_id``.
+    """
+    index, rows = publish_kafka.set_index, _outbox(tmp_path, 11, [110])
+    monkeypatch.setattr(publish_kafka, "set_index", lambda conn, job: rows if job == 11 else index(conn, job))
+
+    def batch_ids(ids: dict, submitted: tuple = ()) -> None:
+        monkeypatch.setattr(publish_kafka, "_query", lambda conn, sql, params=(): [
+            {"id": job, "batch_job_id": ids[job], "submitted": list(submitted)} for job in params[0] if ids.get(job)])
+    batch_ids({11: "b-11"})
+    return batch_ids
+
+
+def _sweep(outbox, batch):
+    return publish_kafka.publish(_connect, 3, Producer(outbox), "topic", batch_client=lambda: batch)
+
+
+@pytest.mark.parametrize("status, sent", [("SUCCEEDED", True), ("FAILED", True), ("RUNNING", False), ("STARTING", False)])
+def test_a_set_inside_its_window_is_the_sweeps_once_batch_shows_its_container_ended(outbox, window, status, sent):
+    result = _sweep(outbox, Batch({"b-11": status}))
+    assert (11 in result["sets"], 11 in result["waiting"]) == (sent, not sent)
+    assert (("send", b"11:110") in outbox) == sent
+
+
+def test_a_set_whose_batch_job_is_no_longer_listed_is_the_sweeps(outbox, window):
+    result = _sweep(outbox, Batch({}))
+    assert 11 in result["sets"] and result["waiting"] == []
+
+
+def test_a_set_with_no_batch_job_keeps_its_window_and_no_client_is_made(outbox, window):
+    window({})                                         # run here: no Batch job to ask about
+
+    def never():
+        raise AssertionError("a Batch client was made with nothing to ask it")
+    assert publish_kafka.publish(_connect, 3, Producer(outbox), "topic", batch_client=never)["waiting"] == [11]
+
+
+def test_a_set_batch_could_not_answer_for_keeps_its_window(outbox, window):
+    failing = Batch({"b-11": "SUCCEEDED"}, fail=True)
+    assert _sweep(outbox, failing)["waiting"] == [11] and failing.asked == [["b-11"]]
+
+    def no_client():
+        raise RuntimeError("no region")
+    assert publish_kafka.publish(_connect, 3, Producer(outbox), "topic", batch_client=no_client)["waiting"] == [11]
+
+
+def test_a_held_set_whose_container_ended_is_held_not_sent(outbox, window, held):
+    held.add(11)
+    result = _sweep(outbox, Batch({"b-11": "SUCCEEDED"}))
+    assert (result["held"], result["waiting"]) == ([11], []) and ("send", b"11:110") not in outbox
+
+
+def test_a_set_with_an_earlier_submission_still_running_is_left_to_it(outbox, window):
+    window({11: "b-11"}, submitted=("b-straggler", "b-11"))      # hedged: the straggler was terminated, not yet gone
+    assert _sweep(outbox, Batch({"b-11": "SUCCEEDED", "b-straggler": "RUNNING"}))["waiting"] == [11]
+    assert 11 in _sweep(outbox, Batch({"b-11": "SUCCEEDED", "b-straggler": "FAILED"}))["sets"]

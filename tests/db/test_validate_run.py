@@ -1,17 +1,18 @@
-"""scripts/validate_run.py's lineage and catalog checks of a set declared empty.
+"""scripts/validate_run.py's lineage check of a set declared empty, and scripts/check.py's sampled tables.
 
 Contracts: an official binding of a published job whose manifest lists its
 product in ``empty_ok`` and that holds no rows of it (``[difference]
 skip_loading_sources_records``) is not an orphan, and the lineage summary
 counts it under its product; a binding with no rows and no such declaration
 still fails lineage, naming the binding; a set listed in ``empty_ok`` that
-holds rows resolves to them and is not counted as empty; the catalog
-summary counts the official ``sources`` sets declared empty. A job's
+holds rows resolves to them and is not counted as empty. A job's
 recorded ``input`` row from such a set is held to the same rule: counted as
 declared empty when its producer declares the product and holds no rows of
 it, a failure naming the reading job when the producer declares nothing, and
-a failure when the producer holds rows the input does not resolve to. Run by
-foundation.yml against database/schema.sql.
+a failure when the producer holds rows the input does not resolve to.
+``check.py``'s ``tables`` on a sample of a run's published jobs examines
+that many of them and reads ``sample passed``, never ``passed``; on every
+job it reads ``passed``. Run by foundation.yml against database/schema.sql.
 """
 
 from __future__ import annotations
@@ -31,6 +32,9 @@ sys.path.insert(0, str(SCRIPTS))
 _SPEC = importlib.util.spec_from_file_location("validate_run", SCRIPTS / "validate_run.py")
 validate_run = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(validate_run)
+_CHECK = importlib.util.spec_from_file_location("check", SCRIPTS / "check.py")
+check = sys.modules["check"] = importlib.util.module_from_spec(_CHECK)   # its dataclasses look it up
+_CHECK.loader.exec_module(check)
 
 ASSOCIATE = {"match_radius": 1.0, "source_flags": 0, "min_snr": 5.0}
 KEY = {"dataset": DATASET, "expid": 1, "sca": 8, "fid": 1}
@@ -49,11 +53,11 @@ def _live_run(conn) -> int:
     return run
 
 
-def _sources_set(conn, tmp_path, run: int, rows: list[dict]) -> int:
+def _sources_set(conn, tmp_path, run: int, rows: list[dict], key: dict = KEY) -> int:
     """A published, bound sources set whose manifest declares sources ``empty_ok``, beside the
     diffimages row a difference writes (``sources_of`` finds the set's child through it)."""
-    job = new_job(conn, run, expects=[{"product": "sources", "key": KEY, "binding": None}])
-    diff = {"pid": 501, **KEY, "field": 1, "jd": NOV4 + 0.7 + 2400000.5, "infobitssci": 0,
+    job = new_job(conn, run, expects=[{"product": "sources", "key": key, "binding": None}])
+    diff = {"pid": 500 + key["expid"], **key, "field": 1, "jd": NOV4 + 0.7 + 2400000.5, "infobitssci": 0,
             "infobitsref": 0, "status": 1, "filename": "d.fits",
             **{f"{c}{i}": 1.0 for i in range(5) for c in ("ra", "dec")}}
     prefix = write_attempt(tmp_path / f"job-{job}", {"diffimages": [diff], "sources": rows})
@@ -110,15 +114,6 @@ def test_a_set_declared_empty_ok_that_holds_rows_is_not_counted_as_empty(connect
     assert "1 bindings resolve to published rows" in line and "not resolved: none" in line
 
 
-def test_the_catalog_summary_counts_the_sources_sets_declared_empty(connect, tmp_path, monkeypatch, capsys):
-    conn = connect()
-    run = _live_run(conn)
-    _sources_set(conn, tmp_path, run, [])
-
-    assert _validate(monkeypatch, conn).check_catalog(run)
-    assert "1 official sources sets declared empty" in capsys.readouterr().out
-
-
 def test_an_input_from_a_set_declared_empty_passes_lineage_counted_under_its_product(connect, tmp_path,
                                                                                      monkeypatch, capsys):
     conn = connect()
@@ -153,3 +148,17 @@ def test_an_input_unresolved_in_a_set_declared_empty_ok_that_holds_rows_fails_li
 
     assert not _validate(monkeypatch, conn).check_lineage(run)
     assert f"job {reader} input sources" in capsys.readouterr().out
+
+
+def test_check_tables_on_a_sample_reads_sample_passed_and_on_every_job_passed(connect, tmp_path, monkeypatch):
+    conn = connect()
+    run = _live_run(conn)
+    for expid in (1, 2, 3):
+        _sources_set(conn, tmp_path, run, source_rows(NOV4 + 0.7, 8, expid=expid), {**KEY, "expid": expid})
+    monkeypatch.setattr(check.vr._local, "conn", conn, raising=False)   # the worker threads open their own
+
+    with check.vr._opened:
+        sample = check.perform(check.BY_NAME["tables"], run, 1, None, {})
+        full = check.perform(check.BY_NAME["tables"], run, None, None, {})
+    assert (sample.state, sample.examined, sample.of, sample.first_failure) == ("sample passed", 1, 3, None)
+    assert (full.state, full.examined, full.of) == ("passed", 3, 3)
