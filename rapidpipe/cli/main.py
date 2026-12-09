@@ -271,7 +271,7 @@ def _build_parser() -> argparse.ArgumentParser:
                     "with their file counts, as JSON. Nothing is removed without --delete. Refuses, naming "
                     "the job and what would end it, while a job is not shown to have ended.")
     run_cleanup.add_argument("--run", required=True, type=int)
-    run_account = run_subparsers.add_parser(
+    account_parser = run_subparsers.add_parser(
         "account", help="Print what a run's inputs became and what was delivered, as JSON.",
         description="Print, from the database alone, the run's jobs by stage and state with their failures "
                     "grouped, what each L2 file it took in became, what each of its differences' packet set "
@@ -279,7 +279,7 @@ def _build_parser() -> argparse.ArgumentParser:
                     "quality medians beside the dataset's earlier runs', and the input versions it saw "
                     "(rapidpipe.foundation.account). Exit 1 when 'attention' names a reason a person should "
                     "look, else 2 while work is outstanding (ask again later), else 0.")
-    run_account.add_argument("--run", required=True, type=int)
+    account_parser.add_argument("--run", required=True, type=int)
     run_cleanup.add_argument("--delete", action="store_true",
                              help="Remove the listed files, checking each attempt again as it comes to it; "
                                   "one that no longer qualifies (published meanwhile) is kept and named, "
