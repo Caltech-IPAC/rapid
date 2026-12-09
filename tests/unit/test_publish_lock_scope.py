@@ -163,7 +163,7 @@ def test_a_difference_loads_its_image_rows_before_its_locks_and_its_catalogs_and
     as one job_inputs statement however long it is; one commit ends it."""
     events: list = []
     _catalogs(monkeypatch, events, locks=[False, True])
-    reads = [{"product": "xobjects", "key": {"dataset": "D", "field": 5}, "source_job": 100 + i}
+    reads = [{"product": "xobjects", "key": {"dataset": "D"}, "source_job": 100 + i}
              for i in range(250)]
     source = {"mjdobs": 61348.7, "sca": 3}
     prefix = _attempt(tmp_path, {"diffimages": [{"pid": 1}], "sources": [source], "xsources": [source],

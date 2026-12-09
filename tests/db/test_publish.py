@@ -342,8 +342,7 @@ def test_a_job_that_founded_nothing_publishes_while_another_holds_its_fields_loc
     a, c = new_job(holder, run), new_job(holder, run)
     publish(holder, a, 1, _difference_attempt(tmp_path, a, [{"aid": 7, "ra0": 10.0, "dec0": -5.0}],
                                               [_member(a, a, 7, 1)], [], fields=[1, 2]))
-    reads = [{"product": "objects", "key": {"dataset": DATASET, "field": field}, "source_job": a}
-             for field in range(150)]
+    reads = [{"product": "objects", "key": {"dataset": DATASET}, "source_job": a}] * 150
     prefix = _difference_attempt(tmp_path, c, [], [_member(c, a, 7, 1)], reads, fields=[1, 2])
     with holder.cursor() as cur:
         cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s), 1)", (DATASET,))

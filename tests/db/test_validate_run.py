@@ -24,7 +24,8 @@ from pathlib import Path
 
 from rapidpipe.foundation import change, create_job, create_run, publish
 from rapidpipe.foundation.prefix import local_path
-from tests.db.foundation_helpers import DATASET, SURVEY, new_job, register_datasets, write_attempt
+from tests.db.foundation_helpers import (
+    DATASET, SURVEY, new_job, objects_rows, register_datasets, write_attempt)
 from tests.db.test_children import NOV4, source_rows
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
@@ -162,3 +163,43 @@ def test_check_tables_on_a_sample_reads_sample_passed_and_on_every_job_passed(co
         full = check.perform(check.BY_NAME["tables"], run, None, None, {})
     assert (sample.state, sample.examined, sample.of, sample.first_failure) == ("sample passed", 1, 3, None)
     assert (full.state, full.examined, full.of) == ("passed", 3, 3)
+
+
+def _founder(conn, tmp_path, run: int) -> int:
+    """A published difference job whose objects (field 1, dataset DATASET) a later job read."""
+    job = new_job(conn, run)
+    assert publish(conn, job, 1, write_attempt(tmp_path / f"job-{job}", {"objects": objects_rows()}))["published"]
+    return job
+
+
+def _catalog_reader(conn, run: int, founder: int, *keys: dict) -> int:
+    return create_job(conn, run, "difference", {"field": 2},
+                      inputs=[{"product": "objects", "key": key, "source_job": founder} for key in keys])
+
+
+def test_a_catalog_read_keyed_by_dataset_alone_or_by_dataset_and_field_passes_lineage(
+        connect, tmp_path, monkeypatch, capsys):
+    """rapid_docs decision-catalog-reads-by-job: a difference job's read of a founding job's objects is
+    keyed by the dataset alone; a read recorded before it names the field as well. Each resolves
+    to the founding job's published rows whose key contains it."""
+    conn = connect()
+    run = _live_run(conn)
+    founder = _founder(conn, tmp_path, run)
+    _catalog_reader(conn, run, founder, {"dataset": DATASET}, {"dataset": DATASET, "field": 1})
+
+    passed = _validate(monkeypatch, conn).check_lineage(run)
+    out = capsys.readouterr().out
+    assert passed, out
+    assert "not resolved: none" in out
+
+
+def test_a_catalog_read_of_another_field_or_dataset_fails_lineage_naming_its_job(
+        connect, tmp_path, monkeypatch, capsys):
+    conn = connect()
+    run = _live_run(conn)
+    founder = _founder(conn, tmp_path, run)
+    reader = _catalog_reader(conn, run, founder, {"dataset": "E"}, {"dataset": DATASET, "field": 2})
+
+    assert not _validate(monkeypatch, conn).check_lineage(run)
+    out = capsys.readouterr().out
+    assert "lineage: FAIL (2)" in out and f"job {reader} input objects" in out

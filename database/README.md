@@ -123,7 +123,13 @@ the pipeline imports.
   recreated with them), then `2026-12-07-xsources-xfit.sql` (`xfit` and
   `yfit`, the PSF fit's centroid, added to `xsources` and every child,
   `awinworld` and `bwinworld` dropped from both, and `xsources_official`
-  recreated), then `2026-12-09-job-fields-field-index.sql` (an index on
+  recreated), then `2026-12-09-job-inputs-product-index.sql` (the index
+  `job_inputs (job, kind, product)`, built with a SHARE lock that holds
+  every write to `job_inputs` until it commits, and `job_inputs_job_idx
+  (job, kind)`, its prefix, dropped under a brief ACCESS EXCLUSIVE lock, so
+  applied with no run in flight and no loop running; not purely additive,
+  it drops an index and keeps every row),
+  then `2026-12-09-job-fields-field-index.sql` (an index on
   `job_fields (parent, field, job)` and the functions `field_unseen_rows`,
   `objects_unseen` and `xobjects_unseen`, the publisher's reconcile read by
   founding job; it only adds, it is applied with no run in flight, and the

@@ -179,7 +179,7 @@ class World:
         root = self.root / f"job-{job}" / "attempt-1"
         write_attempt(root, outputs)
         manifest = json.loads((root / "manifest.json").read_text())
-        manifest["reads"] = [{"product": "objects", "key": FIELD_KEY, "source_job": owner}
+        manifest["reads"] = [{"product": "objects", "key": {"dataset": DATASET}, "source_job": owner}
                              for owner in sorted({r[0] for r in read})]
         manifest["catalog"] = {"dataset": DATASET, "fields": [FIELD],
                                "radius": RADIUS}
