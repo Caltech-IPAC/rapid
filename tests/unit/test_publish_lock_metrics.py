@@ -72,7 +72,9 @@ def test_one_publish_records_its_tries_wait_and_hold_by_step(tmp_path, monkeypat
     assert metrics["publish_lock_tries"] == 2 and metrics["publish_lock_fields"] == 0
     assert metrics["publish_lock_wait_s"] >= 0
     steps = {k for k in metrics if k.startswith("publish_hold_") and k != "publish_hold_s"}
-    # diffimages has no field children, so it loads before the locks and is no step of the hold.
-    assert steps == {"publish_hold_record_s", "publish_hold_bind_s", "publish_hold_commit_s"}
+    # diffimages has no field children: the first try loaded it before the locks and lost them, and
+    # the second loaded it under them, a step of the hold.
+    assert steps == {"publish_hold_load_diffimages_s", "publish_hold_record_s",
+                     "publish_hold_bind_s", "publish_hold_commit_s"}
     assert "publish_load_diffimages_s" in metrics
     assert sum(metrics[k] for k in steps) <= metrics["publish_hold_s"] + 0.001 * len(steps)
