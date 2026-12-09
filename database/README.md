@@ -133,7 +133,10 @@ the pipeline imports.
   `job_fields (parent, field, job)` and the functions `field_unseen_rows`,
   `objects_unseen` and `xobjects_unseen`, the publisher's reconcile read by
   founding job; it only adds, it is applied with no run in flight, and the
-  release whose publisher calls the functions needs it applied first).
+  release whose publisher calls the functions needs it applied first), then `2026-12-09-forced-aid-pid-index.sql` (`forced`'s
+  `(aid)` index replaced by `(aid, pid)` on the parent and every child, for
+  the packet stage's reuse read; applied after flight-kepler-9 is deleted,
+  while the children are nearly empty, with no packet job running).
 
   Applying one is one command, run by whoever merges the pull request that
   adds it, from an Operator host, with no database login of their own: in a

@@ -478,6 +478,43 @@ def test_the_reuse_read_returns_a_trigger_object_s_row_and_not_another_object_s(
     assert sets == {pkt: {"dataset": DATASET, "expid": 1, "sca": 8, "fid": 1}}
 
 
+def test_the_reuse_read_names_every_column_of_forced(connect):
+    """The read's named columns are forced's, in the table's order, so a column added to the
+    table must be added to the read and to forced.parquet."""
+    from rapidpipe.stages.packet import REUSE_COLUMNS
+
+    got = [name for (name,) in _rows(connect(), "SELECT attname FROM pg_attribute WHERE attrelid ="
+                                                " 'forced'::regclass AND attnum > 0 AND NOT attisdropped"
+                                                " ORDER BY attnum")]
+    assert list(REUSE_COLUMNS) == got
+
+
+def test_a_pair_two_official_sets_hold_is_reused_from_the_later_processed_whatever_its_storage_order(
+        connect, tmp_path):
+    """Two official sets hold one pair, the later processed loaded first: the read keeps that
+    copy, not the one last in the child, and drops the set's job."""
+    from psycopg2.extras import RealDictCursor
+
+    from rapidpipe.stages.packet import reuse_rows
+
+    conn = connect()
+    run = new_run(conn)
+    image, early, late = new_job(conn, run), new_job(conn, run), new_job(conn, run)
+    for pkt, time_proc in ((late, 61000.9), (early, 61000.1)):      # the later processed first
+        publish(conn, pkt, 1, _packet_set(tmp_path / f"job-{pkt}",
+                                          [{**_forced(1, 7, 11), "pid": 4, "time_proc": time_proc}],
+                                          {4: image}))
+    _bind(conn, "packets", late, 1)
+    _bind(conn, "packets", early, 2)
+    with conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("SELECT job FROM forced_7 ORDER BY ctid")
+        assert [r["job"] for r in cur.fetchall()] == [late, early]   # storage order would pick early
+        reuse, sets = reuse_rows(cur, [7], [1], [4], [image])
+    conn.commit()
+    assert list(reuse) == [11] and reuse[11]["time_proc"] == 61000.9 and "job" not in reuse[11]
+    assert set(sets) == {early, late}
+
+
 def test_the_sets_read_records_a_set_reached_only_through_an_object_the_job_does_not_alert_on(
         connect, tmp_path):
     """An official packet set holds a row on the job's image, of an object in the job's field that
