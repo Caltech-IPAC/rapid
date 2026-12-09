@@ -64,3 +64,33 @@ def test_only_unstamped_official_packet_sets_of_the_run_are_offered(connect):
         cur.execute("SELECT kafka_partition, kafka_first_offset, kafka_last_offset FROM jobs"
                     " WHERE id = %s", (offered,))
         assert cur.fetchone() == (2, 40, 45)
+
+
+def test_a_datasets_official_sets_are_its_open_packet_bindings_of_any_run_stamped_or_not(connect):
+    conn = connect()
+    with conn.cursor() as cur:
+        register_datasets(cur, "D", "E")
+        runs = []
+        for dataset in ("D", "D", "E"):
+            cur.execute("INSERT INTO runs (who, why, revision, settings, survey, dataset)"
+                        " VALUES ('t', 't', 'r', '{}', 'S', %s) RETURNING id", (dataset,))
+            runs.append(cur.fetchone()[0])
+        first, stamped, closed, difference = (_job(cur, runs[0]) for _ in range(4))
+        second_run, other_dataset = _job(cur, runs[1]), _job(cur, runs[2])
+
+        def bind(job, product, dataset, expid, is_closed=False):
+            cur.execute("INSERT INTO official (product, key, job, opened_group, opened_by, opened_why,"
+                        " closed_group, closed_by, closed_at, closed_why) VALUES (%s, %s, %s, 1, 't', 't',"
+                        " %s, %s, CASE WHEN %s THEN now() END, %s)",
+                        (product, Json({"dataset": dataset, "expid": expid, "sca": 1, "fid": 1}), job,
+                         2 if is_closed else None, "t" if is_closed else None, is_closed,
+                         "t" if is_closed else None))
+        for expid, job in enumerate((first, stamped, second_run)):
+            bind(job, "packets", "D", expid)
+        bind(closed, "packets", "D", 8, is_closed=True)
+        bind(difference, "diffimages", "D", 0)
+        bind(other_dataset, "packets", "E", 0)
+        cur.execute("UPDATE jobs SET kafka_published_at = now() WHERE id = %s", (stamped,))
+    conn.commit()
+    assert publish_kafka.official_sets(conn, "D") == sorted([first, stamped, second_run])
+    assert publish_kafka.official_sets(conn, "E") == [other_dataset]

@@ -111,6 +111,9 @@ The foundation verbs (foundation plan v5, milestone 0, and those added since) wr
   sets the quality gate holds (``held``); a producer error exits non-zero
   with the set unstamped; one pass, repeated beside a Batch loop by
   whatever starts the loop, since the loop does not send;
+  ``publish --dataset NAME --topic TOPIC`` instead copies every official
+  packet set of the dataset, of whichever run and sent before or not, to
+  the named topic on the same cluster, stamping nothing;
 - ``reprocess --run N --stem STEM [--skip-intake] (--job-definition D
   [--job-queue Q] | --local | --dry-run) [--timeout S] [--interval S]``
   processes one L2 file of the run's dataset again
@@ -327,7 +330,15 @@ def _build_parser() -> argparse.ArgumentParser:
         description="Produce every official packet set of a run not yet stamped "
                     "kafka_published_at to the Kafka topic, waiting for every "
                     "acknowledgement before stamping the set; print the counts.")
-    publish_parser.add_argument("--run", required=True, type=int)
+    publish_target = publish_parser.add_mutually_exclusive_group(required=True)
+    publish_target.add_argument("--run", type=int)
+    publish_target.add_argument(
+        "--dataset", metavar="NAME",
+        help="Copy every official packet set of this dataset, of whichever run and sent before "
+             "or not, to --topic; no set is stamped and nothing records the copy.")
+    publish_parser.add_argument(
+        "--topic", metavar="TOPIC",
+        help="With --dataset: the topic the copy goes to, on the cluster the [kafka] table names.")
     publish_parser.add_argument(
         "--settings", type=Path, metavar="FILE", default=_SHIPPED_SETTINGS,
         help="A TOML file whose [kafka] table names the SSM parameters "
@@ -793,11 +804,19 @@ def _publish(args: argparse.Namespace) -> int:
     settings = _read(args.settings, "settings").get("kafka")
     if not isinstance(settings, dict):
         raise CommandExit(int(ExitCode.USAGE), f"the settings file {args.settings} has no [kafka] table")
+    if (args.dataset is None) != (args.topic is None):
+        raise CommandExit(int(ExitCode.USAGE), "--dataset and --topic go together: a run's sets go to the "
+                                               "topic its settings name, a dataset's copy to the one named here")
     endpoint = publish_kafka.endpoint(settings)
     producer = publish_kafka.producer(endpoint["bootstrap_servers"], endpoint["max_request_bytes"])
+
+    def connection():
+        return connect(application_name="rapidpipe-publish")
     try:
-        result = publish_kafka.publish(lambda: connect(application_name="rapidpipe-publish"),
-                                       args.run, producer, endpoint["topic"])
+        if args.dataset is not None:
+            result = publish_kafka.copy(connection, args.dataset, producer, args.topic)
+        else:
+            result = publish_kafka.publish(connection, args.run, producer, endpoint["topic"])
     finally:
         producer.close(timeout=publish_kafka.ACK_TIMEOUT_S)
     _print_json({**result, "max_request_bytes": endpoint["max_request_bytes"]})

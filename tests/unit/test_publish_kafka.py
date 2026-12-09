@@ -283,3 +283,56 @@ def test_a_pass_with_two_failed_sets_names_each_with_its_error_class(outbox):
         publish_kafka.publish(_connect, 3, FailingProducer(outbox, {b"7:70", b"9:90"}), "topic")
     message = str(raised.value)
     assert "7: ConnectionResetError" in message and "9: ConnectionResetError" in message
+
+
+@pytest.fixture()
+def dataset_sets(outbox, monkeypatch):
+    """Dataset ``D``'s official sets are 7 and 9, of whichever run and stamped or not."""
+    monkeypatch.setattr(publish_kafka, "official_sets", lambda conn, dataset: [7, 9] if dataset == "D" else [])
+    return outbox
+
+
+def test_a_copy_sends_every_official_set_of_the_dataset_to_the_named_topic_and_stamps_none(dataset_sets):
+    producer = Producer(dataset_sets)
+    result = publish_kafka.copy(_connect, "D", producer, "elsewhere")
+    assert [e for e in dataset_sets if e[0] != "flush"] == [
+        ("send", b"7:70"), ("send", b"7:71"), ("send", b"7:72"), ("send", b"9:90")]
+    assert {topic for topic, *_ in producer.sent} == {"elsewhere"}
+    assert (result["dataset"], result["topic"], result["sets"], result["packets"]) == ("D", "elsewhere", [7, 9], 4)
+
+
+def test_a_copy_does_not_send_a_set_the_gate_holds(dataset_sets, held):
+    held.add(7)
+    result = publish_kafka.copy(_connect, "D", Producer(dataset_sets), "elsewhere")
+    assert (result["sets"], result["held"]) == ([9], [7])
+    assert [e for e in dataset_sets if e[0] == "send"] == [("send", b"9:90")]
+
+
+def test_a_copy_stops_at_its_first_failed_set_and_names_it_and_the_sets_sent(dataset_sets):
+    with pytest.raises(publish_kafka.PublishError, match=r"stopped at packet set 9 .*sent \[7\]"):
+        publish_kafka.copy(_connect, "D", Producer(dataset_sets, fail_on=b"9:90"), "elsewhere")
+
+
+def _verb(monkeypatch, tmp_path, producer, *argv: str) -> int:
+    settings = tmp_path / "s.toml"
+    settings.write_text('[kafka]\nbootstrap_servers_parameter = "a"\ntopic_parameter = "b"\n'
+                        'max_request_bytes_parameter = "c"\n')
+    monkeypatch.setattr(cli, "connect", lambda **_: contextlib.nullcontext())
+    monkeypatch.setattr(publish_kafka, "endpoint", lambda settings: {
+        "bootstrap_servers": ["b:9098"], "topic": "topic", "max_request_bytes": 1 << 20})
+    monkeypatch.setattr(publish_kafka, "producer", lambda servers, size: producer)
+    return cli.main(["publish", *argv, "--settings", str(settings)])
+
+
+def test_the_verb_copies_a_dataset_to_the_topic_it_is_given_not_the_settings_one(dataset_sets, tmp_path, monkeypatch):
+    producer = Producer(dataset_sets)
+    assert _verb(monkeypatch, tmp_path, producer, "--dataset", "D", "--topic", "elsewhere") == ExitCode.SUCCESS
+    assert {topic for topic, *_ in producer.sent} == {"elsewhere"}
+    assert not [e for e in dataset_sets if e[0] == "stamp"]
+
+
+@pytest.mark.parametrize("argv", [("--dataset", "D"), ("--run", "3", "--topic", "elsewhere")])
+def test_the_verb_refuses_a_dataset_without_a_topic_and_a_topic_with_a_run(dataset_sets, tmp_path, monkeypatch, argv):
+    producer = Producer(dataset_sets)
+    assert _verb(monkeypatch, tmp_path, producer, *argv) == ExitCode.USAGE
+    assert not producer.sent
