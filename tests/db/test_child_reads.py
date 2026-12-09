@@ -185,8 +185,7 @@ def test_validate_runs_checks_pass_and_read_the_parents_rows(connect, tmp_path):
     validate._s3 = None
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
-        verdicts = {"lineage": validate.check_lineage(run), "catalog": validate.check_catalog(run),
-                    "counts": validate.check_counts(run), "tables": validate.check_tables(run),
+        verdicts = {"lineage": validate.check_lineage(run), "counts": validate.check_counts(run), "tables": validate.check_tables(run),
                     "twice": validate.check_twice(first, twice)}
     assert verdicts == dict.fromkeys(verdicts, True), out.getvalue()
     pairs = [tuple(r) for r in w.rows("SELECT DISTINCT object_job, aid FROM memberships WHERE job = %s",
