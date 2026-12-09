@@ -45,6 +45,17 @@ The foundation verbs (foundation plan v5, milestone 0, and those added since) wr
   with ``--delete`` it removes exactly those files, checking each attempt
   again as it comes to it and keeping, and naming, any that no longer
   qualifies (exit 1 then);
+- ``run account --run N`` prints the run's account as JSON
+  (``rapidpipe.foundation.account``), from the database alone: its jobs by
+  stage and state with their failures grouped, what each L2 file it took in
+  became and what each of its differences' packet set became, its packet
+  sets sent, held by the gate, inside their send window and unsent past it,
+  its quality medians beside its dataset's earlier runs', and the input
+  versions it saw; exit 1 when its ``attention`` names a reason a person
+  should look (failed jobs, bindings refused under the live run, sets
+  unsent past their window, unaccounted keys; a run that is not live
+  publishing unbound is not one), else 2 while work is ``outstanding`` (jobs launched or
+  running, sets inside their window), so a caller asks again, else 0;
 - ``job local --run --stage --scope JSON [--inputs JSON] [--expects JSON]``
   records a job and runs it; ``job run --job <id>``
   runs an existing job's next attempt. Both run the stage's ``run(job)``
@@ -95,7 +106,10 @@ The foundation verbs (foundation plan v5, milestone 0, and those added since) wr
   from then, and once a pass finds nothing pending and no packet job to
   submit exits 2 (1 with a failed or refused job), its last stderr line
   saying it drained on request with the counts left; ``--once``, ``--stage``
-  and ``--dry-run`` do not take the signal as a drain;
+  and ``--dry-run`` do not take the signal as a drain; a loop whose pass
+  drains prints, as its last stdout line, ``{"account": ...}``, the run's
+  account as ``run account`` gives it, and exits with its own code (an
+  account that cannot be read is one stderr line, and the same code);
   a ``--local`` pass reports ``held_sets``,
   the run's unsent official packet sets the quality gate holds
   (``rapidpipe.foundation.gate``), with the metric and value; ``--job-queue``
@@ -192,6 +206,7 @@ from rapidpipe import log as rapidpipe_log
 from rapidpipe.cli import vpo
 from rapidpipe.db.connection import ConnectionConfigError, ConnectionUnavailable, connect
 from rapidpipe.foundation import gate, layers, loop, publish_kafka, reprocess
+from rapidpipe.foundation import account as run_account
 from rapidpipe.foundation import stop as run_stop
 from rapidpipe.foundation.bookkeeping import stopped_message
 from rapidpipe.foundation.local import failure_reason
@@ -258,6 +273,15 @@ def _build_parser() -> argparse.ArgumentParser:
                     "with their file counts, as JSON. Nothing is removed without --delete. Refuses, naming "
                     "the job and what would end it, while a job is not shown to have ended.")
     run_cleanup.add_argument("--run", required=True, type=int)
+    account_parser = run_subparsers.add_parser(
+        "account", help="Print what a run's inputs became and what was delivered, as JSON.",
+        description="Print, from the database alone, the run's jobs by stage and state with their failures "
+                    "grouped, what each L2 file it took in became, what each of its differences' packet set "
+                    "became, its packet sets sent, held, inside their send window and unsent past it, its "
+                    "quality medians beside the dataset's earlier runs', and the input versions it saw "
+                    "(rapidpipe.foundation.account). Exit 1 when 'attention' names a reason a person should "
+                    "look, else 2 while work is outstanding (ask again later), else 0.")
+    account_parser.add_argument("--run", required=True, type=int)
     run_cleanup.add_argument("--delete", action="store_true",
                              help="Remove the listed files, checking each attempt again as it comes to it; "
                                   "one that no longer qualifies (published meanwhile) is kept and named, "
@@ -978,15 +1002,34 @@ def _loop(args: argparse.Namespace) -> int:
             if summary["failed"]:
                 sys.stderr.write(f"rapidpipe loop: failed or refused jobs of run {args.run}: "
                                  f"{', '.join(str(f['job']) for f in summary['failed'])}\n")
+            code = int(ExitCode.FAILURE if summary["failed"] else ExitCode.SUCCESS)
             if summary.get("draining"):
                 left = summary["left"]
                 sys.stderr.write(f"rapidpipe loop: run {args.run} drained on request; left unsubmitted: "
                                  f"{left['intake']} stems not taken in, {left['psf']} psf, "
                                  f"{left['reference']} reference and {left['difference']} difference jobs\n")
-                return int(ExitCode.FAILURE if summary["failed"] else ExitCode.INCOMPLETE)
-            return int(ExitCode.FAILURE if summary["failed"] else ExitCode.SUCCESS)
+                code = int(ExitCode.FAILURE if summary["failed"] else ExitCode.INCOMPLETE)
+            if summary["drained"]:          # the loop's exit code stays its own
+                _print_account(connect_loop, args.run)
+            return code
         if not args.local:              # locally nothing is pending between passes: the next starts at once
             time.sleep(max(0.0, args.interval - (time.monotonic() - started)))
+
+
+def _print_account(connect_fn, run: int) -> None:
+    """A drained loop's last stdout line: ``{"account": ...}``, the run's account as ``run account`` gives it.
+
+    The account never changes the loop: if it cannot be read, for any reason, one stderr line says
+    so and why, and the loop exits with its own code.
+    """
+    try:
+        with connect_fn() as conn:
+            report = run_account.account(conn, run)
+    except Exception as error:  # noqa: BLE001 - the loop's outcome is its own, whatever the account met
+        sys.stderr.write(f"rapidpipe loop: run {run}'s account could not be read ({type(error).__name__}: "
+                         f"{error}); 'rapidpipe run account --run {run}' asks again\n")
+        return
+    print(json.dumps({"account": report}, sort_keys=True, default=str), flush=True)
 
 
 def _nothing_admitted(args: argparse.Namespace, intake: dict, selection: loop.Selection, s3: Any) -> str:
@@ -1037,6 +1080,11 @@ def _foundation_command(args: argparse.Namespace) -> int:
         who = _who(args)
         with connect(application_name="rapidpipe-run-stop") as conn:
             _print_json(run_stop.stop(conn, args.run, who, args.why, launch.batch_client))
+    elif command == ("run", "account"):
+        with connect(application_name="rapidpipe-run-account") as conn:
+            report = run_account.account(conn, args.run)
+        _print_json(report)
+        return run_account.exit_status(report)
     elif command == ("run", "cleanup"):
         root = os.environ.get("RAPIDPIPE_OUTPUTS_ROOT")
         if not root:
