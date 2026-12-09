@@ -54,6 +54,11 @@ STAMP_FILL_VALUE = 0.0
 #: The stamp's compression (module docstring): the noise is divided into this many steps.
 STAMP_QUANTIZE_LEVEL = 4
 
+#: A stamp's unit when its parent's header has no BUNIT. The three parents are all in DN/s: the
+#: science image is divided by EXPTIME at reformat, the reference is gain-matched onto it, and the
+#: difference is their subtraction. The alert schema tells readers the unit is the stamp's BUNIT.
+STAMP_DEFAULT_BUNIT = "DN/s"
+
 # The three cutout images all come from the difference image's pipeline job
 # directory and share one pixel grid (the template is the mosaic already
 # resampled and gain-matched onto the science grid), so a source's fitted
@@ -133,6 +138,8 @@ def extract_stamp(image_data: np.ndarray | None, x: float | None, y: float | Non
             elif name == "CRPIX2":
                 value = value - top
             stamp_header[name] = (value, card.comment)
+    if "BUNIT" not in stamp_header:
+        stamp_header["BUNIT"] = (STAMP_DEFAULT_BUNIT, "units of this array")
 
     buffer = io.BytesIO()
     fits.HDUList([fits.PrimaryHDU(), fits.CompImageHDU(

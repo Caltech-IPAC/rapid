@@ -152,6 +152,17 @@ def test_extract_stamp_is_devs_geometry_with_shifted_crpix():
     assert "OBJECT" not in out
 
 
+def test_every_stamp_has_a_bunit_the_parents_when_it_has_one():
+    image = np.ones((50, 50), dtype=np.float32)
+    header = fits.Header()
+    header["BUNIT"] = "DN"
+    _, copied = read_cutout(cutouts.extract_stamp(image, 25.0, 25.0, header=header))
+    assert copied["BUNIT"] == "DN"
+    _, unheaded = read_cutout(cutouts.extract_stamp(image, 25.0, 25.0))
+    _, unitless = read_cutout(cutouts.extract_stamp(image, 25.0, 25.0, header=fits.Header()))
+    assert unheaded["BUNIT"] == unitless["BUNIT"] == cutouts.STAMP_DEFAULT_BUNIT == "DN/s"
+
+
 def test_extract_stamp_fills_off_chip_pixels_and_refuses_no_overlap():
     image = np.ones((50, 50), dtype=np.float32)
     stamp = cutouts.extract_stamp(image, 1.0, 1.0)
@@ -254,7 +265,7 @@ def test_the_diaobject_carries_the_per_filter_statistics_of_the_detections():
         "F146PsfFluxMean": -50.0, "F146PsfFluxMeanErr": 5.0, "F146PsfFluxSigma": 0.0, "F146PsfFluxNdata": 1,
         "F146PsfFluxMin": -50.0, "F146PsfFluxMax": -50.0, "F146PsfFluxMaxSlope": None, "F146PsfFluxErrMean": 5.0}
     assert all(v is None for v in _flux_block(obj, "F062").values())
-    assert obj["meanRa"] is None and obj["meanDec"] is None       # the record carried no position sums
+    assert obj["ra"] is None and obj["dec"] is None       # the record carried no position sums
 
 
 def test_the_statistics_are_over_the_detections_given_not_the_windowed_history():
@@ -268,7 +279,7 @@ def test_the_statistics_are_over_the_detections_given_not_the_windowed_history()
     # the real first, outside prv's window; each the detection's midpoint
     assert alert["diaObject"]["firstDiaSourceMjd"] == pytest.approx(60000.0 + HALF_EXPOSURE_DAYS)
     assert alert["diaObject"]["lastDiaSourceMjd"] == pytest.approx(61273.125 + HALF_EXPOSURE_DAYS)
-    assert (alert["diaObject"]["meanRa"], alert["diaObject"]["meanDec"]) == (269.4501, -28.7701)
+    assert (alert["diaObject"]["ra"], alert["diaObject"]["dec"]) ==(269.4501, -28.7701)
 
 
 def test_the_diasource_carries_the_exposures_identifiers_and_the_survey_and_its_category():

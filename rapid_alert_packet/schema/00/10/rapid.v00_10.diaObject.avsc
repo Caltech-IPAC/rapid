@@ -13,15 +13,15 @@
         {
             "name": "ra0",
             "type": "double",
-            "doc": "First measured right ascension of object centroid; ICRS [deg]"
+            "doc": "Right ascension of the object's first associated detection; ICRS [deg]"
         },
         {
             "name": "dec0",
             "type": "double",
-            "doc": "First measured declination of object centroid; ICRS [deg]"
+            "doc": "Declination of the object's first associated detection; ICRS [deg]"
         },
         {
-            "name": "meanRa",
+            "name": "ra",
             "type": [
                 "null",
                 "double"
@@ -30,7 +30,7 @@
             "doc": "Mean right ascension of object centroid; ICRS [deg]"
         },
         {
-            "name": "meanDec",
+            "name": "dec",
             "type": [
                 "null",
                 "double"
@@ -72,11 +72,7 @@
         },
         {
             "name": "firstDiaSourceMjd",
-            "type": [
-                "null",
-                "double"
-            ],
-            "default": null,
+            "type": "double",
             "doc": "MJD of earliest associated diaSource (UTC scale) [MJD]"
         },
         {

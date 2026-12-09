@@ -263,7 +263,7 @@ def test_records_are_valid_and_history_is_bounded_by_the_trigger(tmp_path):
     # the filters table's W146 goes out in Roman's spelling (00.10)
     assert a["diaSource"]["band"] == "F146" and {f["band"] for f in a["prvDiaForcedSources"]} == {"F146"}
     assert a["diaObject"]["nDiaSources"] == 2
-    assert records[2]["prvDiaSources"] is None and records[2]["diaObject"]["nDiaSources"] == 1
+    assert records[2]["prvDiaSources"] == [] and records[2]["diaObject"]["nDiaSources"] == 1   # empty, not null
     # the coverage count the read made, beside the detections, as ZTF's ncovhist and ndethist
     assert a["diaObject"]["nDiaCoverage"] == 2 and records[2]["diaObject"]["nDiaCoverage"] == 1
     # the F146 statistics over A's two detections up to the trigger (epoch 3's excluded), B's one;
@@ -272,7 +272,7 @@ def test_records_are_valid_and_history_is_bounded_by_the_trigger(tmp_path):
     assert (obj["F146PsfFluxNdata"], obj["F146PsfFluxMean"], obj["F146PsfFluxSigma"]) == (2, 500.0, 0.0)
     assert obj["F146PsfFluxMaxSlope"] == 0.0 and obj["F146PsfFluxErrMean"] == 10.0
     assert obj["F184PsfFluxNdata"] is None and obj["F184PsfFluxMean"] is None
-    assert obj["meanRa"] == pytest.approx(obj["ra0"], abs=1e-9) and obj["meanDec"] == pytest.approx(obj["dec0"], abs=1e-9)
+    assert obj["ra"] == pytest.approx(obj["ra0"], abs=1e-9) and obj["dec"] == pytest.approx(obj["dec0"], abs=1e-9)
     assert records[2]["diaObject"]["F146PsfFluxNdata"] == 1 and records[2]["diaObject"]["F146PsfFluxMean"] == 500.0
     assert [m["sourceId"] for m in a["gaiaMatches"]] == [42] and records[2]["gaiaMatches"] == []
     assert [m["prefName"] for m in a["nedMatches"]] == ["HOST-A"] and records[2]["nedMatches"] == []

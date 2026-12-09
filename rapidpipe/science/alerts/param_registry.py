@@ -624,14 +624,15 @@ DIA_OBJECT_PARAMS = (
     # --- Identifier & position -------------------------------------------
     Param("diaObjectId",   "long",             "Unique identifier for this object",
                         IMPLEMENTED, "astroobjects_<field>.aid",  attr="aid"),
-    Param("ra0",            "double",           "First measured right ascension of object centroid; ICRS [deg]",
+    Param("ra0",            "double",           "Right ascension of the object's first associated detection; ICRS [deg]",
                         IMPLEMENTED, "astroobjects_<field>.ra0",  attr="ra0"),
-    Param("dec0",           "double",           "First measured declination of object centroid; ICRS [deg]",
+    Param("dec0",           "double",           "Declination of the object's first associated detection; ICRS [deg]",
                         IMPLEMENTED, "astroobjects_<field>.dec0", attr="dec0"),
-    Param("meanRa",            ["null", "double"], "Mean right ascension of object centroid; ICRS [deg]",
+    # ra and dec were meanRa and meanDec in 00.09; renamed to Rubin's diaObject names (Emily, 2026-12-08)
+    Param("ra",                ["null", "double"], "Mean right ascension of object centroid; ICRS [deg]",
                         IMPLEMENTED, "the object's position sums over its members (the same as raSigma's)",
                         attr="meanra"),
-    Param("meanDec",           ["null", "double"], "Mean declination of object centroid; ICRS [deg]",
+    Param("dec",               ["null", "double"], "Mean declination of object centroid; ICRS [deg]",
                         IMPLEMENTED, "the object's position sums over its members (the same as decSigma's)",
                         attr="meandec"),
     Param("raSigma",         ["null", "float"],  "Standard deviation of associated right ascensions [deg]",
@@ -647,7 +648,7 @@ DIA_OBJECT_PARAMS = (
                         IMPLEMENTED, "the packet stage's count over the dataset's official l2files", attr="ncoverage"),
     # first/lastDiaSourceMjd span every detection nDiaSources counts, not only
     # prvDiaSources, which [packet] prv_window_days cuts.
-    Param("firstDiaSourceMjd", ["null", "double"], "MJD of earliest associated diaSource (UTC scale) [MJD]",
+    Param("firstDiaSourceMjd", "double",           "MJD of earliest associated diaSource (UTC scale) [MJD]",
                         IMPLEMENTED, "computed from source history, each detection's midpointMjd",
                         attr="first_mjd"),
     Param("lastDiaSourceMjd",  ["null", "double"], "MJD of latest associated diaSource (UTC scale) [MJD]",
@@ -974,7 +975,9 @@ ALERT_PARAMS = (
                         IMPLEMENTED, "assemble.assemble_alert()"),
 
     # --- Object history ------------------------------------------------------
-    Param("prvDiaSources",      ["null", {"type": "array", "items": "@diaSource"}],
+    # Empty, never null, without earlier detections: the history read always runs (00.10, Emily,
+    # 2026-12-08; null in 00.09)
+    Param("prvDiaSources",      {"type": "array", "items": "@diaSource"},
                                 "Previous detections of the same object",
                         IMPLEMENTED, "assemble.assemble_alert()"),
     Param("diaObject",          "@diaObject",            "Summary object record",

@@ -507,7 +507,7 @@ def test_an_xsources_packet_set_is_made_from_the_xsources_their_xobjects_and_xme
     for record in (fitted, aperture):
         obj = record["diaObject"]
         assert obj["F184PsfFluxNdata"] is None
-        assert obj["meanRa"] == pytest.approx(obj["ra0"], abs=1e-9) and obj["meanDec"] is not None
+        assert obj["ra"] == pytest.approx(obj["ra0"], abs=1e-9) and obj["dec"] is not None
     recorded = query(conn, "SELECT product, source_job FROM job_inputs WHERE job = %s"
                            " AND kind = 'input' ORDER BY product, source_job", (job,))
     assert ("sources", founder) in recorded and ("sources", stray) not in recorded

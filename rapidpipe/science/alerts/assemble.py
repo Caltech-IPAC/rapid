@@ -259,7 +259,8 @@ def assemble_alert(source: Source, obj: ObjectRecord, prv: list[Source], *,
     if source.rb is not None:
         source.rb_threshold, source.rb_version = reliability
 
-    prv_dia_sources = [build_dia_source(p) for p in prv] if prv else None
+    # Empty, not null, without earlier detections: the history read always runs (00.10)
+    prv_dia_sources = [build_dia_source(p) for p in prv]
 
     if detections is None:
         detections = [source, *prv]
