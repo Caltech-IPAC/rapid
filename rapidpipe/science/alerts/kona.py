@@ -262,18 +262,26 @@ class Ephemeris:
     velocity: tuple[float, float, float]
 
 
-def ephemeris_from_header(header: fits.Header) -> Ephemeris:
+def ephemeris_from_header(header: fits.Header, mid_mjd: float | None = None) -> Ephemeris:
     """The :class:`Ephemeris` of an L2 primary header; ``ValueError`` names a missing card.
 
-    The mid-time is the header's ``mid_time`` (the simulations write it),
-    else the mean of ``start_time`` and ``end_time`` (flight files carry
-    only those two).
+    The mid-time is ``mid_mjd`` (UTC) when given: the packet stage passes
+    the trigger image's midpoint, the alert's ``midpointMjd``, so the
+    objects are predicted at the time the alert reports (00.10, Emily,
+    2026-12-08; not `dev`'s). Without it, the header's ``mid_time`` (the
+    simulations write it), else the mean of ``start_time`` and
+    ``end_time`` (flight files carry only those two), the rule intake's
+    ``exposure_mid_mjd`` also follows.
     """
-    flight = MID_TIME_CARD not in header and START_TIME_CARD in header and END_TIME_CARD in header
-    missing = [c for c in (*(() if flight else (MID_TIME_CARD,)), *EPHEMERIS_CARDS.values()) if c not in header]
+    given = mid_mjd is not None
+    flight = not given and MID_TIME_CARD not in header and START_TIME_CARD in header and END_TIME_CARD in header
+    time_cards = () if given or flight else (MID_TIME_CARD,)
+    missing = [c for c in (*time_cards, *EPHEMERIS_CARDS.values()) if c not in header]
     if missing:
         raise ValueError(f"the L2 header has no {', '.join(missing)}: no observatory ephemeris")
-    if flight:
+    if given:
+        mid_time = Time(float(mid_mjd), format="mjd", scale="utc").isot
+    elif flight:
         start, end = (Time(str(header[c]).rstrip("Z"), format="isot", scale="utc") for c in (START_TIME_CARD, END_TIME_CARD))
         mid_time = (start + (end - start) / 2).isot
     else:

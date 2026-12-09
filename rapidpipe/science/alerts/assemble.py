@@ -67,7 +67,8 @@ from rapidpipe.science.alerts import gen_schema
 from rapidpipe.science.alerts.param_registry import (
     ALERT_PARAMS, DIA_FORCED_SOURCE_PARAMS, DIA_OBJECT_PARAMS, DIA_SOURCE_PARAMS,
     GAIA_MATCH_PARAMS, LVS_MATCH_PARAMS, NED_MATCH_PARAMS, NOT_USED, RECORDS,
-    REF_MATCH_PARAMS, SS_MATCH_PARAMS, VERSION, Param, Status, dia_source_id, is_nullable)
+    REF_MATCH_PARAMS, SS_MATCH_PARAMS, VERSION, Param, Status, dia_source_id, is_nullable,
+    midpoint_mjd)
 from rapidpipe.science.alerts.records import (
     Cutouts, ForcedPhot, GaiaMatch, LvsMatch, NedMatch, ObjectRecord,
     RefMatch, Source, SSMatch)
@@ -264,11 +265,16 @@ def assemble_alert(source: Source, obj: ObjectRecord, prv: list[Source], *,
         detections = [source, *prv]
     # Over every detection nDiaSources counts, not only prv's window, so the
     # first is the object's real first detection.
-    mjds = [d.mjdobs for d in detections]
+    # Every time is the exposure's midpoint, as midpointMjd is (00.10; the start before, Emily,
+    # 2026-12-08).
+    def mid(d: Source) -> float:
+        return midpoint_mjd(d.mjdobs, d.exptime, d.mjdmid)
+
+    mjds = [mid(d) for d in detections]
     obj.first_mjd = min(mjds)
     obj.last_mjd = max(mjds)
-    obj.validity_mjd = source.mjdobs
-    obj.flux_stats = flux_statistics((d.band, d.mjdobs, d.fluxfit, d.fluxerr, d.isdiffpos)
+    obj.validity_mjd = mid(source)
+    obj.flux_stats = flux_statistics((d.band, mid(d), d.fluxfit, d.fluxerr, d.isdiffpos)
                                      for d in detections)
     dia_object = build_dia_object(obj)
 

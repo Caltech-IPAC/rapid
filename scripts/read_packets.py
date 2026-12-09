@@ -55,6 +55,7 @@ from astropy.io import fits
 
 from rapidpipe.db.connection import connect
 from rapidpipe.foundation.prefix import get
+from rapidpipe.products.filters import RAPID_TO_ROMAN_FILTER_NAMES
 from rapidpipe.science.alerts import calibration
 from rapidpipe.science.alerts.assemble import load_schema
 from rapidpipe.science.alerts.param_registry import dia_source_id
@@ -65,8 +66,9 @@ CUTOUTS = ("cutoutDifference", "cutoutScience", "cutoutReference")
 #: prvDiaForcedSources field -> forced column; the float32 fields compare at float32. The row's
 #: object, ``aid``, is compared with the alert's ``diaObject.diaObjectId`` (00.10 sends no
 #: per-row diaObjectId).
-FORCED_FIELDS = {"expId": "expid", "detector": "sca", "ra": "ra", "dec": "dec", "band": "band",
+FORCED_FIELDS = {"expId": "expid", "detector": "sca", "ra": "ra", "dec": "dec",
                  "psfFitFlags": "flags", "timeProcessedMjd": "time_proc"}
+#: ``band`` is compared apart: the row keeps RAPID's spelling, the packet sends Roman's (00.10).
 #: ``midpointMjd`` is expected apart: the forced row's ``mjdobs`` (the exposure start) plus half
 #: its L2 row's exposure time, this script's own arithmetic. TODO (Emily, 2026-11-16): the forced
 #: row should store its mid-time, compared directly then.
@@ -253,6 +255,8 @@ def read_set(conn, job: int) -> tuple[dict, list[str]]:
                 continue
             differ = [field for field, column in FORCED_FIELDS.items()
                       if not _same(entry[field], stored[column])]
+            if entry["band"] != RAPID_TO_ROMAN_FILTER_NAMES.get(stored["band"], stored["band"]):
+                differ.append("band")
             if stored["aid"] != record["diaObject"]["diaObjectId"]:
                 differ.append("diaObjectId")
             # the row's own mid-time; a row measured before the column: the one shared definition

@@ -403,69 +403,6 @@
             "doc": "Bitmask of PhotUtils PSFPhotometry fit-condition flags (null=no PSF fit)"
         },
         {
-            "name": "pixelFlags_saturated",
-            "type": [
-                "null",
-                "boolean"
-            ],
-            "default": null,
-            "doc": "Source has saturated pixels (stub)"
-        },
-        {
-            "name": "pixelFlags_bad",
-            "type": [
-                "null",
-                "boolean"
-            ],
-            "default": null,
-            "doc": "Source has bad pixels (stub)"
-        },
-        {
-            "name": "pixelFlags_edge",
-            "type": [
-                "null",
-                "boolean"
-            ],
-            "default": null,
-            "doc": "Source is near detector edge (stub)"
-        },
-        {
-            "name": "pixelFlags_cr",
-            "type": [
-                "null",
-                "boolean"
-            ],
-            "default": null,
-            "doc": "Source has cosmic ray pixels (stub)"
-        },
-        {
-            "name": "apFlux_flag",
-            "type": [
-                "null",
-                "boolean"
-            ],
-            "default": null,
-            "doc": "Aperture flux measurement failed (stub)"
-        },
-        {
-            "name": "scienceFlux_flag",
-            "type": [
-                "null",
-                "boolean"
-            ],
-            "default": null,
-            "doc": "Science flux measurement failed (stub)"
-        },
-        {
-            "name": "refFlux_flag",
-            "type": [
-                "null",
-                "boolean"
-            ],
-            "default": null,
-            "doc": "Reference flux measurement failed (stub)"
-        },
-        {
             "name": "isSSCandidate",
             "type": [
                 "null",
@@ -481,7 +418,7 @@
                 "double"
             ],
             "default": null,
-            "doc": "Start MJD of the earliest reference-image exposure covering this position (UTC scale) [MJD]"
+            "doc": "Midpoint MJD of the earliest reference-image exposure covering this position (UTC scale) [MJD]"
         },
         {
             "name": "lastRefMjd",
@@ -490,7 +427,7 @@
                 "double"
             ],
             "default": null,
-            "doc": "Start MJD of the latest reference-image exposure covering this position (UTC scale) [MJD]"
+            "doc": "Midpoint MJD of the latest reference-image exposure covering this position (UTC scale) [MJD]"
         },
         {
             "name": "refMayContainObject",

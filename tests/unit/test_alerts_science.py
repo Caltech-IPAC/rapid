@@ -37,6 +37,9 @@ WIRE_NAMES = {"program_id": "program", "execution_plan": "plan", "obs_pass": "pa
 #: A set's pipelineVersion, the image's commit cut to 8 hex.
 PIPELINE_VERSION = "8ac9aa58"
 
+#: Half of :func:`_source`'s 139.8 s exposure: its midpoint is its mjdobs plus this (00.10's times).
+HALF_EXPOSURE_DAYS = 139.8 / 2.0 / 86400.0
+
 
 def _source(sid, **overrides):
     row = {"sid": sid, "source_job": 77, "expid": 1234, "sca": 7, "mjdobs": 61273.125, "ra": 269.45,
@@ -203,8 +206,9 @@ def test_assemble_alert_is_devs_packet():
     assert alert["diaObject"]["diaObjectId"] == 900 and "diaObjectId" not in alert["diaSource"]
     assert alert["diaSource"]["isNegative"] is False
     assert alert["diaSource"]["isSSCandidate"] is None
-    assert alert["diaObject"]["firstDiaSourceMjd"] == 61200.0
-    assert alert["diaObject"]["validityStartMjd"] == 61273.125
+    assert alert["diaObject"]["firstDiaSourceMjd"] == pytest.approx(61200.0 + HALF_EXPOSURE_DAYS)
+    assert alert["diaObject"]["validityStartMjd"] == pytest.approx(61273.125 + HALF_EXPOSURE_DAYS)
+    assert alert["diaObject"]["validityStartMjd"] == alert["diaSource"]["midpointMjd"]
     assert len(alert["prvDiaSources"]) == 1
     assert alert["ssMatches"] is None and alert["refStarMatches"] is None
     decoded = fastavro.schemaless_reader(
@@ -261,8 +265,9 @@ def test_the_statistics_are_over_the_detections_given_not_the_windowed_history()
                                     cutouts=Cutouts(), time_proc=61274.0, detections=[source, old],
                                     pipeline_version=PIPELINE_VERSION)
     assert alert["diaObject"]["F184PsfFluxNdata"] == 2 and alert["diaObject"]["F184PsfFluxMean"] == 200.0
-    assert alert["diaObject"]["firstDiaSourceMjd"] == 60000.0   # the real first, outside prv's window
-    assert alert["diaObject"]["lastDiaSourceMjd"] == 61273.125
+    # the real first, outside prv's window; each the detection's midpoint
+    assert alert["diaObject"]["firstDiaSourceMjd"] == pytest.approx(60000.0 + HALF_EXPOSURE_DAYS)
+    assert alert["diaObject"]["lastDiaSourceMjd"] == pytest.approx(61273.125 + HALF_EXPOSURE_DAYS)
     assert (alert["diaObject"]["meanRa"], alert["diaObject"]["meanDec"]) == (269.4501, -28.7701)
 
 

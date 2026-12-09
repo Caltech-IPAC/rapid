@@ -260,6 +260,8 @@ def test_records_are_valid_and_history_is_bounded_by_the_trigger(tmp_path):
     assert [f["midpointMjd"] for f in a["prvDiaForcedSources"]] == [pytest.approx(MJD[e] + 30.0 / 86400.0) for e in (1, 2)]
     # the forced table keeps no dataset: each record is the job's, the only one its window reads
     assert {f["dataset"] for f in a["prvDiaForcedSources"]} == {"D"}
+    # the filters table's W146 goes out in Roman's spelling (00.10)
+    assert a["diaSource"]["band"] == "F146" and {f["band"] for f in a["prvDiaForcedSources"]} == {"F146"}
     assert a["diaObject"]["nDiaSources"] == 2
     assert records[2]["prvDiaSources"] is None and records[2]["diaObject"]["nDiaSources"] == 1
     # the coverage count the read made, beside the detections, as ZTF's ncovhist and ndethist
@@ -289,7 +291,8 @@ def test_records_are_valid_and_history_is_bounded_by_the_trigger(tmp_path):
     ss = summary["catalogs"]["ss"]
     assert (ss["release"], ss["n_objects"], ss["n_in_cone"]) == (SS_DAY, 3, 2)
     assert ss["kernels"] == "3.3.0-1"                     # the kernel set kete ran on, by name
-    assert ss["mid_time"].startswith("2027-10-08T00:00:00") and ss["gap_days"] == 0.5   # the day's noon to the trigger
+    # predicted at the trigger's midpointMjd (its start plus half its 60 s), not the header's own mid-time
+    assert ss["mid_time"].startswith("2027-10-08T00:00:30") and ss["gap_days"] == 0.5   # the day's noon to the trigger
     external = pq.read_table(out / "external.parquet").to_pylist()
     assert [(e["sid"], e["catid"], e["catalog_job"]) for e in external] == [
         (1, "42", 3), (1, "HOST-A", 4), (1, "LVS-A", 4), (1, "2024 AB", 6), (2, "HOST-A", 4), (2, "2024 AB", 6)]
@@ -537,6 +540,14 @@ def test_the_reference_dates_are_those_of_the_frames_whose_footprint_holds_the_p
         (61000.0, 61200.0), (60900.0, 61000.0), (None, None)]
     assert reference_dates(frames[1:2], [east]) == [(61200.0, 61200.0)]   # one frame: first is last
     assert reference_dates([], [east]) == [(None, None)] and reference_dates(frames, []) == []
+
+
+def test_the_reference_dates_are_the_frames_midpoints():
+    """00.10: a frame's stored mid-time, else its start plus half its exposure, as midpointMjd."""
+    frames, east, _, _ = _frames()
+    frames[0].update(mjdmid=61000.25)                       # stored: taken as is
+    frames[1].update(exptime=172.8)                         # none stored: 61200 + 0.001 d
+    assert reference_dates(frames, [east]) == [(61000.25, pytest.approx(61200.001))]
 
 
 def test_each_detection_takes_the_reference_its_own_difference_job_named():

@@ -53,6 +53,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Callable, TypeAlias
 
+from rapidpipe.products.filters import RAPID_TO_ROMAN_FILTER_NAMES
+
 VERSION = "00.10"
 
 # Keep for type checking and function hints
@@ -277,8 +279,10 @@ DIA_SOURCE_PARAMS = (
                     attr="decerr"),
 
     # --- Photometry --------------------------------------------------------
-    Param("band",          "string",           "Filter band name", # (R062, Z087, Y106, J129, W146, H158, F184, K213)
-                    IMPLEMENTED, "filters.filter"),
+    # Roman's spelling from 00.10 (Emily, 2026-12-08); the filters table and the packet index keep RAPID's
+    Param("band",          "string",           "Filter band name", # (F062, F087, F106, F129, F146, F158, F184, F213)
+                    IMPLEMENTED, "filters.filter, in Roman's spelling (W146 -> F146)",
+                    getter=lambda d: RAPID_TO_ROMAN_FILTER_NAMES.get(d.band, d.band)),
     # A negative source is measured on the negated difference image and
     # stored positive; psfFlux, apFlux and snr carry it negative, as the
     # forced psfFlux is. The records keep the stored sign (the object
@@ -409,22 +413,25 @@ DIA_SOURCE_PARAMS = (
                                                "(null=no PSF fit)", # TODO: these follow the PhotUtils version used by the pipeline
                     IMPLEMENTED, "xsources.flagsfit; null with psfFlux when the source was not fitted",
                     attr="flags"),
-    Param("pixelFlags_saturated", ["null", "boolean"], "Source has saturated pixels (stub)",
-                    STUB, "pixel-mask analysis (not run)"),
-    Param("pixelFlags_bad",       ["null", "boolean"], "Source has bad pixels (stub)",
-                    STUB, "pixel-mask analysis (not run)"),
-    Param("pixelFlags_edge",      ["null", "boolean"], "Source is near detector edge (stub)",
-                    STUB, "pixel-mask analysis (not run)"),
-    Param("pixelFlags_cr",        ["null", "boolean"], "Source has cosmic ray pixels (stub)",
-                    STUB, "pixel-mask analysis (not run)"),
+    # The pixel and flux-failure flags (00.09's pixelFlags_saturated, _bad, _edge, _cr,
+    # apFlux_flag, scienceFlux_flag, refFlux_flag) were always-null stubs; 00.10 leaves them
+    # out until one is measured, camelCase when added (Emily, 2026-12-08).
+    # Param("pixelFlagsSaturated", ["null", "boolean"], "Source has saturated pixels (stub)",
+    #                 STUB, "pixel-mask analysis (not run)"),
+    # Param("pixelFlagsBad",       ["null", "boolean"], "Source has bad pixels (stub)",
+    #                 STUB, "pixel-mask analysis (not run)"),
+    # Param("pixelFlagsEdge",      ["null", "boolean"], "Source is near detector edge (stub)",
+    #                 STUB, "pixel-mask analysis (not run)"),
+    # Param("pixelFlagsCr",        ["null", "boolean"], "Source has cosmic ray pixels (stub)",
+    #                 STUB, "pixel-mask analysis (not run)"),
     # centroid_flag and psfFlux_flag (00.09) were fixed functions of psfFitFlags
     # (bits 2|32|512 and 4|8|16|1024); 00.10 sends the mask alone (Emily, 2026-12-08).
-    Param("apFlux_flag",   ["null", "boolean"], "Aperture flux measurement failed (stub)",
-                    STUB, "may fold into flags bitmask (spreadsheet: 'flags dict?')"),
-    Param("scienceFlux_flag",  ["null", "boolean"], "Science flux measurement failed (stub)",
-                    STUB, "may fold into flags bitmask (spreadsheet: 'flags dict?')"),
-    Param("refFlux_flag",  ["null", "boolean"], "Reference flux measurement failed (stub)",
-                    STUB, "may fold into flags bitmask (spreadsheet: 'flags dict?')"),
+    # Param("apFluxFlag",    ["null", "boolean"], "Aperture flux measurement failed (stub)",
+    #                 STUB, "may fold into flags bitmask (spreadsheet: 'flags dict?')"),
+    # Param("scienceFluxFlag",   ["null", "boolean"], "Science flux measurement failed (stub)",
+    #                 STUB, "may fold into flags bitmask (spreadsheet: 'flags dict?')"),
+    # Param("refFluxFlag",   ["null", "boolean"], "Reference flux measurement failed (stub)",
+    #                 STUB, "may fold into flags bitmask (spreadsheet: 'flags dict?')"),
     Param("isSSCandidate", ["null", "boolean"], "Known solar system object predicted within 0.5 arcsec (null=not run)",
                     IMPLEMENTED, "computed: KONA predictions within crossmatch.SS_CANDIDATE_SEP_ARCSEC",
                     attr="is_ss_candidate"), #TODO: tune the separation cut
@@ -434,14 +441,16 @@ DIA_SOURCE_PARAMS = (
     # Among the exposures coadded into the reference image this detection
     # was made against, those whose footprint holds this position; null if
     # none does.
-    Param("firstRefMjd",   ["null", "double"],  "Start MJD of the earliest reference-image exposure covering this "
+    Param("firstRefMjd",   ["null", "double"],  "Midpoint MJD of the earliest reference-image exposure covering this "
                                                 "position (UTC scale) [MJD]",
                     IMPLEMENTED, "the packet stage: refimimages of the reference the difference job named, "
-                                 "joined to l2files (mjdobs and corners)", attr="first_ref_mjd"),
-    Param("lastRefMjd",    ["null", "double"],  "Start MJD of the latest reference-image exposure covering this "
+                                 "joined to l2files (midpoint_mjd of mjdobs, exptime, mjdmid; corners)",
+                    attr="first_ref_mjd"),
+    Param("lastRefMjd",    ["null", "double"],  "Midpoint MJD of the latest reference-image exposure covering this "
                                                 "position (UTC scale) [MJD]",
                     IMPLEMENTED, "the packet stage: refimimages of the reference the difference job named, "
-                                 "joined to l2files (mjdobs and corners)", attr="last_ref_mjd"),
+                                 "joined to l2files (midpoint_mjd of mjdobs, exptime, mjdmid; corners)",
+                    attr="last_ref_mjd"),
     # A date comparison, not a measurement: true if the object was first
     # detected at or before lastRefMjd, so its light may be in the template.
     Param("refMayContainObject", ["null", "boolean"], "Object's light may be in the reference image based on detection dates (stub)",
@@ -518,7 +527,8 @@ DIA_FORCED_SOURCE_PARAMS = (
 
     # --- Photometry ---
     Param("band",              "string",          "Filter band name",
-                        IMPLEMENTED, "filters.filter of the measured epoch"),
+                        IMPLEMENTED, "filters.filter of the measured epoch, in Roman's spelling (W146 -> F146)",
+                        getter=lambda d: RAPID_TO_ROMAN_FILTER_NAMES.get(d.band, d.band)),
     Param("psfFlux",           ["null", "float"], "Forced PSF flux on difference image [nJy]",
                         IMPLEMENTED, "forced_phot.psfphot on the difference image, in nJy by zeroPoint and "
                                      "pixelAreaFactor", attr="flux"),
@@ -638,11 +648,13 @@ DIA_OBJECT_PARAMS = (
     # first/lastDiaSourceMjd span every detection nDiaSources counts, not only
     # prvDiaSources, which [packet] prv_window_days cuts.
     Param("firstDiaSourceMjd", ["null", "double"], "MJD of earliest associated diaSource (UTC scale) [MJD]",
-                        IMPLEMENTED, "computed from source history", attr="first_mjd"),
+                        IMPLEMENTED, "computed from source history, each detection's midpointMjd",
+                        attr="first_mjd"),
     Param("lastDiaSourceMjd",  ["null", "double"], "MJD of latest associated diaSource (UTC scale) [MJD]",
-                        IMPLEMENTED, "computed from source history", attr="last_mjd"),
+                        IMPLEMENTED, "computed from source history, each detection's midpointMjd",
+                        attr="last_mjd"),
     Param("validityStartMjd",  "double",    "Start of validity interval for this object summary (UTC scale) [MJD]",
-                        IMPLEMENTED, "triggering source mjdobs", attr="validity_mjd"),
+                        IMPLEMENTED, "the triggering diaSource's midpointMjd", attr="validity_mjd"),
 
     # --- Photometric redshift (stubs, 2026-11-16) -------------------------------
     Param("photoZ",        ["null", "float"],  "Photometric redshift of the object or its host (stub)",
@@ -876,7 +888,7 @@ _GAIA_SRC = "computed at assembly from the local Gaia DR3 copy (crossmatch.match
 GAIA_MATCH_PARAMS = (
     Param("sourceId",      "long",             "Gaia DR3 source_id (stable within DR3; changes between releases)",
                         IMPLEMENTED, _GAIA_SRC, attr="source_id"),
-    # ra and dec are propagated by proper motion to the trigger's exposure start (mjdobs).
+    # ra and dec are propagated by proper motion to the trigger's exposure midpoint (its midpointMjd).
     Param("ra",            "double",           "Right ascension of the source at the triggering source's epoch; "
                                                "ICRS [deg]",
                         IMPLEMENTED, _GAIA_SRC),

@@ -156,6 +156,23 @@ def test_a_flight_header_without_mid_time_takes_the_mean_of_start_and_end():
         kona.ephemeris_from_header(l2_header(cards))
 
 
+def test_a_given_midpoint_is_the_mid_time_and_the_headers_time_cards_are_not_needed():
+    """00.10: the packet stage passes the trigger's midpointMjd; the header gives only the observatory state."""
+    from astropy.time import Time
+
+    by_header = kona.ephemeris_from_header(l2_header())
+    mid_mjd = float(Time(by_header.mid_time, format="isot", scale="utc").mjd)
+    given = kona.ephemeris_from_header(l2_header(), mid_mjd)
+    assert Time(given.mid_time, format="isot", scale="utc").mjd == pytest.approx(mid_mjd, abs=1e-9)
+    assert (given.time, given.frame, given.position, given.velocity) == (
+        by_header.time, by_header.frame, by_header.position, by_header.velocity)
+    no_times = {k: v for k, v in EPHEMERIS.items() if k != "meta exposure mid_time"}
+    assert kona.ephemeris_from_header(l2_header(no_times), 61685.5).mid_time == "2027-10-07T12:00:00.000"
+    short = {k: v for k, v in no_times.items() if k != "meta ephemeris velocity_z"}
+    with pytest.raises(ValueError, match="meta ephemeris velocity_z"):
+        kona.ephemeris_from_header(l2_header(short), 61685.5)
+
+
 #: A fresh process (astropy checks its leap-second table once, at the first UTC time it handles)
 #: with the tables treated as expired (today moved far past every expiry), an empty download
 #: cache and every way out refused and recorded: the flight branch's mid-time, then the attempts.

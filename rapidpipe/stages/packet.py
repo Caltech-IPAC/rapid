@@ -521,7 +521,7 @@ JOB_REFERENCES_SQL = (
 #: The frames coadded into the given references, each reference's once: each frame's start and
 #: corners (``firstRefMjd``, ``lastRefMjd``; :func:`reference_dates`).
 REFERENCE_FRAMES_SQL = (
-    "SELECT m.job AS ref_job, m.rfid, l.mjdobs,"
+    "SELECT m.job AS ref_job, m.rfid, l.mjdobs, l.mjdmid, l.exptime,"
     " l.ra1, l.dec1, l.ra2, l.dec2, l.ra3, l.dec3, l.ra4, l.dec4 FROM refimimages m"
     " JOIN l2files l ON l.rid = m.rid"
     " WHERE (m.job, m.rfid) IN (SELECT * FROM unnest(%s::bigint[], %s::integer[]))")
@@ -1089,11 +1089,13 @@ def coverage_counts(candidates: list[dict], positions: list[tuple[float, float]]
 
 def reference_dates(frames: list[dict],
                     positions: list[tuple[float, float]]) -> list[tuple[float | None, float | None]]:
-    """The earliest and latest ``mjdobs`` of the ``frames`` whose footprint holds each of ``positions``.
+    """The earliest and latest midpoint of the ``frames`` whose footprint holds each of ``positions``.
 
-    ``frames`` are one reference's coadded L2 rows (``mjdobs`` and the
-    eight corner columns); the footprint test is :func:`covering`'s. A
-    position no frame holds gives ``(None, None)``.
+    ``frames`` are one reference's coadded L2 rows (``mjdobs``, ``mjdmid``,
+    ``exptime`` and the eight corner columns); each frame's time is its
+    :func:`midpoint_mjd`, as every alert time is (00.10; the start before).
+    The footprint test is :func:`covering`'s. A position no frame holds
+    gives ``(None, None)``.
     """
     if not positions:
         return []
@@ -1102,9 +1104,10 @@ def reference_dates(frames: list[dict],
     corners = np.array([[f[c] for c in ("ra1", "dec1", "ra2", "dec2", "ra3", "dec3", "ra4", "dec4")]
                         for f in frames], dtype=float).reshape(-1, 8)
     holds = fp.contains_positions(corners, [p[0] for p in positions], [p[1] for p in positions])
-    mjdobs = np.array([f["mjdobs"] for f in frames], dtype=float)
+    mids = np.array([midpoint_mjd(f["mjdobs"], f.get("exptime"), f.get("mjdmid")) for f in frames],
+                    dtype=float)
     dates = []
-    for held in (mjdobs[column] for column in holds.T):
+    for held in (mids[column] for column in holds.T):
         dates.append((float(held.min()), float(held.max())) if held.size else (None, None))
     return dates
 
@@ -1520,8 +1523,9 @@ def _ss_matches(reader: Any, ra0: float, dec0: float, mjd: float,
     """The solar-system matches of every trigger (`dev`'s KONA in the packet job) and the read's record.
 
     The ``ss`` day at or before the trigger's observation is loaded (the
-    oldest day when every day is later), its states moved to the exposure
-    mid-time from the L2 primary header's ephemeris, the chip's cone
+    oldest day when every day is later), its states moved to the trigger
+    image's midpoint (its ``midpointMjd``) with the observatory state from
+    the L2 primary header's ephemeris, the chip's cone
     checked, and each trigger associated (:func:`associate_ss`, which
     marks ``isSSCandidate``). The record names the day, its epoch and
     object count, the days from the day's noon to the observation
@@ -1539,7 +1543,7 @@ def _ss_matches(reader: Any, ra0: float, dec0: float, mjd: float,
         raise ValueError("the trigger's L2 file is not named; no ephemeris")
     day = reader.day_for(mjd)
     states, hg, info = reader.load(day)
-    eph = ephemeris_from_header(l2_primary_header(image.l2))
+    eph = ephemeris_from_header(l2_primary_header(image.l2), image.midpoint)   # predicted at midpointMjd
     predictions = predict(states, hg, eph, ra0, dec0, float(settings["ss_cone_radius_deg"]))
     radius, n_max = float(settings["ss_radius_arcsec"]), int(settings["ss_max_matches"])
     matches = []
@@ -1718,7 +1722,7 @@ def write_set(read: Read, settings: dict, path: Path, prefix: str, dataset: str,
         if read.triggers:
             for kind, catalog in read.catalogs.items():
                 matches[kind], records[kind] = _best_effort(
-                    catalog, read.trigger_image.corners, trigger_mjd, ra, dec, settings,
+                    catalog, read.trigger_image.corners, read.trigger_image.midpoint, ra, dec, settings,
                     trigger=(read.trigger_image, read.triggers))
         gaia, ned, lvs, ss = (matches[kind] for kind in ("gaia", "ned", "lvs", "ss"))
         refcat = load_refcat(str(read.refcat_path)) if read.refcat_path else None
