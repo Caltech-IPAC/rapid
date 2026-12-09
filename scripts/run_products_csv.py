@@ -12,7 +12,9 @@ directory is ``<run>/<stage>/<job>/<attempt>``, relative to the outputs root.
 The reference and L2 file are the difference job's recorded inputs. The packet
 job is one scoped to the same image that read the difference job's sources (a
 packet job of another image may read them too, as xmembers): the officially
-bound one, else the latest published, else none (an empty cell).
+bound one, else the latest published, else none (an empty cell). Its alert
+file's name is the one its manifest records (``packet.avro``), which sits in
+``<packet_dir>/packets/``; a set of no packets still has one, of no records.
 """
 
 from __future__ import annotations
@@ -24,7 +26,8 @@ from pathlib import Path
 from rapidpipe.products.filters import RAPID_TO_ROMAN_FILTER_NAMES
 
 COLUMNS = ["l2_stem", "sca", "ra", "dec", "mjdobs", "dateobs", "field", "filter", "exptime",
-           "reference_dir", "difference_dir", "packet_dir", "ref_jobid", "diff_jobid", "packet_jobid"]
+           "reference_dir", "difference_dir", "packet_dir", "packet_file", "ref_jobid", "diff_jobid",
+           "packet_jobid"]
 
 #: Suffix intake gives the gzipped FITS it makes from ``<stem>_cal.asdf``.
 L2_SUFFIX = "_cal.fits.gz"
@@ -34,7 +37,8 @@ SELECT l.filename AS l2_filename, d.sca, l.ra, l.dec, l.mjdobs, l.dateobs, l.fie
        f.filter, l.exptime,
        rj.run AS ref_run, rj.id AS ref_job, rj.published_attempt AS ref_attempt,
        dj.run AS diff_run, dj.id AS diff_job, dj.published_attempt AS diff_attempt,
-       pj.run AS packet_run, pj.id AS packet_job, pj.published_attempt AS packet_attempt
+       pj.run AS packet_run, pj.id AS packet_job, pj.published_attempt AS packet_attempt,
+       pj.avro AS packet_avro
 FROM jobs dj
 JOIN diffimages d ON d.job = dj.id
 JOIN filters f ON f.fid = d.fid
@@ -44,7 +48,7 @@ JOIN l2files l ON l.job = li.source_job
 LEFT JOIN job_inputs ri ON ri.job = dj.id AND ri.kind = 'input' AND ri.product = 'refimages'
 LEFT JOIN jobs rj ON rj.id = ri.source_job
 LEFT JOIN LATERAL (
-    SELECT j.run, j.id, j.published_attempt
+    SELECT j.run, j.id, j.published_attempt, j.manifest->'packet'->>'avro' AS avro
     FROM job_inputs pi
     JOIN jobs j ON j.id = pi.job AND j.stage = 'packet' AND j.state = 'published'
     WHERE pi.kind = 'input' AND pi.product = 'sources' AND pi.source_job = dj.id
@@ -136,6 +140,7 @@ def product_rows(conn, dataset: str, run: int) -> list[dict]:
              "reference_dir": job_dir(r["ref_run"], "reference", r["ref_job"], r["ref_attempt"]),
              "difference_dir": job_dir(r["diff_run"], "difference", r["diff_job"], r["diff_attempt"]),
              "packet_dir": job_dir(r["packet_run"], "packet", r["packet_job"], r["packet_attempt"]),
+             "packet_file": (r["packet_avro"] or "").rsplit("/", 1)[-1],
              "ref_jobid": r["ref_job"], "diff_jobid": r["diff_job"], "packet_jobid": r["packet_job"]}
             for r in records]
 

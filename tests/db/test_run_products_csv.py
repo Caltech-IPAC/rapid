@@ -1,7 +1,8 @@
 """scripts/run_products_csv.py's rows: one per published difference job of the run, with its L2 file and product directories.
 
 Contracts: a row carries its L2 file's stem and pointing and the directories
-of its reference, its own difference job and its packet job; the packet job
+of its reference, its own difference job and its packet job, and the packet
+job's Avro file name as its manifest records it; the packet job
 is the officially bound one of the image's, never a packet job of another
 image that read the same sources as xmembers; a difference image with no
 packet job has an empty packet directory; a failed difference job and
@@ -30,10 +31,15 @@ FID = 5  # R062 in filters, F062 in the Roman spelling
 
 
 def _job(cur, run: int, stage: str, scope: dict, attempt: int | None = 1) -> int:
-    """A job row, published at ``attempt`` or failed when ``attempt`` is None."""
-    cur.execute("INSERT INTO jobs (run, stage, scope, state, published_attempt) VALUES (%s, %s, %s, %s, %s)"
-                " RETURNING id", (run, stage, json.dumps(scope), "failed" if attempt is None else "published",
-                                  attempt))
+    """A job row, published at ``attempt`` or failed when ``attempt`` is None; a published packet job's
+    manifest records its Avro file as the packet stage does, ``packets/<expid>-<sca>-<fid>.avro``."""
+    manifest = None
+    if stage == "packet" and attempt is not None:
+        manifest = {"packet": {"avro": f"packets/{scope['expid']}-{scope['sca']}-{scope['fid']}.avro"}}
+    cur.execute("INSERT INTO jobs (run, stage, scope, state, published_attempt, manifest)"
+                " VALUES (%s, %s, %s, %s, %s, %s) RETURNING id",
+                (run, stage, json.dumps(scope), "failed" if attempt is None else "published", attempt,
+                 None if manifest is None else json.dumps(manifest)))
     return cur.fetchone()[0]
 
 
@@ -107,6 +113,7 @@ def test_rows_name_each_published_difference_with_its_reference_and_bound_packet
     assert first["reference_dir"] == f"{other_run}/reference/{ref}/2"
     assert first["difference_dir"] == f"{run}/difference/{diff}/3"
     assert first["packet_dir"] == f"{run}/packet/{bound}/1"
+    assert (first["packet_file"], second["packet_file"]) == (f"1-8-{FID}.avro", "")
     assert second["difference_dir"] == f"{run}/difference/{lone}/1"
     assert second["packet_dir"] == ""
     assert (first["ref_jobid"], first["diff_jobid"], first["packet_jobid"]) == (ref, diff, bound)
@@ -118,7 +125,7 @@ def test_rows_name_each_published_difference_with_its_reference_and_bound_packet
         read = list(csv.DictReader(fh))
     assert list(read[0]) == run_products_csv.COLUMNS
     assert (read[0]["filter"], read[0]["packet_jobid"]) == ("F062", str(bound))
-    assert (read[1]["packet_dir"], read[1]["packet_jobid"]) == ("", "")
+    assert (read[1]["packet_dir"], read[1]["packet_file"], read[1]["packet_jobid"]) == ("", "", "")
 
 
 def test_latest_published_packet_job_when_none_is_bound(connect):
