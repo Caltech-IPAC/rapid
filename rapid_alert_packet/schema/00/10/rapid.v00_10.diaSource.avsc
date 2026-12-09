@@ -21,11 +21,6 @@
             "doc": "Detector (SCA) number"
         },
         {
-            "name": "dataset",
-            "type": "string",
-            "doc": "RAPID dataset of this detection"
-        },
-        {
             "name": "midpointMjd",
             "type": "double",
             "doc": "Mid-observation time of the exposure (UTC scale) [MJD]"

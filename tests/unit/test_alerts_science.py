@@ -327,24 +327,6 @@ def test_the_alert_carries_the_pipeline_version_it_is_given_and_requires_one():
                                 ned_matches=None, cutouts=Cutouts(), time_proc=61274.0)
 
 
-def test_each_detection_carries_its_own_dataset_and_the_alert_none():
-    """An object's detections may come from more than one dataset, so each record names its own."""
-    from rapidpipe.science.alerts.records import ForcedPhot
-
-    source, obj = _source(1, aid=900), ObjectRecord.from_row(_object_row(900, 1), strict=True)
-    earlier = _source(2, aid=900, dataset="flight-1049-ss-ee", mjdobs=61270.0)
-    alert = assemble.assemble_alert(source, obj, [earlier], ss_matches=None, ref_matches=None,
-                                    ned_matches=None, cutouts=Cutouts(), time_proc=61274.0,
-                                    pipeline_version=PIPELINE_VERSION)
-    assert alert["diaSource"]["dataset"] == "flight-1049"
-    assert [p["dataset"] for p in alert["prvDiaSources"]] == ["flight-1049-ss-ee"]
-    assert "dataset" not in alert
-    forced = assemble.build_dia_forced_source(ForcedPhot(
-        forced_id=1, aid=900, expid=1234, sca=7, ra=269.45, dec=-28.77, mjdobs=61273.125,
-        time_proc=61274.0, band="F184", flux=None, fluxerr=None, dataset="flight-1049"))
-    assert forced["dataset"] == "flight-1049"
-
-
 def test_an_unfitted_source_sends_null_psf_fields_and_its_aperture_flux():
     unfitted = _source(1, fluxfit=None, fluxerr=None, flags=None, apflux=40.0, apfluxerr=4.0, aid=900)
     alert = _alert(source=unfitted)

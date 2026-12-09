@@ -21,11 +21,6 @@
             "doc": "Detector (SCA) number"
         },
         {
-            "name": "dataset",
-            "type": "string",
-            "doc": "RAPID dataset of the measured image"
-        },
-        {
             "name": "ra",
             "type": "double",
             "doc": "Right ascension of forced measurement position; ICRS [deg]"

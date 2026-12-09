@@ -258,8 +258,6 @@ def test_records_are_valid_and_history_is_bounded_by_the_trigger(tmp_path):
     assert [p["midpointMjd"] for p in a["prvDiaSources"]] == [pytest.approx(MJD[1] + 30.0 / 86400.0)]
     assert a["diaSource"]["midpointMjd"] == pytest.approx(MJD[2] + 30.0 / 86400.0)
     assert [f["midpointMjd"] for f in a["prvDiaForcedSources"]] == [pytest.approx(MJD[e] + 30.0 / 86400.0) for e in (1, 2)]
-    # the forced table keeps no dataset: each record is the job's, the only one its window reads
-    assert {f["dataset"] for f in a["prvDiaForcedSources"]} == {"D"}
     # the filters table's W146 goes out in Roman's spelling (00.10)
     assert a["diaSource"]["band"] == "F146" and {f["band"] for f in a["prvDiaForcedSources"]} == {"F146"}
     assert a["diaObject"]["nDiaSources"] == 2
@@ -282,7 +280,7 @@ def test_records_are_valid_and_history_is_bounded_by_the_trigger(tmp_path):
     assert [m["prefName"] for m in records[2]["lvsMatches"]] == ["HOST-A"]     # 14" from B, under 30"
     assert a["refStarMatches"] is None
     # the solar-system match: the day before the trigger's date, the predictions in the chip's cone
-    assert [(m["designation"], m["magV"]) for m in a["ssMatches"]] == [("2024 AB", pytest.approx(23.0))]
+    assert [(m["designation"], m["predVMag"]) for m in a["ssMatches"]] == [("2024 AB", pytest.approx(23.0))]
     assert a["ssMatches"][0]["sep"] == pytest.approx(0.3, abs=0.01) and a["diaSource"]["isSSCandidate"] is True
     # B, 4.7" from A, sees the same object within the 7" radius but is no candidate (0.5")
     b = records[2]

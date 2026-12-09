@@ -233,11 +233,12 @@ DIA_SOURCE_PARAMS = (
                     IMPLEMENTED, "sources.expid",  attr="expid"),
     Param("detector",      "int",              "Detector (SCA) number",
                     IMPLEMENTED, "sources.sca",    attr="sca"),
-    # Per detection, not once per alert: an object's detections may come from more than one
-    # dataset once association spans them (Emily, 2026-12-08), and expId, pid and diaSourceId
+    # Out of 00.10 until the schema's later restructures settle where it belongs (Emily, 2026-12-09).
+    # If it returns: per detection, not once per alert, since an object's detections may come
+    # from more than one dataset once association spans them, and expId, pid and diaSourceId
     # are unique only within their own.
-    Param("dataset",       "string",           "RAPID dataset of this detection",
-                    IMPLEMENTED, "xsources.dataset"),
+    # Param("dataset",       "string",           "RAPID dataset of this detection",
+    #                 IMPLEMENTED, "xsources.dataset"),
     # diaObjectId (00.09): every one equals the alert's diaObject.diaObjectId (Emily, 2026-12-08).
     # Param("ssObjectId",    ["null", "long"],   "Associated solar system object identifier",
     #                 NOT_USED, "superseded by top-level ssMatches array (MPC designations are strings)"),
@@ -515,9 +516,10 @@ DIA_FORCED_SOURCE_PARAMS = (
                         IMPLEMENTED, "diffimages.expid of the measured epoch", attr="expid"),
     Param("detector",          "int",             "Detector (SCA) number",
                         IMPLEMENTED, "diffimages.sca of the measured epoch", attr="sca"),
-    Param("dataset",           "string",          "RAPID dataset of the measured image",
-                        IMPLEMENTED, "the packet job's dataset (the forced table keeps none, "
-                                     "and the window reads only its job's dataset)"),
+    # Out of 00.10 with diaSource's dataset (Emily, 2026-12-09).
+    # Param("dataset",           "string",          "RAPID dataset of the measured image",
+    #                     IMPLEMENTED, "the packet job's dataset (the forced table keeps none, "
+    #                                  "and the window reads only its job's dataset)"),
 
     # --- Position ---
     Param("ra",                "double",          "Right ascension of forced measurement position; ICRS [deg]",
@@ -692,8 +694,9 @@ SS_MATCH_PARAMS = (
                         IMPLEMENTED, _SS_SRC),
     Param("pa",            "float",            "Position angle from the triggering source to the object, East of North [deg]",
                         IMPLEMENTED, _SS_SRC),
-    Param("magV",          ["null", "float"],  "Predicted V-band magnitude from MPC H/G (null=no catalogued H) [mag]",
-                        IMPLEMENTED, _SS_SRC + " (predVMag in 00.09)", attr="predvmag"),
+    # predVMag, not magV: the "pred" says it is a prediction, not a measured magnitude (Emily, 2026-12-09)
+    Param("predVMag",      ["null", "float"],  "Predicted V-band magnitude from MPC H/G (null=no catalogued H) [mag]",
+                        IMPLEMENTED, _SS_SRC, attr="predvmag"),
 )
 
 
