@@ -52,8 +52,9 @@ The foundation verbs (foundation plan v5, milestone 0, and those added since) wr
   sets sent, held by the gate, inside their send window and unsent past it,
   its quality medians beside its dataset's earlier runs', and the input
   versions it saw; exit 1 when its ``attention`` names a reason a person
-  should look (failed or refused jobs, sets unsent past their window,
-  unaccounted keys), else 2 while work is ``outstanding`` (jobs launched or
+  should look (failed jobs, bindings refused under the live run, sets
+  unsent past their window, unaccounted keys; a run that is not live
+  publishing unbound is not one), else 2 while work is ``outstanding`` (jobs launched or
   running, sets inside their window), so a caller asks again, else 0;
 - ``job local --run --stage --scope JSON [--inputs JSON] [--expects JSON]``
   records a job and runs it; ``job run --job <id>``
@@ -107,7 +108,8 @@ The foundation verbs (foundation plan v5, milestone 0, and those added since) wr
   saying it drained on request with the counts left; ``--once``, ``--stage``
   and ``--dry-run`` do not take the signal as a drain; a loop whose pass
   drains prints, as its last stdout line, ``{"account": ...}``, the run's
-  account as ``run account`` gives it, and exits with its own code;
+  account as ``run account`` gives it, and exits with its own code (an
+  account that cannot be read is one stderr line, and the same code);
   a ``--local`` pass reports ``held_sets``,
   the run's unsent official packet sets the quality gate holds
   (``rapidpipe.foundation.gate``), with the metric and value; ``--job-queue``
@@ -1015,9 +1017,19 @@ def _loop(args: argparse.Namespace) -> int:
 
 
 def _print_account(connect_fn, run: int) -> None:
-    """A drained loop's last stdout line: ``{"account": ...}``, the run's account as ``run account`` gives it."""
-    with connect_fn() as conn:
-        print(json.dumps({"account": run_account.account(conn, run)}, sort_keys=True, default=str), flush=True)
+    """A drained loop's last stdout line: ``{"account": ...}``, the run's account as ``run account`` gives it.
+
+    The account never changes the loop: if it cannot be read, for any reason, one stderr line says
+    so and why, and the loop exits with its own code.
+    """
+    try:
+        with connect_fn() as conn:
+            report = run_account.account(conn, run)
+    except Exception as error:  # noqa: BLE001 - the loop's outcome is its own, whatever the account met
+        sys.stderr.write(f"rapidpipe loop: run {run}'s account could not be read ({type(error).__name__}: "
+                         f"{error}); 'rapidpipe run account --run {run}' asks again\n")
+        return
+    print(json.dumps({"account": report}, sort_keys=True, default=str), flush=True)
 
 
 def _nothing_admitted(args: argparse.Namespace, intake: dict, selection: loop.Selection, s3: Any) -> str:

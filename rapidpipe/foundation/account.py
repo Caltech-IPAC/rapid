@@ -10,11 +10,17 @@ of the field-split or date-split products, a file, the topic or Batch.
 
 :func:`account` returns one dict:
 
+- ``live``: whether the run holds its survey and dataset's live binding. A run
+  that is not live publishes its rows unbound, which is what such a run is for
+  (``job run`` exits 0 for it, ``reprocess`` chains by job): its jobs refused
+  only for that (:data:`rapidpipe.foundation.publish.NOT_LIVE`) are counted
+  ``unbound``, never as failures. Under the live run a refused binding is a
+  failure whatever its reason.
 - ``jobs``: per stage, the jobs by state (``launched``, ``running``,
   ``published``, ``failed``) with ``refused`` (published, its binding refused)
-  counted apart from ``published``; and ``failures``, the failed and refused
-  jobs grouped by stage and the start of their ``refusal`` (:func:`refusal_group`),
-  each group's count and one example job.
+  and ``unbound`` counted apart from ``published``; and ``failures``, the
+  failed and refused jobs grouped by stage and the start of their ``refusal``
+  (:func:`refusal_group`), each group's count and one example job.
 - ``completeness``, expected against recorded (:func:`completeness`):
   ``inputs``, every L2 key the run's published intake jobs wrote, counted by
   what it became (:data:`INPUT_OUTCOMES`); and ``differences``, every L2 key
@@ -27,15 +33,17 @@ of the field-split or date-split products, a file, the topic or Batch.
   window or past it), ``in_window`` (``publish_kafka.settling_sets`` the gate
   would send) and ``unsent_past_window`` (``publish_kafka.unpublished_sets``
   the gate would send), with up to :data:`EXAMPLES` jobs of the last two kinds.
+- ``compared_with``: the earlier runs the next two parts compare against, the
+  dataset's :data:`EARLIER_RUNS` most recent runs of lower id with a published
+  job.
 - ``quality``: per stage and ``job_metrics`` metric, the median over this
-  run's published jobs and over the dataset's earlier runs' (lower run id)
-  published jobs of the stage, ``None`` when there is no earlier one. Numbers
-  only: nothing here judges them.
+  run's published jobs and over the ``compared_with`` runs' published jobs of
+  the stage, ``None`` when there is none. Numbers only: nothing here judges them.
 - ``inputs_seen``: what the intake jobs' manifests record of each L2 file's
   origin (``romancal``, the calibration software version the file names;
   ``pixel_area_map`` and ``distortion``, the CRDS references the job used),
-  each value of this run with its count of files and whether the dataset's
-  earlier runs saw it (``new``). ``None`` is a file that recorded none.
+  each value of this run with its count of files and whether a
+  ``compared_with`` run recorded it (``new`` when none did). ``None`` is a file that recorded none.
 - ``attention``: plain reasons the run needs a person (:func:`attention`),
   and ``outstanding``: plain reasons its work is not finished
   (:func:`outstanding`).
@@ -70,16 +78,22 @@ import psycopg2.extras
 
 from rapidpipe.exitcodes import ExitCode
 from rapidpipe.foundation import gate, loop, publish_kafka
+from rapidpipe.foundation.publish import NOT_LIVE
 
 #: The most examples a category lists.
 EXAMPLES = 10
+#: How many of the dataset's earlier runs the quality medians and the input versions compare against:
+#: the most recent ones with a published job. The read must not grow with a dataset's whole history,
+#: and ``flight`` is one dataset for every program, for the life of the mission.
+EARLIER_RUNS = 5
 #: What an L2 key the run took in became, in the order the account reports them.
 INPUT_OUTCOMES = ("difference_published", "difference_by_another_run", "difference_outstanding",
                   "difference_failed", "reference_epoch", "reference_outstanding", "reference_failed",
-                  "no_reference", "not_yet_planned", "no_difference", "intake_refused", "unaccounted")
+                  "reference_unbound", "no_reference", "not_yet_planned", "no_difference", "difference_unbound",
+                  "intake_unbound", "intake_refused", "unaccounted")
 #: What a run's published difference's packet set became.
 DIFFERENCE_OUTCOMES = ("packet_set_published", "packet_set_by_another_run", "packet_outstanding",
-                       "packet_failed", "not_yet_planned", "unaccounted")
+                       "packet_failed", "packet_unbound", "not_yet_planned", "unaccounted")
 #: The manifest fields of an intake job that record its file's origin.
 ORIGIN = {"romancal": ("provenance", "romancal"), "pixel_area_map": ("pixel_area_map", "name"),
           "distortion": ("wcs", "distortion")}
@@ -95,44 +109,57 @@ def refusal_group(refusal: str | None) -> str:
     return re.sub(r"\d+", "N", (refusal or "no refusal recorded").split(":", 1)[0][:80])
 
 
-def jobs_summary(jobs: list[dict]) -> dict:
-    """``jobs``' counts by stage and state, ``refused`` apart, and their failures grouped.
+def _unbound(job: dict, unbound: str | None) -> bool:
+    """Whether ``job`` was published unbound only because its run is not live (``unbound`` its refusal)."""
+    return unbound is not None and job["state"] == "published" and job.get("refusal") == unbound
+
+
+def jobs_summary(jobs: list[dict], unbound: str | None = None) -> dict:
+    """``jobs``' counts by stage and state, ``refused`` and ``unbound`` apart, and their failures grouped.
 
     Parameters
     ----------
     jobs : list of dict
         Each with ``id``, ``stage``, ``state`` and ``refusal``.
+    unbound : str or None
+        Under a run that is not live, the refusal of a job published unbound for that alone
+        (:data:`rapidpipe.foundation.publish.NOT_LIVE`): such a job is ``unbound``, not a failure.
 
     Returns
     -------
     dict
-        ``{"stages": {stage: {launched, running, published, failed, refused}}, "failures":
+        ``{"stages": {stage: {launched, running, published, failed, refused, unbound}}, "failures":
         [{"stage", "refusal", "jobs", "example"}]}``, the groups largest first.
     """
     stages: dict[str, Counter] = defaultdict(Counter)
     groups: dict[tuple[str, str], list[int]] = defaultdict(list)
     for job in jobs:
+        if _unbound(job, unbound):
+            stages[job["stage"]]["unbound"] += 1
+            continue
         refused = job["state"] == "published" and bool(job.get("refusal"))
         stages[job["stage"]]["refused" if refused else job["state"]] += 1
         if refused or job["state"] == "failed":
             groups[job["stage"], refusal_group(job.get("refusal"))].append(job["id"])
-    states = ("launched", "running", "published", "failed", "refused")
+    states = ("launched", "running", "published", "failed", "refused", "unbound")
     return {"stages": {stage: {s: counts[s] for s in states} for stage, counts in sorted(stages.items())},
             "failures": [{"stage": stage, "refusal": text, "jobs": len(ids), "example": min(ids)}
                          for (stage, text), ids in sorted(groups.items(), key=lambda kv: (-len(kv[1]), kv[0]))]}
 
 
-def _outcome(jobs: list[dict]) -> str | None:
-    """The run's jobs at one key: ``published`` (bound), else ``outstanding``, else ``failed``; ``None``
-    without one."""
+def _outcome(jobs: list[dict], unbound: str | None) -> str | None:
+    """The run's jobs at one key: ``published`` (bound), else ``outstanding``, else ``unbound``
+    (:func:`_unbound`), else ``failed``; ``None`` without one."""
     if any(j["state"] == "published" and not j.get("refusal") for j in jobs):
         return "published"
     if any(j["state"] in loop.PENDING for j in jobs):
         return "outstanding"
+    if any(_unbound(j, unbound) for j in jobs):
+        return "unbound"
     return "failed" if jobs else None
 
 
-def completeness(jobs: list[dict], l2rows: list[dict], snap: Any) -> dict:
+def completeness(jobs: list[dict], l2rows: list[dict], snap: Any, unbound: str | None = None) -> dict:
     """What each L2 key the run took in became, and each of its published differences' packet set.
 
     Pure: reads only its arguments.
@@ -146,6 +173,10 @@ def completeness(jobs: list[dict], l2rows: list[dict], snap: Any) -> dict:
         ``fid``, ``field``, ``mjdobs``, ``job``.
     snap : loop.Snapshot
         The loop's snapshot of the run (its dataset's open bindings and the run's settings).
+    unbound : str or None
+        As for :func:`jobs_summary`: under a run that is not live, a job published unbound for
+        that alone makes its key ``intake_unbound``, ``reference_unbound``, ``difference_unbound``
+        or ``packet_unbound``, not a failure.
 
     Returns
     -------
@@ -171,12 +202,14 @@ def completeness(jobs: list[dict], l2rows: list[dict], snap: Any) -> dict:
 
     def input_outcome(key: tuple[int, int, int], written: list[dict]) -> str:
         if key not in snap.l2:
+            if all(_unbound(mine.get(r["job"], {"state": None}), unbound) for r in written):
+                return "intake_unbound"
             refused = all(mine.get(r["job"], {}).get("refusal") for r in written)
             return "intake_refused" if refused else "unaccounted"
         official = snap.diffs.get(key)
         if official is not None:
             return "difference_published" if official in mine else "difference_by_another_run"
-        done = _outcome(at["difference", *key])
+        done = _outcome(at["difference", *key], unbound)
         if done == "published":         # the run's bound difference, its binding since closed
             return "unaccounted"
         if done is not None:
@@ -186,8 +219,8 @@ def completeness(jobs: list[dict], l2rows: list[dict], snap: Any) -> dict:
             return "reference_epoch"
         field, fid = row["field"], key[2]
         if (field, fid) not in snap.refs:
-            made = _outcome(at["reference", field, fid])
-            if made in ("outstanding", "failed"):
+            made = _outcome(at["reference", field, fid], unbound)
+            if made in ("outstanding", "failed", "unbound"):
                 return f"reference_{made}"
             return "not_yet_planned" if pending else "no_reference"
         return "not_yet_planned" if pending else "no_difference"
@@ -196,8 +229,8 @@ def completeness(jobs: list[dict], l2rows: list[dict], snap: Any) -> dict:
         official = snap.packets.get(key)
         if official is not None:
             return "packet_set_published" if official in mine else "packet_set_by_another_run"
-        done = _outcome(at["packet", *key])
-        if done in ("outstanding", "failed"):
+        done = _outcome(at["packet", *key], unbound)
+        if done in ("outstanding", "failed", "unbound"):
             return f"packet_{done}"
         return "not_yet_planned" if pending and done is None else "unaccounted"
 
@@ -274,30 +307,38 @@ def delivery(conn, run: int, settings: dict) -> dict:
             "examples": {"held": held[:EXAMPLES], "unsent_past_window": unsent[:EXAMPLES]}}
 
 
-def quality(cur, run: int, dataset: str) -> dict:
-    """Per stage and metric, this run's median and the dataset's earlier runs' (``None`` without one)."""
+def earlier_runs(cur, run: int, dataset: str) -> list[int]:
+    """The dataset's :data:`EARLIER_RUNS` most recent runs of lower id than ``run`` with a published job,
+    newest first."""
+    cur.execute("SELECT r.id FROM runs r WHERE r.dataset = %s AND r.id < %s AND EXISTS"
+                " (SELECT 1 FROM jobs j WHERE j.run = r.id AND j.state = 'published')"
+                " ORDER BY r.id DESC LIMIT %s", (dataset, run, EARLIER_RUNS))
+    return [r["id"] for r in cur.fetchall()]
+
+
+def quality(cur, run: int, earlier: list[int]) -> dict:
+    """Per stage and metric, this run's median and the ``earlier`` runs' (``None`` without one)."""
     rows = _rows(cur, "SELECT stage, metric,"
                       " percentile_cont(0.5) WITHIN GROUP (ORDER BY value) FILTER (WHERE run = %(run)s) AS run,"
                       " count(*) FILTER (WHERE run = %(run)s) AS jobs,"
-                      " percentile_cont(0.5) WITHIN GROUP (ORDER BY value) FILTER (WHERE run < %(run)s) AS earlier,"
-                      " count(*) FILTER (WHERE run < %(run)s) AS earlier_jobs"
-                      " FROM job_metrics WHERE dataset = %(dataset)s AND run <= %(run)s AND state = 'published'"
+                      " percentile_cont(0.5) WITHIN GROUP (ORDER BY value) FILTER (WHERE run <> %(run)s) AS earlier,"
+                      " count(*) FILTER (WHERE run <> %(run)s) AS earlier_jobs"
+                      " FROM job_metrics WHERE run = ANY(%(runs)s) AND state = 'published'"
                       " GROUP BY stage, metric HAVING count(*) FILTER (WHERE run = %(run)s) > 0"
-                      " ORDER BY stage, metric", {"run": run, "dataset": dataset})
+                      " ORDER BY stage, metric", {"run": run, "runs": [run, *earlier]})
     out: dict[str, dict] = defaultdict(dict)
     for r in rows:
         out[r["stage"]][r["metric"]] = {k: r[k] for k in ("run", "jobs", "earlier", "earlier_jobs")}
     return dict(out)
 
 
-def inputs_seen(cur, run: int, dataset: str) -> dict:
+def inputs_seen(cur, run: int, earlier: list[int]) -> dict:
     """Per origin field of the intake manifests (:data:`ORIGIN`), this run's values, each with its
-    count of files and whether the dataset's earlier runs' intake jobs recorded it."""
+    count of files and whether an ``earlier`` run's intake jobs recorded it."""
     fields = ", ".join(f"j.manifest -> '{a}' ->> '{b}' AS {name}" for name, (a, b) in ORIGIN.items())
     rows = _rows(cur, f"SELECT j.run = %(run)s AS mine, {fields}, count(*) AS files FROM jobs j"
-                      " JOIN runs r ON r.id = j.run WHERE r.dataset = %(dataset)s AND j.run <= %(run)s"
-                      " AND j.stage = 'intake' AND j.state = 'published' GROUP BY 1, " +
-                      ", ".join(str(i + 2) for i in range(len(ORIGIN))), {"run": run, "dataset": dataset})
+                      " WHERE j.run = ANY(%(runs)s) AND j.stage = 'intake' AND j.state = 'published' GROUP BY 1, " +
+                      ", ".join(str(i + 2) for i in range(len(ORIGIN))), {"run": run, "runs": [run, *earlier]})
     out = {}
     for name in ORIGIN:
         earlier = {r[name] for r in rows if not r["mine"]}
@@ -321,12 +362,17 @@ def account(conn, run: int) -> dict:
         intakes = [j["id"] for j in jobs if j["stage"] == "intake" and j["state"] == "published"]
         l2rows = _rows(cur, "SELECT expid, sca, fid, field, mjdobs, job FROM l2files WHERE job = ANY(%s)",
                        (intakes,))
-        metrics = quality(cur, run, snap.dataset)
-        seen = inputs_seen(cur, run, snap.dataset)
+        earlier = earlier_runs(cur, run, snap.dataset)
+        metrics = quality(cur, run, earlier)
+        seen = inputs_seen(cur, run, earlier)
+        cur.execute("SELECT EXISTS (SELECT 1 FROM official WHERE run = %s AND closed_at IS NULL) AS live", (run,))
+        live = cur.fetchone()["live"]
     conn.commit()
-    report = {"run": run, "dataset": snap.dataset, "survey": snap.survey, "jobs": jobs_summary(jobs),
-              "completeness": completeness(jobs, l2rows, snap),
-              "delivery": delivery(conn, run, snap.settings), "quality": metrics, "inputs_seen": seen}
+    unbound = None if live else NOT_LIVE.format(run=run)
+    report = {"run": run, "dataset": snap.dataset, "survey": snap.survey, "live": live,
+              "jobs": jobs_summary(jobs, unbound), "completeness": completeness(jobs, l2rows, snap, unbound),
+              "delivery": delivery(conn, run, snap.settings), "compared_with": earlier, "quality": metrics,
+              "inputs_seen": seen}
     report["attention"] = attention(report)
     report["outstanding"] = outstanding(report)
     return report

@@ -8,6 +8,9 @@ is pending, else ``no_difference`` (no error) or, for a published difference
 with no packet set, ``unaccounted``; failed and refused jobs are grouped by
 the start of their refusal with one example each; the exit status is 1 with
 anything under ``attention``, else 2 with anything ``outstanding``, else 0.
+Under a run that is not live a job published unbound for that alone is
+``unbound`` and its key ``*_unbound``, never a failure or attention; under
+the live run the same refusal is a refused binding and needs attention.
 The database reads are tests/db/test_account.py's.
 """
 
@@ -104,7 +107,8 @@ def test_failures_are_grouped_by_the_start_of_their_refusal_with_one_example():
             job(8, "packet", "published", "job 8 loaded no packets rows"),
             job(7, "packet", "running"), job(6, "packet")]
     got = account.jobs_summary(jobs)
-    assert got["stages"]["packet"] == {"launched": 0, "running": 1, "published": 1, "failed": 0, "refused": 2}
+    assert got["stages"]["packet"] == {"launched": 0, "running": 1, "published": 1, "failed": 0, "refused": 2,
+                                         "unbound": 0}
     assert got["failures"] == [
         {"stage": "difference", "refusal": "Batch FAILED", "jobs": 2, "example": 3},
         {"stage": "packet", "refusal": "job N loaded no packets rows", "jobs": 2, "example": 8}]
@@ -127,3 +131,49 @@ def test_the_exit_is_1_with_attention_else_2_while_work_is_outstanding_else_0():
     for pending in ({"running": 1}, {"in_window": 1}):
         r = report(**pending)
         assert account.exit_status(r) == ExitCode.INCOMPLETE and r["attention"] == []
+
+
+NOT_LIVE = "run 3 is not live for its survey and dataset"
+
+
+def unbound_world():
+    """A run's intake, reference, difference and packet each published with the not-live refusal,
+    and one difference that failed on its own account."""
+    jobs = [job(101, "intake", refusal=NOT_LIVE, dataset="D", file="stem1", expid=1),
+            job(102, "intake", dataset="D", file="stem2", expid=2),
+            job(301, "reference", refusal=NOT_LIVE, field=90, fid=FID, sca=SCA),
+            job(202, "difference", refusal=NOT_LIVE, expid=2, sca=SCA, fid=FID),
+            job(203, "difference", state="failed", refusal="MissingReference: x", expid=3, sca=SCA, fid=FID),
+            job(103, "intake", dataset="D", file="stem3", expid=3),
+            job(104, "intake", dataset="D", file="stem4", expid=4),
+            job(205, "difference", expid=5, sca=SCA, fid=FID),
+            job(405, "packet", refusal=NOT_LIVE, expid=5, sca=SCA, fid=FID)]
+    rows = [l2(1, 101), l2(2, 102), l2(3, 103), l2(4, 104, field=90)]
+    snap = snapshot(l2={key(e): {"field": 90 if e == 4 else 7, "mjdobs": 61000.0} for e in (2, 3, 4)},
+                    refs={(7, FID): 900}, diffs={key(5): 205})
+    return jobs, rows, snap
+
+
+def test_under_a_run_that_is_not_live_jobs_published_unbound_are_counted_apart_and_need_no_attention():
+    jobs, rows, snap = unbound_world()
+    summary = account.jobs_summary(jobs, NOT_LIVE)
+    assert summary["stages"]["difference"] == {"launched": 0, "running": 0, "published": 1, "failed": 1,
+                                               "refused": 0, "unbound": 1}
+    assert [g["refusal"] for g in summary["failures"]] == ["MissingReference"]   # the unbound ones are none
+    got = account.completeness(jobs, rows, snap, NOT_LIVE)
+    assert {k: v for k, v in got["inputs"].items() if v and k != "examples"} == {
+        "intake_unbound": 1, "difference_unbound": 1, "difference_failed": 1, "reference_unbound": 1}
+    assert got["differences"]["packet_unbound"] == 1 and got["differences"]["unaccounted"] == 0
+    r = {"jobs": summary, "completeness": got, "delivery": {"unsent_past_window": 0, "in_window": 0}}
+    assert account.attention(r) == ["1 difference jobs failed and 0 were refused their binding"]
+
+
+def test_under_the_live_run_the_same_refusals_are_refused_bindings_and_need_attention():
+    jobs, rows, snap = unbound_world()
+    summary = account.jobs_summary(jobs)
+    assert (summary["stages"]["difference"]["refused"], summary["stages"]["difference"]["unbound"]) == (1, 0)
+    got = account.completeness(jobs, rows, snap)
+    assert (got["inputs"]["intake_refused"], got["inputs"]["intake_unbound"], got["inputs"]["difference_failed"],
+            got["differences"]["packet_failed"]) == (1, 0, 2, 1)
+    r = {"jobs": summary, "completeness": got, "delivery": {"unsent_past_window": 0, "in_window": 0}}
+    assert len(account.attention(r)) == 4         # intake, reference, difference and packet

@@ -6,7 +6,10 @@ difference still running, a set the quality gate holds and a set unsent past
 its send window reports each in its own category; the failure and the unsent
 set are under ``attention`` and the running job under ``outstanding``, so the
 exit status is 1; its quality medians stand beside the dataset's earlier
-run's, and an input version the earlier run never recorded is ``new``. Run by
+run's, and an input version the earlier run never recorded is ``new``. Under
+a run that is not live, its jobs published unbound are counted ``unbound`` and
+need no attention. The comparison reads the dataset's five most recent earlier
+runs with a published job and names them; a sixth-oldest is not read. Run by
 foundation.yml against database/schema.sql.
 """
 
@@ -18,16 +21,21 @@ from psycopg2.extras import Json
 
 from rapidpipe.exitcodes import ExitCode
 from rapidpipe.foundation import account, publish_kafka
+from rapidpipe.foundation.publish import NOT_LIVE
 from tests.db.foundation_helpers import register_datasets
 
 D, SCA, FID, FIELD = "D", 1, 1, 7
 FATAL = 1 << 13                     # usable fraction, in the shipped [gate] fatal mask
 
 
-def _run(cur) -> int:
+def _run(cur, live: bool = False) -> int:
     cur.execute("INSERT INTO runs (who, why, revision, settings, survey, dataset)"
                 " VALUES ('t', 't', 'r', '{}', 'S', %s) RETURNING id", (D,))
-    return cur.fetchone()[0]
+    run = cur.fetchone()[0]
+    if live:
+        cur.execute("INSERT INTO official (run, survey, dataset, opened_group, opened_by, opened_why)"
+                    " VALUES (%s, 'S', %s, 1, 't', 't')", (run, D))
+    return run
 
 
 def _job(cur, run: int, stage: str, scope: dict, state: str = "published", refusal: str | None = None,
@@ -94,7 +102,7 @@ def test_each_case_of_a_small_run_lands_in_its_category(connect):
              manifest={"provenance": {"romancal": "0.19.0"}})
         _job(cur, earlier, "difference", {"expid": 99, "sca": SCA, "fid": FID},
              manifest={"metrics": {"usable_fraction": 0.5}})
-        run = _run(cur)
+        run = _run(cur, live=True)
         for expid in range(1, 6):
             _intake(cur, run, expid, "0.19.0" if expid == 1 else "0.20.0")
         reference = _job(cur, run, "reference", {"field": FIELD, "fid": FID, "sca": SCA})
@@ -110,6 +118,7 @@ def test_each_case_of_a_small_run_lands_in_its_category(connect):
 
     got = account.account(conn, run)
 
+    assert got["live"] is True and got["compared_with"] == [earlier]
     inputs = got["completeness"]["inputs"]
     assert (inputs["difference_published"], inputs["difference_failed"], inputs["difference_outstanding"],
             inputs["unaccounted"]) == (3, 1, 1, 0)
@@ -119,7 +128,7 @@ def test_each_case_of_a_small_run_lands_in_its_category(connect):
             delivery["in_window"]) == (3, 1, 1, 1, 0)
     assert delivery["examples"] == {"held": [held], "unsent_past_window": [unsent]}
     assert got["jobs"]["stages"]["difference"] == {"launched": 0, "running": 1, "published": 3, "failed": 1,
-                                                   "refused": 0}
+                                                   "refused": 0, "unbound": 0}
     assert got["jobs"]["failures"] == [{"stage": "difference", "refusal": "Batch FAILED", "jobs": 1,
                                         "example": failed}]
     usable = got["quality"]["difference"]["usable_fraction"]
@@ -128,3 +137,49 @@ def test_each_case_of_a_small_run_lands_in_its_category(connect):
                                               {"value": "0.20.0", "files": 4, "new": True}]
     assert len(got["attention"]) == 2 and got["outstanding"] == ["1 jobs are launched or running"]
     assert account.exit_status(got) == ExitCode.FAILURE
+
+
+def test_a_run_that_is_not_live_publishing_unbound_needs_no_attention(connect):
+    conn = connect()
+    with conn.cursor() as cur:
+        register_datasets(cur, D)
+        run = _run(cur)
+        intake = _job(cur, run, "intake", {"dataset": D, "file": "stem1", "expid": 1},
+                      refusal=NOT_LIVE.format(run=run))
+        cur.execute("UPDATE jobs SET ended = now() WHERE id = %s", (intake,))
+    conn.commit()
+    got = account.account(conn, run)
+    assert got["live"] is False
+    assert (got["jobs"]["stages"]["intake"]["unbound"], got["jobs"]["failures"]) == (1, [])
+    assert got["attention"] == [] and account.exit_status(got) == ExitCode.SUCCESS
+
+
+def test_the_comparison_reads_the_five_most_recent_earlier_runs_with_a_published_job(connect):
+    conn = connect()
+    with conn.cursor() as cur:
+        register_datasets(cur, D)
+        oldest = _run(cur)                               # the sixth most recent with a published job
+        _job(cur, oldest, "intake", {"dataset": D, "file": "a", "expid": 90},
+             manifest={"provenance": {"romancal": "0.1.0"}})
+        _job(cur, oldest, "difference", {"expid": 90, "sca": SCA, "fid": FID},
+             manifest={"metrics": {"usable_fraction": 100.0}})
+        compared = []
+        for n in range(6):
+            earlier = _run(cur)
+            if n == 2:                                   # no published job: not counted among the five
+                _job(cur, earlier, "difference", {"expid": 91, "sca": SCA, "fid": FID}, "failed", "x: y")
+                continue
+            _job(cur, earlier, "difference", {"expid": 92 + n, "sca": SCA, "fid": FID},
+                 manifest={"metrics": {"usable_fraction": 0.5}})
+            compared.append(earlier)
+        run = _run(cur, live=True)
+        _job(cur, run, "intake", {"dataset": D, "file": "b", "expid": 1},
+             manifest={"provenance": {"romancal": "0.1.0"}})
+        _job(cur, run, "difference", {"expid": 1, "sca": SCA, "fid": FID},
+             manifest={"metrics": {"usable_fraction": 0.9}})
+    conn.commit()
+    got = account.account(conn, run)
+    assert got["compared_with"] == sorted(compared, reverse=True) and oldest not in got["compared_with"]
+    usable = got["quality"]["difference"]["usable_fraction"]
+    assert (usable["earlier"], usable["earlier_jobs"]) == (0.5, 5)
+    assert got["inputs_seen"]["romancal"] == [{"value": "0.1.0", "files": 1, "new": True}]

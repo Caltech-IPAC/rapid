@@ -116,6 +116,10 @@ DATE_SCA_CHILDREN = frozenset({"sources", "xsources"})
 #: object's), loaded by ``COPY``.
 FIELD_CHILDREN = frozenset({"objects", "memberships", "xobjects", "xmemberships", "packets", "forced"})
 
+#: The refusal of a job published under a run that is not live: its rows published unbound, as such a
+#: run's are meant to be (``rapidpipe.foundation.account`` tells it from a failure by this text).
+NOT_LIVE = "run {run} is not live for its survey and dataset"
+
 #: Every product table whose rows live in child tables.
 CHILDREN = DATE_SCA_CHILDREN | FIELD_CHILDREN
 
@@ -481,7 +485,7 @@ def _bind(cur, job_id: int, run: int, loaded: dict[str, int], empty_ok: set[str]
             raise Refused(f"job {job_id} loaded no {', '.join(empty)} rows and its stage"
                           " did not declare them empty_ok")
         if not live:
-            raise Refused(f"run {run} is not live for its survey and dataset")
+            raise Refused(NOT_LIVE.format(run=run))
         group = [{"close": binding, "open": {"product": product, "key": key, "job": job_id}}
                  for product, key, binding in expects]
         group_id = apply(cur, group, "publisher", f"automatic binding of job {job_id}")

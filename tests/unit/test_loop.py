@@ -100,8 +100,8 @@ last stderr line the drain and its counts; a ``--local`` loop asked
 mid-job runs the pass's packet and nothing else; ``--once``, ``--stage``
 and ``--dry-run`` take no drain, and no loop touches SIGTERM or SIGINT;
 the help describes the drain and no send. A loop whose pass drains prints
-the run's account last and keeps its own exit code; a ``--once`` pass that
-does not drain prints none.
+the run's account last and keeps its own exit code, also when the account
+cannot be read; a ``--once`` pass that does not drain prints none.
 """
 
 from __future__ import annotations
@@ -125,6 +125,10 @@ SETTINGS = {"intake": {"source_root": "s3://bucket/l2/", "unsigned": True},
             "reference": {"selection": {"min_frames": 2}},
             "packet": {"forced_window_days": 30.0, "gaia_match": True, "ned_match": False,
                        "lvs_match": False, "ss_match": False}, "kafka": {}}
+
+
+#: The loop's own account printer, before the fixture below stands in for it.
+PRINT_ACCOUNT = cli._print_account
 
 
 @pytest.fixture(autouse=True)
@@ -334,6 +338,32 @@ def test_drained_pass_exits_zero_and_prints_the_runs_account_last(monkeypatch, c
                      "--job-definition", "jd", "--interval", "0"])
     assert code == ExitCode.SUCCESS and accounts == [12]
     assert '"drained": true' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("state, code", [("published", ExitCode.SUCCESS), ("failed", ExitCode.FAILURE)])
+def test_an_account_that_cannot_be_read_leaves_the_loops_exit_code_as_it_was(monkeypatch, capsys, state, code):
+    k1 = (expid(1, 1, 1), 8, 8)
+    done = snap(published_stems={stem(1, 1, 1)}, l2={k1: l2row(7, 1.0, 20, stem=stem(1, 1, 1))}, refs={(7, 8): 30},
+                diffs={k1: 41}, sources={k1: 41}, packets={k1: 90},
+                jobs=[{"id": 90, "stage": "packet", "state": state, "refusal": None,
+                       "scope": {"expid": k1[0], "sca": 8, "fid": 8}}])
+
+    def unreadable(conn, run):
+        raise RuntimeError("the database went away")
+    monkeypatch.setattr(cli, "_print_account", PRINT_ACCOUNT)
+    monkeypatch.setattr(cli.run_account, "account", unreadable)
+    monkeypatch.setattr(loop, "snapshot", lambda conn, run: done)
+    monkeypatch.setattr(cli, "connect", lambda **kw: contextlib.nullcontext(None))
+    monkeypatch.setattr(cli.foundation, "run_show", lambda conn, run: {"settings": SETTINGS})
+    monkeypatch.setattr(cli.storage, "s3_client", lambda unsigned=False: Pages([stem(1, 1, 1) + "_cal.asdf"]))
+    monkeypatch.setattr(cli.launch, "batch_client", lambda: Batch({}))
+    monkeypatch.setattr(loop, "reconcile", lambda conn, run, client, *a: {"retrying": []})
+    monkeypatch.setattr(loop.attempts, "run_entries", lambda conn, run: [])
+    assert cli.main(["loop", "--run", "12", "--filters", "F146", "--scas", "8", "--pointings", "001_0001",
+                     "--job-definition", "jd", "--interval", "0"]) == code
+    out, err = capsys.readouterr()
+    assert "run 12's account could not be read (RuntimeError: the database went away)" in err
+    assert '"account"' not in out and json.loads(out.splitlines()[-1])["drained"]
 
 
 @pytest.mark.parametrize("listed, code", [([], ExitCode.USAGE), ([stem(1, 1, 1)], ExitCode.SUCCESS)],
