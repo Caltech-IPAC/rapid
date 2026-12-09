@@ -1419,9 +1419,9 @@ def associate(job: JobContext, sources: pa.Table, image_field: int) -> tuple[lis
     fluxerr >= min_snr``), wherever on the image they fall, are grouped by
     their own field; one short read of the dataset's objects, of every run,
     in every such field and its neighbours (:data:`OBJECTS_SQL`), recorded exactly as the
-    founding jobs it saw per field (the manifest's ``reads``, one
-    ``objects`` input per field and job, which the publisher records in
-    ``job_inputs``); then
+    founding jobs it saw (the manifest's ``reads``, one ``objects`` input
+    per founding job, keyed by the dataset, which the publisher records in
+    ``job_inputs``; :func:`catalog_reads`); then
     :func:`rapidpipe.science.crossmatch.memory.associate_epoch`, each source
     matched against its field's and the neighbours' objects and founding in
     its own field. Writes ``objects.parquet`` (founded here, each with its
@@ -1457,10 +1457,7 @@ def associate(job: JobContext, sources: pa.Table, image_field: int) -> tuple[lis
     pq.write_table(pa.Table.from_pylist(memberships, schema=MEMBERSHIPS_SCHEMA),
                    job.path / "memberships.parquet")
     touched = {m["field"] for m in memberships}
-    reads = [{"product": "objects",
-              "key": {"dataset": job.dataset, "field": field},
-              "source_job": owner}
-             for field, owner in sorted({(field, owner) for owner, _, field, _, _ in found})]
+    reads = catalog_reads("objects", job.dataset, found)
     catalog = {"dataset": job.dataset,
                "fields": sorted(_with_neighbours(touched)), "radius": radius}
     counts = {**epoch.counts, "fields_read": len(near),
@@ -1477,7 +1474,7 @@ def xassociate(job: JobContext, xsources: pa.Table) -> tuple[list, dict, dict]:
     xsource_flags``, both signs, are matched within ``match_radius`` against
     the dataset's xobjects of every run in their fields and those fields' neighbours
     (:data:`XOBJECTS_SQL`, the read recorded as one ``xobjects`` input per
-    field and founding job), each founding in its own field with its
+    founding job, :func:`catalog_reads`), each founding in its own field with its
     ``fluxap`` as ``flux0``. Writes ``xobjects.parquet`` and
     ``xmemberships.parquet`` under ``job.path`` (each membership filed under
     its xobject's field); returns the manifest's ``reads``, its ``xcatalog``
@@ -1504,14 +1501,26 @@ def xassociate(job: JobContext, xsources: pa.Table) -> tuple[list, dict, dict]:
         schema=XOBJECTS_SCHEMA), job.path / "xobjects.parquet")
     pq.write_table(pa.Table.from_pylist(memberships, schema=XMEMBERSHIPS_SCHEMA),
                    job.path / "xmemberships.parquet")
-    reads = [{"product": "xobjects",
-              "key": {"dataset": job.dataset, "field": field},
-              "source_job": owner}
-             for field, owner in sorted({(field, owner) for owner, _, field, _, _ in found})]
+    reads = catalog_reads("xobjects", job.dataset, found)
     xcatalog = {"dataset": job.dataset,
                 "fields": sorted(_with_neighbours({m["field"] for m in memberships})),
                 "radius": radius}
     return reads, xcatalog, {**epoch.counts, "fields_read": len(near)}
+
+
+def catalog_reads(product: str, dataset: str, found: list[tuple]) -> list[dict]:
+    """The manifest's ``reads`` of one catalogue read: one input per founding job it saw.
+
+    ``found`` is :data:`OBJECTS_SQL`'s or :data:`XOBJECTS_SQL`'s rows,
+    ``(job, aid, field, ra0, dec0)``. Each founding job with a row among them
+    is one ``product`` input keyed ``{"dataset": dataset}``, in job order,
+    however many fields its rows were read in (rapid_docs difference.md,
+    Association): lineage and the publisher's reconcile need the founding
+    jobs alone, and the manifest's ``association`` and ``xassociation`` count
+    the fields read (``fields_read``).
+    """
+    return [{"product": product, "key": {"dataset": dataset}, "source_job": owner}
+            for owner in sorted({row[0] for row in found})]
 
 
 def _with_neighbours(fields: set[int]) -> set[int]:
