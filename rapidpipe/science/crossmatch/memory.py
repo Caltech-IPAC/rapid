@@ -182,9 +182,9 @@ def associate_epoch(objects: dict[int, tuple[int, float, float]], sources: Itera
     """Match one epoch's accepted ``sources`` against ``objects`` as read; found in each source's field.
 
     ``objects`` maps ``aid`` to ``(founding job, ra0, dec0)``: the objects
-    of the run in every field the sources fall in and those fields'
-    neighbours, when the job read them. ``sources`` are dicts with ``sid,
-    expid, mjdobs, field, ra, dec, fluxfit``, the job's own (its id ``job``
+    of the dataset, of every run, in every field the sources fall in and
+    those fields' neighbours, when the job read them. ``sources`` are dicts
+    with ``sid, expid, mjdobs, field, ra, dec, fluxfit``, the job's own (its id ``job``
     is their source set); a founded object's job is ``job`` and its field
     the founding source's. ``flux`` names the column a membership's flux is
     taken from (``fluxap`` for the xsources, `dev`'s crossMatchXSources).

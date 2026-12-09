@@ -7,7 +7,8 @@ loses rows with children of an unknown shape is refused; the order removes
 every referencing table before the table it references; a foreign key whose
 column leads no index is listed for a transaction index; a job's attempt
 prefix reduces to its run's, and a prefix of another shape is kept whole;
-``--execute`` without a matching ``--confirm`` removes nothing and exits 64.
+``--sql`` or ``--execute`` without a matching ``--confirm``, ``--confirm``
+without either, and both together exit 64 before connecting.
 The database half is tests/db/test_delete_dataset.py.
 """
 
@@ -48,10 +49,10 @@ def _schema(*extra_tables, extra_keys=()):
 def test_each_owner_column_claims_rows_and_official_also_by_its_key():
     assert "job IN (" in dd.predicate(T("x", frozenset({"job"})))
     assert "run IN (" in dd.predicate(T("x", frozenset({"run"})))
-    assert "dataset = %(dataset)s" in dd.predicate(T("x", frozenset({"dataset"})))
+    assert "dataset = {dataset}" in dd.predicate(T("x", frozenset({"dataset"})))
     assert "key ->> 'dataset'" in dd.predicate(T("official", frozenset({"job"})))
     assert "key ->> 'dataset'" not in dd.predicate(T("job_inputs", frozenset({"job", "key"})))
-    assert dd.predicate(T("datasets", frozenset({"name"}))) == "coalesce(name = %(dataset)s, false)"
+    assert dd.predicate(T("datasets", frozenset({"name"}))) == "(name = {dataset})"
     assert dd.predicate(T("filters", frozenset({"fid", "filter"}))) is None
 
 
@@ -107,8 +108,11 @@ def test_an_attempt_prefix_reduces_to_its_run_and_any_other_is_kept_whole(prefix
 @pytest.mark.parametrize("argv", [
     ["--dataset", "D", "--execute"],
     ["--dataset", "D", "--execute", "--confirm", "E"],
+    ["--dataset", "D", "--sql", "d.sql"],
+    ["--dataset", "D", "--sql", "d.sql", "--confirm", "E"],
     ["--dataset", "D", "--confirm", "D"],
+    ["--dataset", "D", "--sql", "d.sql", "--execute", "--confirm", "D"],
 ])
-def test_execute_without_a_matching_confirm_exits_64_before_connecting(argv, monkeypatch):
+def test_sql_or_execute_without_a_matching_confirm_exits_64_before_connecting(argv, monkeypatch):
     monkeypatch.setattr(dd, "connect", lambda **_: pytest.fail("connected"))
     assert dd.main(argv) == 64

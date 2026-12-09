@@ -5,6 +5,7 @@ Run by foundation.yml against database/schema.sql; db-migrations.yml ignores it.
 
 from __future__ import annotations
 
+import importlib
 import json
 import shutil
 import threading
@@ -332,6 +333,76 @@ def test_two_founders_either_side_of_a_boundary_serialise_on_a_shared_lock_and_e
     a_conn.commit()
 
 
+def test_a_job_that_founded_nothing_publishes_while_another_holds_its_fields_lock(connect, tmp_path):
+    """A job C that read A's object and only joined it founded nothing, so it has nothing to
+    reconcile and takes no lock: while another transaction holds field 1's lock of the dataset,
+    as a founding publisher would, C publishes at its first try; its membership is on A's object,
+    its read, 150 entries long, is in job_inputs, and its reconcile is recorded as not read."""
+    holder, conn = connect(), connect()
+    run = new_run(holder)
+    a, c = new_job(holder, run), new_job(holder, run)
+    publish(holder, a, 1, _difference_attempt(tmp_path, a, [{"aid": 7, "ra0": 10.0, "dec0": -5.0}],
+                                              [_member(a, a, 7, 1)], [], fields=[1, 2]))
+    reads = [{"product": "objects", "key": {"dataset": DATASET}, "source_job": a}] * 150
+    prefix = _difference_attempt(tmp_path, c, [], [_member(c, a, 7, 1)], reads, fields=[1, 2])
+    with holder.cursor() as cur:
+        cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s), 1)", (DATASET,))
+    with conn.cursor() as cur:
+        assert object_catalog.held(cur, DATASET, [1])
+    conn.commit()
+
+    result = publish(conn, c, 1, prefix)
+
+    holder.commit()
+    assert result["published"]
+    assert result["metrics"]["publish_lock_tries"] == 1 and result["metrics"]["publish_lock_fields"] == 0
+    shown = job_show(conn, c)
+    assert shown["manifest"]["reconcile"] == {
+        "objects_between": None, "reconciled": 0, "attached_memberships": 0}
+    assert [(i["product"], i["source_job"]) for i in shown["inputs"]
+            if i["kind"] == "input"] == [("objects", a)] * 150
+    with conn.cursor() as cur:
+        cur.execute("SELECT object_job, aid, field FROM memberships WHERE job = %s", (c,))
+        assert cur.fetchall() == [(a, 7, 1)]
+        cur.execute("SELECT parent, field FROM job_fields WHERE job = %s ORDER BY 1, 2", (c,))
+        assert cur.fetchall() == [("memberships", 1)]
+    conn.commit()
+
+
+def test_a_job_that_lost_a_try_loads_under_its_locks_and_its_rows_are_there_once(
+        connect, tmp_path, monkeypatch):
+    """A founding job with a table no field lock protects (a catalogs row): its first try finds
+    its fields free, loads that table and loses the locks, so the load rolls back; its second try
+    takes the locks first and loads under them. The row is there once, the first load is reported
+    as made before the locks and the second as a step of the hold (publish-retry)."""
+    conn = connect()
+    job = new_job(conn, new_run(conn))
+    root = tmp_path / f"job-{job}" / "attempt-1"
+    write_attempt(root, {
+        "catalogs": [{"dataset": DATASET, "name": "gaia", "version": "dr3", "location": "s3://b/gaia"}],
+        "objects": [{"aid": 7, "dataset": DATASET, "field": 1, "ra0": 10.0, "dec0": -5.0}],
+        "memberships": [_member(job, job, 7, 1)]})
+    manifest = json.loads((root / "manifest.json").read_text())
+    manifest["catalog"] = {"dataset": DATASET, "fields": [1, 2], "radius": 1e-4}
+    (root / "manifest.json").write_text(json.dumps(manifest))
+    taking, order = object_catalog.try_lock, []
+
+    def try_lock(cur, dataset, fields):
+        cur.execute("SELECT count(*) FROM catalogs WHERE job = %s", (job,))
+        order.append(cur.fetchone()[0])                 # the rows loaded when the locks are tried
+        return len(order) > 1 and taking(cur, dataset, fields)
+
+    monkeypatch.setattr(object_catalog, "try_lock", try_lock)
+    monkeypatch.setattr(importlib.import_module("rapidpipe.foundation.publish"), "lock_wait",
+                        lambda tries: 0.0)
+
+    result = publish(conn, job, 1, root.as_uri())
+
+    assert result["published"] and result["metrics"]["publish_lock_tries"] == 2
+    assert order == [1, 0]              # loaded before the first try's locks, not before the second's
+    assert _count(conn, "catalogs", job) == 1 and _count(conn, "objects", job) == 1
+    assert {"publish_load_catalogs_s", "publish_hold_load_catalogs_s"} <= result["metrics"].keys()
+
 
 def _x_attempt(tmp_path, job, founded, memberships, xfounded, xmemberships, xreads, fields):
     """A difference job's catalog outputs and its xsources' (xobjects, xmemberships) with both
@@ -390,4 +461,6 @@ def test_reconcile_attaches_a_founded_xobject_to_one_founded_since_the_read(conn
     assert (owner, xaid) == (a, 7) and dra == pytest.approx(0.1e-4 + d)
     assert [(i["product"], i["source_job"]) for i in job_show(conn, c)["inputs"]
             if i["kind"] == "input"] == [("xobjects", a)]
-    assert job_show(conn, c)["manifest"]["xreconcile"]["objects_between"] == 0
+    # C founded no xobject, so its xobjects catalog was neither locked nor read.
+    assert job_show(conn, c)["manifest"]["xreconcile"] == {
+        "objects_between": None, "reconciled": 0, "attached_memberships": 0}

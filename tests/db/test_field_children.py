@@ -302,6 +302,56 @@ def test_the_reconcile_read_gives_the_dataset_s_objects_in_the_fields_founded_ou
     assert [tuple(r) for r in got] == expected
 
 
+#: The reconcile read as rapidpipe.foundation.catalog shipped it before objects_unseen and
+#: xobjects_unseen (9e45a9c6): every object of the dataset in the fields, then the jobs' filter.
+_SHIPPED_BETWEEN = ("SELECT o.job, o.{ident}, o.ra0, o.dec0, o.field FROM {table}_in(%s::integer[], %s) o"
+                    " WHERE o.job <> %s AND NOT o.job = ANY(%s::bigint[]) ORDER BY o.job, o.{ident}")
+
+
+def test_the_reconcile_read_by_founding_job_gives_the_rows_the_read_of_the_whole_fields_gave(
+        connect, tmp_path):
+    """catalog.between through job_fields against the read it replaced, on both catalogs: two
+    datasets' jobs founding in the same field children, two runs of one dataset, a job founding in
+    three fields, a field with no child, and every job as the reader with no read, each one other
+    job read and all of them read. The rows and their order are the same every time, and another
+    dataset's rows in a shared child never come back."""
+    conn = connect()
+    register_datasets(conn, DATASET, "E")
+    gbtds, hlwas, other = (create_run(conn, "tester", "t", "abc123", {}, survey, dataset)
+                           for survey, dataset in (("GBTDS", DATASET), ("HLWAS", DATASET), ("GBTDS", "E")))
+    founders, ids = {}, iter(range(1, 100))
+    for name, run, dataset, placed in (("g1", gbtds, DATASET, (7, 9)), ("g2", gbtds, DATASET, (7, 8, 9)),
+                                       ("g3", gbtds, DATASET, (8,)), ("h1", hlwas, DATASET, (7, 7, 9)),
+                                       ("e1", other, "E", (7, 9)), ("e2", other, "E", (7, 8))):
+        job = founders[name] = new_job(conn, run)
+        placed = [(next(ids), field) for field in placed]
+        publish(conn, job, 1, write_attempt(tmp_path / f"job-{job}", {
+            "objects": [{**_object(i, field), "dataset": dataset} for i, field in placed],
+            "memberships": [_member(job, i, field, i) for i, field in placed],
+            "xobjects": [{**_xobject(i, field), "dataset": dataset} for i, field in placed],
+            "xmemberships": [_xmember(job, i, field, i) for i, field in placed]}))
+    ours = [founders[name] for name in ("g1", "g2", "g3", "h1")]
+    compared = returned = 0
+    with conn.cursor() as cur:
+        for table, ident in (("objects", "aid"), ("xobjects", "xaid")):
+            for dataset, jobs in ((DATASET, ours), ("E", [founders["e1"], founders["e2"]])):
+                for me in jobs:
+                    for read in ([], *([j] for j in jobs if j != me), [j for j in jobs if j != me],
+                                 [founders["e1"]]):
+                        for fields in ([7], [9, 7], [8, 11, 7, 9, 7], [11]):
+                            got = between(cur, me, {"dataset": dataset, "fields": fields, "radius": 1.0},
+                                          read, table)
+                            cur.execute(_SHIPPED_BETWEEN.format(table=table, ident=ident),
+                                        (sorted(fields), dataset, me, read))
+                            assert got == cur.fetchall(), (table, dataset, me, read, fields)
+                            if dataset == DATASET:
+                                assert not {founders["e1"], founders["e2"], me, *read} & {r[0] for r in got}
+                            compared += 1
+                            returned += len(got)
+    conn.commit()
+    assert compared == 2 * (4 * 6 + 2 * 4) * 4 and returned > compared
+
+
 #: The packet stage's three reads as rapidpipe.stages.packet shipped them before
 #: packet_origin_rows, packet_membership_rows and packet_reuse_rows (rebuild ae3fa4a7).
 _SHIPPED_ORIGINS = ("SELECT o.{aid} AS aid, o.ra0, o.dec0 FROM {objects}_in(%s::integer[]) o"

@@ -238,9 +238,12 @@ CREATE INDEX official_opened_group_idx ON official (opened_group);
 CREATE INDEX official_closed_group_idx ON official (closed_group);
 
 -- A job's inputs, chosen at launch, or recorded at its read by the publisher
--- from the manifest's `reads` (a difference job's object catalog: one
--- `objects` row per founding job whose objects it read; a packet job's
--- members and forced window):
+-- from the manifest's `reads` (a difference job's object catalogs: one
+-- `objects` or `xobjects` row per founding job whose objects it read, keyed
+-- by the dataset alone, whatever fields it read them in, rapid_docs
+-- decision-catalog-reads-by-job; rows recorded before it hold one per field
+-- and founding job, keyed by dataset and field; a packet job's members and
+-- forced window):
 --   input     a set the job reads (product, key, source_job)
 --   expects   per output key, the open binding the job expects to replace
 --             (binding), or none (binding null)
@@ -254,7 +257,11 @@ CREATE TABLE job_inputs (
     binding bigint REFERENCES official (id)
 );
 
-CREATE INDEX job_inputs_job_idx ON job_inputs (job, kind);
+-- A job's inputs, of one kind or of one kind and product: the packet stage's
+-- reference and PSF lookups (JOB_REFERENCES_SQL, IMAGE_PSFS_SQL) over hundreds
+-- of jobs reach only their product's rows, not every row those jobs own; a
+-- lookup by job, or by job and kind, uses its leading columns.
+CREATE INDEX job_inputs_job_product_idx ON job_inputs (job, kind, product);
 CREATE INDEX job_inputs_source_job_idx ON job_inputs (source_job);
 
 -- The exposure ids: the producer's own name for an exposure, unique within a
@@ -817,6 +824,10 @@ CREATE TABLE job_fields (
     PRIMARY KEY (job, parent, field)
 );
 
+-- The jobs that filed rows of a table under a field, for the publisher's
+-- reconcile read (field_unseen_rows below): the primary key leads with the job.
+CREATE INDEX job_fields_field_idx ON job_fields (parent, field, job);
+
 -- Reference catalogs as products: Gaia, NED, NED-LVS, solar-system predictions.
 CREATE TABLE catalogs (
     job bigint NOT NULL REFERENCES jobs (id),
@@ -1028,6 +1039,46 @@ BEGIN
 END
 $$;
 
+-- field_dataset_rows of the jobs other than `own` and `seen` only: the
+-- publisher's reconcile read, the dataset's objects in a difference job's
+-- locked fields founded by jobs outside its recorded read. The founding jobs
+-- of each field come from job_fields, which the publisher writes in the
+-- transaction that loads a job's rows, so a row in a field's child always has
+-- its job's entry for that field; they are cut to the dataset's by each job's
+-- run (a job's objects carry its run's dataset), and each child is then read
+-- by job, with the dataset's filter kept. The work follows what was founded
+-- outside the read, where field_dataset_rows with the jobs filtered by its
+-- caller held the dataset's whole catalog of those fields (run 313,
+-- 2026-12-05). One statement, so one snapshot, as the function is STABLE.
+CREATE FUNCTION field_unseen_rows(parent anyelement, fields integer[], dataset text,
+                                  own bigint, seen bigint[])
+RETURNS SETOF anyelement
+LANGUAGE plpgsql STABLE AS $$
+DECLARE
+    tab text := (SELECT t.typname FROM pg_type t WHERE t.oid = pg_typeof(parent));
+    filed integer;
+    founders bigint[];
+    child text;
+BEGIN
+    FOR filed, founders IN
+        SELECT f.field, array_agg(f.job)
+        FROM job_fields f
+        JOIN jobs j ON j.id = f.job
+        JOIN runs r ON r.id = j.run
+        WHERE f.parent = tab AND f.field = ANY(fields)
+          AND r.dataset = field_unseen_rows.dataset
+          AND f.job <> own AND NOT f.job = ANY(seen)
+        GROUP BY f.field ORDER BY f.field
+    LOOP
+        child := field_child_name(tab, filed);
+        CONTINUE WHEN to_regclass('public.' || quote_ident(child)) IS NULL;
+        RETURN QUERY EXECUTE format('SELECT * FROM public.%I WHERE job = ANY($1) AND dataset = $2',
+                                    child)
+            USING founders, dataset;
+    END LOOP;
+END
+$$;
+
 -- The packet stage's three field reads, each query's filter inside each
 -- child's query, of every run (packet-field-reads, run 229): the objects of
 -- the (job, aid) pairs; their memberships of the job's own set `own` or an
@@ -1103,6 +1154,8 @@ $$;
 -- <parent>_in(fields): every row in those fields' children.
 -- <parent>_of(jobs): the rows those jobs wrote, from the children they wrote.
 -- <parent>_in(fields, dataset): the dataset's rows, of every run, in those fields' children.
+-- <parent>_unseen(fields, dataset, own, seen): of those, the rows founded by jobs other than
+-- `own` and `seen` (the publisher's reconcile read).
 CREATE FUNCTION objects_in(fields integer[]) RETURNS SETOF objects
 LANGUAGE sql STABLE AS $$ SELECT * FROM field_rows(NULL::objects, fields, NULL) $$;
 CREATE FUNCTION objects_of(jobs bigint[]) RETURNS SETOF objects
@@ -1132,6 +1185,14 @@ CREATE FUNCTION objects_in(fields integer[], dataset text) RETURNS SETOF objects
 LANGUAGE sql STABLE AS $$ SELECT * FROM field_dataset_rows(NULL::objects, fields, dataset) $$;
 CREATE FUNCTION xobjects_in(fields integer[], dataset text) RETURNS SETOF xobjects
 LANGUAGE sql STABLE AS $$ SELECT * FROM field_dataset_rows(NULL::xobjects, fields, dataset) $$;
+CREATE FUNCTION objects_unseen(fields integer[], dataset text, own bigint, seen bigint[])
+RETURNS SETOF objects
+LANGUAGE sql STABLE AS $$
+    SELECT * FROM field_unseen_rows(NULL::objects, fields, dataset, own, seen) $$;
+CREATE FUNCTION xobjects_unseen(fields integer[], dataset text, own bigint, seen bigint[])
+RETURNS SETOF xobjects
+LANGUAGE sql STABLE AS $$
+    SELECT * FROM field_unseen_rows(NULL::xobjects, fields, dataset, own, seen) $$;
 CREATE FUNCTION xmemberships_in(fields integer[]) RETURNS SETOF xmemberships
 LANGUAGE sql STABLE AS $$ SELECT * FROM field_rows(NULL::xmemberships, fields, NULL) $$;
 CREATE FUNCTION xmemberships_of(jobs bigint[]) RETURNS SETOF xmemberships

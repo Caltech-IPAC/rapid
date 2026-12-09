@@ -21,7 +21,9 @@ forced-photometry window); and ``catalog``, ``{"dataset",
 ``xmemberships``, recorded as ``xreconcile``) are reconciled under the locks of those fields (each
 field that gained an object or a membership and its neighbours) against
 the objects founded in them since its read before they load (:mod:`rapidpipe.foundation.catalog`),
-the outcome recorded in the stored manifest as ``reconcile``.
+the outcome recorded in the stored manifest as ``reconcile``. A catalog the job founded no
+object in has nothing to reconcile: its fields are not locked and not read, and its outcome
+is recorded with ``objects_between`` null, the read not made (publish-lock).
 
 A third, ``empty_ok``, lists the tables a stage declares may validly load
 zero rows (a difference's ``sources`` when nothing passes the cut). The
@@ -66,15 +68,32 @@ waits between tries included and the verification before it and the
 loads below not; ``publish_load_sources_s`` and ``publish_load_xsources_s``,
 the ``COPY`` of the tables of :data:`DATE_SCA_CHILDREN`, which no field
 lock protects and so load in the publishing transaction before the locks
-are taken (publish-hold-trim: 58.0 % of run 234's hold), summed over the
-tries that loaded them; ``publish_hold_s``, the locks taken to the commit's return, when they are
+are taken (publish-hold-trim: 58.0 % of run 234's hold), at the job's first
+try, and likewise ``publish_load_<table>_s`` for each
+table with no field children (a difference's ``diffimages`` and
+``diffimmeta``), whose ``INSERT`` no field lock protects either
+(publish-lock); ``publish_hold_s``, the locks taken to the commit's return, when they are
 released; and that hold split by the steps run under the locks, each
 ``publish_hold_<step>_s``: ``between`` (reading the objects founded since
-the read), ``attach`` (the reconcile's match), ``load_<table>`` (each
-other output's ``INSERT`` or ``COPY``), ``record`` (``job_fields``,
+the read), ``attach`` (the reconcile's match), ``load_<table>`` (the
+``COPY`` of each table of :data:`FIELD_CHILDREN`, and of every other table
+when the locks were not taken at the first try), ``record`` (``job_fields``,
 ``job_inputs`` and the job row), ``bind`` (the automatic binding) and
 ``commit``, which sum to ``publish_hold_s`` but for the few statements
-between them. Seconds are wall seconds of ``time.perf_counter``. A job
+between them.
+
+A job that has lost a try takes its locks before it loads (publish-retry).
+The first try loads before the locks, which keeps the hold short when
+nothing contends. A load before the locks is thrown away when the try then
+loses one, and under contention nearly every load was: run 313's
+``xsources`` loads summed to 77,006 s over its tries, an estimated 73,000
+to 76,000 s of it rolled back, against 12,272 s of hold. So from the second try on a job
+looks, takes its locks, and makes those loads under them, once; they are
+then steps of the hold (``publish_hold_load_<table>_s``), and the
+``publish_load_<table>_s`` of such a job is its first try's load, lost, or
+absent when the first try found a lock held. ``job_inputs`` is under the
+locks at every try, in one statement: a job's read grows with its run
+where a difference image's rows do not. Seconds are wall seconds of ``time.perf_counter``. A job
 found published by the loop records none.
 """
 
@@ -151,10 +170,12 @@ def publish(conn, job_id: int, attempt: int, prefix: str) -> dict[str, Any]:
     tables its rows need, and commit that; lock the job row and stop if
     it was published meanwhile; when no lock of the fields its catalogs
     name is held, load its ``sources`` and ``xsources`` into their
-    children by ``COPY`` and take those locks, all or none; when any is
+    children by ``COPY`` and each output with no children into its
+    table, and take those locks, all or none; when any is
     held roll back, those loads with it, and try again after a jittered
-    wait (never waiting on a lock while holding a connection); reconcile
-    its catalogs; load each other output into its table, or its children
+    wait (never waiting on a lock while holding a connection), from then
+    on taking the locks first and making those loads under them; reconcile
+    its catalogs; load each output with field children into them
     by ``COPY``, with ``job`` set; record the attempt, manifest,
     state and ``ended`` (the commit's moment, which the caller moves to
     its own end); then, inside a savepoint, bind the job's ``expects``
@@ -194,11 +215,12 @@ def publish(conn, job_id: int, attempt: int, prefix: str) -> dict[str, Any]:
     except BaseException:
         conn.rollback()
         raise
-    locked = sorted({f for key, _, _ in RECONCILED if key in (manifest or {})
-                     for f in object_catalog.fields(manifest[key])})
+    # The locks are of the catalogs the job founded an object in: one it founded nothing in is
+    # not reconciled (``_reconcile``), and its memberships go onto objects already published.
+    founding = [key for key, table, _ in RECONCILED if key in (manifest or {}) and rows.get(table)]
+    locked = sorted({f for key in founding for f in object_catalog.fields(manifest[key])})
     # Both catalogs of a job are its dataset's; the locks are the dataset's, not the run's.
-    dataset = next((manifest[key]["dataset"] for key, _, _ in RECONCILED if key in (manifest or {})),
-                   None)
+    dataset = next((manifest[key]["dataset"] for key in founding), None)
     hold: dict[str, float] = {}
     unlocked: dict[str, float] = {}
     try:
@@ -213,12 +235,11 @@ def publish(conn, job_id: int, attempt: int, prefix: str) -> dict[str, Any]:
                     return {"job": job_id, "attempt": published_attempt, "published": False,
                             "group": None, "refusal": refusal, "live": None}
                 if not object_catalog.held(cur, dataset, locked):
-                    for output in manifest["outputs"]:
-                        table = output["table"]
-                        if table in DATE_SCA_CHILDREN:
-                            with _held(unlocked, f"load_{table}"):
-                                _copy(cur, table, children.setdefault(table, {}), rows[table],
-                                      job_id)
+                    # What no field lock protects and the reconcile does not change loads here
+                    # at the first try, which a lost lock below rolls back; a job that has lost
+                    # a try takes its locks first and makes these loads under them, once.
+                    if not tries:
+                        _load_unprotected(cur, manifest, rows, children, job_id, unlocked)
                     if object_catalog.try_lock(cur, dataset, locked):
                         break
             conn.rollback()
@@ -228,6 +249,8 @@ def publish(conn, job_id: int, attempt: int, prefix: str) -> dict[str, Any]:
             logging.getLogger(__name__).info("job %d: the locks of its %d fields taken at try %d",
                                              job_id, len(locked), tries + 1)
         with conn.cursor() as cur:
+            if tries:
+                _load_unprotected(cur, manifest, rows, children, job_id, hold)
             reads = manifest.get("reads", [])
             if "catalog" in manifest or "xcatalog" in manifest:
                 _reconcile(cur, job_id, manifest, reads, rows, hold)
@@ -235,13 +258,10 @@ def publish(conn, job_id: int, attempt: int, prefix: str) -> dict[str, Any]:
             for output in manifest["outputs"]:
                 table = output["table"]
                 tables.append(table)
-                if table in DATE_SCA_CHILDREN:
+                if table not in FIELD_CHILDREN:
                     continue
                 with _held(hold, f"load_{table}"):
-                    if table in CHILDREN:
-                        _copy(cur, table, children.setdefault(table, {}), rows[table], job_id)
-                    else:
-                        _insert(cur, table, rows[table], job_id)
+                    _copy(cur, table, children.setdefault(table, {}), rows[table], job_id)
             recording = time.perf_counter()
             filed = sorted({(table, int(r["field"])) for table in FIELD_CHILDREN & set(tables)
                             for r in rows[table]})
@@ -249,9 +269,12 @@ def publish(conn, job_id: int, attempt: int, prefix: str) -> dict[str, Any]:
                 execute_values(cur, "INSERT INTO job_fields (job, parent, field) VALUES %s",
                                [(job_id, table, field) for table, field in filed])
             if reads:
+                # One statement whatever the read's length: execute_values' pages of 100 were
+                # 115 round trips under the locks for a read of 11,507 entries (run 313).
                 execute_values(cur, "INSERT INTO job_inputs (job, kind, product, key, source_job)"
                                " VALUES %s", [(job_id, "input", r["product"], Json(r["key"]),
-                                               r["source_job"]) for r in reads])
+                                               r["source_job"]) for r in reads],
+                               page_size=len(reads))
             # ended with the state, so a host lost before the caller's own write (a Spot reclaim)
             # still leaves the published row an end; the caller's later write moves it to its own.
             cur.execute("UPDATE jobs SET state = 'published', published_attempt = %s,"
@@ -277,6 +300,27 @@ def publish(conn, job_id: int, attempt: int, prefix: str) -> dict[str, Any]:
     return {"job": job_id, "attempt": attempt, "published": True, "group": group,
             "refusal": refusal, "live": live,
             "metrics": {k: round(v, 3) if k.endswith("_s") else v for k, v in metrics.items()}}
+
+
+def _load_unprotected(cur, manifest: dict, rows: dict[str, list[dict]],
+                      children: dict[str, dict[Any, str]], job_id: int,
+                      seconds: dict[str, float]) -> None:
+    """Load the outputs no field lock protects, in the manifest's order.
+
+    Those are every table but :data:`FIELD_CHILDREN`: ``sources`` and
+    ``xsources`` by ``COPY`` into their children, the rest by ``INSERT``. Each
+    load's wall seconds are added to ``seconds`` as ``load_<table>``: the
+    publish's unlocked seconds at a first try, its hold's after a lost one.
+    """
+    for output in manifest["outputs"]:
+        table = output["table"]
+        if table in FIELD_CHILDREN:
+            continue
+        with _held(seconds, f"load_{table}"):
+            if table in DATE_SCA_CHILDREN:
+                _copy(cur, table, children.setdefault(table, {}), rows[table], job_id)
+            else:
+                _insert(cur, table, rows[table], job_id)
 
 
 @contextmanager
@@ -422,14 +466,21 @@ def _reconcile(cur, job_id: int, manifest: dict, reads: list[dict],
                rows: dict[str, list[dict]], hold: dict[str, float]) -> None:
     """Attach the job's founded objects and xobjects to those founded since its read.
 
-    Called holding the locks of every field either catalog names
-    (:func:`publish` takes them all at once); each catalog's outcome is
+    Called holding the locks of every field named by a catalog the job
+    founded an object in (:func:`publish` takes them all at once); each catalog's outcome is
     recorded on the manifest (``reconcile``, ``xreconcile``), and the
     seconds of its read and its match added to ``hold`` (``between``, ``attach``).
+    A catalog the job founded nothing in is left as it is, unread and
+    unlocked: :func:`rapidpipe.foundation.catalog.attach` with no founded
+    object returns the memberships unchanged. Its outcome records the read as
+    not made (``objects_between`` null).
     """
     present = [(key, table, out) for key, table, out in RECONCILED if key in manifest]
     for key, table, out in present:
         objects_table, memberships_table, ident, sid = object_catalog.CATALOGS[table]
+        if not rows.get(objects_table):
+            manifest[out] = {"objects_between": None, "reconciled": 0, "attached_memberships": 0}
+            continue
         read_jobs = [r["source_job"] for r in reads if r["product"] == table]
         with _held(hold, "between"):
             others = object_catalog.between(cur, job_id, manifest[key], read_jobs, table)
