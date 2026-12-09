@@ -257,12 +257,12 @@ CREATE TABLE job_inputs (
     binding bigint REFERENCES official (id)
 );
 
-CREATE INDEX job_inputs_job_idx ON job_inputs (job, kind);
-CREATE INDEX job_inputs_source_job_idx ON job_inputs (source_job);
--- A job's inputs of one product: the packet stage's reference and PSF lookups
--- (JOB_REFERENCES_SQL, IMAGE_PSFS_SQL) over hundreds of jobs reach only their
--- product's rows, not every row those jobs own.
+-- A job's inputs, of one kind or of one kind and product: the packet stage's
+-- reference and PSF lookups (JOB_REFERENCES_SQL, IMAGE_PSFS_SQL) over hundreds
+-- of jobs reach only their product's rows, not every row those jobs own; a
+-- lookup by job, or by job and kind, uses its leading columns.
 CREATE INDEX job_inputs_job_product_idx ON job_inputs (job, kind, product);
+CREATE INDEX job_inputs_source_job_idx ON job_inputs (source_job);
 
 -- The exposure ids: the producer's own name for an exposure, unique within a
 -- dataset, and the integer the database handed out for it (rapid_docs

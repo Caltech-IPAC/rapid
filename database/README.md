@@ -120,8 +120,10 @@ the pipeline imports.
   `awinworld` and `bwinworld` dropped from both, and `xsources_official`
   recreated), then `2026-12-09-job-inputs-product-index.sql` (the index
   `job_inputs (job, kind, product)`, built with a SHARE lock that holds
-  every write to `job_inputs` until it commits, so applied with no run in
-  flight and no loop running).
+  every write to `job_inputs` until it commits, and `job_inputs_job_idx
+  (job, kind)`, its prefix, dropped under a brief ACCESS EXCLUSIVE lock, so
+  applied with no run in flight and no loop running; not purely additive,
+  it drops an index and keeps every row).
 
   Applying one is one command, run by whoever merges the pull request that
   adds it, from an Operator host, with no database login of their own: in a
