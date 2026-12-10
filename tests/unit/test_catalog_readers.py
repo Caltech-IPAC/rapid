@@ -117,7 +117,7 @@ def test_lvs_reader_cone_and_contract(tmp_path):
     assert set(got) == set(nr.LVS_COLUMNS)
     assert sorted(got["objname"]) == ["AT-25", "NGC 0001"]
     at25 = list(got["objname"]).index("AT-25")
-    assert got["z_tech"][at25] is None and got["z_qual"][at25] is np.True_
+    assert got["z_tech"][at25] is None and got["z_qual"][at25] is True
     assert got["Mstar"][list(got["objname"]).index("NGC 0001")] == pytest.approx(7.9e10)
     assert np.isnan(got["Mstar"][at25])
 
@@ -205,6 +205,29 @@ def test_gaia_reader_feeds_the_matcher_with_its_epoch(tmp_path):
     cat = build_gaiacat(reader(ra0, dec0, 5.0), dt_years=dt_years)
     (match,) = match_gaiacat(ra0, dec0, cat, radius_arcsec=0.1)[0]
     assert match.source_id == FULL_STAR["source_id"] and match.sep == pytest.approx(0.0, abs=0.01)
+
+
+def test_a_catalogs_int_and_logical_nulls_stay_null_through_the_readers_and_the_match():
+    """00.10: a null flag is unknown, not 0 or False, which would read as a real value."""
+    def table(columns, values):
+        return pa.table({name: pa.array([values(name)]) for name in columns})
+
+    lvs = nr.lvs_table_to_columns(table(nr.LVS_COLUMNS, lambda name: (
+        None if name in nr.LVS_BOOL_COLUMNS else "x" if name in nr.LVS_STRING_COLUMNS else 1.0)))
+    assert [lvs[name][0] for name in nr.LVS_BOOL_COLUMNS] == [None, None]
+
+    def gaia_value(name):
+        if name == "source_id":
+            return 42
+        if name in nr.GAIA_NUMERIC_COLUMNS:
+            return {"ra": 150.0, "dec": -20.0}.get(name, 0.0)
+        return pa.scalar(None, pa.int64() if name in nr.GAIA_INT_COLUMNS
+                         else pa.bool_() if name in nr.GAIA_BOOL_COLUMNS else pa.string())
+    gaia = nr.gaia_table_to_columns(table(GAIA_COLUMNS, gaia_value))
+    assert gaia["source_id"].dtype == np.int64 and gaia["source_id"][0] == 42
+    (match,) = match_gaiacat(150.0, -20.0, build_gaiacat(gaia), radius_arcsec=1.0)[0]
+    assert (match.non_single_star, match.ipd_frac_multi_peak, match.in_qso_candidates,
+            match.in_galaxy_candidates, match.duplicated_source, match.phot_variable_flag) == (None,) * 6
 
 
 def test_gaia_reader_refuses_a_missing_copy(tmp_path):

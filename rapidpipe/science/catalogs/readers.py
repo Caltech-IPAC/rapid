@@ -188,12 +188,14 @@ class Hp6NedReader:
 
 def lvs_table_to_columns(table: pa.Table) -> dict[str, np.ndarray]:
     """NED-LVS rows as the LVS_COLUMNS contract arrays: numeric nulls become
-    NaN, string nulls (and "") become None, logical nulls become False."""
+    NaN, string nulls (and "") become None, logical nulls stay None (00.10;
+    they were False, which read as a real "not flagged")."""
     out: dict[str, np.ndarray] = {}
     for name in LVS_NUMERIC_COLUMNS:
         out[name] = np.asarray(table[name].to_numpy(zero_copy_only=False), dtype=float)
     for name in LVS_BOOL_COLUMNS:
-        out[name] = np.array([bool(v) for v in table[name].to_pylist()], dtype=bool)
+        out[name] = np.array([None if v is None else bool(v) for v in table[name].to_pylist()],
+                             dtype=object)
     for name in LVS_STRING_COLUMNS:
         out[name] = np.array([None if v is None or v == "" else str(v)
                               for v in table[name].to_pylist()], dtype=object)
@@ -285,15 +287,21 @@ GAIA_QUERY_ORDER = 12
 
 def gaia_table_to_columns(table: pa.Table) -> dict[str, np.ndarray]:
     """Gaia rows as the GAIA_COLUMNS contract arrays: numeric nulls become
-    NaN, int nulls 0, bool nulls False, string nulls None."""
+    NaN, string nulls None, and int and bool nulls stay None (00.10; they
+    were 0 and False, which read as real values). ``source_id`` is never
+    null and stays int64."""
     out: dict[str, np.ndarray] = {}
     for name in GAIA_NUMERIC_COLUMNS:
         out[name] = np.asarray(table[name].to_numpy(zero_copy_only=False), dtype=float)
     for name in GAIA_INT_COLUMNS:
-        out[name] = np.asarray(table[name].fill_null(0).to_numpy(), dtype=np.int64)
+        if name == "source_id":
+            out[name] = np.asarray(table[name].to_numpy(), dtype=np.int64)
+        else:
+            out[name] = np.array([None if v is None else int(v) for v in table[name].to_pylist()],
+                                 dtype=object)
     for name in GAIA_BOOL_COLUMNS:
-        out[name] = np.asarray(table[name].fill_null(False).to_numpy(zero_copy_only=False),
-                               dtype=bool)
+        out[name] = np.array([None if v is None else bool(v) for v in table[name].to_pylist()],
+                             dtype=object)
     for name in GAIA_STRING_COLUMNS:
         out[name] = np.array([None if v is None else str(v) for v in table[name].to_pylist()],
                              dtype=object)

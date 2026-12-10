@@ -27,7 +27,7 @@ set; ``modules/solarsystem/rapid_kona.py`` is never imported.
 
 import logging
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 
@@ -705,6 +705,17 @@ LVS_COLUMNS = LVS_STRING_COLUMNS + LVS_BOOL_COLUMNS + LVS_NUMERIC_COLUMNS
 LVS_REQUIRED_COLUMNS = ("objname", "ra", "dec")
 
 
+def _known(value: Any, cast: Callable[[Any], Any]) -> Any:
+    """``cast(value)``, or None when the catalog does not know it (None or NaN).
+
+    A catalog's int or logical null stays null on the wire (00.10): read as
+    0 or False it would look like a real value (Emily, 2026-12-08).
+    """
+    if value is None or (isinstance(value, (float, np.floating)) and np.isnan(value)):
+        return None
+    return cast(value)
+
+
 def build_lvscat(table: dict[str, Any]) -> NedCatalog | None:
     """Build the match tree over a NED-LVS slice.
 
@@ -712,7 +723,7 @@ def build_lvscat(table: dict[str, Any]) -> NedCatalog | None:
     ----------
     table : dict
         Column arrays keyed by LVS_COLUMNS. objname/ra/dec required; the
-        rest filled with nulls (NaN / None / False) when absent.
+        rest filled with nulls (NaN / None) when absent.
 
     Returns
     -------
@@ -735,9 +746,7 @@ def build_lvscat(table: dict[str, Any]) -> NedCatalog | None:
     for name in LVS_COLUMNS:
         if name in LVS_NUMERIC_COLUMNS:
             dtype, fill = float, np.nan
-        elif name in LVS_BOOL_COLUMNS:
-            dtype, fill = bool, False
-        else:
+        else:                                  # strings, and logicals with None for unknown
             dtype, fill = object, None
         values = table[name] if name in table else np.full(n, fill, dtype=dtype)
         columns[name] = np.asarray(values, dtype=dtype)
@@ -768,7 +777,7 @@ def _lvs_match_from_row(columns: dict[str, np.ndarray], row: int,
     optional: dict[str, Any] = {}
     optional.update({name: text(name) for name in LVS_STRING_COLUMNS
                      if name != "objname"})
-    optional.update({name: bool(columns[name][row]) for name in LVS_BOOL_COLUMNS})
+    optional.update({name: _known(columns[name][row], bool) for name in LVS_BOOL_COLUMNS})
     optional.update({name: number(name) for name in LVS_NUMERIC_COLUMNS
                      if name not in ("ra", "dec")})
     return LvsMatch(prefname=str(columns["objname"][row]),
@@ -938,11 +947,9 @@ def build_gaiacat(table: dict[str, Any], dt_years: float = 0.0) -> NedCatalog | 
     for name in GAIA_COLUMNS:
         if name in GAIA_NUMERIC_COLUMNS:
             dtype, fill = float, np.nan
-        elif name in GAIA_INT_COLUMNS:
+        elif name == "source_id":              # required, so never filled
             dtype, fill = np.int64, 0
-        elif name in GAIA_BOOL_COLUMNS:
-            dtype, fill = bool, False
-        else:
+        else:                                  # strings, and flag ints and bools with None for unknown
             dtype, fill = object, None
         values = table[name] if name in table else np.full(n, fill, dtype=dtype)
         columns[name] = np.asarray(values, dtype=dtype)
@@ -960,23 +967,22 @@ def _gaia_match_from_row(columns: dict[str, np.ndarray], row: int,
                          sep: float, pa: float) -> GaiaMatch:
     """Build one GaiaMatch from slice row `row` at the given sep/PA.
 
-    Absent numerics become None (the schema types them as nullable
-    unions); ints and bools keep their fill values; the variability flag
-    string becomes the boolean "is VARIABLE".
+    Absent values become None (the schema types them as nullable unions),
+    ints and bools included (00.10; they were 0 and False); the variability
+    flag string becomes the boolean "is VARIABLE", None without one.
     """
     def number(name: str) -> float | None:
         value = float(columns[name][row])
         return value if np.isfinite(value) else None
 
     optional: dict[str, Any] = {}
-    optional.update({name: int(columns[name][row]) for name in GAIA_INT_COLUMNS
+    optional.update({name: _known(columns[name][row], int) for name in GAIA_INT_COLUMNS
                      if name != "source_id"})
-    optional.update({name: bool(columns[name][row]) for name in GAIA_BOOL_COLUMNS})
+    optional.update({name: _known(columns[name][row], bool) for name in GAIA_BOOL_COLUMNS})
     optional.update({name: number(name) for name in GAIA_NUMERIC_COLUMNS
                      if name not in ("ra", "dec")})
-    flag = columns["phot_variable_flag"][row]
-    optional["phot_variable_flag"] = (flag is not None
-                                      and str(flag).strip() == GAIA_VARIABLE_FLAG)
+    optional["phot_variable_flag"] = _known(columns["phot_variable_flag"][row],
+                                            lambda flag: str(flag).strip() == GAIA_VARIABLE_FLAG)
     return GaiaMatch(source_id=int(columns["source_id"][row]),
                      ra=float(columns["ra"][row]), dec=float(columns["dec"][row]),
                      sep=sep, pa=pa, **optional)

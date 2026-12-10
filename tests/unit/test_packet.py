@@ -1,6 +1,6 @@
 """The packet stage's assembly (``write_set``) on a synthetic object set and two small images.
 
-Contracts: every record is valid 00.09; a member detected after the
+Contracts: every record is valid 00.10; a member detected after the
 trigger is not a previous detection and is not counted in nDiaSources;
 each index row's offset and length hold exactly its record; the three
 cutouts are (2 half width + 1) pixels square with off-chip pixels zero;
@@ -237,7 +237,8 @@ def build(tmp_path, reuse_first_epoch: bool, gzipped: bool = False, unreadable: 
                 flags_zero=2,
                 triggers=[a2, b2], aid_of={1: 7, 2: 9}, objects=objects, members=members,
                 images=images, trigger_image=images[1], reuse=reuse,
-                catalogs=catalogs, refcat_path=None, coverage={7: 2, 9: 1})
+                catalogs=catalogs, refcat_path=None, coverage={7: 2, 9: 1},
+                revision="0123456789abcdef0123456789abcdef01234567")
     out = tmp_path / "out"
     out.mkdir()
     summary = write_set(read, SETTINGS, out, out.as_uri() + "/", "D", sync_seed="test",
@@ -257,17 +258,19 @@ def test_records_are_valid_and_history_is_bounded_by_the_trigger(tmp_path):
     assert [p["midpointMjd"] for p in a["prvDiaSources"]] == [pytest.approx(MJD[1] + 30.0 / 86400.0)]
     assert a["diaSource"]["midpointMjd"] == pytest.approx(MJD[2] + 30.0 / 86400.0)
     assert [f["midpointMjd"] for f in a["prvDiaForcedSources"]] == [pytest.approx(MJD[e] + 30.0 / 86400.0) for e in (1, 2)]
+    # the filters table's W146 goes out in Roman's spelling (00.10)
+    assert a["diaSource"]["band"] == "F146" and {f["band"] for f in a["prvDiaForcedSources"]} == {"F146"}
     assert a["diaObject"]["nDiaSources"] == 2
-    assert records[2]["prvDiaSources"] is None and records[2]["diaObject"]["nDiaSources"] == 1
+    assert records[2]["prvDiaSources"] == [] and records[2]["diaObject"]["nDiaSources"] == 1   # empty, not null
     # the coverage count the read made, beside the detections, as ZTF's ncovhist and ndethist
-    assert a["diaObject"]["nDiaCoverage"] == 2 and records[2]["diaObject"]["nDiaCoverage"] == 1
+    assert a["diaObject"]["nCoverage"] == 2 and records[2]["diaObject"]["nCoverage"] == 1
     # the F146 statistics over A's two detections up to the trigger (epoch 3's excluded), B's one;
     # the mean position from the object's sums
     obj = a["diaObject"]
     assert (obj["F146PsfFluxNdata"], obj["F146PsfFluxMean"], obj["F146PsfFluxSigma"]) == (2, 500.0, 0.0)
     assert obj["F146PsfFluxMaxSlope"] == 0.0 and obj["F146PsfFluxErrMean"] == 10.0
     assert obj["F184PsfFluxNdata"] is None and obj["F184PsfFluxMean"] is None
-    assert obj["meanRa"] == pytest.approx(obj["ra0"], abs=1e-9) and obj["meanDec"] == pytest.approx(obj["dec0"], abs=1e-9)
+    assert obj["ra"] == pytest.approx(obj["ra0"], abs=1e-9) and obj["dec"] == pytest.approx(obj["dec0"], abs=1e-9)
     assert records[2]["diaObject"]["F146PsfFluxNdata"] == 1 and records[2]["diaObject"]["F146PsfFluxMean"] == 500.0
     assert [m["sourceId"] for m in a["gaiaMatches"]] == [42] and records[2]["gaiaMatches"] == []
     assert [m["prefName"] for m in a["nedMatches"]] == ["HOST-A"] and records[2]["nedMatches"] == []
@@ -286,7 +289,8 @@ def test_records_are_valid_and_history_is_bounded_by_the_trigger(tmp_path):
     ss = summary["catalogs"]["ss"]
     assert (ss["release"], ss["n_objects"], ss["n_in_cone"]) == (SS_DAY, 3, 2)
     assert ss["kernels"] == "3.3.0-1"                     # the kernel set kete ran on, by name
-    assert ss["mid_time"].startswith("2027-10-08T00:00:00") and ss["gap_days"] == 0.5   # the day's noon to the trigger
+    # predicted at the trigger's midpointMjd (its start plus half its 60 s), not the header's own mid-time
+    assert ss["mid_time"].startswith("2027-10-08T00:00:30") and ss["gap_days"] == 0.5   # the day's noon to the trigger
     external = pq.read_table(out / "external.parquet").to_pylist()
     assert [(e["sid"], e["catid"], e["catalog_job"]) for e in external] == [
         (1, "42", 3), (1, "HOST-A", 4), (1, "LVS-A", 4), (1, "2024 AB", 6), (2, "HOST-A", 4), (2, "2024 AB", 6)]
@@ -536,6 +540,14 @@ def test_the_reference_dates_are_those_of_the_frames_whose_footprint_holds_the_p
     assert reference_dates([], [east]) == [(None, None)] and reference_dates(frames, []) == []
 
 
+def test_the_reference_dates_are_the_frames_midpoints():
+    """00.10: a frame's stored mid-time, else its start plus half its exposure, as midpointMjd."""
+    frames, east, _, _ = _frames()
+    frames[0].update(mjdmid=61000.25)                       # stored: taken as is
+    frames[1].update(exptime=172.8)                         # none stored: 61200 + 0.001 d
+    assert reference_dates(frames, [east]) == [(61000.25, pytest.approx(61200.001))]
+
+
 def test_each_detection_takes_the_reference_its_own_difference_job_named():
     """A set whose job named no reference leaves its dates null; sets sharing a reference have
     its frames read once; a reference that is not the packet job's own named input is recorded
@@ -609,6 +621,20 @@ def test_reliability_is_the_threshold_and_the_models_version_or_the_set_one():
     assert reliability(run) == (0.5134, "m-other")
     run["packet"]["rb_version"] = "named"
     assert reliability(run) == (0.5134, "named")
+
+
+def test_the_pipeline_version_is_the_images_commit_else_the_runs_cut_to_8_hex_and_never_null(monkeypatch):
+    from rapidpipe.stages.packet import pipeline_version
+
+    run_revision = "65fdf2a2d0c1b2a3e4f5061728394a5b6c7d8e9f"
+    monkeypatch.setenv("RAPID_SOURCE_REVISION", "8ac9aa588e01ab089f096a4ed778b04387c59b02")
+    assert pipeline_version(run_revision) == "8ac9aa58"          # the image's commit wins
+    monkeypatch.setenv("RAPID_SOURCE_REVISION", "  ")
+    assert pipeline_version(run_revision) == "65fdf2a2"
+    monkeypatch.delenv("RAPID_SOURCE_REVISION")
+    assert pipeline_version(run_revision) == "65fdf2a2"           # job local from a checkout
+    with pytest.raises(ValueError, match="no pipeline version"):
+        pipeline_version("")
 
 
 def _xsource_row(**columns) -> dict:
@@ -688,10 +714,24 @@ def test_elongation_is_null_without_both_widths(widths):
 
 @pytest.mark.parametrize("unfitted", [{"fluxfit": None}, {"snrfit": None}, {"snrfit": 0.0},
                                       {"fluxfit": float("nan")}, {"snrfit": float("inf")}])
-def test_an_unfitted_xsource_takes_the_3px_aperture_and_flags_0(unfitted):
+def test_an_unfitted_xsource_has_no_psf_flux_or_flags_and_keeps_its_aperture(unfitted):
+    """psfFlux is never the aperture's (00.10): no fit, so psfFlux, psfFluxErr and psfFitFlags are null."""
     fields = xsource_fields(_xsource_row(**unfitted))
-    assert (fields["fluxfit"], fields["fluxerr"], fields["flags"]) == (380.0, 12.0, 0)
+    assert (fields["fluxfit"], fields["fluxerr"], fields["flags"]) == (None, None, None)
     assert (fields["apflux"], fields["apfluxerr"]) == (380.0, 12.0)
+
+
+def test_an_unfitted_trigger_ranks_by_its_aperture_snr_under_the_cap():
+    """As it did when 00.09 sent the aperture as its psfFlux; a trigger with no S/N at all ranks last."""
+    def trigger(sid, **flux):
+        return Source(sid=sid, aid=sid, expid=2, sca=8, mjdobs=MJD[2], ra=RA0, dec=DEC0, xfit=1.0,
+                      yfit=1.0, band="W146", xerr=0.1, yerr=0.1, flags=None, field=1, pid=102,
+                      exptime=60.0, **flux)
+    fitted = trigger(1, fluxfit=100.0, fluxerr=10.0)                  # S/N 10
+    aperture = trigger(2, apflux=300.0, apfluxerr=10.0)               # no fit, aperture S/N 30
+    nothing = trigger(3)
+    assert cap_triggers([fitted, aperture, nothing], 1)[0] == [aperture]
+    assert cap_triggers([fitted, aperture, nothing], 2)[0] == [fitted, aperture]
 
 
 def test_a_fitted_xsource_carries_its_fit_and_zero_based_pixels():

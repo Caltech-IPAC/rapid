@@ -32,7 +32,13 @@ IDENTIFIERS = {"program_id": -1, "execution_plan": 1, "obs_pass": 4, "segment": 
 #: Each identifier's alert field.
 WIRE_NAMES = {"program_id": "program", "execution_plan": "plan", "obs_pass": "pass",
               "segment": "segment", "observation": "observation", "visit": "visit",
-              "exposure": "exposure", "observation_id": "observation_id"}
+              "exposure": "exposure", "observation_id": "observationId"}
+
+#: A set's pipelineVersion, the image's commit cut to 8 hex.
+PIPELINE_VERSION = "8ac9aa58"
+
+#: Half of :func:`_source`'s 139.8 s exposure: its midpoint is its mjdobs plus this (00.10's times).
+HALF_EXPOSURE_DAYS = 139.8 / 2.0 / 86400.0
 
 
 def _source(sid, **overrides):
@@ -42,24 +48,25 @@ def _source(sid, **overrides):
            "hp6": 1, "hp9": 2, "pid": 4242, "isdiffpos": True, "qfit": 0.1, "cfit": 0.1,
            "redchi": 1.0, "npixfit": 25, "sharpness": 0.5, "roundness1": 0.0,
            "roundness2": 0.0, "peak": 12.0, "apflux": None, "apfluxerr": None, "exptime": 139.8, "mjdmid": None, **IDENTIFIERS,
-           "survey": "SOCSIMS", "rb": None, "rblabel": None,
+           "survey": "SOCSIMS", "program_category": "SIM", "rb": None, "rblabel": None,
            "zptmag": 25.801, "pixel_area_map": "roman_wfi_area_0085.asdf", "elongation": 1.1}
     row.update(overrides)
     return Source.from_row(row, strict=True)
 
 
 def _object_row(object_id, sid, **overrides):
+    # One detection's position statistics: the mean at ra0, dec0, a standard deviation of 0
     row = {"sid": sid, "merges_aid": object_id, "association_set": "A1", "aid": object_id, "ra0": 269.45, "dec0": -28.77,
-           "stdevra": None, "stdevdec": None, "nsources": 1}
+           "meanra": 269.45, "meandec": -28.77, "stdevra": 0.0, "stdevdec": 0.0, "nsources": 1}
     row.update(overrides)
     return row
 
 
 def test_packaged_schema_matches_the_registry():
     assert assemble.schema_problems() == []
-    assert assemble.SCHEMA_VERSION == VERSION == "00.09"
+    assert assemble.SCHEMA_VERSION == VERSION == "00.10"
     schema = assemble.load_schema()
-    assert schema["name"] == "rapid.v00_09.alert"
+    assert schema["name"] == "rapid.v00_10.alert"
 
 
 def test_schema_problems_names_a_drifted_file(tmp_path):
@@ -68,7 +75,7 @@ def test_schema_problems_names_a_drifted_file(tmp_path):
         target = root / path.relative_to(assemble.SCHEMA_ROOT)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(path.read_text())
-    alert = root / "00" / "09" / "rapid.v00_09.alert.avsc"
+    alert = root / "00" / "10" / "rapid.v00_10.alert.avsc"
     data = json.loads(alert.read_text())
     data["fields"] = data["fields"][:-1]
     alert.write_text(json.dumps(data))
@@ -85,7 +92,7 @@ def _copy_packaged_schema(root):
 
 
 def test_gen_schema_reproduces_the_packaged_files_byte_for_byte(tmp_path):
-    """The checked-in 00.09 files are exactly what the writer makes from the registry."""
+    """The checked-in 00.10 files are exactly what the writer makes from the registry."""
     assert gen_schema.generate(schema_root=tmp_path, out=io.StringIO()) is True
     for path in assemble.schema_paths():
         written = tmp_path / path.relative_to(assemble.SCHEMA_ROOT)
@@ -97,15 +104,15 @@ def test_gen_schema_check_flags_a_type_change(tmp_path):
     root = tmp_path / "schema"
     _copy_packaged_schema(root)
     assert gen_schema.main(["--check", "--schema-root", str(root)]) == 0
-    source = root / "00" / "09" / "rapid.v00_09.diaSource.avsc"
+    source = root / "00" / "10" / "rapid.v00_10.diaSource.avsc"
     data = json.loads(source.read_text())
     field = next(f for f in data["fields"] if f["name"] == "ra")
     field["type"] = "float"
     source.write_text(json.dumps(data))
-    assert assemble.schema_problems(root) == ["rapid.v00_09.diaSource.avsc differs from the registry"]
+    assert assemble.schema_problems(root) == ["rapid.v00_10.diaSource.avsc differs from the registry"]
     out = io.StringIO()
     assert gen_schema.generate(schema_root=root, check=True, out=out) is False
-    assert "DIFFERS  rapid.v00_09.diaSource.avsc" in out.getvalue()
+    assert "DIFFERS  rapid.v00_10.diaSource.avsc" in out.getvalue()
     assert '-      "type": "float"' in out.getvalue()
     assert gen_schema.main(["--check", "--schema-root", str(root)]) == 1
 
@@ -144,6 +151,17 @@ def test_extract_stamp_is_devs_geometry_with_shifted_crpix():
     assert out["CRPIX1"] == pytest.approx(100.5 - (100 - 64))
     assert out["CRPIX2"] == pytest.approx(100.5 - (100 - 64))
     assert "OBJECT" not in out
+
+
+def test_every_stamp_has_a_bunit_the_parents_when_it_has_one():
+    image = np.ones((50, 50), dtype=np.float32)
+    header = fits.Header()
+    header["BUNIT"] = "DN"
+    _, copied = read_cutout(cutouts.extract_stamp(image, 25.0, 25.0, header=header))
+    assert copied["BUNIT"] == "DN"
+    _, unheaded = read_cutout(cutouts.extract_stamp(image, 25.0, 25.0))
+    _, unitless = read_cutout(cutouts.extract_stamp(image, 25.0, 25.0, header=fits.Header()))
+    assert unheaded["BUNIT"] == unitless["BUNIT"] == cutouts.STAMP_DEFAULT_BUNIT == "DN/s"
 
 
 def test_extract_stamp_fills_off_chip_pixels_and_refuses_no_overlap():
@@ -188,19 +206,21 @@ def _alert(sid=1, *, prv=(), cutout=None, source=None, reliability=(None, None))
     ss = crossmatch.associate_ss(source, None)
     return assemble.assemble_alert(source, obj, list(prv), ss_matches=ss, ref_matches=None,
                                    ned_matches=None, cutouts=Cutouts(difference=cutout),
-                                   time_proc=61274.0, reliability=reliability)
+                                   time_proc=61274.0, reliability=reliability,
+                                   pipeline_version=PIPELINE_VERSION)
 
 
 def test_assemble_alert_is_devs_packet():
     earlier = _source(2, mjdobs=61200.0, aid=900)
     alert = _alert(prv=[earlier], cutout=b"FITS")
     assert set(alert) == {p.name for p in ALERT_PARAMS if p.status is not NOT_USED}
-    assert alert["schemaVersion"] == "00.09"
-    assert alert["diaSource"]["diaObjectId"] == 900
+    assert alert["schemaVersion"] == "00.10"
+    assert alert["diaObject"]["diaObjectId"] == 900 and "diaObjectId" not in alert["diaSource"]
     assert alert["diaSource"]["isNegative"] is False
     assert alert["diaSource"]["isSSCandidate"] is None
-    assert alert["diaObject"]["firstDiaSourceMjd"] == 61200.0
-    assert alert["diaObject"]["validityStartMjd"] == 61273.125
+    assert alert["diaObject"]["firstDiaSourceMjd"] == pytest.approx(61200.0 + HALF_EXPOSURE_DAYS)
+    assert alert["diaObject"]["lastDiaSourceMjd"] == alert["diaSource"]["midpointMjd"]
+    assert "validityStartMjd" not in alert["diaObject"]     # out of 00.10 until reprocessing is designed
     assert len(alert["prvDiaSources"]) == 1
     assert alert["ssMatches"] is None and alert["refStarMatches"] is None
     decoded = fastavro.schemaless_reader(
@@ -246,7 +266,16 @@ def test_the_diaobject_carries_the_per_filter_statistics_of_the_detections():
         "F146PsfFluxMean": -50.0, "F146PsfFluxMeanErr": 5.0, "F146PsfFluxSigma": 0.0, "F146PsfFluxNdata": 1,
         "F146PsfFluxMin": -50.0, "F146PsfFluxMax": -50.0, "F146PsfFluxMaxSlope": None, "F146PsfFluxErrMean": 5.0}
     assert all(v is None for v in _flux_block(obj, "F062").values())
-    assert obj["meanRa"] is None and obj["meanDec"] is None       # the record carried no position sums
+    assert (obj["ra"], obj["dec"], obj["raSigma"], obj["decSigma"]) == (269.45, -28.77, 0.0, 0.0)
+
+
+def test_an_object_without_a_mean_position_is_refused_not_sent_null():
+    """00.10: ra, dec, raSigma and decSigma are non-null; the trigger is always a member of the sums."""
+    source = _source(1)
+    obj = ObjectRecord.from_row(_object_row(900, 1, meanra=None, meandec=None), strict=True)
+    with pytest.raises(ValueError, match="'ra'"):
+        assemble.assemble_alert(source, obj, [], ss_matches=None, ref_matches=None, ned_matches=None,
+                                cutouts=Cutouts(), time_proc=61274.0, pipeline_version=PIPELINE_VERSION)
 
 
 def test_the_statistics_are_over_the_detections_given_not_the_windowed_history():
@@ -254,22 +283,94 @@ def test_the_statistics_are_over_the_detections_given_not_the_windowed_history()
     source = _source(1)
     obj = ObjectRecord.from_row(_object_row(900, 1, meanra=269.4501, meandec=-28.7701), strict=True)
     alert = assemble.assemble_alert(source, obj, [], ss_matches=None, ref_matches=None, ned_matches=None,
-                                    cutouts=Cutouts(), time_proc=61274.0, detections=[source, old])
+                                    cutouts=Cutouts(), time_proc=61274.0, detections=[source, old],
+                                    pipeline_version=PIPELINE_VERSION)
     assert alert["diaObject"]["F184PsfFluxNdata"] == 2 and alert["diaObject"]["F184PsfFluxMean"] == 200.0
-    assert alert["diaObject"]["firstDiaSourceMjd"] == 61273.125                 # first/last stay the window's
-    assert (alert["diaObject"]["meanRa"], alert["diaObject"]["meanDec"]) == (269.4501, -28.7701)
+    # the real first, outside prv's window; each the detection's midpoint
+    assert alert["diaObject"]["firstDiaSourceMjd"] == pytest.approx(60000.0 + HALF_EXPOSURE_DAYS)
+    assert alert["diaObject"]["lastDiaSourceMjd"] == pytest.approx(61273.125 + HALF_EXPOSURE_DAYS)
+    assert (alert["diaObject"]["ra"], alert["diaObject"]["dec"]) ==(269.4501, -28.7701)
 
 
-def test_the_diasource_carries_the_exposures_identifiers_and_the_survey():
+def test_the_diasource_carries_the_exposures_identifiers_and_the_survey_and_its_category():
     alert = _alert()
     assert {wire: alert["diaSource"][wire] for wire in WIRE_NAMES.values()} == {
         WIRE_NAMES[k]: v for k, v in IDENTIFIERS.items()}
-    assert alert["diaSource"]["survey"] == "SOCSIMS"
+    assert (alert["diaSource"]["survey"], alert["diaSource"]["programCategory"]) == ("SOCSIMS", "SIM")
 
 
-def test_a_program_with_no_surveys_row_gives_survey_null():
-    source = _source(1, survey=None, aid=900)
-    assert assemble.build_dia_source(source)["survey"] is None
+def test_a_program_with_no_surveys_row_gives_survey_and_category_null():
+    source = _source(1, survey=None, program_category=None, aid=900)
+    record = assemble.build_dia_source(source)
+    assert (record["survey"], record["programCategory"]) == (None, None)
+
+
+def test_a_forced_measurement_carries_its_fit_flags():
+    from rapidpipe.science.alerts import forced as fp
+    from rapidpipe.science.alerts.records import ForcedPhot
+
+    flags = 4 | fp.FLAG_NONFINITE                       # a photutils bit and ours, as packet ORs them
+    record = assemble.build_dia_forced_source(ForcedPhot(
+        forced_id=1, aid=900, expid=1234, sca=7, ra=269.45, dec=-28.77, mjdobs=61273.125,
+        time_proc=61274.0, band="F184", flux=None, fluxerr=None, flags=flags))
+    assert record["psfFitFlags"] == 4 | 65536
+
+
+def test_the_alert_carries_the_pipeline_version_it_is_given_and_requires_one():
+    source, obj = _source(1, aid=900), ObjectRecord.from_row(_object_row(900, 1), strict=True)
+    alert = assemble.assemble_alert(source, obj, [], ss_matches=None, ref_matches=None, ned_matches=None,
+                                    cutouts=Cutouts(), time_proc=61274.0, pipeline_version="8ac9aa58")
+    assert alert["pipelineVersion"] == "8ac9aa58"
+    assert "observationReason" not in alert and "targetName" not in alert
+    with pytest.raises(TypeError, match="pipeline_version"):
+        assemble.assemble_alert(source, obj, [], ss_matches=None, ref_matches=None,  # type: ignore[call-arg]
+                                ned_matches=None, cutouts=Cutouts(), time_proc=61274.0)
+
+
+def test_an_unfitted_source_sends_null_psf_fields_and_its_aperture_flux():
+    unfitted = _source(1, fluxfit=None, fluxerr=None, flags=None, apflux=40.0, apfluxerr=4.0, aid=900)
+    alert = _alert(source=unfitted)
+    fastavro.validation.validate(alert, assemble.load_schema(), raise_errors=True)
+    record = alert["diaSource"]
+    assert (record["psfFlux"], record["psfFluxErr"], record["snr"], record["psfFitFlags"]) == (None,) * 4
+    assert (record["apFlux"], record["apFluxErr"]) == (40.0, 4.0)
+    assert alert["diaObject"]["F184PsfFluxNdata"] is None          # no PSF flux to count
+
+
+def test_a_catalogs_unknown_flags_are_sent_null_not_false_or_0():
+    from rapidpipe.science.alerts.records import GaiaMatch, LvsMatch
+
+    source, obj = _source(1, aid=900), ObjectRecord.from_row(_object_row(900, 1), strict=True)
+    alert = assemble.assemble_alert(
+        source, obj, [], ss_matches=None, ref_matches=None, ned_matches=None, cutouts=Cutouts(),
+        time_proc=61274.0, pipeline_version=PIPELINE_VERSION,
+        gaia_matches=[GaiaMatch(source_id=42, ra=269.45, dec=-28.77, sep=0.1, pa=10.0)],
+        lvs_matches=[LvsMatch(prefname="G1", ra=269.45, dec=-28.77, sep=3.0, pa=20.0)])
+    fastavro.validation.validate(alert, assemble.load_schema(), raise_errors=True)
+    gaia, lvs = alert["gaiaMatches"][0], alert["lvsMatches"][0]
+    assert {gaia[k] for k in ("photVariableFlag", "nonSingleStar", "inQsoCandidates", "inGalaxyCandidates",
+                              "duplicatedSource", "ipdFracMultiPeak")} == {None}
+    assert (lvs["zQual"], lvs["diamQual"]) == (None, None)
+
+
+def test_the_alert_carries_the_time_it_was_assembled_as_its_diasource_does():
+    alert = _alert()
+    assert alert["timeProcessedMjd"] == alert["diaSource"]["timeProcessedMjd"]
+    source, obj = _source(1, aid=900), ObjectRecord.from_row(_object_row(900, 1), strict=True)
+    alert = assemble.assemble_alert(source, obj, [], ss_matches=None, ref_matches=None, ned_matches=None,
+                                    cutouts=Cutouts(), time_proc=61274.5, pipeline_version=PIPELINE_VERSION)
+    assert alert["timeProcessedMjd"] == alert["diaSource"]["timeProcessedMjd"] == 61274.5
+
+
+def test_a_negative_source_carries_its_fluxes_and_snr_negative_on_the_wire():
+    """Measured on the negated difference image and stored positive, it is sent signed."""
+    negative = _source(1, isdiffpos=False, apflux=40.0, apfluxerr=4.0, aid=900)
+    wire = assemble.build_dia_source(negative)
+    assert (wire["psfFlux"], wire["apFlux"], wire["snr"]) == (-100.0, -40.0, -50.0)
+    assert (wire["psfFluxErr"], wire["apFluxErr"], wire["isNegative"]) == (2.0, 4.0, True)
+    assert (negative.fluxfit, negative.apflux) == (100.0, 40.0)   # the record keeps the stored sign
+    positive = assemble.build_dia_source(_source(2, apflux=40.0, apfluxerr=4.0, aid=900))
+    assert (positive["psfFlux"], positive["apFlux"], positive["snr"]) == (100.0, 40.0, 50.0)
 
 
 def _reliability(record):

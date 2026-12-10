@@ -41,8 +41,9 @@ deflate is deterministic, and the FITS cutouts carry no date and take their dith
 every alert of the container (`dev` stamps each alert with its own
 ``Time.now()``), so a rerun that reuses it reproduces the container.
 
-Kafka. `dev`'s ``publish_alert`` is not ported: publication is off in this
-build (``[publish] kafka``), and nothing here imports a Kafka client.
+Kafka. `dev`'s ``publish_alert`` is not ported: a packet job sends its set
+through :func:`rapidpipe.foundation.publish_kafka.deliver`, and nothing here
+imports a Kafka client.
 
 No database access; files only through the paths and handles callers give.
 """
@@ -66,7 +67,8 @@ from rapidpipe.science.alerts import gen_schema
 from rapidpipe.science.alerts.param_registry import (
     ALERT_PARAMS, DIA_FORCED_SOURCE_PARAMS, DIA_OBJECT_PARAMS, DIA_SOURCE_PARAMS,
     GAIA_MATCH_PARAMS, LVS_MATCH_PARAMS, NED_MATCH_PARAMS, NOT_USED, RECORDS,
-    REF_MATCH_PARAMS, SS_MATCH_PARAMS, VERSION, Param, Status, dia_source_id, is_nullable)
+    REF_MATCH_PARAMS, SS_MATCH_PARAMS, VERSION, Param, Status, dia_source_id, is_nullable,
+    midpoint_mjd)
 from rapidpipe.science.alerts.records import (
     Cutouts, ForcedPhot, GaiaMatch, LvsMatch, NedMatch, ObjectRecord,
     RefMatch, Source, SSMatch)
@@ -230,7 +232,8 @@ def assemble_alert(source: Source, obj: ObjectRecord, prv: list[Source], *,
                    forced: list[ForcedPhot] | None = None,
                    time_proc: float | None = None,
                    reliability: tuple[float | None, str | None] = (None, None),
-                   detections: list[Source] | None = None) -> dict[str, Any]:
+                   detections: list[Source] | None = None,
+                   pipeline_version: str) -> dict[str, Any]:
     """`dev`'s ``assemble_alert_for_source``, with the provider's answers passed in.
 
     ``ss_matches`` must come from :func:`~rapidpipe.science.alerts.crossmatch.associate_ss`
@@ -242,9 +245,12 @@ def assemble_alert(source: Source, obj: ObjectRecord, prv: list[Source], *,
 
     ``detections`` is every detection of the object up to and including
     the trigger, the set ``nDiaSources`` counts, over which the diaObject's
-    per-filter flux statistics are computed (rebuild, not `dev`: `dev` ships
+    first and last detection times and per-filter flux statistics are computed (rebuild, not `dev`: `dev` ships
     them null); it defaults to the trigger and ``prv``, the same set when
     the history is within the window.
+
+    ``pipeline_version`` is the set's, given by the packet stage (its
+    ``pipeline_version``); required, as the field is never null.
     """
     source.aid = obj.aid
     if time_proc is None:
@@ -253,15 +259,23 @@ def assemble_alert(source: Source, obj: ObjectRecord, prv: list[Source], *,
     if source.rb is not None:
         source.rb_threshold, source.rb_version = reliability
 
-    prv_dia_sources = [build_dia_source(p) for p in prv] if prv else None
+    # Empty, not null, without earlier detections: the history read always runs (00.10)
+    prv_dia_sources = [build_dia_source(p) for p in prv]
 
-    mjds = [source.mjdobs] + [p.mjdobs for p in prv]
-    obj.first_mjd = min(mjds)
-    obj.last_mjd = max(mjds)
-    obj.validity_mjd = source.mjdobs
     if detections is None:
         detections = [source, *prv]
-    obj.flux_stats = flux_statistics((d.band, d.mjdobs, d.fluxfit, d.fluxerr, d.isdiffpos)
+    # Over every detection nDiaSources counts, not only prv's window, so the
+    # first is the object's real first detection.
+    # Every time is the exposure's midpoint, as midpointMjd is (00.10; the start before, Emily,
+    # 2026-12-08).
+    def mid(d: Source) -> float:
+        return midpoint_mjd(d.mjdobs, d.exptime, d.mjdmid)
+
+    mjds = [mid(d) for d in detections]
+    obj.first_mjd = min(mjds)
+    obj.last_mjd = max(mjds)
+    obj.validity_mjd = mid(source)
+    obj.flux_stats = flux_statistics((d.band, mid(d), d.fluxfit, d.fluxerr, d.isdiffpos)
                                      for d in detections)
     dia_object = build_dia_object(obj)
 
@@ -276,7 +290,8 @@ def assemble_alert(source: Source, obj: ObjectRecord, prv: list[Source], *,
 
     alert = {
         "schemaVersion": VERSION,
-        "pipelineVersion": None,
+        "pipelineVersion": pipeline_version,
+        "timeProcessedMjd": float(time_proc),
         "diaSourceId": dia_source_id(source.source_job, source.sid),
         "diaSource": build_dia_source(source),
         "prvDiaSources": prv_dia_sources,
@@ -295,8 +310,6 @@ def assemble_alert(source: Source, obj: ObjectRecord, prv: list[Source], *,
         "cutoutDifference": cutouts.difference,
         "cutoutScience": cutouts.science,
         "cutoutReference": cutouts.template,
-        "observation_reason": None,
-        "target_name": None,
     }
 
     expected = {p.name for p in ALERT_PARAMS if p.status is not NOT_USED}

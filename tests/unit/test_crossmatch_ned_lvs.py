@@ -191,7 +191,8 @@ def test_build_lvscat_fills_optional_columns_and_requires_positions():
     assert cat is not None and len(cat.coords) == 1
     assert np.isnan(cat.columns["m_Ks"]).all()
     assert list(cat.columns["z_tech"]) == [None]
-    assert list(cat.columns["Diam_qual"]) == [False]
+    assert list(cat.columns["Diam_qual"]) == [None]             # unknown, not "not flagged"
+    assert match_lvscat(150.0, -20.0, cat)[0][0].Diam_qual is None
     del table["ra"]
     assert build_lvscat(table) is None                         # -> "not run"
 
