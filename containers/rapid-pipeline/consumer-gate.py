@@ -234,8 +234,11 @@ def _packet_match(root: Path, kernels_root: Path, kernel_set: str, header_cards:
     corners = tuple(v for dra, ddec in ((-1, -1), (1, -1), (1, 1), (-1, 1)) for v in (ra0 + dra * half, dec0 + ddec * half))
     source = SimpleNamespace(ra=source_at[0], dec=source_at[1], is_ss_candidate=False)
     catalog = packet.CatalogInput("ss", 0, catalog_reader("ss", (root / "ss").as_uri()))
-    matches, record = packet._best_effort(catalog, corners, Time(MID_TIME, scale="utc").mjd, [source.ra], [source.dec],
-                                          settings["packet"], (SimpleNamespace(l2=l2.as_uri()), [source]))
+    # The trigger image as the match reads it: its L2 file and its midpoint, the time the objects
+    # are predicted at since schema 00.10 (the alert midpointMjd).
+    mid = Time(MID_TIME, scale="utc").mjd
+    matches, record = packet._best_effort(catalog, corners, mid, [source.ra], [source.dec],
+                                          settings["packet"], (SimpleNamespace(l2=l2.as_uri(), midpoint=mid), [source]))
     return matches, record, source
 
 
