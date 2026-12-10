@@ -288,18 +288,18 @@ DIA_SOURCE_PARAMS = (
     # stored positive; psfFlux, apFlux and snr carry it negative, as the
     # forced psfFlux is. The records keep the stored sign (the object
     # statistics sign it themselves, lightcurve.signed_flux).
-    Param("psfFlux",       ["null", "float"],  "Flux from PSF-fit on difference image [nJy]",
+    Param("psfFlux",       ["null", "float"],  "Flux from PSF-fit on difference image, signed sci-ref (negative when isNegative) [nJy]",
                     IMPLEMENTED, "sources.fluxfit, in nJy by zeroPoint and pixelAreaFactor",
                     getter=lambda d: d.fluxfit if d.isdiffpos or d.fluxfit is None else -d.fluxfit),
     Param("psfFluxErr",    ["null", "float"],  "Uncertainty in psfFlux [nJy]",
                     IMPLEMENTED, "sources.fluxerr, calibrated as psfFlux", attr="fluxerr"),
-    Param("snr",           ["null", "float"],  "Signal-to-noise ratio (psfFlux / psfFluxErr)",
+    Param("snr",           ["null", "float"],  "Signal-to-noise ratio (psfFlux / psfFluxErr), signed as psfFlux",
                     IMPLEMENTED, "computed: fluxfit / fluxerr",
                     getter=lambda d: d.snr if d.isdiffpos or d.snr is None else -d.snr),
     Param("isNegative",    "boolean",          "Source is from negative subtraction (ref-sci)",
                     IMPLEMENTED, "sources.isdiffpos (inverted; renamed per schema spreadsheet)",
                     getter=lambda d: not d.isdiffpos),
-    Param("apFlux",        ["null", "float"],  "Aperture flux on difference image [nJy]",
+    Param("apFlux",        ["null", "float"],  "Aperture flux on difference image, signed as psfFlux [nJy]",
                     IMPLEMENTED, "xsources.fluxap1 (FLUX_APER_1, 3 px; null for a source), calibrated as "
                                  "psfFlux; no aperture correction",
                     getter=lambda d: d.apflux if d.isdiffpos or d.apflux is None else -d.apflux),
@@ -323,7 +323,7 @@ DIA_SOURCE_PARAMS = (
                     STUB, "difference-image depth estimate (not computed)"), #TODO: do we need this?
 
     # --- PSF-fit quality (photutils) ---------------------------------------
-    Param("psfQfit",          ["null", "float"],  "PSF-fit quality parameter",
+    Param("psfQfit",          ["null", "float"],  "PSF-fit quality parameter (stub)",
                     STUB, "not stored: xsources has no qfit column"),
     Param("psfCfit",          ["null", "float"],  "PSF-fit chi parameter",
                     IMPLEMENTED, "sources.cfit", attr="cfit"),
@@ -349,7 +349,7 @@ DIA_SOURCE_PARAMS = (
                                             #    "(AWIN_IMAGE / BWIN_IMAGE); 1 is round",
                     IMPLEMENTED, "xsources.awinimage / xsources.bwinimage", attr="elongation"),
     # TODO (Emily, 2026-11-20): peak and psfQfit are stubs; xsources has no such columns.
-    Param("peak",          ["null", "float"],  "Peak pixel value in source stamp [DN]",
+    Param("peak",          ["null", "float"],  "Peak pixel value in source stamp (stub) [DN]",
                     STUB, "not stored: xsources has no peak column"),
     # Param("psfChi2",       ["null", "float"],  "Chi-square of PSF fit (stub)",
     #                 NOT_USED, "overlaps sources.redchi (reduced chi2) -- decide whether to derive or rename"),
@@ -411,7 +411,14 @@ DIA_SOURCE_PARAMS = (
 
     # --- Flags -----------------------------------------------------------------
     Param("psfFitFlags",   ["null", "long"],   "Bitmask of PhotUtils PSFPhotometry fit-condition flags "
-                                               "(null=no PSF fit)", # TODO: these follow the PhotUtils version used by the pipeline
+                                               "(null=no PSF fit, 0=none): 1 partial fit region, 2 position outside image, "
+                                               "4 non-positive flux on the image fitted, 8 possible non-convergence, "
+                                               "16 no covariance, 32 position near a bound, 64 no overlap with data, "
+                                               "128 fully masked, 256 too few pixels, 512 non-finite position, "
+                                               "1024 non-finite flux, 2048 non-finite local background, "
+                                               "4096 position outside the fit box, 16384 inside a bright reference "
+                                               "source's footprint (RAPID's bit). psfFlux is unreliable with any of "
+                                               "4, 8, 16, 1024", # TODO: these follow the PhotUtils version used by the pipeline
                     IMPLEMENTED, "xsources.flagsfit; null with psfFlux when the source was not fitted",
                     attr="flags"),
     # The pixel and flux-failure flags (00.09's pixelFlags_saturated, _bad, _edge, _cr,
@@ -550,7 +557,7 @@ DIA_FORCED_SOURCE_PARAMS = (
     # The two fits' masks ORed in packet._measure_image; keeping them apart (Rubin's
     # psfFlux_flag and scienceFlux_flag) would change the forced table.
     Param("psfFitFlags",       "long",            "Bitmask of PhotUtils PSFPhotometry fit-condition flags, "
-                                                  "the difference and science fits combined (65536=non-finite fit)",
+                                                  "the difference and science fits combined (bits as diaSource.psfFitFlags; 65536=non-finite fit)",
                         IMPLEMENTED, "forced.flags (forced_phot.FLAG_NONFINITE is 1 << 16)", attr="flags"),
     # TODO (2026-09-29): decide where the forced-position reference flux lives.
     # Not here for now. It is one number per object per band (per reference
@@ -1054,11 +1061,11 @@ ALERT_PARAMS = (
     # the image as a RICE tile-compressed extension (HDU 1); lossy, pixels
     # quantized to a quarter of the background noise. Read with
     # rapid_alert_packet.read_cutout.
-    Param("cutoutDifference",   ["null", "bytes"],   "FITS cutout of difference image (RICE-compressed)",
+    Param("cutoutDifference",   ["null", "bytes"],   "FITS cutout of difference image: HDU 1, RICE tile-compressed, lossy; pixel unit is its BUNIT",
                         IMPLEMENTED, "cutouts.extract_stamp() in stages/packet.py"),
-    Param("cutoutScience",      ["null", "bytes"],   "FITS cutout of science image (RICE-compressed)",
+    Param("cutoutScience",      ["null", "bytes"],   "FITS cutout of science image: HDU 1, RICE tile-compressed, lossy; pixel unit is its BUNIT",
                         IMPLEMENTED, "cutouts.extract_stamp() in stages/packet.py"),
-    Param("cutoutReference",     ["null", "bytes"],   "FITS cutout of reference image (RICE-compressed)",
+    Param("cutoutReference",     ["null", "bytes"],   "FITS cutout of reference image: HDU 1, RICE tile-compressed, lossy; pixel unit is its BUNIT",
                         IMPLEMENTED, "cutouts.extract_stamp() in stages/packet.py"),
 
     # --- Observation metadata (dropped, 2026-12-08) --------------------------------

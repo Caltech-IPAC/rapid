@@ -92,7 +92,7 @@
         {
             "name": "psfFitFlags",
             "type": "long",
-            "doc": "Bitmask of PhotUtils PSFPhotometry fit-condition flags, the difference and science fits combined (65536=non-finite fit)"
+            "doc": "Bitmask of PhotUtils PSFPhotometry fit-condition flags, the difference and science fits combined (bits as diaSource.psfFitFlags; 65536=non-finite fit)"
         },
         {
             "name": "midpointMjd",

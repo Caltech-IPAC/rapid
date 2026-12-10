@@ -111,7 +111,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Flux from PSF-fit on difference image [nJy]"
+            "doc": "Flux from PSF-fit on difference image, signed sci-ref (negative when isNegative) [nJy]"
         },
         {
             "name": "psfFluxErr",
@@ -129,7 +129,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Signal-to-noise ratio (psfFlux / psfFluxErr)"
+            "doc": "Signal-to-noise ratio (psfFlux / psfFluxErr), signed as psfFlux"
         },
         {
             "name": "isNegative",
@@ -143,7 +143,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Aperture flux on difference image [nJy]"
+            "doc": "Aperture flux on difference image, signed as psfFlux [nJy]"
         },
         {
             "name": "apFluxErr",
@@ -224,7 +224,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "PSF-fit quality parameter"
+            "doc": "PSF-fit quality parameter (stub)"
         },
         {
             "name": "psfCfit",
@@ -296,7 +296,7 @@
                 "float"
             ],
             "default": null,
-            "doc": "Peak pixel value in source stamp [DN]"
+            "doc": "Peak pixel value in source stamp (stub) [DN]"
         },
         {
             "name": "extendedness",
@@ -395,7 +395,7 @@
                 "long"
             ],
             "default": null,
-            "doc": "Bitmask of PhotUtils PSFPhotometry fit-condition flags (null=no PSF fit)"
+            "doc": "Bitmask of PhotUtils PSFPhotometry fit-condition flags (null=no PSF fit, 0=none): 1 partial fit region, 2 position outside image, 4 non-positive flux on the image fitted, 8 possible non-convergence, 16 no covariance, 32 position near a bound, 64 no overlap with data, 128 fully masked, 256 too few pixels, 512 non-finite position, 1024 non-finite flux, 2048 non-finite local background, 4096 position outside the fit box, 16384 inside a bright reference source's footprint (RAPID's bit). psfFlux is unreliable with any of 4, 8, 16, 1024"
         },
         {
             "name": "isSSCandidate",
