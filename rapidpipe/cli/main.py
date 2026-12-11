@@ -428,9 +428,10 @@ def _build_parser() -> argparse.ArgumentParser:
     loop_parser.add_argument("--job-queue",
                              help="The prompt (on-demand) Batch job queue (default "
                                   "RAPIDPIPE_BATCH_JOB_QUEUE); the run's [batch.spot] names the Spot one.")
-    loop_parser.add_argument("--max-intake", type=int, default=25,
-                             help="At most this many intake jobs per pass (default 25: with --interval's "
-                                  "default, the 100 every 120 s it was until 2026-12-09).")
+    loop_parser.add_argument("--max-intake", type=int, default=125,
+                             help="At most this many intake jobs per pass (default 125, half of a pass's "
+                                  "[batch] max_submissions_per_pass as shipped; 25 until 2026-12-11, while "
+                                  "a job still read the parameter store as it started).")
     loop_parser.add_argument("--interval", type=float, default=30.0,
                              help="Seconds between passes (default 30: a stage's jobs are planned on the "
                                   "pass after their input publishes, so the interval is the wait at each "
