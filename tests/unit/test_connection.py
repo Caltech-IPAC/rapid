@@ -676,3 +676,22 @@ def test_a_throttled_secret_read_is_unavailable(monkeypatch):
     monkeypatch.setattr(boto3, "client", lambda service, **_: Secrets())
     with pytest.raises(conn_mod.ConnectionUnavailable, match="ThrottlingException"):
         conn_mod.credentials_from_secret("tree-secret")
+
+
+def test_an_environment_endpoint_and_secret_make_no_ssm_client(monkeypatch):
+    """A Batch job's database: the ``PG*`` endpoint and the secret, no parameter tree, no SSM."""
+    import boto3
+
+    _clear_pg_env(monkeypatch)
+    monkeypatch.delenv("RAPID_PARAMETER_PATH", raising=False)
+    monkeypatch.setenv("PGHOST", "h")
+    monkeypatch.setenv("PGPORT", "5432")
+    monkeypatch.setenv("PGDATABASE", "d")
+    monkeypatch.setenv("RAPID_DB_SECRET_ID", "the-secret")
+    monkeypatch.setattr(boto3, "client", lambda service, *a, **k: pytest.fail(f"a {service} client was made"))
+    monkeypatch.setattr(conn_mod, "credentials_from_secret",
+                        lambda secret_id: conn_mod.Credentials(user="u", password="p"))
+    connect_calls = []
+    with conn_mod.connect(connect_fn=_recording_connect_fn(connect_calls), sleep=lambda _s: None):
+        pass
+    assert connect_calls[0]["host"] == "h"

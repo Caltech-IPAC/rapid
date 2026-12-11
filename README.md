@@ -335,7 +335,9 @@ A change group refused because a binding it names is no longer open, or because 
 
 `rapidpipe` reads these directly from the process environment, none committed here:
 
-- `RAPID_PARAMETER_PATH` -- the SSM parameter tree `rapidpipe.db.connection` reads for its `db/server`, `db/port`, `db/name` and `db/secret-id` keys when the `PG*` variables are not set; set by the job definition.
+- `PGHOST`, `PGPORT`, `PGDATABASE` and `RAPID_DB_SECRET_ID` -- where the database is and the name of the secret holding its login, set by the job definition, so a Batch job reads no SSM parameter to find it.
+- `RAPIDPIPE_REFERENCES_BUCKET` and `RAPIDPIPE_MODEL_BUCKET` -- the deployment's bucket holding the reference store (and the kete kernel sets) and the one holding the real/bogus model, set by the job definition and standing for the parameters `[crds_store] bucket_parameter` and `[difference.rubrat] model_bucket_parameter` name. A Batch job without one that its run's settings do not replace exits 64 and never reads the parameter (`rapidpipe.science.references.bucket`).
+- `RAPID_PARAMETER_PATH` -- the SSM parameter tree `rapidpipe.db.connection` reads for its `db/server`, `db/port`, `db/name` and `db/secret-id` keys when the `PG*` variables are not set: a person's shell or a devcontainer, not a job.
 - `RAPID_IMAGE_DIGEST` -- the image digest a job's row records (`jobs.image_digest`) when its attempt starts.
 
 ## Logging and profiling

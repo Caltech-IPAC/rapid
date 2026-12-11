@@ -91,6 +91,25 @@ def _model_dir(tmp_path, sums=None):
     return lambda url: tmp_path / url.rsplit("/", 1)[-1]
 
 
+def test_a_batch_job_takes_the_models_bucket_from_its_environment_and_reads_no_parameter(monkeypatch):
+    from rapidpipe.exitcodes import CommandExit, ExitCode
+    from rapidpipe.science import references
+
+    class NoSsm:
+        def get_parameter(self, Name):
+            pytest.fail(f"the parameter {Name} was read")
+
+    monkeypatch.setattr(references, "_buckets", {})
+    monkeypatch.setenv("AWS_BATCH_JOB_ID", "a-batch-job")
+    monkeypatch.delenv(realbogus.BUCKET_VARIABLE, raising=False)
+    with pytest.raises(CommandExit, match=realbogus.BUCKET_VARIABLE) as raised:
+        realbogus.model_prefix(RUBRAT, NoSsm())
+    assert raised.value.code == ExitCode.USAGE
+    monkeypatch.setenv(realbogus.BUCKET_VARIABLE, "given-bucket")
+    assert realbogus.model_prefix(RUBRAT, NoSsm()) == "s3://given-bucket/rubrat/m-1"
+    assert realbogus.model_prefix({**RUBRAT, "model_prefix": "s3://mine/m-2/"}, NoSsm()) == "s3://mine/m-2"
+
+
 def test_fetch_model_returns_the_three_files_when_every_checksum_holds(tmp_path):
     model = realbogus.fetch_model("s3://b/rubrat/m-1", RUBRAT, _model_dir(tmp_path))
     assert sorted(model.files) == sorted(realbogus.MODEL_FILES)
