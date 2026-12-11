@@ -58,9 +58,19 @@ downloaded again) and sent as one message:
   on the topic 2026-12-04), followed by the packet's block; such a value
   begins ``Obj\x01`` and is an Avro container on its own.
 
-The producer compresses its batches with gzip, which the brokers store and
+The producer compresses its batches with zstd, which the brokers store and
 every client undoes unasked: the cutouts are FITS files, whose headers and
-padding are most of a record that the pixels' own compression leaves.
+padding are most of a record that the pixels' own compression leaves. zstd
+is the pipeline's one codec for alerts on Kafka (Ben, 2026-12-11), measured
+that day on Rally packet sets against the two alternatives: a zstd batch is
+0.370 of its alerts' size, gzip 0.396 (kafka-python's gzip is level 9 and
+has no setting) and lz4 0.417, and six senders reach 442 MB/s of alerts
+against 135 and 408. It was gzip until then. A batch names its own codec,
+so a topic holds both and a reader needs no setting, only a client that has
+zstd (Kafka 2.1 or later; kafka-python needs the ``zstandard`` package).
+The client also checksums every batch, in pure Python at 14 MiB/s unless
+the ``crc32c`` package is installed, which bound the Rally send of
+2026-12-10 to 14 MB/s a sender; both packages are in the rapid environment.
 
 A set's messages are produced, the producer flushed, every acknowledgement
 read, and only then is the set stamped: ``kafka_published_at`` with the
@@ -116,6 +126,8 @@ SETTLE_S = 2 * ACK_TIMEOUT_S + 60
 #: The producer's batch size in bytes, about 45 packets, and how long it waits to fill one.
 BATCH_BYTES = 4 * 1024 * 1024
 LINGER_MS = 20
+#: The codec of the producer's batches (module docstring).
+COMPRESSION = "zstd"
 
 
 class PublishError(RuntimeError):
@@ -465,11 +477,11 @@ def producer(bootstrap_servers: list[str], max_request_bytes: int):
     :func:`deliver` gives its flush. Messages go in batches of up to
     :data:`BATCH_BYTES` after a :data:`LINGER_MS` wait: the client's
     16 KiB default is smaller than one packet (about 90 kB), so every
-    packet was a request of its own. The batches are gzipped (module docstring).
+    packet was a request of its own. The batches are zstd-compressed (module docstring).
     """
     from kafka import KafkaProducer
     return KafkaProducer(acks="all", enable_idempotence=True, max_request_size=max_request_bytes,
                          delivery_timeout_ms=ACK_TIMEOUT_S * 1000,
                          batch_size=min(BATCH_BYTES, max_request_bytes), linger_ms=LINGER_MS,
-                         compression_type="gzip",
+                         compression_type=COMPRESSION,
                          **client_config(bootstrap_servers))
