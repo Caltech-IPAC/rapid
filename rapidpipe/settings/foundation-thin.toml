@@ -100,7 +100,10 @@ F213 = 25.4
 # supplies it (python -m rapidpipe.science.catalogs.store sync-crds). The
 # store is the bucket the SSM parameter bucket_parameter holds, under key,
 # one prefix per kind (epsf/, area/, distortion/), as [difference.rubrat]
-# finds its model: the deployment names the bucket, never this file. root,
+# finds its model: the deployment names the bucket, never this file. A
+# Batch job is given that bucket in its environment by its job definition
+# (RAPIDPIPE_REFERENCES_BUCKET) and never reads the parameter; a person's
+# shell and the daily supply job read it. root,
 # a full s3:// or file:// prefix holding the three, replaces both for a run
 # (--set): a local walkthrough's directory.
 root = ""
@@ -254,9 +257,11 @@ rb_version = ""
 # at once throttled SSM and 1,448 failed (2026-10-23); 1,000 a pass at the
 # loop's 120 s interval was under that measured case. The interval is 30 s
 # since 2026-12-09, to cut the wait at each hand-off between stages, and
-# this is 250 so that the rate, 500 a minute, is what it was: a job still
-# reads its database settings from Parameter Store as it starts. The rate
-# is to be re-derived from the next large run, not from this history.
+# this is 250 so that the rate, 500 a minute, is what it was. Since
+# 2026-12-11 a Batch job reads no Parameter Store parameter (its job
+# definition gives it the database's values and the two buckets), so that
+# cause is gone, and the rate is to be re-derived from the next large run,
+# not from this history.
 max_submissions_per_pass = 250
 # New, not dev's: the most differences a run has in Batch at once (submitted
 # and not ended); a pass submits a difference only under it and plans the
@@ -1045,9 +1050,11 @@ photutils_cols_prefilter_only = true
 # decision-xsources). The model is
 # a prefix holding SHA256SUMS and the three files below, each verified. New,
 # not dev's (dev: s3_prefix): model_prefix, a full s3:// or file:// prefix,
-# set by --set for a run; "" (shipped) reads the bucket from the SSM
-# parameter model_bucket_parameter, as [kafka] names its deployment values,
-# under model_key. The model's version is the prefix's last path component.
+# set by --set for a run; "" (shipped) takes the bucket the SSM
+# parameter model_bucket_parameter holds, as [kafka] names its deployment
+# values, under model_key: a Batch job from its environment, where its job
+# definition gives it (RAPIDPIPE_MODEL_BUCKET), anything else by reading
+# the parameter. The model's version is the prefix's last path component.
 # The parameter is the pipeline's own tree, /rapid/pipeline (/rapid/rebuild
 # until the adoption window, decision 10), which the scratch and production
 # job roles and the Operators' workstations all read; under
