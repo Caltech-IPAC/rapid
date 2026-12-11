@@ -1,6 +1,6 @@
 """scripts/run_products_csv.py's rows: one per published difference job of the run, with its L2 file and product directories.
 
-Contracts: a row carries its L2 file's stem and pointing and the directories
+Contracts: a row carries its L2 file's stem and centre (ra0, dec0) and the directories
 of its reference, its own difference job and its packet job (each job's
 recorded prefix, or built under an outputs root given instead), and the packet
 job's Avro file name as its manifest records it; the packet job
@@ -58,7 +58,8 @@ def _l2(cur, job: int, expid: int, sca: int, stem: str) -> None:
            "hp9": 0, "dateobs": "2026-11-04 12:00:00", "mjdobs": 61348.5, "exptime": 139.8,
            "filename": f"file:///out/1/intake/{job}/1/{stem}_cal.fits.gz", "checksum": "c",
            "crval1": 0.0, "crval2": 0.0, "crpix1": 0.0, "crpix2": 0.0, "cd11": 0.0, "cd12": 0.0,
-           "cd21": 0.0, "cd22": 0.0, "ra": 268.5 + expid, "dec": -29.0, **CORNERS}
+           "cd21": 0.0, "cd22": 0.0, "ra": 268.5 + expid, "dec": -29.0, **CORNERS,
+           "ra0": 268.0 + expid + sca / 100, "dec0": -29.5 - sca / 100}  # each SCA's own centre, apart from the pointing
     cur.execute(f"INSERT INTO l2files ({', '.join(row)}) VALUES ({', '.join(['%s'] * len(row))})",
                 tuple(row.values()))
 
@@ -112,7 +113,9 @@ def test_rows_name_each_published_difference_with_its_reference_and_bound_packet
 
     assert [r["l2_stem"] for r in rows] == ["r0001_a_wfi08", "r0002_a_wfi09"]
     first, second = rows
-    assert (first["sca"], first["ra"], first["dec"], first["field"], first["filter"]) == (8, 269.5, -29.0, 7, "F062")
+    assert (first["sca"], first["field"], first["filter"]) == (8, 7, "F062")
+    assert (first["ra"], first["dec"]) == (pytest.approx(269.08), pytest.approx(-29.58))  # ra0, dec0, not the pointing
+    assert (second["ra"], second["dec"]) == (pytest.approx(270.09), pytest.approx(-29.59))
     assert (first["mjdobs"], first["dateobs"], first["exptime"]) == (61348.5, "2026-11-04T12:00:00",
                                                                      pytest.approx(139.8))
     assert first["reference_dir"] == f"{RECORDED}{other_run}/reference/{ref}/2"

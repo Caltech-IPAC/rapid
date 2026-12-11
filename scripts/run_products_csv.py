@@ -4,7 +4,8 @@
 
 Outside the pipeline: it only reads the database, named as for every rapidpipe
 command. Each row is one published difference job of the run with its L2 file's
-stem, SCA, pointing (``RA_TARG``, ``DEC_TARG``), ``MJD-OBS``, ``DATE-OBS``, field,
+stem, SCA, centre (``l2files.ra0``, ``dec0``: the image's WCS at its centre pixel, so
+each SCA of an exposure has its own, not the pointing's ``TARGRA``), ``MJD-OBS``, ``DATE-OBS``, field,
 filter in the Roman spelling (``F062``, not the ``filters`` table's ``R062``) and
 exposure time, and the published directories and job ids of the reference it
 differenced against, of the difference job itself and of its packet job. A
@@ -36,7 +37,7 @@ COLUMNS = ["l2_stem", "sca", "ra", "dec", "mjdobs", "dateobs", "field", "filter"
 L2_SUFFIX = "_cal.fits.gz"
 
 QUERY = """
-SELECT l.filename AS l2_filename, d.sca, l.ra, l.dec, l.mjdobs, l.dateobs, l.field,
+SELECT l.filename AS l2_filename, d.sca, l.ra0 AS ra, l.dec0 AS dec, l.mjdobs, l.dateobs, l.field,
        f.filter, l.exptime,
        rj.run AS ref_run, rj.id AS ref_job, rj.published_attempt AS ref_attempt,
        rj.manifest->>'prefix' AS ref_prefix,
