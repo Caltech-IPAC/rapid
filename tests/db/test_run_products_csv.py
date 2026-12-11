@@ -1,7 +1,8 @@
 """scripts/run_products_csv.py's rows: one per published difference job of the run, with its L2 file and product directories.
 
 Contracts: a row carries its L2 file's stem and pointing and the directories
-of its reference, its own difference job and its packet job, and the packet
+of its reference, its own difference job and its packet job (each job's
+recorded prefix, or built under an outputs root given instead), and the packet
 job's Avro file name as its manifest records it; the packet job
 is the officially bound one of the image's, never a packet job of another
 image that read the same sources as xmembers; a difference image with no
@@ -28,19 +29,23 @@ _SPEC.loader.exec_module(run_products_csv)
 
 CORNERS = {f"{c}{i}": 1.0 for i in range(5) for c in ("ra", "dec")}
 FID = 5  # R062 in filters, F062 in the Roman spelling
+RECORDED = "s3://recorded/rapidpipe/"  # the outputs root the published jobs' manifests record
 
 
 def _job(cur, run: int, stage: str, scope: dict, attempt: int | None = 1) -> int:
-    """A job row, published at ``attempt`` or failed when ``attempt`` is None; a published packet job's
-    manifest records its Avro file as the packet stage does, ``packets/<expid>-<sca>-<fid>.avro``."""
-    manifest = None
-    if stage == "packet" and attempt is not None:
-        manifest = {"packet": {"avro": f"packets/{scope['expid']}-{scope['sca']}-{scope['fid']}.avro"}}
-    cur.execute("INSERT INTO jobs (run, stage, scope, state, published_attempt, manifest)"
-                " VALUES (%s, %s, %s, %s, %s, %s) RETURNING id",
-                (run, stage, json.dumps(scope), "failed" if attempt is None else "published", attempt,
-                 None if manifest is None else json.dumps(manifest)))
-    return cur.fetchone()[0]
+    """A job row, published at ``attempt`` or failed when ``attempt`` is None; a published job's manifest
+    records its prefix under ``RECORDED`` as the publisher does, and a packet job's its Avro file as the
+    packet stage does, ``packets/<expid>-<sca>-<fid>.avro``."""
+    cur.execute("INSERT INTO jobs (run, stage, scope, state, published_attempt) VALUES (%s, %s, %s, %s, %s)"
+                " RETURNING id", (run, stage, json.dumps(scope), "failed" if attempt is None else "published",
+                                  attempt))
+    job = cur.fetchone()[0]
+    if attempt is not None:
+        manifest = {"prefix": f"{RECORDED}{run}/{stage}/{job}/{attempt}/"}
+        if stage == "packet":
+            manifest["packet"] = {"avro": f"packets/{scope['expid']}-{scope['sca']}-{scope['fid']}.avro"}
+        cur.execute("UPDATE jobs SET manifest = %s WHERE id = %s", (json.dumps(manifest), job))
+    return job
 
 
 def _input(cur, job: int, product: str, key: dict, source_job: int) -> None:
@@ -110,11 +115,11 @@ def test_rows_name_each_published_difference_with_its_reference_and_bound_packet
     assert (first["sca"], first["ra"], first["dec"], first["field"], first["filter"]) == (8, 269.5, -29.0, 7, "F062")
     assert (first["mjdobs"], first["dateobs"], first["exptime"]) == (61348.5, "2026-11-04T12:00:00",
                                                                      pytest.approx(139.8))
-    assert first["reference_dir"] == f"{other_run}/reference/{ref}/2"
-    assert first["difference_dir"] == f"{run}/difference/{diff}/3"
-    assert first["packet_dir"] == f"{run}/packet/{bound}/1"
+    assert first["reference_dir"] == f"{RECORDED}{other_run}/reference/{ref}/2"
+    assert first["difference_dir"] == f"{RECORDED}{run}/difference/{diff}/3"
+    assert first["packet_dir"] == f"{RECORDED}{run}/packet/{bound}/1"
     assert (first["packet_file"], second["packet_file"]) == (f"1-8-{FID}.avro", "")
-    assert second["difference_dir"] == f"{run}/difference/{lone}/1"
+    assert second["difference_dir"] == f"{RECORDED}{run}/difference/{lone}/1"
     assert second["packet_dir"] == ""
     assert (first["ref_jobid"], first["diff_jobid"], first["packet_jobid"]) == (ref, diff, bound)
     assert (second["diff_jobid"], second["packet_jobid"]) == (lone, None)
@@ -145,7 +150,24 @@ def test_latest_published_packet_job_when_none_is_bound(connect):
 
     (row,) = run_products_csv.product_rows(conn, DATASET, run)
 
-    assert row["packet_dir"] == f"{run}/packet/{latest}/2"
+    assert row["packet_dir"] == f"{RECORDED}{run}/packet/{latest}/2"
+
+
+def test_an_outputs_root_overrides_the_recorded_prefixes(connect):
+    conn = connect()
+    run, other_run = new_run(conn), new_run(conn)
+    with conn, conn.cursor() as cur:
+        ref = _job(cur, other_run, "reference", {"field": 7, "fid": FID}, attempt=2)
+        diff = _image(cur, run, ref, 1, 8, "r0001_a_wfi08", attempt=3)
+        packet = _job(cur, run, "packet", {"expid": 1, "sca": 8, "fid": FID})
+        _input(cur, packet, "sources", {"dataset": DATASET, "expid": 1, "sca": 8, "fid": FID}, diff)
+
+    for root, built in (("s3://other/root/", "s3://other/root/"), ("s3://other/root", "s3://other/root/"),
+                        ("", "")):
+        (row,) = run_products_csv.product_rows(conn, DATASET, run, root)
+        assert (row["reference_dir"], row["difference_dir"], row["packet_dir"]) == (
+            f"{built}{other_run}/reference/{ref}/2", f"{built}{run}/difference/{diff}/3",
+            f"{built}{run}/packet/{packet}/1"), root
 
 
 def test_a_run_of_another_dataset_is_refused(connect):
