@@ -48,7 +48,9 @@ The model is a directory of four files (``SHA256SUMS`` beside the three
 `dev`'s ``[RUBRAT]`` names) at the prefix :func:`model_prefix` resolves:
 ``[difference.rubrat] model_prefix`` when set, else the bucket the SSM
 parameter ``model_bucket_parameter`` holds and the key ``model_key``, as
-the ``[kafka]`` table names its deployment values. :func:`fetch_model`
+the ``[kafka]`` table names its deployment values; a Batch job is given
+that bucket in :data:`BUCKET_VARIABLE` and reads no parameter
+(:func:`rapidpipe.science.references.bucket`). :func:`fetch_model`
 verifies every file against ``SHA256SUMS``.
 """
 
@@ -68,6 +70,11 @@ import numpy as np
 
 from modules.rubrat.inference.classifier import RealBogusClassifier, load_validation_threshold
 from modules.rubrat.preprocessing.data_utils import FeatureZScore
+from rapidpipe.science import references
+
+#: The environment variable a Batch job definition gives the model's bucket in, standing for
+#: the parameter ``model_bucket_parameter`` names.
+BUCKET_VARIABLE = "RAPIDPIPE_MODEL_BUCKET"
 
 #: The columns appended to the catalog, `dev`'s ``rb_catalog_col_names``.
 RB_COLUMNS = ("rb_score", "rb_label")
@@ -110,10 +117,7 @@ def model_prefix(rubrat: dict[str, Any], ssm: Any = None) -> str:
     """The model's prefix: ``model_prefix``, else ``s3://<the parameter's bucket>/<model_key>``."""
     if rubrat["model_prefix"]:
         return rubrat["model_prefix"].rstrip("/")
-    if ssm is None:
-        import boto3
-        ssm = boto3.client("ssm")
-    bucket = ssm.get_parameter(Name=rubrat["model_bucket_parameter"])["Parameter"]["Value"]
+    bucket = references.bucket(rubrat["model_bucket_parameter"], BUCKET_VARIABLE, ssm)
     return f"s3://{bucket}/{rubrat['model_key'].strip('/')}"
 
 

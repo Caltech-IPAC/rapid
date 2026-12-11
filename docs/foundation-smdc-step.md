@@ -376,7 +376,7 @@ unset AWS_PROFILE            # the workstation's own instance role
 export AWS_REGION=us-east-1
 export PY=...                # the rapid environment's python3
 export PYTHONPATH=$PWD       # a checkout of main
-export RAPID_PARAMETER_PATH=/rapid/pipeline   # the job definition's parameter tree
+export RAPID_PARAMETER_PATH=/rapid/pipeline   # the pipeline's parameter tree
 unset PGHOST PGPORT PGDATABASE PGUSER PGPASSWORD
 export RAPIDPIPE_OUTPUTS_ROOT=s3://<the scratch bucket>/rapidpipe/foundation
 export RAPIDPIPE_BATCH_JOB_QUEUE=rapid-queue-prompt

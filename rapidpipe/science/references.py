@@ -24,6 +24,13 @@ Where a kind's prefix is (:func:`location`), the first that is set:
 A run created before the ``[crds_store]`` table existed has none in its
 stored settings and reads the third, by :data:`DEFAULTS`.
 
+The deployment's bucket reaches a Batch job in its environment
+(:func:`bucket`): the job definition sets :data:`BUCKET_VARIABLE`, so no job
+asks Parameter Store as it starts, where thousands starting together meet
+the account's limit of 40 reads a second. A process without the variable
+that is not a Batch job (a person's shell, the daily supply job) reads the
+parameter.
+
 The area prefix also holds the index the flight intake chooses a map by:
 per detector, every ``area`` reference of the operational CRDS context
 with the date it applies from. An index is never replaced either, so each
@@ -44,11 +51,13 @@ the real/bogus model's reader its.
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
 
+from rapidpipe.exitcodes import CommandExit, ExitCode
 from rapidpipe.products import storage
 
 #: The reference kinds the store holds, each a prefix under its root.
@@ -67,6 +76,10 @@ INDEX_PREFIX, LEGACY_INDEX = "index-", "index.json"
 KERNEL_SET = "3.3.0-1"
 
 _buckets: dict[str, str] = {}
+
+#: The environment variable a Batch job definition gives the reference store's bucket in,
+#: standing for the parameter ``[crds_store] bucket_parameter`` names (:func:`bucket`).
+BUCKET_VARIABLE = "RAPIDPIPE_REFERENCES_BUCKET"
 
 
 class MissingReference(FileNotFoundError):
@@ -92,11 +105,26 @@ def location(settings: dict, kind: str, ssm: Any = None) -> str:
     store = {**DEFAULTS, **settings.get("crds_store", {})}
     if store["root"]:
         return f"{store['root'].rstrip('/')}/{kind}"
-    return f"s3://{_bucket(store['bucket_parameter'], ssm)}/{store['key'].strip('/')}/{kind}"
+    return f"s3://{bucket(store['bucket_parameter'], BUCKET_VARIABLE, ssm)}/{store['key'].strip('/')}/{kind}"
 
 
-def _bucket(parameter: str, ssm: Any = None) -> str:
-    """The bucket the SSM parameter names, read once per process."""
+def bucket(parameter: str, variable: str, ssm: Any = None) -> str:
+    """A bucket of the deployment's: the environment's ``variable``, else what the SSM parameter holds.
+
+    A Batch job definition sets ``variable``, so a job reads no parameter. A
+    Batch job without it (``AWS_BATCH_JOB_ID`` set, the variable not) is a
+    :class:`~rapidpipe.exitcodes.CommandExit` (exit 64, never retried) and
+    does not fall back to the read: a fallback would go unnoticed until
+    thousands of jobs start together. Any other process reads the
+    parameter, once.
+    """
+    if os.environ.get(variable):
+        return os.environ[variable]
+    if os.environ.get("AWS_BATCH_JOB_ID"):
+        raise CommandExit(int(ExitCode.USAGE),
+                          f"{variable} is not in this Batch job's environment, and a Batch job reads no SSM"
+                          f" parameter ({parameter}): the job definition sets it, or the run names the"
+                          " location in its settings")
     if parameter not in _buckets:
         if ssm is None:
             import boto3
@@ -118,7 +146,7 @@ def kernel_set(settings: dict, ssm: Any = None) -> str:
     root = packet.get("ss_kernels_root", "")
     if not root:
         parameter = {**DEFAULTS, **settings.get("crds_store", {})}["bucket_parameter"]
-        root = f"s3://{_bucket(parameter, ssm)}/kete"
+        root = f"s3://{bucket(parameter, BUCKET_VARIABLE, ssm)}/kete"
     return f"{root.rstrip('/')}/{packet.get('ss_kernels', KERNEL_SET)}"
 
 

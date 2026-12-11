@@ -10,7 +10,9 @@ file and the store, on S3 as on disk; the newest index of an S3 prefix is
 the last dated one, the fixed ``index.json`` only when there is none; a
 run's kete kernel set is ``kete/<[packet] ss_kernels>`` in the same bucket,
 or under the run's own ``ss_kernels_root``, and a run created before the
-key reads the set the shipped settings name.
+key reads the set the shipped settings name; a Batch job takes the
+deployment's bucket from its environment and asks no parameter, with the
+variable or without it.
 """
 
 from __future__ import annotations
@@ -37,6 +39,13 @@ class Ssm:
 @pytest.fixture(autouse=True)
 def no_remembered_bucket(monkeypatch):
     monkeypatch.setattr(references, "_buckets", {})
+    monkeypatch.delenv(references.BUCKET_VARIABLE, raising=False)
+    monkeypatch.delenv("AWS_BATCH_JOB_ID", raising=False)
+
+
+class NoSsm:
+    def get_parameter(self, Name):
+        pytest.fail(f"the parameter {Name} was read")
 
 
 @pytest.fixture()
@@ -99,3 +108,22 @@ def test_a_runs_kernel_set_is_in_the_deployments_bucket_by_name_or_under_its_own
     assert ssm.asked == ["/rapid/pipeline/s3/catalogs-bucket"]
     own = {"packet": {"ss_kernels": "4.0.0-1", "ss_kernels_root": "s3://scratch/copies/"}}
     assert references.kernel_set(own, Ssm()) == "s3://scratch/copies/4.0.0-1"
+
+
+def test_a_job_given_the_bucket_in_its_environment_reads_no_parameter(monkeypatch):
+    monkeypatch.setenv(references.BUCKET_VARIABLE, "given-bucket")
+    assert references.location({}, "epsf", NoSsm()) == "s3://given-bucket/crds/epsf"
+    assert references.kernel_set({}, NoSsm()) == f"s3://given-bucket/kete/{references.KERNEL_SET}"
+
+
+def test_a_batch_job_without_the_bucket_is_a_usage_error_and_reads_no_parameter(monkeypatch):
+    from rapidpipe.exitcodes import CommandExit, ExitCode
+
+    monkeypatch.setenv("AWS_BATCH_JOB_ID", "a-batch-job")
+    for read in (lambda: references.location({}, "area", NoSsm()), lambda: references.kernel_set({}, NoSsm())):
+        with pytest.raises(CommandExit, match=references.BUCKET_VARIABLE) as raised:
+            read()
+        assert raised.value.code == ExitCode.USAGE
+    own = {"crds_store": {"root": "s3://mine/refs"}, "packet": {"ss_kernels_root": "s3://mine/kete"}}
+    assert references.location(own, "area", NoSsm()) == "s3://mine/refs/area"     # the run's own needs neither
+    assert references.kernel_set(own, NoSsm()).startswith("s3://mine/kete/")
