@@ -239,6 +239,17 @@ def test_the_producer_waits_for_every_replica_and_is_idempotent(monkeypatch):
     assert 193_000 < built["batch_size"] <= 1 << 20
 
 
+def test_this_environment_has_the_codec_the_producer_names(monkeypatch):
+    """kafka-python refuses a codec whose package is absent only when a producer is made, which is a packet job's send."""
+    import kafka.codec
+    built = {}
+    monkeypatch.setattr(kafka, "KafkaProducer", lambda **config: built.update(config))
+    monkeypatch.setattr(publish_kafka, "client_config", lambda servers: {})
+    publish_kafka.producer(["b:9098"], 1 << 20)
+    assert built["compression_type"] == publish_kafka.COMPRESSION
+    assert getattr(kafka.codec, f"has_{publish_kafka.COMPRESSION}")()
+
+
 def test_a_held_set_is_neither_sent_nor_stamped_by_the_sweep_and_the_others_are(outbox, held):
     held.add(7)
     producer = Producer(outbox)

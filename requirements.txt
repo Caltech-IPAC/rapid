@@ -41,6 +41,10 @@ scipy>=1.11
 # MSK with kafka-python and signs its IAM auth with the AWS MSK signer; both
 # are imported lazily, inside the producer's factory, so nothing else needs them.
 kafka-python>=3.0
+# kafka-python's zstd codec, which the producer names, and its batch checksum in C
+# (pure Python at 14 MiB/s without it).
+zstandard
+crc32c
 aws-msk-iam-sasl-signer-python>=1.0
 # The psf stage draws an OpenUniverse dataset's science PSF with galsim.roman, the
 # simulation's own PSF model, imported lazily inside rapidpipe.stages.psf.galsim_stamp.

@@ -89,8 +89,10 @@ byte, the schema's id as a four-byte big-endian integer, then the alert as
 Avro without its schema. The id is the schema version, major times 100
 plus minor, so version `00.09` is id 9. `deserialize_alert` finds the
 schema by that id among the files in `schema/`; there is no registry
-service to contact. Kafka compresses the producer's batches (gzip) and
-your client undoes that before you see the value.
+service to contact. Kafka compresses the producer's batches (zstd; gzip
+before 2026-12-11) and your client undoes that before you see the value.
+`confluent-kafka` and the Java client read both as installed; `kafka-python`
+needs the `zstandard` package, and reads slowly without `crc32c`.
 
 ## A file of alerts
 
