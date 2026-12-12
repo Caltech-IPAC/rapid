@@ -502,6 +502,16 @@ min_coverage_fraction = 0.5
 max_coverage_depth = 4
 max_coverage_fraction = 1.0
 coverage_estimate_tolerance = 0.05
+# coverage_floor (exp/roll-floor, a proposal): false, the estimate and the
+# coadd's measured coverage are recorded but withhold no reference; a field is
+# held only when no candidate frame meets its mosaic at all, and each frame is
+# differenced over the sky its reference covers (bkgest on the resampled
+# reference judges its bad pixels on the covered part,
+# rapidpipe.science.difference.background). true is main's floor. Run 349
+# (cuts-account, 2026-12-12): 645 frames under planner holds and 921 under 24
+# references that measured 0.3645 to 0.3951 < 0.4 got no difference, though
+# earlier frames covered a median 0.288 and 0.776 of them.
+coverage_floor = false
 
 [reference.instrument]
 # [INSTRUMENT] (socsims values), as [difference.instrument].

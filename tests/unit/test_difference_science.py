@@ -287,6 +287,48 @@ def test_reference_background_subtracted_in_place_uncovered_pixels_kept(tmp_path
     assert fits.getheader(tmp_path / "ref.fits")["REFBKGSB"] is True
 
 
+def test_the_reference_bkgest_tolerates_the_blanked_pixels_and_half_the_covered_rest():
+    assert background.covered_tolerance(0, 100) == 50                  # bkgest's own default
+    assert background.covered_tolerance(60, 100) == 80                 # 60 blanked + 20 of the 40 covered
+    assert background.covered_tolerance(8_403_652, 4089 * 4089) == 75  # run 349's job 396931, exit 35 under 50
+
+
+def test_reference_background_passes_its_tolerance_and_fails_a_covered_pixel_left_without_background(tmp_path):
+    table = {"output_image_type": "2", "clippedmean_calc_type": "3",
+             "local_clippedmean_grid_spacing": "500", "local_clippedmean_input_window": "501",
+             "filename_global_clippedmean_refimage_tbl": "r.tbl"}
+    cov = np.zeros((10, 10))
+    cov[:, 7:] = 1.0                                        # 70 of 100 pixels uncovered
+    _write(tmp_path / "cov.fits", cov, wcs_header(10, sip=False))
+
+    class Bkgest:
+        def __init__(self, hole):
+            self.hole, self.calls = hole, []
+
+        def run(self, args, *, cwd):
+            self.calls.append(args)
+            data = fits.getdata(cwd / args[args.index("-i") + 1]) - 1.0
+            if self.hole:
+                data[0, 9] = np.nan                         # a covered pixel without a background
+            fits.writeto(cwd / args[args.index("-o2") + 1], data, overwrite=True)
+            return 0
+
+    for hole in (False, True):
+        _write(tmp_path / "ref.fits", np.full((10, 10), 5.0), wcs_header(10, sip=False))
+        runner = Bkgest(hole)
+        if hole:
+            with pytest.raises(ValueError, match="1 covered pixels"):
+                background.subtract_reference_background(runner, tmp_path, "bkgest", "/inc", "ref.fits",
+                                                         "cov.fits", table)
+        else:
+            assert background.subtract_reference_background(runner, tmp_path, "bkgest", "/inc", "ref.fits",
+                                                            "cov.fits", table) == 70
+            out = fits.getdata(tmp_path / "ref.fits")
+            assert (out[:, 7:] == 4.0).all() and (out[:, :7] == 5.0).all()
+        (call,) = runner.calls
+        assert call[call.index("-bg") + 1] == "85"
+
+
 def test_reference_background_fails_when_bkgest_writes_nothing(tmp_path):
     class Silent:
         def run(self, args, *, cwd):

@@ -1842,3 +1842,18 @@ def test_the_loops_help_describes_the_drain_and_no_send():
     text = cli._build_parser()._subparsers._group_actions[0].choices["loop"].description
     assert "SIGUSR1" in text and "--kill-whom=main" in text and "exits 2" in text
     assert "producing" not in text and "newly official packet sets" not in loop.__doc__
+
+
+def test_without_the_coverage_floor_a_field_under_it_is_referenced_and_one_no_frame_meets_is_held():
+    ra, dec = CENTRE
+    small, later = (expid(1, 1, 1), 8, 8), (expid(3, 1, 1), 8, 8)
+    l2 = {small: sky_row(ra, dec, 1.0, 20), later: sky_row(ra, dec, 3.0, 22)}
+    listed = [stem(1, 1, 1), stem(3, 1, 1)]
+    settings = covering(before_mjd=2.5, coverage_floor=False)
+    subs, counts = loop.plan(snap(settings=settings, l2=l2, published_stems=set(listed)), listed, SEL)
+    (ref,) = references(subs)
+    assert [i["source_job"] for i in ref["inputs"]] == [20] and counts["held"] == []
+
+    far = {later: l2[later], small: sky_row(ra + 1.0, dec, 1.0, 20)}             # nothing before 2.5 meets it
+    subs, counts = loop.plan(snap(settings=settings, l2=far, published_stems=set(listed)), listed, SEL)
+    assert references(subs) == [] and [h["field"] for h in counts["held"]] == [FIELD]
