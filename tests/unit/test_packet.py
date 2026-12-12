@@ -48,8 +48,8 @@ from rapidpipe.science.catalogs.readers import catalog_reader
 from rapidpipe.science.statistics.sums import Sums
 from rapidpipe.stages.packet import (
     CatalogInput, Read, WindowImage, _plain, _separation, alert_catalog, cap_triggers, covering,
-    measure_forced, neighbour, reference_dates, reliability, set_reference_dates, sky_errors,
-    window_reach, write_set, xsource_fields)
+    forced_window_days, history_eligible, measure_forced, neighbour, packet_outputs, reference_dates,
+    reliability, reuse_read, set_reference_dates, sky_errors, window_reach, write_set, xsource_fields)
 from tests.support import fakekete
 from tests.support.network import refuse_network
 from tests.support.catalogs import (
@@ -149,7 +149,8 @@ def source(epoch: int, sid: int, x: float, y: float, aid: int, zptmag: float | N
 
 def build(tmp_path, reuse_first_epoch: bool, gzipped: bool = False, unreadable: str | None = None,
           broken_catalog: str | None = None, zptmags: dict | None = None, area_maps: dict | None = None,
-          load_map=None, earlier: Source | None = None):
+          load_map=None, earlier: Source | None = None, settings: dict | None = None,
+          window_days: float | None = None):
     """Two objects: A with members in epochs 1, 2 and 3; B (near the edge) only in epoch 2.
 
     The packet set is epoch 2's; epoch 3's detection of A is after the trigger.
@@ -238,10 +239,10 @@ def build(tmp_path, reuse_first_epoch: bool, gzipped: bool = False, unreadable: 
                 triggers=[a2, b2], aid_of={1: 7, 2: 9}, objects=objects, members=members,
                 images=images, trigger_image=images[1], reuse=reuse,
                 catalogs=catalogs, refcat_path=None, coverage={7: 2, 9: 1},
-                revision="0123456789abcdef0123456789abcdef01234567")
+                revision="0123456789abcdef0123456789abcdef01234567", window_days=window_days)
     out = tmp_path / "out"
     out.mkdir()
-    summary = write_set(read, SETTINGS, out, out.as_uri() + "/", "D", sync_seed="test",
+    summary = write_set(read, {**SETTINGS, **(settings or {})}, out, out.as_uri() + "/", "D", sync_seed="test",
                         **({"load_map": load_map} if load_map else {}))
     with (out / summary["avro"]).open("rb") as stream:
         records = list(fastavro.reader(stream))
@@ -1004,3 +1005,73 @@ def test_a_reused_pair_held_by_several_sets_takes_the_latest_processed_copy_in_a
         assert sorted(reuse) == [1, 2]
         assert reuse[1] == {k: v for k, v in row(1, 20, 61000.9).items() if k != "job"}, order
         assert reuse[2]["time_proc"] == 61000.1 and "job" not in reuse[2]
+
+
+# exp/history: the three proposals' switches
+
+
+def test_under_the_second_detection_switch_a_first_alert_goes_without_forced_history(tmp_path):
+    """B's trigger is its first detection: its packet is sent with no forced rows. A's is its
+    second: its packet carries the window's images, the earlier epoch's included."""
+    out, summary, records = build(tmp_path, reuse_first_epoch=False,
+                                  settings={"forced_from_second_detection": True})
+    assert set(records) == {1, 2}                                        # both alerts still go
+    # no forced row: the assembler ships null, as for any packet without one (assemble.py)
+    assert records[2]["prvDiaForcedSources"] is None and records[2]["diaObject"]["nDiaSources"] == 1
+    assert sorted(round(f["midpointMjd"] - 30.0 / 86400.0, 6) for f in records[1]["prvDiaForcedSources"]) \
+        == [MJD[1], MJD[2]]
+    forced = pq.read_table(out / "forced.parquet").to_pylist()
+    assert {r["aid"] for r in forced} == {7}
+    assert summary["forced_objects_first_detection"] == 1 and summary["forced_from_second_detection"]
+
+
+def test_eligibility_is_judged_at_the_trigger_never_by_a_later_detection():
+    """An object detected first by this trigger and again later is not eligible for this alert;
+    one detected before it is."""
+    first, later = source(2, 2, 20, 80, aid=9), source(3, 5, 20, 80, aid=9)
+    earlier, second = source(1, 1, 50, 50, aid=7), source(2, 1, 50, 50, aid=7)
+    members = {9: [(SOURCE_JOB[2], first), (SOURCE_JOB[3], later)],
+               7: [(SOURCE_JOB[1], earlier), (SOURCE_JOB[2], second)]}
+    assert history_eligible([first, second], {2: 9, 1: 7}, members, SOURCE_JOB[2]) == {7}
+
+
+def test_without_the_switch_every_trigger_s_object_has_forced_history(tmp_path):
+    _, summary, records = build(tmp_path, reuse_first_epoch=False)
+    assert records[2]["prvDiaForcedSources"] and "forced_objects_first_detection" not in summary
+
+
+class _NoReads:
+    def execute(self, *args, **kwargs):
+        raise AssertionError("the database was read")
+
+
+def test_forced_rows_kept_out_of_the_database_are_not_declared_nor_reused():
+    """Off, ``forced`` is not a declared table, so the publisher loads no row of it, and no stored
+    row is read for reuse; on (and absent, as in a body stored before the key), both happen."""
+    off = {"forced_in_database": False}
+    assert [t for t, _ in packet_outputs(off)] == ["packets", "external"]
+    assert reuse_read(_NoReads(), off, [1], [7], [101], [11]) == ({}, {})
+    for on in ({"forced_in_database": True}, {}):
+        assert [t for t, _ in packet_outputs(on)] == ["packets", "forced", "external"]
+        with pytest.raises(AssertionError, match="read"):
+            reuse_read(_NoReads(), on, [1], [7], [101], [11])
+
+
+def test_the_forced_file_is_written_whether_or_not_its_rows_are_loaded(tmp_path):
+    out, summary, _ = build(tmp_path, reuse_first_epoch=False, settings={"forced_in_database": False})
+    assert len(pq.read_table(out / "forced.parquet")) == summary["forced_rows"] == 4
+    assert summary["forced_in_database"] is False
+
+
+def test_a_run_s_survey_takes_its_own_forced_window_and_any_other_the_default():
+    packet = {"forced_window_days": 90.0, "forced_window_surveys": [{"survey": "Kepler", "days": 30.0}]}
+    assert forced_window_days(packet, "Kepler") == 30.0
+    assert forced_window_days(packet, "HLTDS-comm") == 90.0
+    assert forced_window_days({"forced_window_days": 90.0}, "Kepler") == 90.0      # a body before the key
+
+
+def test_the_resolved_window_bounds_the_forced_history(tmp_path):
+    """Half a day back from epoch 2 leaves epoch 1 (a day earlier) out of every packet."""
+    out, summary, records = build(tmp_path, reuse_first_epoch=False, window_days=0.5)
+    assert summary["window_images"] == 1 and summary["forced_window_days"] == 0.5
+    assert [round(f["midpointMjd"] - 30.0 / 86400.0, 6) for f in records[1]["prvDiaForcedSources"]] == [MJD[2]]

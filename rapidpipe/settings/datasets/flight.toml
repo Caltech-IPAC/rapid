@@ -171,3 +171,11 @@ refmagkeep = 30.0
 [difference.psfcat_diffimage]
 # DAOStarFinder's sharpness ceiling; 1.8 admits more extended detections into the difference sources than the base's 1.0, set from the OpenUniverse sharpness distribution, which 1.0 cut a significant fraction of (Azalee, 2026-11-11).
 sharphi = 1.8
+
+[packet]
+# The forced window by survey (exp/history, a proposal). Kepler: 30 days. The Kepler sky's
+# observing blocks are 4 to 5 days apart; on run 349 (90 days by --set, its exposures spanning
+# 64 days) a 30-day window keeps 70.8 % of window images, 77.8 % of forced rows and 78.1 % of
+# newly measured pairs, 45 days 92.3 / 93.9 / 93.7 %, 14 days 32.4 / 44.2 / 48.5 % (history-measure,
+# 85 sampled sets weighted by stratum). The rows-kept share assumes the same alerting objects.
+forced_window_surveys = [{survey = "Kepler", days = 30.0}]

@@ -190,6 +190,15 @@ calibrated by zero point alone. The summary's ``calibration`` records the
 maps named, those the store lacked, how many fluxes had no zero point
 (null), and under ``zero_point_only`` each such map with its images (by
 ``expid`` and ``sca``), the images that name no map under a null ``map``.
+
+Three proposals of ``exp/history``, each a ``[packet]`` setting whose shipped value is the
+behaviour above: ``forced_window_surveys`` gives a run of a named survey its own forced window
+(:func:`forced_window_days`); ``forced_in_database = false`` leaves ``forced`` undeclared, so the
+set's ``forced.parquet`` is the record and nothing is reused (:func:`packet_outputs`,
+:func:`reuse_read`); ``forced_from_second_detection = true`` measures an object only once a
+trigger is at least its second detection as of the trigger (:func:`history_eligible`), its first
+alert going out with no forced rows. The summary records each, and under the last how many of
+the set's objects were left unmeasured as first detections.
 """
 
 from __future__ import annotations
@@ -667,6 +676,57 @@ class Read:
     reads: list[dict] = dataclasses.field(default_factory=list)  # what was read at execution
     capped: int = 0                              # triggers dropped by [packet] max_alerts
     revision: str = ""                           # runs.revision of the job's run
+    window_days: float | None = None             # the run's forced window (forced_window_days());
+                                                 # None: [packet] forced_window_days
+
+
+def forced_window_days(packet: dict, survey: str | None) -> float:
+    """The forced window of a run of ``survey``: its ``[packet] forced_window_surveys`` entry, else
+    ``forced_window_days`` (exp/history).
+
+    ``forced_window_surveys`` is a list of ``{survey, days}``, empty in the base, so a survey's
+    window is set in the overlay that describes its cadence; a body stored before the key has none.
+    """
+    for entry in packet.get("forced_window_surveys", ()):
+        if entry["survey"] == survey:
+            return float(entry["days"])
+    return float(packet["forced_window_days"])
+
+
+def forced_in_database(packet: dict) -> bool:
+    """``[packet] forced_in_database``, true when absent (exp/history): false, the set's
+    ``forced.parquet`` is the record, never loaded into ``forced`` and no stored row reused."""
+    return bool(packet.get("forced_in_database", True))
+
+
+def history_eligible(triggers: list[Source], aid_of: dict[int, int],
+                     members: dict[int, list[tuple[int, Source]]], source_job: int) -> set[int]:
+    """The triggers' objects that are given forced photometry under
+    ``[packet] forced_from_second_detection`` (exp/history, a science change).
+
+    An object is eligible when a trigger of it is at least its second detection as of the
+    trigger: ``nDiaSources`` (:func:`history`), the members with ``mjdobs`` at or before the
+    trigger's, counted from the set's own trigger and the memberships read. A later detection
+    never makes an earlier alert eligible, whatever the catalogue holds when the set runs.
+    """
+    return {aid_of[s.sid] for s in triggers
+            if history((source_job, s), members.get(aid_of[s.sid], []), math.inf)[1] >= 2}
+
+
+def reuse_read(cur, packet: dict, fields: list[int], aids: list[int], pids: list[int],
+               image_jobs: list[int]) -> tuple[dict[int, dict], dict[int, dict]]:
+    """:func:`reuse_rows`, or nothing read when the forced rows are not in the database."""
+    if not forced_in_database(packet):
+        return {}, {}
+    return reuse_rows(cur, fields, aids, pids, image_jobs)
+
+
+def packet_outputs(packet: dict) -> list[tuple[str, str]]:
+    """The manifest's declared tables: ``forced`` only when its rows are loaded into the database
+    (:func:`forced_in_database`); the file is written either way."""
+    outputs = [("packets", "packets.parquet"), ("forced", "forced.parquet"),
+               ("external", "external.parquet")]
+    return [o for o in outputs if o[0] != "forced" or forced_in_database(packet)]
 
 
 def cap_triggers(triggers: list[Source], max_alerts: int) -> tuple[list[Source], int]:
@@ -769,7 +829,7 @@ def _read(job: JobContext) -> Read:
     if not set(switched_on) <= set(names):
         raise ValueError(f"job {job.job}: [packet] switches on {switched_on} but the job names {names}")
     ref_in = _one(inputs, "refimages", job.job)
-    window_days = float(job.settings["packet"]["forced_window_days"])
+    window_days = forced_window_days(job.settings["packet"], job.survey)
     max_alerts = job.settings["packet"]["max_alerts"]
     alert_catalog(job.settings)                  # refuses a body naming the retired sources path
     catalog = ALERT_CATALOG
@@ -903,8 +963,8 @@ def _read(job: JobContext) -> Read:
                 exptime=d["exptime"], mjdmid=d["mjdmid"], zptmag=d["zptmag"],
                 pixel_area_map=d["pixel_area_map"]))
 
-        reuse, reused_sets = reuse_rows(cur, fields, aids, [i.pid for i in images],
-                                        sorted({d["job"] for d in chosen}))
+        reuse, reused_sets = reuse_read(cur, job.settings["packet"], fields, aids,
+                                        [i.pid for i in images], sorted({d["job"] for d in chosen}))
         reads += [{"product": "packets", "key": k, "source_job": j}
                   for j, k in sorted(reused_sets.items())]
 
@@ -940,7 +1000,8 @@ def _read(job: JobContext) -> Read:
                 trigger_image=trigger_image[0], reuse=reuse, coverage=coverage,
                 catalogs={name: _open_catalog(name, catalog_job, location)
                           for name, (catalog_job, location) in locations.items()},
-                refcat_path=get(ref["filename"]), reads=reads, revision=revision)
+                refcat_path=get(ref["filename"]), reads=reads, revision=revision,
+                window_days=window_days)
 
 
 def reuse_rows(cur, fields: list[int], aids: list[int], pids: list[int],
@@ -1656,8 +1717,7 @@ def run(job: JobContext) -> None:
                             load_map=area_map_loader(job.settings))
     # A source set with no triggers is a set of no packets, validly; one with triggers is not.
     with step("manifest"):
-        job.write_manifest([("packets", "packets.parquet"), ("forced", "forced.parquet"),
-                            ("external", "external.parquet")],
+        job.write_manifest(packet_outputs(job.settings["packet"]),
                            empty_ok=() if read.triggers else ("packets",), packet=summary, reads=read.reads,
                            metrics={"n_packets": summary["packets"],
                                     "n_packets_snr_gt20": summary["packets_snr_gt20"],
@@ -1708,12 +1768,19 @@ def write_set(read: Read, settings: dict, path: Path, prefix: str, dataset: str,
     time_proc = float(Time.now().mjd)  # one timeProcessedMjd for the set
     timing = {}
 
+    window_days = (read.window_days if read.window_days is not None
+                   else float(settings["forced_window_days"]))
+    second = bool(settings.get("forced_from_second_detection", False))
     t0 = time.perf_counter()
     with step("forced"):
         window = [i for i in read.images
-                  if trigger_mjd - float(settings["forced_window_days"]) <= i.mjdobs
+                  if trigger_mjd - window_days <= i.mjdobs
                   <= trigger_mjd + TRIGGER_EPSILON_DAYS]
         aids = sorted({read.aid_of[s.sid] for s in read.triggers})
+        if second:                                   # first detections carry no forced history
+            eligible = history_eligible(read.triggers, read.aid_of, read.members, read.source_job)
+            first_only = len(aids) - len(eligible & set(aids))
+            aids = [a for a in aids if a in eligible]
         positions = [fp.Position(aid, *read.objects[aid][:2]) for aid in aids]
         forced_rows, measured = measure_forced(window, positions, read.reuse, time_proc,
                                                keep=frozenset(cutout_files(read.trigger_image.diff)))
@@ -1792,7 +1859,7 @@ def write_set(read: Read, settings: dict, path: Path, prefix: str, dataset: str,
                                                              header=header, half_width=half)
                                          for kind, (pixels, header) in stamps.items()})
                 cutout_s += time.perf_counter() - c0
-                lo = trigger_mjd - float(settings["forced_window_days"])
+                lo = trigger_mjd - window_days
                 forced = [_forced_phot(r, exptime_of.get(r["rid"]), *forced_calibration[r["forced_id"]])
                           for r in forced_by_aid.get(aid, [])
                           if lo <= r["mjdobs"] <= source.mjdobs + TRIGGER_EPSILON_DAYS]
@@ -1855,6 +1922,10 @@ def write_set(read: Read, settings: dict, path: Path, prefix: str, dataset: str,
             "window_without_science_psf": sum(1 for i in window if i.sci_psf is None),
             "forced_rows": len(forced_rows),
             "forced_measured": measured, "forced_reused": len(forced_rows) - measured,
+            "forced_window_days": window_days,
+            "forced_in_database": forced_in_database(settings),
+            "forced_from_second_detection": second,
+            **({"forced_objects_first_detection": first_only} if second else {}),
             "calibration": calibrated,
             **{f"{kind}_matches": sum(len(m) for m in matches[kind] if m) for kind in CATALOG_KINDS},
             "catalogs": records,

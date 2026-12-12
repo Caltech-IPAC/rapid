@@ -183,6 +183,23 @@ stamp_half_width = 64
 # Days before the trigger (dev PRV_WINDOW_DAYS, FORCED_WINDOW_DAYS).
 prv_window_days = 365.25
 forced_window_days = 30.0
+# New, not dev's (exp/history, a proposal): the forced window of a run of a named survey, over
+# forced_window_days, as a list of {survey, days}; empty here, dev's one window. A survey's
+# window is set in the overlay that describes its cadence (datasets/flight.toml), not per run.
+forced_window_surveys = []
+# New, not dev's (exp/history, a proposal): false keeps the forced rows out of the database.
+# The set's forced.parquet under its prefix is the record, holding every row its packets carry;
+# no forced_<field> row is loaded and no stored row is reused, so every pair in a window is
+# measured. Run 349 loaded 3.04 B rows, about 751 GB, 95 % of the database (history-measure).
+# true, dev's: loaded and reused.
+forced_in_database = true
+# New, not dev's (exp/history, a science change proposed for Russ Laher and Azalee Bostroem):
+# true measures forced photometry for an object only from its second detection. A trigger
+# whose nDiaSources is 1 (its first detection as of the trigger) still goes out, with no
+# prvDiaForcedSources (null); from the second detection on the packet carries the whole window,
+# earlier images included. On run 349, 38.9 % of stored rows were of objects detected once
+# (history-measure). false, dev's: every trigger's object.
+forced_from_second_detection = false
 # dev's MAX_SOURCES_PER_CHIP (providers._cut_to_max_sources): the triggers
 # kept per source set, the highest |snr| first (fluxfit / fluxerr, the 3 px
 # aperture's for an unfitted xsource), so everything after it (history,
