@@ -979,11 +979,13 @@ def select_by_coverage(reference: dict, pool: list[tuple[tuple, dict]],
 
 
 def select_by_field_bound(reference: dict, pool: list[tuple[tuple, dict]], needs: dict[tuple[int, int], list],
-                          own: dict[tuple[int, int], set], bounds: dict[tuple[int, int], float]
-                          ) -> dict[tuple[int, int], str]:
-    """:func:`select_by_coverage` with a bound of each field's own (``[reference.selection] bound = "field"``).
+                          own: dict[tuple[int, int], set], bounds: dict[tuple[int, int], float],
+                          run_bound: float | None = None) -> dict[tuple[int, int], str]:
+    """:func:`select_by_coverage` with a bound of each field's own (``[reference.selection] bound``).
 
-    A field's bound is the earliest ``mjdobs`` among its own rows (``own``) at which the
+    Under ``"field"``, a field that the rows before the run's ``before_mjd`` serve (not held)
+    keeps that bound, as main; otherwise, and under ``"earliest"`` for every field, its bound
+    is the earliest ``mjdobs`` among its own rows (``own``) at which the
     rows strictly earlier than it, of any field, give an estimate that clears the floor
     and its tolerance (``"build"``); when none does, its last own row's, judged as
     :func:`select_by_coverage` judges (so a verify or a hold as before). The reference
@@ -1024,6 +1026,13 @@ def select_by_field_bound(reference: dict, pool: list[tuple[tuple, dict]], needs
             found = {need: []}
             why = select_by_coverage(settings, [(k, row) for k, row in pool if row["mjdobs"] < t], found)
             return found[need], why.get(need)
+
+        if run_bound is not None and times[-1] >= run_bound:
+            rows, why = picks(run_bound, reference)
+            if why is None:
+                bounds[need] = run_bound
+                needs[need].extend(rows)
+                continue
 
         best = (times[-1], *picks(times[-1], reference))
         if best[2] is not None:
@@ -1243,7 +1252,9 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
         raise ValueError(f"[reference.selection] selection_type {mode!r} is not one of {coverage.SELECTION_TYPES}")
     # Under bound = "field" (coverage selection only) each field's reference has its own bound, recorded
     # in its job's scope, and the run's before_mjd serves only a reference no job of this run made.
-    per_field = mode == "coverage" and chosen.get("bound", "run") == "field"
+    if chosen.get("bound", "run") not in ("run", "field", "earliest"):
+        raise ValueError(f"[reference.selection] bound {chosen['bound']!r} is not run, field or earliest")
+    per_field = mode == "coverage" and chosen.get("bound", "run") in ("field", "earliest")
     bound = chosen.get("before_mjd")
     field_bounds = {(int(j["scope"]["field"]), int(j["scope"]["fid"])): float(j["scope"]["before_mjd"])
                     for j in run_jobs["reference"] if per_field and "before_mjd" in j["scope"]}
@@ -1300,7 +1311,8 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
             own = defaultdict(set)
             for (_, _, fid), row in selected.items():
                 own[row["field"], fid].add(row["mjdobs"])
-            held_why = select_by_field_bound(snap.settings["reference"], pool, unmade, own, chosen_bounds)
+            keep = float(bound) if bound is not None and chosen["bound"] == "field" else None
+            held_why = select_by_field_bound(snap.settings["reference"], pool, unmade, own, chosen_bounds, keep)
         else:
             held_why = select_by_coverage(snap.settings["reference"], pool, unmade)
     # With [reference.psfcat] on, the reference's PSF follows [difference] reference_psf.
