@@ -1857,3 +1857,37 @@ def test_without_the_coverage_floor_a_field_under_it_is_referenced_and_one_no_fr
     far = {later: l2[later], small: sky_row(ra + 1.0, dec, 1.0, 20)}             # nothing before 2.5 meets it
     subs, counts = loop.plan(snap(settings=settings, l2=far, published_stems=set(listed)), listed, SEL)
     assert references(subs) == [] and [h["field"] for h in counts["held"]] == [FIELD]
+
+# A neighbouring tile's reference (``[reference.selection] neighbour_reference``).
+
+def test_a_frame_whose_field_is_held_is_differenced_against_the_nearest_neighbouring_tiles_reference():
+    ra, dec = CENTRE
+    early, frame = (expid(1, 1, 1), 8, 8), (expid(3, 1, 1), 8, 8)
+    at = (ra + 0.03, dec + 0.025)                                   # the frame reaches three other tiles
+    l2 = {early: sky_row(*at, 1.0, 20, size=0.01), frame: sky_row(*at, 3.0, 22)}
+    others = [f for f in l2[frame]["overlapfields"] if f != FIELD]
+    assert l2[frame]["field"] == FIELD and len(others) >= 2
+    near = min(others, key=lambda f: loop.coverage.angular_distance(*at, *loop.coverage.tile_center(f)))
+    far = max(others, key=lambda f: loop.coverage.angular_distance(*at, *loop.coverage.tile_center(f)))
+    refs = {(near, 8): 31, (far, 8): 32}
+    listed = [stem(1, 1, 1), stem(3, 1, 1)]
+    on = covering(before_mjd=2.5, neighbour_reference=True)
+    subs, counts = loop.plan(snap(settings=on, l2=l2, refs=refs, published_stems=set(listed)), listed, SEL)
+    assert [h["field"] for h in counts["held"]] == [FIELD]          # its own reference held on the floor
+    (diff,) = stages(subs, "difference")
+    assert diff["scope"]["expid"] == frame[0]
+    assert [(i["key"]["field"], i["source_job"]) for i in diff["inputs"] if i["product"] == "refimages"] == [(near, 31)]
+
+    sources = {frame: 42}
+    subs, _ = loop.plan(snap(settings=on, l2=l2, refs=refs, diffs=sources, sources=sources,
+                             published_stems=set(listed)), listed, SEL)
+    (packet,) = stages(subs, "packet")
+    assert [(i["key"]["field"], i["source_job"]) for i in packet["inputs"] if i["product"] == "refimages"] == [(near, 31)]
+
+    # Off, or while a reference of the run is pending, nothing is differenced against a neighbour.
+    off = covering(before_mjd=2.5)
+    assert stages(loop.plan(snap(settings=off, l2=l2, refs=refs, published_stems=set(listed)), listed, SEL)[0],
+                  "difference") == []
+    pending = [{"id": 50, "stage": "reference", "state": "running", "scope": {"field": 1, "fid": 8, "sca": 8}}]
+    assert stages(loop.plan(snap(settings=on, l2=l2, refs=refs, jobs=pending, published_stems=set(listed)),
+                            listed, SEL)[0], "difference") == []
