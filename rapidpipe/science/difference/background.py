@@ -11,7 +11,13 @@ background-subtracted in place by the same estimator, so the estimator's
 bias in crowded fields and around bright stars is common-mode and cancels
 in the difference. SWarp writes 0 where the reference has no coverage and
 bkgest skips NaN but not 0, so those pixels are blanked to NaN for the
-bkgest run and given back their SWarp values afterwards.
+bkgest run and given back their SWarp values afterwards. bkgest gives up
+(exit 35) when more than its ``-bg`` per cent of the pixels it reads are
+bad, 50 by default; on the reference that tolerance is set so that the
+blanked pixels are not counted against it and more than half the covered
+pixels must be bad (:func:`covered_tolerance`), and a covered pixel left
+without a background fails the job (exp/roll-floor: a reference covering
+under half the frame no longer fails the difference on the blanked part).
 """
 
 from __future__ import annotations
@@ -36,12 +42,15 @@ def build_bkgest_command(
     *,
     table: str | None = None,
     output: str | None = None,
+    bad_percent: int | None = None,
 ) -> list[str]:
     """`dev`'s bkgest argument list; option values are the configured strings.
 
-    ``table`` and ``output`` default to the science image's names.
+    ``table`` and ``output`` default to the science image's names; ``bad_percent``, when
+    given, is ``-bg``, the per cent of bad pixels bkgest tolerates in its global estimate.
     """
-    return [bkgest_code,
+    tolerance = ["-bg", str(int(bad_percent))] if bad_percent is not None else []
+    return [bkgest_code, *tolerance,
             "-i", input_image,
             "-f", bkgest_dict["output_image_type"],
             "-c", bkgest_dict["clippedmean_calc_type"],
@@ -73,6 +82,16 @@ def uncovered_pixels(cov_map_file: Path) -> np.ndarray:
     return ~(np.isfinite(cov) & (cov > 0))
 
 
+def covered_tolerance(uncovered: int, total: int) -> int:
+    """bkgest's ``-bg`` for an image whose ``uncovered`` of ``total`` pixels are blanked on purpose.
+
+    bkgest counts every NaN as bad and gives up past 50 per cent of the image; this per cent
+    counts the blanked pixels as allowed and keeps the 50 per cent on the covered rest, rounded
+    down (stricter by under one per cent of the image). With nothing blanked it is bkgest's 50.
+    """
+    return int(100 * (uncovered + 0.5 * (total - uncovered)) // total)
+
+
 def subtract_reference_background(
     runner: ToolRunner,
     work_dir: Path,
@@ -87,7 +106,8 @@ def subtract_reference_background(
     `dev`'s block: the uncovered pixels set to NaN in a copy, bkgest on the
     copy, the uncovered pixels given back their original values, the
     header marked ``REFBKGSB``. A bkgest that writes nothing fails the job,
-    as in `dev`.
+    as in `dev`. bkgest's tolerance is :func:`covered_tolerance`'s, and a covered pixel
+    whose output is not finite fails the job: no background is invented for it.
     """
     uncovered = uncovered_pixels(work_dir / reference_cov_map)
     with fits.open(work_dir / reference_image) as hdul:
@@ -104,7 +124,8 @@ def subtract_reference_background(
 
     exit_code = runner.run(build_bkgest_command(
         bkgest_code, bkgest_include_dir, bkgest_input, bkgest_dict,
-        table=bkgest_dict["filename_global_clippedmean_refimage_tbl"], output=bkgest_output),
+        table=bkgest_dict["filename_global_clippedmean_refimage_tbl"], output=bkgest_output,
+        bad_percent=covered_tolerance(int(np.count_nonzero(uncovered)), uncovered.size)),
         cwd=work_dir)
     if not (work_dir / bkgest_output).exists():
         raise RuntimeError(f"bkgest on the reference image wrote no output (exit code {exit_code})")
@@ -113,6 +134,9 @@ def subtract_reference_background(
     if data.shape != original.shape:
         raise ValueError(f"bkgest output shape {data.shape} does not match reference shape "
                          f"{original.shape}")
+    lost = int(np.count_nonzero(~np.isfinite(data[~uncovered]) & np.isfinite(original[~uncovered])))
+    if lost:
+        raise ValueError(f"bkgest left {lost} covered pixels of the reference without a background")
     data[uncovered] = original[uncovered]
     header["REFBKGSB"] = (True, "background subtracted with the science bkgest")
     fits.writeto(work_dir / reference_image, data, header, overwrite=True)
