@@ -15,6 +15,7 @@ missing.
 
 from __future__ import annotations
 
+import json
 import tomllib
 from pathlib import Path
 
@@ -96,6 +97,17 @@ def test_absent_or_nan_metrics_set_no_bit(tmp_path):
     assert infobits.compute_refimage_infobits(
         {"nsexcat": 4000, "maglimcat": np.nan, "pctbad": np.nan}, PARAMS) == (0, 1)
     assert not {"maglimcat", "maglimit", "npsfcat", "psfcat_flag"} & set(_grade(tmp_path).metrics)
+
+
+def test_a_metric_not_computed_is_recorded_as_null_so_the_manifest_is_strict_json(tmp_path):
+    """Run 369: a single-input reference's zptmag_rms was NaN, which Postgres json refused at publish."""
+    graded = _grade(tmp_path, input_zptmags=[26.0], fwhm_mode_pix=np.nan,
+                    psfcat_flag=True, maglimcat=np.nan, maglimit=26.0, npsfcat=3000)
+    assert graded.metrics["zptmag_rms"] is None
+    assert graded.metrics["fwhm_med_arcsec"] is None
+    assert graded.metrics["maglimcat"] is None
+    json.dumps(graded.metrics, allow_nan=False)
+    assert (graded.infobits, graded.status) == (0, 1)
 
 
 def test_the_header_cards_are_the_unreserved_bits_with_thresholds():
