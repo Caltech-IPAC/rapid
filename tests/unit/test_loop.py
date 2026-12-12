@@ -1858,6 +1858,7 @@ def test_without_the_coverage_floor_a_field_under_it_is_referenced_and_one_no_fr
     subs, counts = loop.plan(snap(settings=settings, l2=far, published_stems=set(listed)), listed, SEL)
     assert references(subs) == [] and [h["field"] for h in counts["held"]] == [FIELD]
 
+
 # A neighbouring tile's reference (``[reference.selection] neighbour_reference``).
 
 def test_a_frame_whose_field_is_held_is_differenced_against_the_nearest_neighbouring_tiles_reference():
@@ -1891,3 +1892,90 @@ def test_a_frame_whose_field_is_held_is_differenced_against_the_nearest_neighbou
     pending = [{"id": 50, "stage": "reference", "state": "running", "scope": {"field": 1, "fid": 8, "sca": 8}}]
     assert stages(loop.plan(snap(settings=on, l2=l2, refs=refs, jobs=pending, published_stems=set(listed)),
                             listed, SEL)[0], "difference") == []
+
+
+# A bound of each field's own (``[reference.selection] bound = "field"``): a field's reference takes
+# the earliest sky that clears the floor, strictly before the field's frames it serves.
+
+def by_field(**selection) -> dict:
+    return covering(**{"bound": "earliest", "before_mjd": 2.5, **selection})
+
+
+def reference_job(field: int, before: float, job: int = 30) -> dict:
+    return {"id": job, "stage": "reference", "state": "published", "scope": {"field": field, "fid": 8, "sca": 8,
+                                                                               "before_mjd": before}}
+
+
+def test_a_fields_own_bound_is_the_earliest_frame_whose_earlier_sky_clears_the_floor():
+    ra, dec = CENTRE
+    small, large, third = (expid(1, 1, 1), 8, 8), (expid(2, 1, 1), 8, 8), (expid(3, 1, 1), 8, 8)
+    l2 = {small: sky_row(ra, dec, 1.0, 20), large: sky_row(ra, dec, 2.0, 21, size=0.3),
+          third: sky_row(ra, dec, 3.0, 22)}
+    listed = [stem(1, 1, 1), stem(2, 1, 1), stem(3, 1, 1)]
+    subs, counts = loop.plan(snap(settings=by_field(), l2=l2, published_stems=set(listed)), listed, SEL)
+    (ref,) = references(subs)
+    # Before 2.0 only the small frame (under the floor); before 3.0 both, which clear it.
+    assert ref["scope"]["before_mjd"] == 3.0 and [i["source_job"] for i in ref["inputs"]] == [20, 21]
+    assert counts["held"] == []
+
+    # The large frame first: the field's second and third frames are differenced, the run's bound aside.
+    l2 = {small: sky_row(ra, dec, 2.0, 20), large: sky_row(ra, dec, 1.0, 21, size=0.3),
+          third: sky_row(ra, dec, 3.0, 22)}
+    (ref,) = references(loop.plan(snap(settings=by_field(), l2=l2, published_stems=set(listed)), listed, SEL)[0])
+    assert ref["scope"]["before_mjd"] == 2.0 and [i["source_job"] for i in ref["inputs"]] == [21]
+    subs, _ = loop.plan(snap(settings=by_field(), l2=l2, refs={(FIELD, 8): 30}, jobs=[reference_job(FIELD, 2.0)]),
+                        [], SEL)
+    assert sorted(d["scope"]["expid"] for d in stages(subs, "difference")) == [small[0], third[0]]
+
+
+def test_a_field_whose_earlier_sky_is_all_after_the_runs_bound_is_referenced_from_it():
+    ra, dec = CENTRE
+    first, second = (expid(3, 1, 1), 8, 8), (expid(4, 1, 1), 8, 8)       # both after before_mjd 2.5
+    l2 = {first: sky_row(ra, dec, 3.0, 22, size=0.3), second: sky_row(ra, dec, 4.0, 23)}
+    listed = [stem(3, 1, 1), stem(4, 1, 1)]
+    (ref,) = references(loop.plan(snap(settings=by_field(), l2=l2, published_stems=set(listed)), listed, SEL)[0])
+    assert ref["scope"]["before_mjd"] == 4.0 and [i["source_job"] for i in ref["inputs"]] == [22]
+    # The run's bound alone would hold it: nothing before 2.5.
+    subs, counts = loop.plan(snap(settings=covering(before_mjd=2.5), l2=l2, published_stems=set(listed)), listed, SEL)
+    assert references(subs) == [] and [h["field"] for h in counts["held"]] == [FIELD]
+
+
+def test_a_field_whose_earlier_sky_never_clears_the_floor_is_held_as_before():
+    ra, dec = CENTRE
+    l2 = {(expid(p, 1, 1), 8, 8): sky_row(ra, dec, float(p), 19 + p) for p in (1, 2, 3)}
+    listed = [stem(p, 1, 1) for p in (1, 2, 3)]
+    subs, counts = loop.plan(snap(settings=by_field(), l2=l2, published_stems=set(listed)), listed, SEL)
+    assert references(subs) == []
+    (held,) = [h for h in counts["held"] if h["field"] == FIELD]
+    assert held["reason"].startswith("estimated coverage")
+
+
+def test_under_field_a_field_the_runs_bound_serves_keeps_it_and_another_takes_its_own():
+    ra, dec = CENTRE
+    large, second, third = (expid(1, 1, 1), 8, 8), (expid(2, 1, 1), 8, 8), (expid(3, 1, 1), 8, 8)
+    l2 = {large: sky_row(ra, dec, 1.0, 20, size=0.3), second: sky_row(ra, dec, 2.0, 21), third: sky_row(ra, dec, 3.0, 22)}
+    listed = [stem(1, 1, 1), stem(2, 1, 1), stem(3, 1, 1)]
+    # The run's bound 2.5 serves it: both frames before it, as main; "earliest" would bound it at 2.0.
+    (ref,) = references(loop.plan(snap(settings=by_field(bound="field"), l2=l2, published_stems=set(listed)), listed, SEL)[0])
+    assert ref["scope"]["before_mjd"] == 2.5 and [i["source_job"] for i in ref["inputs"]] == [20, 21]
+    (ref,) = references(loop.plan(snap(settings=by_field(), l2=l2, published_stems=set(listed)), listed, SEL)[0])
+    assert ref["scope"]["before_mjd"] == 2.0
+    # Nothing before the run's bound: the field takes its own.
+    late = {k: {**row, "mjdobs": row["mjdobs"] + 2.0} for k, row in l2.items()}
+    (ref,) = references(loop.plan(snap(settings=by_field(bound="field"), l2=late, published_stems=set(listed)), listed, SEL)[0])
+    assert ref["scope"]["before_mjd"] == 4.0 and [i["source_job"] for i in ref["inputs"]] == [20]
+
+
+def test_under_field_without_the_floor_the_runs_bound_serves_only_a_field_its_sky_clears_the_floor_for():
+    ra, dec = CENTRE
+    small, large, third = (expid(1, 1, 1), 8, 8), (expid(3, 1, 1), 8, 8), (expid(4, 1, 1), 8, 8)
+    l2 = {small: sky_row(ra, dec, 1.0, 20), large: sky_row(ra, dec, 3.0, 21, size=0.3), third: sky_row(ra, dec, 4.0, 22)}
+    listed = [stem(1, 1, 1), stem(3, 1, 1), stem(4, 1, 1)]
+    # Before the run's bound 2.5 only the small frame, which meets the mosaic but not the floor: the
+    # field takes its own bound, as with the floor on, and its reference is not withheld.
+    for floor in (True, False):
+        settings = by_field(bound="field", coverage_floor=floor)
+        subs, counts = loop.plan(snap(settings=settings, l2=l2, published_stems=set(listed)), listed, SEL)
+        (ref,) = references(subs)
+        assert ref["scope"]["before_mjd"] == 4.0 and [i["source_job"] for i in ref["inputs"]] == [20, 21]
+        assert counts["held"] == []
