@@ -29,6 +29,12 @@ The foundation verbs (foundation plan v5, milestone 0, and those added since) wr
   ``FILE`` as TOML instead (``rapidpipe.foundation.layers.to_toml``): a
   base ``run create --settings FILE`` takes, giving a run of the same
   ``settings_hash``;
+- ``run diff RUN [OTHER] [--settings FILE] [--overlay FILE] [--set ...]``
+  prints one line per settings key on which run RUN's stored body differs
+  from run OTHER's, or from the body ``run create`` would resolve from the
+  layers given (a recipe, ``rapidpipe/settings/recipes/<name>.toml``, is an
+  overlay), without creating a run (``rapidpipe.foundation.layers.differences``);
+  exit 1 when they differ, 0 when not;
 - ``run stop --run N [--who] --why`` records the run as stopped and ends what
   it has on Batch (``rapidpipe.foundation.stop``): from then on no job of the
   run is recorded, submitted or started, on any path (``loop``, ``job local``,
@@ -257,6 +263,20 @@ def _build_parser() -> argparse.ArgumentParser:
                           help="Write the run's stored settings body to FILE as TOML and print nothing: "
                                "'run create --settings FILE' then stores the same body, with the same "
                                "settings_hash.")
+    run_diff = run_subparsers.add_parser(
+        "diff", help="Print the settings keys on which a run differs from another run or a recipe.",
+        description="Print one line per settings key on which run RUN's stored body differs from run OTHER's, "
+                    "or, without OTHER, from the body 'run create' would resolve from --settings, --overlay "
+                    "and --set (a recipe under rapidpipe/settings/recipes/ is an --overlay), without creating "
+                    "a run: 'key: RUN's value -> the other's', values as JSON, '(absent)' where a body lacks "
+                    "the key. Exit 1 when they differ, 0 when not.")
+    run_diff.add_argument("run", type=int, metavar="RUN")
+    run_diff.add_argument("other", type=int, nargs="?", metavar="OTHER")
+    run_diff.add_argument("--settings", type=Path, metavar="FILE",
+                          help="The base, as 'run create' takes it (default: the shipped foundation-thin.toml).")
+    run_diff.add_argument("--overlay", type=Path, metavar="FILE", help="The overlay or recipe, as 'run create'.")
+    run_diff.add_argument("--set", action="append", default=[], dest="sets", metavar="TABLE.key=VALUE",
+                          help="One override, as 'run create'; repeatable, applied in order after the overlay.")
     run_stop = run_subparsers.add_parser(
         "stop", help="Stop a run: no further job of it, and its Batch jobs ended.",
         description="Record the run as stopped and ask Batch to cancel or terminate every job of it that "
@@ -1077,6 +1097,23 @@ def _foundation_command(args: argparse.Namespace) -> int:
             except (OSError, layers.LayerError) as exc:
                 raise CommandExit(int(ExitCode.USAGE),
                                   f"run {args.id}'s settings not written to {args.toml}: {exc}") from exc
+    elif command == ("run", "diff"):
+        layered = args.settings is not None or args.overlay is not None or args.sets
+        if args.other is not None and layered:
+            raise CommandExit(int(ExitCode.USAGE), "give OTHER or the layers (--settings, --overlay, --set), not both")
+        if args.other is None:
+            try:
+                right, _ = layers.resolve(args.settings or _SHIPPED_SETTINGS, args.overlay, args.sets)
+            except layers.LayerError as exc:
+                raise CommandExit(int(ExitCode.USAGE), str(exc)) from exc
+        with connect(application_name="rapidpipe-run-diff") as conn:
+            left = foundation.run_show(conn, args.run)["settings"]
+            if args.other is not None:
+                right = foundation.run_show(conn, args.other)["settings"]
+        lines = layers.differences(left, right)
+        for line in lines:
+            print(line)
+        return int(ExitCode.FAILURE) if lines else int(ExitCode.SUCCESS)
     elif command == ("run", "stop"):
         who = _who(args)
         with connect(application_name="rapidpipe-run-stop") as conn:

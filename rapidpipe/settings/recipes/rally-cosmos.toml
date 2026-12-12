@@ -1,0 +1,92 @@
+# Recipe `rally-cosmos`: run 346's settings (2026-12-10), the Rally run of the
+# COSMOS field (CAR-198). A recipe is one named settings file given to `rapidpipe run
+# create --overlay` over the shipped base, holding every key in which its
+# runs differ from the base, so no hand `--set` list rides beside it;
+# `rapidpipe run diff` compares a run with it. The keys are the flight
+# overlay's (datasets/flight.toml, where each key's measurement is recorded)
+# with Azalee Bostroem's Rally settings over them (#pipeline, 2026-12-09),
+# each marked "Rally". Two of her settings, difference.zogy.run_zogy = true
+# and reference.awaicgen.use_nominal_zptmag = false, are the base's values
+# and so are absent here.
+#
+# A launch supplies beside it, because each belongs to one run or names a
+# place:
+#   intake.source_root            --set: the flight L2 prefix,
+#                                 flight/romancal_1.2.0/v2/ of the inputs bucket
+#   reference.selection.before_mjd --set: the reference bound, 61338.0
+#   survey                        --survey CAR198
+#   selection                     loop --programs 1049
+#   imports                       science PSFs (phase-averaged, each with its
+#                                 oversampled companion: psf.fit_model is
+#                                 "oversampled"), the reference PSF set
+#                                 1043_20260928_phavg by name, and the four
+#                                 catalogs (gaia, ned, lvs, ss)
+
+[intake]
+program_id = ""
+# Rally.
+# DO_NOT_USE 1 + SATURATED 2 + DEAD 1024 + HOT 2048 + WARM 4096 + NONLINEAR 65536 + NO_LIN_CORR 1048576 + UNRELIABLE_FLAT 33554432 + OTHER_BAD_PIXEL 1073741824
+dq_mask_bits = 1108417539
+gw_ghost = [{sca = 12, columns = [2645, 2668], rows = [0, 2]}]
+gaia_proper_motion = true
+
+[intake.nominal_zptmag]
+F062 = 26.04
+F087 = 25.73
+F106 = 25.78
+F129 = 25.77
+F146 = 27.01
+F158 = 25.80
+F184 = 25.34
+F213 = 25.29
+
+[pixel_area_map]
+lookup = true
+
+[psf]
+# Rally.
+fit_model = "oversampled"
+
+[reference.selection]
+selection_type = "coverage"
+# Rally: max_frames, max_coverage_depth and min_coverage_fraction.
+max_frames = 120
+max_coverage_depth = 12
+min_coverage_fraction = 0.4
+
+[reference.psfcat]
+enabled = true
+sharphi = "1.8"
+
+[reference.awaicgen]
+nominal_pixel_area = 2.7185e-13
+
+[difference]
+skip_loading_sources_records = true
+reference_psf = "precomputed"
+# Rally.
+reference_psf_set = "1043_20260928_phavg"
+
+[difference.naive_diffimage]
+naive_diffimage_flag = false
+
+[difference.sci_image]
+repair_extreme_artifact_pixels = false
+
+[difference.sfft]
+sfft_zero_margin = "2"
+sfft_bsmask_isoarea = "2000"
+sfft_bsmask_isofactor = "2.0"
+crossconv_flag = false
+
+[difference.gainmatch]
+magrefthresmin = 10.0
+magrefthresmax = 30.0
+refmagkeep = 30.0
+
+[difference.psfcat_diffimage]
+sharphi = 1.8
+
+[packet]
+# Rally.
+forced_window_days = 90.0

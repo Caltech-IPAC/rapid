@@ -130,8 +130,9 @@ def test_the_hlwas_overlay_resolves_to_the_hand_built_body():
     assert record["settings_hash"] == body_hash(hand_built)
 
 
-@pytest.mark.parametrize("path", sorted((SETTINGS / "datasets").glob("*.toml")), ids=lambda p: p.name)
-def test_every_dataset_overlay_resolves_and_holds_only_keys_that_differ_from_the_base(path):
+@pytest.mark.parametrize("path", sorted([*(SETTINGS / "datasets").glob("*.toml"), *(SETTINGS / "recipes").glob("*.toml")]),
+                         ids=lambda p: f"{p.parent.name}/{p.name}")
+def test_every_dataset_overlay_and_recipe_resolves_and_holds_only_keys_that_differ_from_the_base(path):
     resolve(SHIPPED, path)  # a key the base lacks is refused
     base, overlay = tomllib.loads(SHIPPED.read_text()), tomllib.loads(path.read_text())
 
@@ -197,7 +198,8 @@ def test_flight_masks_saturated_the_soc_simulations_do_not_and_the_lite_readers_
         assert resolve(SHIPPED, path)[0]["intake"]["dq_mask_bits"], path.name
 
 
-@pytest.mark.parametrize("path", [SHIPPED, *sorted((SETTINGS / "datasets").glob("*.toml"))], ids=lambda p: p.name)
+@pytest.mark.parametrize("path", [SHIPPED, *sorted((SETTINGS / "datasets").glob("*.toml")),
+                                  *sorted((SETTINGS / "recipes").glob("*.toml"))], ids=lambda p: f"{p.parent.name}/{p.name}")
 def test_every_nonzero_dq_mask_is_decimal_under_a_comment_that_sums_its_named_flags(path):
     from roman_datamodels.dqflags import pixel
 
