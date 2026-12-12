@@ -425,6 +425,23 @@ def test_the_cap_keeps_the_highest_absolute_snr_triggers_in_sid_order():
     assert cap_triggers(triggers, 0) == ([], 4)
 
 
+def test_the_cap_keeps_the_highest_scoring_triggers_and_ranks_unscored_ones_last_by_snr():
+    """failure-intent row 5: the cap ranks by the real/bogus score, not S/N; a trigger with no
+    finite score ranks after every scored one, by |S/N| among themselves; order by sid is kept."""
+    def trigger(sid, rb, fluxfit):
+        return Source(sid=sid, aid=sid, expid=2, sca=8, mjdobs=MJD[2], ra=RA0, dec=DEC0, xfit=1.0,
+                      yfit=1.0, band="W146", xerr=0.1, yerr=0.1, fluxfit=fluxfit, fluxerr=10.0,
+                      flags=0, field=1, pid=102, exptime=60.0, rb=rb)
+    triggers = [trigger(1, 0.95, 60.0),           # real, faint
+                trigger(2, 0.05, 9000.0),         # bogus, the brightest
+                trigger(3, None, 5000.0),         # unscored, bright
+                trigger(4, float("nan"), 900.0),  # unscored, fainter
+                trigger(5, 0.60, 100.0)]
+    assert [s.sid for s in cap_triggers(triggers, 2)[0]] == [1, 5]
+    assert [s.sid for s in cap_triggers(triggers, 3)[0]] == [1, 2, 5]
+    assert [s.sid for s in cap_triggers(triggers, 4)[0]] == [1, 2, 3, 5]
+
+
 def test_an_image_without_a_science_psf_is_measured_on_its_difference_only(tmp_path):
     """dev 01f89299: no psfs row for the image's filter and SCA skips the science product; the
     difference is still measured and the row is kept, its science fluxes null."""
