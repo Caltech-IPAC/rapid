@@ -27,6 +27,7 @@ SHIPPED = Path(__file__).resolve().parents[2] / "rapidpipe" / "settings" / "foun
 HEALTHY = {"sciimage_gmedian": 0.4, "sciimage_gdatascale": 0.05, "sciimage_percentpixsat": 0.1,
            "sciimage_fwhm": 0.3, "sciimage_maglim": 25.0, "sfft_n_pos_sxcat_sources": 4000,
            "refpsf_failed": False, "usable_fraction": 0.9994, "registration_px": 0.123,
+           "gain_match_residual_px": 0.037,
            "n_xsources_read_positive": 400.0, "n_xsources_snr_gt20": 19.0,
            "core_fraction": 0.006, "ring_fraction": -0.002}
 
@@ -40,7 +41,7 @@ HEALTHY = {"sciimage_gmedian": 0.4, "sciimage_gdatascale": 0.05, "sciimage_perce
     (11, "sfft_n_pos_sxcat_sources", 1000, 999),
     (12, "refpsf_failed", False, True),
     (13, "usable_fraction", 0.9, 0.8999),            # run 72 SCA 9's reference from another SCA: 0.704
-    (14, "registration_px", 0.25, 0.2546),           # synthetic: no recorded job is past it
+    (14, "gain_match_residual_px", 0.25, 0.2546),    # synthetic: no recorded job is past it
     (15, "n_xsources_snr_gt20", 128.0, 129.0),       # 0.32 of the 400 rows read
     (16, "core_fraction", -0.025, -0.0251),
     (17, "ring_fraction", 0.015, 0.0151),
@@ -69,7 +70,7 @@ def test_a_number_the_job_could_not_compute_sets_no_bit():
 def test_grade_sets_only_bits_6_to_17_and_the_shipped_mask_is_bits_14_to_17():
     worst = {**HEALTHY, "sciimage_gmedian": 9.0, "sciimage_gdatascale": 9.0, "sciimage_percentpixsat": 90.0,
              "sciimage_fwhm": 9.0, "sciimage_maglim": 10.0, "sfft_n_pos_sxcat_sources": 1,
-             "refpsf_failed": True, "usable_fraction": 0.1, "registration_px": 2.0,
+             "refpsf_failed": True, "usable_fraction": 0.1, "registration_px": 2.0, "gain_match_residual_px": 2.0,
              "n_xsources_snr_gt20": 400.0, "core_fraction": 0.5, "ring_fraction": 0.5}
     assert gate.grade(worst) == sum(1 << bit for bit in range(6, 18))
     assert gate.DEFAULTS["fatal_infobitssci_bit_mask"] == 245760 == sum(1 << bit for bit in range(14, 18))
@@ -110,7 +111,7 @@ def test_every_threshold_a_bit_names_is_a_gate_key_and_its_card_fits():
     cards = infobitssci_cards(gate.DEFAULTS)
     assert [c[0] for c in cards] == [f"BIT{bit:02d}VAL" for bit in range(18)]
     assert cards[6] == ("BIT06VAL", 64, "SCIIMG GMEDIAN > 1 DN/S")
-    assert cards[14] == ("BIT14VAL", 16384, "SFFTDIFFIMG REGISTRATION OFFSET > 0.25 pix")
+    assert cards[14] == ("BIT14VAL", 16384, "GAINMATCH REGISTRATION RESIDUAL > 0.25 pix")
     assert cards[1][2] == "ZOGY NEG SXCATALOG NOT MADE"
     assert all(10 + 20 + 3 + len(comment) <= 80 for _, _, comment in cards)
 
@@ -168,3 +169,10 @@ def test_decide_all_reads_any_number_of_sets_in_two_statements_and_judges_each_o
 def test_a_runs_first_set_is_judged():
     conn = Cursor([[(1, 11)], [(11, 1 << 14)]])
     assert not gate.decide_all(conn, [1])[1]["send"]
+
+
+def test_bit_14_reads_the_gain_match_residual_and_the_stars_offset_only_without_one():
+    # Run 349's registration-only example (r0104303005001007001_0002_wfi02_f087): offset 0.602, residual 0.043.
+    assert gate.grade({**HEALTHY, "registration_px": 0.602, "gain_match_residual_px": 0.043}) == 0
+    assert gate.grade({**HEALTHY, "registration_px": 0.1, "gain_match_residual_px": 0.38}) == 1 << 14
+    assert gate.grade({**HEALTHY, "registration_px": 0.602, "gain_match_residual_px": None}) == 1 << 14
