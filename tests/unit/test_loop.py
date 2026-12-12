@@ -1842,3 +1842,59 @@ def test_the_loops_help_describes_the_drain_and_no_send():
     text = cli._build_parser()._subparsers._group_actions[0].choices["loop"].description
     assert "SIGUSR1" in text and "--kill-whom=main" in text and "exits 2" in text
     assert "producing" not in text and "newly official packet sets" not in loop.__doc__
+
+
+# A bound of each field's own (``[reference.selection] bound = "field"``): a field's reference takes
+# the earliest sky that clears the floor, strictly before the field's frames it serves.
+
+def by_field(**selection) -> dict:
+    return covering(bound="field", before_mjd=2.5, **selection)
+
+
+def reference_job(field: int, before: float, job: int = 30) -> dict:
+    return {"id": job, "stage": "reference", "state": "published", "scope": {"field": field, "fid": 8, "sca": 8,
+                                                                               "before_mjd": before}}
+
+
+def test_a_fields_own_bound_is_the_earliest_frame_whose_earlier_sky_clears_the_floor():
+    ra, dec = CENTRE
+    small, large, third = (expid(1, 1, 1), 8, 8), (expid(2, 1, 1), 8, 8), (expid(3, 1, 1), 8, 8)
+    l2 = {small: sky_row(ra, dec, 1.0, 20), large: sky_row(ra, dec, 2.0, 21, size=0.3),
+          third: sky_row(ra, dec, 3.0, 22)}
+    listed = [stem(1, 1, 1), stem(2, 1, 1), stem(3, 1, 1)]
+    subs, counts = loop.plan(snap(settings=by_field(), l2=l2, published_stems=set(listed)), listed, SEL)
+    (ref,) = references(subs)
+    # Before 2.0 only the small frame (under the floor); before 3.0 both, which clear it.
+    assert ref["scope"]["before_mjd"] == 3.0 and [i["source_job"] for i in ref["inputs"]] == [20, 21]
+    assert counts["held"] == []
+
+    # The large frame first: the field's second and third frames are differenced, the run's bound aside.
+    l2 = {small: sky_row(ra, dec, 2.0, 20), large: sky_row(ra, dec, 1.0, 21, size=0.3),
+          third: sky_row(ra, dec, 3.0, 22)}
+    (ref,) = references(loop.plan(snap(settings=by_field(), l2=l2, published_stems=set(listed)), listed, SEL)[0])
+    assert ref["scope"]["before_mjd"] == 2.0 and [i["source_job"] for i in ref["inputs"]] == [21]
+    subs, _ = loop.plan(snap(settings=by_field(), l2=l2, refs={(FIELD, 8): 30}, jobs=[reference_job(FIELD, 2.0)]),
+                        [], SEL)
+    assert sorted(d["scope"]["expid"] for d in stages(subs, "difference")) == [small[0], third[0]]
+
+
+def test_a_field_whose_earlier_sky_is_all_after_the_runs_bound_is_referenced_from_it():
+    ra, dec = CENTRE
+    first, second = (expid(3, 1, 1), 8, 8), (expid(4, 1, 1), 8, 8)       # both after before_mjd 2.5
+    l2 = {first: sky_row(ra, dec, 3.0, 22, size=0.3), second: sky_row(ra, dec, 4.0, 23)}
+    listed = [stem(3, 1, 1), stem(4, 1, 1)]
+    (ref,) = references(loop.plan(snap(settings=by_field(), l2=l2, published_stems=set(listed)), listed, SEL)[0])
+    assert ref["scope"]["before_mjd"] == 4.0 and [i["source_job"] for i in ref["inputs"]] == [22]
+    # The run's bound alone would hold it: nothing before 2.5.
+    subs, counts = loop.plan(snap(settings=covering(before_mjd=2.5), l2=l2, published_stems=set(listed)), listed, SEL)
+    assert references(subs) == [] and [h["field"] for h in counts["held"]] == [FIELD]
+
+
+def test_a_field_whose_earlier_sky_never_clears_the_floor_is_held_as_before():
+    ra, dec = CENTRE
+    l2 = {(expid(p, 1, 1), 8, 8): sky_row(ra, dec, float(p), 19 + p) for p in (1, 2, 3)}
+    listed = [stem(p, 1, 1) for p in (1, 2, 3)]
+    subs, counts = loop.plan(snap(settings=by_field(), l2=l2, published_stems=set(listed)), listed, SEL)
+    assert references(subs) == []
+    (held,) = [h for h in counts["held"] if h["field"] == FIELD]
+    assert held["reason"].startswith("estimated coverage")

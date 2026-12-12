@@ -978,6 +978,70 @@ def select_by_coverage(reference: dict, pool: list[tuple[tuple, dict]],
     return held
 
 
+def select_by_field_bound(reference: dict, pool: list[tuple[tuple, dict]], needs: dict[tuple[int, int], list],
+                          own: dict[tuple[int, int], set], bounds: dict[tuple[int, int], float]
+                          ) -> dict[tuple[int, int], str]:
+    """:func:`select_by_coverage` with a bound of each field's own (``[reference.selection] bound = "field"``).
+
+    A field's bound is the earliest ``mjdobs`` among its own rows (``own``) at which the
+    rows strictly earlier than it, of any field, give an estimate that clears the floor
+    and its tolerance (``"build"``); when none does, its last own row's, judged as
+    :func:`select_by_coverage` judges (so a verify or a hold as before). The reference
+    takes only rows before its bound, and the field's rows at or after it are
+    differenced: no frame is differenced against a reference that holds it or a later
+    frame, and a field whose earliest sky is after the run's ``before_mjd`` is
+    referenced from that sky. The estimate only grows as the bound moves later, so the
+    earliest bound is found by bisection.
+
+    Parameters
+    ----------
+    reference : dict
+        The run's ``[reference]`` table.
+    pool : list of (key, row)
+        Every selected official L2 row, in ``mjdobs`` order.
+    needs : dict
+        ``(field, fid)`` to an empty list, filled with the chosen ``(expid, sca, job)``.
+    own : dict
+        ``(field, fid)`` to the ``mjdobs`` of the field's own rows of that filter.
+    bounds : dict
+        Filled with ``(field, fid)`` to the bound chosen for each reference planned.
+
+    Returns
+    -------
+    dict
+        ``(field, fid)`` to the reason it is held, as :func:`select_by_coverage`'s.
+    """
+    chosen = reference["selection"]
+    floor = float(chosen["min_coverage_fraction"]) + float(chosen["coverage_estimate_tolerance"])
+    clears = {**reference, "selection": {**chosen, "min_coverage_fraction": floor, "coverage_estimate_tolerance": 0.0}}
+    held = {}
+    for need in sorted(needs):
+        times = sorted(own.get(need, ()))
+        if not times:
+            continue
+
+        def picks(t, settings):
+            found = {need: []}
+            why = select_by_coverage(settings, [(k, row) for k, row in pool if row["mjdobs"] < t], found)
+            return found[need], why.get(need)
+
+        best = (times[-1], *picks(times[-1], reference))
+        if best[2] is not None:
+            held[need] = best[2]
+            continue
+        lo, hi = 0, len(times) - 1              # times[hi] serves; find the earliest that clears
+        while lo < hi:
+            mid = (lo + hi) // 2
+            rows, why = picks(times[mid], clears)
+            if why is None:
+                best, hi = (times[mid], rows, None), mid
+            else:
+                lo = mid + 1
+        bounds[need] = best[0]
+        needs[need].extend(best[1])
+    return held
+
+
 def psf_input(snap: Snapshot, fid: int, sca: int, kind: str = "science",
               psf_set: str | None = None) -> dict:
     """The official PSF of a filter and SCA as a job's input row, with the binding it was read through.
@@ -1173,8 +1237,26 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
     selected = {k: v for k, v in snap.l2.items()
                 if selection.admits_row(v.get("stem"), k[1], k[2], set(fids.values()), v["program"], v["mjdobs"])}
     intake_pending = bool(pending["intake"])
-    bound = snap.settings["reference"]["selection"].get("before_mjd")
-    after = {k: v for k, v in selected.items() if bound is None or v["mjdobs"] >= float(bound)}
+    chosen = snap.settings["reference"]["selection"]
+    mode = chosen.get("selection_type", "nframes")
+    if mode not in coverage.SELECTION_TYPES:
+        raise ValueError(f"[reference.selection] selection_type {mode!r} is not one of {coverage.SELECTION_TYPES}")
+    # Under bound = "field" (coverage selection only) each field's reference has its own bound, recorded
+    # in its job's scope, and the run's before_mjd serves only a reference no job of this run made.
+    per_field = mode == "coverage" and chosen.get("bound", "run") == "field"
+    bound = chosen.get("before_mjd")
+    field_bounds = {(int(j["scope"]["field"]), int(j["scope"]["fid"])): float(j["scope"]["before_mjd"])
+                    for j in run_jobs["reference"] if per_field and "before_mjd" in j["scope"]}
+
+    def at_or_after(row, fid):
+        need = (row["field"], fid)
+        if need in field_bounds:
+            return row["mjdobs"] >= field_bounds[need]
+        if per_field and need not in snap.refs:
+            return True                         # its reference is not chosen yet: no difference waits on it
+        return bound is None or row["mjdobs"] >= float(bound)
+
+    after = {k: v for k, v in selected.items() if at_or_after(v, k[2])}
 
     def reference_psf_wait(fid, sca, rows):
         """Plan the science PSF a reference needs from one of its stems, once, and say why it waits."""
@@ -1192,20 +1274,18 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
     # (before the bound, when set) whose overlapfields list it ("nframes") or any tile under the
     # reference ("coverage"), of any SCA, once no intake is pending; with the bound, once the
     # selection's intake has drained.
-    chosen = snap.settings["reference"]["selection"]
-    mode = chosen.get("selection_type", "nframes")
-    if mode not in coverage.SELECTION_TYPES:
-        raise ValueError(f"[reference.selection] selection_type {mode!r} is not one of {coverage.SELECTION_TYPES}")
     min_frames = int(chosen["min_frames"])
     held_refs = {(int(j["scope"]["field"]), int(j["scope"]["fid"])) for j in taken["reference"]}
     scope_sca = {}                              # (field, fid) -> the first SCA of the rows it serves
     for (_, sca, fid), row in after.items():
         scope_sca[row["field"], fid] = min(sca, scope_sca.get((row["field"], fid), sca))
-    pool = sorted(((k, row) for k, row in selected.items() if bound is None or k not in after),
+    pool = sorted(((k, row) for k, row in selected.items() if per_field or bound is None or k not in after),
                   key=lambda kv: (kv[1]["mjdobs"], kv[0]))
     frames: dict[tuple[int, int], list] = {need: [] for need in scope_sca}
     held_why: dict[tuple[int, int], str] = {}
-    ready = not intake_pending and (bound is None or all(s in snap.published_stems for s in admitted))
+    chosen_bounds: dict[tuple[int, int], float] = {}
+    ready = not intake_pending and ((bound is None and not per_field)
+                                    or all(s in snap.published_stems for s in admitted))
     if mode == "nframes":
         for (expid, sca, fid), row in pool:
             for field in row["overlapfields"]:
@@ -1215,8 +1295,14 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
                     for need, rows in frames.items() if bound is not None and len(rows) < min_frames}
     elif ready:
         skip = set(snap.refs) | held_refs
-        held_why = select_by_coverage(snap.settings["reference"], pool,
-                                      {need: rows for need, rows in frames.items() if need not in skip})
+        unmade = {need: rows for need, rows in frames.items() if need not in skip}
+        if per_field:
+            own = defaultdict(set)
+            for (_, _, fid), row in selected.items():
+                own[row["field"], fid].add(row["mjdobs"])
+            held_why = select_by_field_bound(snap.settings["reference"], pool, unmade, own, chosen_bounds)
+        else:
+            held_why = select_by_coverage(snap.settings["reference"], pool, unmade)
     # With [reference.psfcat] on, the reference's PSF follows [difference] reference_psf.
     psfcat_on = bool(snap.settings["reference"].get("psfcat", {}).get("enabled", False))
     filter_names = {fid: name for name, fid in snap.fids.items()}
@@ -1246,7 +1332,10 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
                                 "binding": snap.psfs.get((fid, s, "reference", stored), (None, None))[1]}
                                for s in range(1, 19)]
             held_refs.add((field, fid))
-            out.append({"stage": "reference", "scope": {"field": field, "fid": fid, "sca": sca},
+            scope = {"field": field, "fid": fid, "sca": sca}
+            if (field, fid) in chosen_bounds:
+                scope["before_mjd"] = chosen_bounds[field, fid]
+            out.append({"stage": "reference", "scope": scope,
                         "inputs": [*[{"product": "l2files", "key": key(e, s, fid), "source_job": j}
                                      for e, s, j in rows], *psf_inputs],
                         "expects": [{"product": "refimages",

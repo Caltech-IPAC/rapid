@@ -480,6 +480,19 @@ max_frames = 25
 # is not used under "coverage", and "nframes" ignores the coverage keys
 # (Azalee, 2026-11-10).
 selection_type = "nframes"
+# bound (exp/roll-bound, a proposal): under "coverage", "field" gives each
+# field a bound of its own in place of the run's before_mjd: the earliest of
+# its own frames before which the frames of any field clear
+# min_coverage_fraction plus coverage_estimate_tolerance, or its last frame
+# judged as before when none does. The reference takes only frames before it
+# (the job's scope records it) and every frame of the field at or after it is
+# differenced, so no frame is differenced against a reference holding itself
+# or a later frame, and a field whose earlier sky is all after before_mjd is
+# referenced from that sky. "run" is main's rule (before_mjd for every field).
+# Run 349 (cuts-account, 2026-12-12): 2,299 frames whose earlier sky was all
+# after the run's bound and 1,584 reference-epoch frames with earlier sky got
+# no difference under "run".
+bound = "field"
 min_coverage_depth = 1
 min_coverage_fraction = 0.5
 max_coverage_depth = 4
