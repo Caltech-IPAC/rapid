@@ -115,6 +115,8 @@ FOOTPRINT_MIN_PX, FOOTPRINT_R15_PX = 4.0, 9.5
 NEAR_BRIGHT_PX, BRIGHT_PIXEL_LEVEL = 6.0, 1000.0
 #: The ring count's stars and its distance range, px.
 RING_TOP_STARS, RING_PX = 100, (6.0, 20.0)
+#: The L2 DQ's SATURATED bit (Roman's bit 1).
+DQ_SATURATED = 2
 _STAMP_HALF = 15
 
 
@@ -137,6 +139,59 @@ def residual_stars(found: np.ndarray, shape: tuple[int, int], reference: np.ndar
             continue
         chosen.append((float(x), float(y)))
     return [(x, y) for x, y in chosen if _sigma(_stamp(reference, x, y)) >= DEFECT_SIGMA_PX]
+
+
+def unsaturated_stars(found: np.ndarray, shape: tuple[int, int], reference: np.ndarray,
+                      saturated: np.ndarray) -> list[tuple[float, float]]:
+    """The :data:`TOP_STARS` brightest rows of ``found`` with no ``saturated`` pixel near them.
+
+    ``found`` rows are ``(x, y, flux)``; ``saturated`` a boolean image on the
+    same grid (the science L2's DQ SATURATED pixels, :func:`saturated_pixels`).
+    Brightest first, a row is taken when it lies :data:`MARGIN_PX` from an
+    edge, no other row of ``found`` is within :data:`ISOLATION_PX` (a
+    saturated neighbour still excludes it), no saturated pixel is within
+    :data:`RING_RADIUS_PX` (:func:`saturated_near`) and its sigma on
+    ``reference`` is at least :data:`DEFECT_SIGMA_PX`. failure-intent's
+    "unsaturated stars" (rows 3 and 4): on run 349 a median 28 of the 30
+    :func:`residual_stars` chose had a saturated pixel within 6 px, and 6 of
+    7 sampled core crossings fell inside the bound on these stars.
+    """
+    if len(found) == 0:
+        return []
+    from scipy.spatial import cKDTree
+
+    tree = cKDTree(found[:, :2])
+    ny, nx = shape
+    chosen: list[tuple[float, float]] = []
+    for x, y, _ in found[np.argsort(-found[:, 2])]:
+        if len(chosen) == TOP_STARS:
+            break
+        if not (MARGIN_PX <= x < nx - MARGIN_PX and MARGIN_PX <= y < ny - MARGIN_PX):
+            continue
+        if len(tree.query_ball_point([x, y], ISOLATION_PX)) > 1 or saturated_near(saturated, x, y):
+            continue
+        if _sigma(_stamp(reference, x, y)) >= DEFECT_SIGMA_PX:
+            chosen.append((float(x), float(y)))
+    return chosen
+
+
+def saturated_near(saturated: np.ndarray, x: float, y: float) -> bool:
+    """Whether ``saturated`` is set at any pixel within :data:`RING_RADIUS_PX` of ``(x, y)``."""
+    ix, iy = int(round(x)), int(round(y))
+    r = int(np.ceil(RING_RADIUS_PX))
+    ys, xs = np.mgrid[iy - r:iy + r + 1, ix - r:ix + r + 1]
+    inside = np.hypot(xs - x, ys - y) < RING_RADIUS_PX
+    ny, nx = saturated.shape
+    inside &= (ys >= 0) & (ys < ny) & (xs >= 0) & (xs < nx)
+    return bool(saturated[ys[inside], xs[inside]].any())
+
+
+def saturated_pixels(dq: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
+    """The DQ's SATURATED pixels on a grid of ``shape``, its origin shared, unset beyond the DQ."""
+    out = np.zeros(shape, bool)
+    ny, nx = min(dq.shape[0], shape[0]), min(dq.shape[1], shape[1])
+    out[:ny, :nx] = (dq[:ny, :nx].astype(np.int64) & DQ_SATURATED) != 0
+    return out
 
 
 def residuals(reference: np.ndarray, difference: np.ndarray,
