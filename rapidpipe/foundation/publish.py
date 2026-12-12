@@ -108,10 +108,11 @@ import logging
 import math
 import random
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any, Iterator
 
+import psycopg2
 import pyarrow.parquet as pq
 from psycopg2 import sql
 from psycopg2.extras import Json, execute_values
@@ -160,6 +161,18 @@ def lock_wait(tries: int) -> float:
 
 class PublishError(Exception):
     """An attempt whose manifest or declared outputs could not be verified; nothing was published."""
+
+
+def _rollback(conn) -> None:
+    """Roll back after a failure, keeping that failure the one raised.
+
+    A connection dropped mid-statement raises ``OperationalError`` (exit 75,
+    so Batch repeats the job); its rollback then raises ``InterfaceError:
+    connection already closed``, which replaced it and exited 70 (run 313's
+    packet job 315887, mid-COPY). A closed connection has nothing to roll back.
+    """
+    with suppress(psycopg2.InterfaceError, psycopg2.OperationalError):
+        conn.rollback()
 
 
 def publish(conn, job_id: int, attempt: int, prefix: str) -> dict[str, Any]:
@@ -213,7 +226,7 @@ def publish(conn, job_id: int, attempt: int, prefix: str) -> dict[str, Any]:
                 children = _children(cur, rows)
         conn.commit()
     except BaseException:
-        conn.rollback()
+        _rollback(conn)
         raise
     # The locks are of the catalogs the job founded an object in: one it founded nothing in is
     # not reconciled (``_reconcile``), and its memberships go onto objects already published.
@@ -289,7 +302,7 @@ def publish(conn, job_id: int, attempt: int, prefix: str) -> dict[str, Any]:
         with _held(hold, "commit"):
             conn.commit()
     except BaseException:
-        conn.rollback()
+        _rollback(conn)
         raise
     released = time.perf_counter()
     metrics = {"publish_lock_fields": len(locked), "publish_lock_tries": tries + 1,
