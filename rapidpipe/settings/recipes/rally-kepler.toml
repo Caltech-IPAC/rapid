@@ -90,3 +90,5 @@ sharphi = 1.8
 [packet]
 # Rally.
 forced_window_days = 90.0
+# exp/history trial: the forced rows stay on S3, not in the database.
+forced_in_database = false
