@@ -215,10 +215,11 @@ def grade(image_path: Path, coverage_path: Path, definitions_path: str | Path,
                "fwhm_pctl_arcsec": arcsec(fwhm_pctl_pix),
                "nsexcat": int(nsexcat), "zptmag_rms": compute_robust_spread(input_zptmags)}
     if psfcat_flag is not None:
-        # A limiting magnitude not computed is recorded as null, which JSON can hold and sets no bit.
-        metrics.update(maglimcat=float(maglimcat) if np.isfinite(maglimcat) else None,
-                       maglimit=float(maglimit) if np.isfinite(maglimit) else None,
+        metrics.update(maglimcat=float(maglimcat), maglimit=float(maglimit),
                        npsfcat=int(npsfcat) if psfcat_flag else 0, psfcat_flag=bool(psfcat_flag))
+    # A metric not computed (a spread of one input, a limiting magnitude) is recorded as null:
+    # the manifest is stored as Postgres json, which refuses NaN, and null sets no bit.
+    metrics = {k: None if isinstance(v, float) and not np.isfinite(v) else v for k, v in metrics.items()}
     infobits, status = compute_refimage_infobits(metrics, params)
     return Grade(infobits=infobits, status=status,
                  cards=infobit_cards(definitions_path, params), metrics=metrics)
