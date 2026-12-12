@@ -88,7 +88,10 @@ refmagkeep = 30.0
 sharphi = 1.8
 
 [packet]
-# Rally.
-forced_window_days = 90.0
+# The Kepler survey's forced window, as datasets/flight.toml carries it (exp/history:
+# a window per survey; run 349's 90 days by --set, the Rally value, removed).
+forced_window_surveys = [{survey = "Kepler", days = 30.0}]
+# exp/history trial: the forced rows stay on S3, not in the database.
+forced_in_database = false
 # exp/history trial, a science change: forced history from the second detection.
 forced_from_second_detection = true
