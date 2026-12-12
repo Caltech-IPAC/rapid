@@ -8,15 +8,18 @@ budget overrun is ``not completed`` with the count examined by then, and a
 whole-run database check over its budget has its query cancelled; a
 sample picks the same items every time, both ends and evenly between, every
 stratum represented; ``forced --full`` is refused above its row limit; the
-exit status is 1 on any failure, else 2 on any check not completed, else 0.
+exit status is 1 on any failure, else 2 on any check not completed, else 0;
+a count read from a SQL sum is an int, so ``--json`` can write it.
 """
 
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 import threading
 import time
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -136,3 +139,11 @@ def result(state: str) -> check.Result:
                          ids=["clean", "not-completed", "failed"])
 def test_the_exit_status_is_1_on_a_failure_else_2_on_one_not_completed(states, code):
     assert check.exit_status([result(s) for s in states]) == code
+
+
+def test_a_count_from_a_sql_sum_is_an_int_that_json_can_write(monkeypatch):
+    """Run 349's ``bytes --json``: ``of`` came from ``sum(...::bigint)`` as a Decimal and ``json.dumps`` refused it."""
+    monkeypatch.setattr(check.vr, "q", lambda sql, params: [{"n": Decimal(758450)}])
+    of = check.count("SELECT 1 n", ())
+    assert of == 758450 and type(of) is int
+    json.dumps({"of": of})

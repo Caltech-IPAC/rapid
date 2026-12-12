@@ -239,7 +239,7 @@ def whole(check_fn: Callable[[], bool], deadline: float | None) -> tuple[list[st
 
 
 def count(sql: str, params) -> int:
-    return vr.q(sql, params)[0]["n"]
+    return int(vr.q(sql, params)[0]["n"])     # a SQL sum of bigints arrives as a Decimal, which JSON refuses
 
 
 #: A check's function: (run, sample size or None for every item, deadline, options) ->
