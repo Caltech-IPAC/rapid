@@ -35,11 +35,11 @@ rapidpipe = "rapidpipe.cli.main:main"
 packages.find = {include = ["rapidpipe*", "rapid_alert_packet*", "modules*", "database*"]}
 
 [tool.setuptools.package-data]
-# rapidpipe/settings/ holds non-Python settings data (foundation-thin.toml
-# and the dataset overlays under datasets/), not an importable subpackage,
-# so it needs an explicit package-data entry rather than being picked up by
-# packages.find above.
-rapidpipe = ["settings/*.toml", "settings/datasets/*.toml"]
+# rapidpipe/settings/ holds non-Python settings data (foundation-thin.toml,
+# the dataset overlays under datasets/ and the recipes under recipes/), not
+# an importable subpackage, so it needs an explicit package-data entry
+# rather than being picked up by packages.find above.
+rapidpipe = ["settings/*.toml", "settings/datasets/*.toml", "settings/recipes/*.toml"]
 # rapid_alert_packet/ is the alert reader, installable on its own from its
 # own pyproject.toml; its schema/ holds the alert schema's .avsc files
 # (dev's alerts/schema/<major>/<minor>/), which rapidpipe.science.alerts writes and reads.

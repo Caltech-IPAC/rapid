@@ -210,3 +210,36 @@ def check_values(body: dict[str, Any]) -> None:
     if difference.get("reference_psf") == "precomputed" and not difference.get("reference_psf_set"):
         raise LayerError('[difference] reference_psf = "precomputed" needs a reference_psf_set,'
                          " the name of an imported reference PSF set")
+
+
+#: How :func:`differences` and ``rapidpipe run diff`` show a key one body lacks.
+ABSENT = "(absent)"
+
+
+def differences(left: dict[str, Any], right: dict[str, Any]) -> list[str]:
+    """One line per key on which two settings bodies differ, ``dotted.key: left -> right``, sorted.
+
+    A key is a dotted path to a value that is not a table (an empty table holds none); a list
+    is one value. Each side is the value as JSON, or :data:`ABSENT` where that body lacks the
+    key. Values are compared as their JSON, as :func:`body_hash` reads them, so 1, 1.0 and
+    ``true`` differ.
+    """
+    def leaves(body: dict[str, Any], path: tuple[str, ...] = ()) -> dict[str, Any]:
+        found: dict[str, Any] = {}
+        for key, value in body.items():
+            if isinstance(value, dict):
+                found.update(leaves(value, (*path, key)))
+            else:
+                found[".".join((*path, key))] = value
+        return found
+
+    def shown(values: dict[str, Any], key: str) -> str:
+        return json.dumps(values[key], ensure_ascii=False, sort_keys=True) if key in values else ABSENT
+
+    a, b = leaves(left), leaves(right)
+    lines = []
+    for key in sorted(a.keys() | b.keys()):
+        before, after = shown(a, key), shown(b, key)
+        if before != after:
+            lines.append(f"{key}: {before} -> {after}")
+    return lines
