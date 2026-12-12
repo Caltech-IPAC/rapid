@@ -934,7 +934,8 @@ def select_by_coverage(reference: dict, pool: list[tuple[tuple, dict]],
     order, then distance from the reference's centre, then L2 key, through
     :func:`rapidpipe.products.coverage.select_refimage_inputs`. A build or
     verify fills ``needs[(field, fid)]`` with the selected frames; a reject
-    is held.
+    is held, unless ``coverage_floor`` is false: then a reference is held only when no
+    candidate meets it at all.
 
     Parameters
     ----------
@@ -969,7 +970,7 @@ def select_by_coverage(reference: dict, pool: list[tuple[tuple, dict]],
             float(chosen["min_coverage_depth"]), float(chosen["min_coverage_fraction"]),
             float(chosen["max_coverage_depth"]), float(chosen["max_coverage_fraction"]), int(chosen["max_frames"]),
             float(chosen["coverage_estimate_tolerance"]))
-        if decision == "reject":
+        if decision == "reject" and (chosen.get("coverage_floor", True) or not picked):
             held[field, fid] = (f"estimated coverage {estimate:.3f} < {chosen['min_coverage_fraction']}"
                                 f" (pixels at depth {chosen['min_coverage_depth']} or more, {len(picked)} of"
                                 f" {len(candidates)} candidate frames)")

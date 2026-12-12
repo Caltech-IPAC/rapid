@@ -425,11 +425,21 @@ def test_a_coverage_short_of_the_minimum_fails_the_job_with_exit_65_and_no_manif
     kit = fakereftools.fake_toolkit()
     monkeypatch.setattr(reference, "toolkit", lambda: kit)
     with pytest.raises(CommandExit) as raised:
-        run_reference(tmp_path, frames, body=by_coverage(**selection))
+        run_reference(tmp_path, frames, body=by_coverage(coverage_floor=True, **selection))
     assert raised.value.code == 65 and str(raised.value).startswith(f"{step} coverage ")
     assert str(raised.value).endswith("< 0.95")
     assert not (tmp_path / "prefix" / "manifest.json").exists()
     assert (kit.runner.calls == []) == (step == "estimated")
+
+
+@pytest.mark.parametrize("selection", [{"min_coverage_fraction": 0.95},
+                                       {"min_coverage_fraction": 0.95, "coverage_estimate_tolerance": 0.5}])
+def test_without_the_coverage_floor_a_short_reference_is_built_with_its_coverage_recorded(tmp_path, frames,
+                                                                                         selection):
+    prefix = run_reference(tmp_path, frames, body=by_coverage(coverage_floor=False, **selection))
+    covered = json.loads((prefix / "manifest.json").read_text())["reference"]["coverage"]
+    assert covered["selected"] == [7000, 7001, 7002] and covered["measured"] < 0.95
+    assert len(read(prefix, "refimages")) == 1
 
 
 def test_nframes_leaves_the_header_without_coverage(tmp_path, frames):
@@ -440,6 +450,7 @@ def test_nframes_leaves_the_header_without_coverage(tmp_path, frames):
 
 
 @pytest.mark.parametrize("selection", [{"selection_type": "first"}, {"min_coverage_fraction": 0.0},
+                                       {"coverage_floor": "no"},
                                        {"max_coverage_depth": 0.5}, {"coverage_estimate_tolerance": -0.1}])
 def test_refused_coverage_settings_fail_before_a_manifest(tmp_path, frames, selection):
     with pytest.raises(ValueError):

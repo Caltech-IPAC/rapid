@@ -280,6 +280,7 @@ class _Checked:
     max_coverage_depth: float | None = None
     max_coverage_fraction: float | None = None
     coverage_estimate_tolerance: float | None = None
+    coverage_floor: bool = True                      # false: the coverage is measured and recorded, never fatal
     psfcat: bool = False
 
 
@@ -325,7 +326,10 @@ def check_settings(settings: dict[str, Any]) -> _Checked:
         if any(not 0.0 < v <= 1.0 for v in fractions.values()) or tolerance < 0.0:
             raise ValueError(f"[reference.selection] coverage fractions must be in (0, 1] and "
                              f"coverage_estimate_tolerance not negative, got {fractions}, {tolerance}")
-        covering = {**depths, **fractions, "coverage_estimate_tolerance": tolerance}
+        floor = settings["selection"].get("coverage_floor", True)
+        if not isinstance(floor, bool):
+            raise ValueError(f"[reference.selection] coverage_floor must be true or false, got {floor!r}")
+        covering = {**depths, **fractions, "coverage_estimate_tolerance": tolerance, "coverage_floor": floor}
     ra_center = _optional_degrees(settings, "ra_center")
     dec_center = _optional_degrees(settings, "dec_center")
     if (ra_center is None) != (dec_center is None):
@@ -914,7 +918,7 @@ def run(job: JobContext) -> None:
         logger.info("reference: estimated coverage %.4f at depth %s from %d frames (%d skipped), %s",
                     covered["estimate"], checked.min_coverage_depth, len(coadded), len(covered["skipped"]),
                     covered["decision"])
-        if covered["decision"] == "reject":
+        if covered["decision"] == "reject" and (checked.coverage_floor or not coadded):
             raise _rejected(f"estimated coverage {covered['estimate']:.4f} < {checked.min_coverage_fraction}")
     awaicgen_dict = awaicgen.awaicgen_dict_for_mosaic(
         settings["awaicgen"], naxis1=checked.naxis1, naxis2=checked.naxis2,
@@ -978,7 +982,7 @@ def run(job: JobContext) -> None:
                 covered["measured"] = coverage.coverage_fraction(hdul[0].data, checked.min_coverage_depth)
         logger.info("reference: measured coverage %.4f at depth %s (minimum %s)", covered["measured"],
                     checked.min_coverage_depth, checked.min_coverage_fraction)
-        if covered["measured"] < checked.min_coverage_fraction:
+        if checked.coverage_floor and covered["measured"] < checked.min_coverage_fraction:
             raise _rejected(f"measured coverage {covered['measured']:.4f} < {checked.min_coverage_fraction}")
 
     with step("measure"):
