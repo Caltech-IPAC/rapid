@@ -485,6 +485,16 @@ min_coverage_fraction = 0.5
 max_coverage_depth = 4
 max_coverage_fraction = 1.0
 coverage_estimate_tolerance = 0.05
+# neighbour_reference (exp/roll-neighbour, a proposal): true, a frame whose
+# own field has no reference once the run's references are planned and none
+# is pending (a field the planner held under the floor) is differenced
+# against the published reference of another tile it touches, the one whose
+# centre is nearest the frame's (rapidpipe.foundation.loop.neighbour_reference),
+# over the sky that reference covers; the floors are unchanged. false is
+# main's rule. Run 349 (cuts-account, 2026-12-12): for 641 of 645 frames
+# under planner holds a neighbouring tile's published reference covered a
+# median 0.288 of the frame.
+neighbour_reference = true
 
 [reference.instrument]
 # [INSTRUMENT] (socsims values), as [difference.instrument].

@@ -978,6 +978,22 @@ def select_by_coverage(reference: dict, pool: list[tuple[tuple, dict]],
     return held
 
 
+def neighbour_reference(snap: Snapshot, row: dict, fid: int) -> tuple[int, int] | None:
+    """The published reference of a tile the frame touches nearest the frame's centre, as ``(field, job)``.
+
+    ``[reference.selection] neighbour_reference``: a frame whose own field has no reference
+    once the run's references are settled is differenced against the reference of another
+    tile among its ``overlapfields``, the one whose centre is nearest its own (a reference is
+    oversized, so it reaches past its tile); ``None`` when no such tile has one.
+    """
+    found = [(coverage.angular_distance(row["ra0"], row["dec0"], *coverage.tile_center(f)), f)
+             for f in row["overlapfields"] if f != row["field"] and (f, fid) in snap.refs]
+    if not found:
+        return None
+    field = min(found)[1]
+    return field, snap.refs[field, fid]
+
+
 def psf_input(snap: Snapshot, fid: int, sca: int, kind: str = "science",
               psf_set: str | None = None) -> dict:
     """The official PSF of a filter and SCA as a job's input row, with the binding it was read through.
@@ -1261,11 +1277,25 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
     room = in_flight_cap - len(pending["difference"])
     deferred_differences = 0
     held_diffs = {scope_l2(j) for j in taken["difference"]}
+    # With neighbour_reference on, a field left without a reference once the run's references are
+    # settled (planned, none pending) has its frames paired with a neighbouring tile's.
+    neighbour_on = bool(chosen.get("neighbour_reference", False))
+    settled = ready and not pending["reference"] and not any(o["stage"] == "reference" for o in out)
+    unreferenced = {need for need in scope_sca if need not in snap.refs and need not in held_refs}
+
+    def paired(row, fid, settled=settled):
+        if (row["field"], fid) in snap.refs:
+            return row["field"], snap.refs[row["field"], fid]
+        if neighbour_on and settled and (row["field"], fid) in unreferenced:
+            return neighbour_reference(snap, row, fid)
+        return None
+
     for k, row in sorted(after.items()):
         expid, sca, fid = k
-        ref = snap.refs.get((row["field"], fid))
-        if ref is None or k in snap.diffs or k in held_diffs:
+        pair = paired(row, fid)
+        if pair is None or k in snap.diffs or k in held_diffs:
             continue
+        ref_field, ref = pair
         reference_psf = reference_psf_inputs(snap, fid, sca)
         if room <= 0:
             deferred_differences += 1
@@ -1274,7 +1304,7 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
         out.append({"stage": "difference", "scope": {"expid": expid, "sca": sca, "fid": fid},
                     "inputs": [{"product": "l2files", "key": key(*k), "source_job": row["job"]},
                                psf(fid, sca, "science"), *reference_psf,
-                               {"product": "refimages", "key": {"dataset": d, "field": row["field"],
+                               {"product": "refimages", "key": {"dataset": d, "field": ref_field,
                                                                 "fid": fid}, "source_job": ref}],
                     "expects": [{"product": "diffimages", "key": key(*k), "binding": None},
                                 {"product": "sources", "key": key(*k), "binding": None}]})
@@ -1286,10 +1316,11 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
             continue
         wanted = packet_catalogs(snap)
         expid, sca, fid = k
+        ref_field, ref = paired(row, fid, settled=True)       # the difference's own pairing
         out.append({"stage": "packet", "scope": {"expid": expid, "sca": sca, "fid": fid},
-                    "inputs": [{"product": "refimages", "key": {"dataset": d, "field": row["field"],
+                    "inputs": [{"product": "refimages", "key": {"dataset": d, "field": ref_field,
                                                                 "fid": fid},
-                                "source_job": snap.refs[row["field"], fid]},
+                                "source_job": ref},
                                *[{"product": "catalogs", "key": snap.catalogs[n]["key"],
                                   "source_job": snap.catalogs[n]["job"]} for n in wanted],
                                psf(fid, sca, "science"),
