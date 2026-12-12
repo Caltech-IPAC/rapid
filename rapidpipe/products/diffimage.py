@@ -51,7 +51,7 @@ INFOBITSSCI_BITS: dict[int, tuple[str, str | None]] = {
     11: ("SFFTDIFFIMG NUMBER POS SXCAT SOURCES < {}", "sfft_n_pos_sxcat_sources_min"),
     12: ("RESAMP REFIMG PSF CANNOT BE COMPUTED", None),
     13: ("SFFTDIFFIMG USABLE FRACTION < {}", "usable_fraction_min"),
-    14: ("SFFTDIFFIMG REGISTRATION OFFSET > {} pix", "registration_max_px"),
+    14: ("GAINMATCH REGISTRATION RESIDUAL > {} pix", "registration_max_px"),
     15: ("FRAC_POS_XSOURCES_SNR_GT20 > {}", "snr_gt20_fraction_max"),
     16: ("|CORE_FRACTION| > {}", "core_fraction_max_abs"),
     17: ("|RING_FRACTION| > {}", "ring_fraction_max_abs"),

@@ -1201,7 +1201,13 @@ def run(job: JobContext) -> None:
     dx, dy = metrics.get("registration_dx_px"), metrics.get("registration_dy_px")
     if dx is not None and dy is not None:
         metrics["registration_px"] = math.hypot(dx, dy)
+    # The gain match's residual, unless it matched too few stars and kept its defaults (gainmatch.py).
+    fell_back = (dxrmsfin_measured, dyrmsfin_measured, dxmedianfin, dymedianfin) == (
+        float(zogy_settings["astrometric_uncert_x"]), float(zogy_settings["astrometric_uncert_y"]), 0.0, 0.0)
+    gain_match_residual = None if fell_back else math.hypot(dxmedianfin, dymedianfin)
     infobits |= gate.grade({
+        "gain_match_residual_px": gain_match_residual if gain_match_residual is None
+        or math.isfinite(gain_match_residual) else None,
         **science, "sfft_n_pos_sxcat_sources": published_catalogs.sextractor.get("positive"),
         "refpsf_failed": refpsf_record.get("measure_error") is not None,
         **{name: metrics.get(name) for name in (

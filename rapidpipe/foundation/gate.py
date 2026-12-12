@@ -12,14 +12,21 @@ from the ``diffimages`` row of the difference job of the set's own exposure
 and SCA. The bits :func:`grade` sets are those of
 :data:`rapidpipe.products.diffimage.INFOBITSSCI_BITS` from 6 on (0 to 5 are
 the catalogs' outcomes, which the difference job sets itself); the shipped
-mask, 253952, is bits 13 to 17, the five checks the gate made on
-``job_metrics`` before:
+mask on exp/roll-footprint, 245760, is bits 14 to 17 (main's, 253952, is bits
+13 to 17, the five checks the gate made on ``job_metrics`` before; bit 13 is
+graded and recorded but no longer holds a set):
 
 - 13: ``usable_fraction`` below ``usable_fraction_min`` (lost sky: a
   reference that covers part of the SCA, non-finite difference pixels);
-- 14: ``registration_px``, ``hypot(registration_dx_px,
-  registration_dy_px)``, above ``registration_max_px`` (a WCS offset like
-  HLWAS's 1 px before its overlay's ``crpix_shift``);
+- 14: ``gain_match_residual_px``, ``hypot(dxmedianfin, dymedianfin)``, the
+  median offset of the gain match's matched stars after registration, above
+  ``registration_max_px`` (a WCS offset like HLWAS's 1 px before its
+  overlay's ``crpix_shift``); when the gain match matched too few stars to
+  measure it, ``registration_px``, ``hypot(registration_dx_px,
+  registration_dy_px)``, the residual stars' offset, as main judges every
+  difference (exp/roll-registration, a proposal: run 349's 1,044 sets held on
+  bit 14 alone had a stars' offset of median 0.68 px and a gain-match residual
+  of at most 0.25 px, cuts-account);
 - 15: ``n_xsources_snr_gt20``, the kept positive xsources above PSF-fit S/N
   20, above ``snr_gt20_fraction_max`` times ``n_xsources_read_positive``, the
   positive SExtractor catalog's rows before the edge cut and the prefilter,
@@ -46,7 +53,7 @@ from rapidpipe.foundation.official import NotFound
 from rapidpipe.products.diffimage import INFOBITSSCI_BITS
 
 #: The ``[gate]`` table's defaults, for a run whose body predates a key.
-DEFAULTS = {"fatal_infobitssci_bit_mask": 253952,
+DEFAULTS = {"fatal_infobitssci_bit_mask": 245760,
             "sciimage_gmedian_max": 1.0, "sciimage_gdatascale_max": 0.1, "sciimage_percentpixsat_max": 10.0,
             "sciimage_fwhm_max": 5.0, "maglim_min": 22.0, "sfft_n_pos_sxcat_sources_min": 1000,
             "usable_fraction_min": 0.9, "registration_max_px": 0.25,
@@ -81,7 +88,7 @@ def grade(measured: dict[str, Any], settings: dict[str, Any] | None = None) -> i
         [DN/s], ``sciimage_percentpixsat`` [per cent], ``sciimage_fwhm``
         [arcsec], ``sciimage_maglim`` [mag], ``sfft_n_pos_sxcat_sources``,
         ``refpsf_failed`` (bool), ``usable_fraction``, ``registration_px``
-        [pixels], ``n_xsources_read_positive``, ``n_xsources_snr_gt20``,
+        [pixels], ``gain_match_residual_px`` [pixels], ``n_xsources_read_positive``, ``n_xsources_snr_gt20``,
         ``core_fraction`` and ``ring_fraction``. A number absent or None sets
         no bit.
     settings : dict, optional
@@ -111,7 +118,8 @@ def grade(measured: dict[str, Any], settings: dict[str, Any] | None = None) -> i
         11: below("sfft_n_pos_sxcat_sources", "sfft_n_pos_sxcat_sources_min"),
         12: bool(m.get("refpsf_failed")),
         13: below("usable_fraction", "usable_fraction_min"),
-        14: above("registration_px", "registration_max_px"),
+        14: (above("gain_match_residual_px", "registration_max_px") if "gain_match_residual_px" in m
+             else above("registration_px", "registration_max_px")),
         15: (read is not None and count is not None and read >= float(t["snr_gt20_min_read"])
              and count > float(t["snr_gt20_fraction_max"]) * read),
         16: "core_fraction" in m and abs(m["core_fraction"]) > float(t["core_fraction_max_abs"]),
