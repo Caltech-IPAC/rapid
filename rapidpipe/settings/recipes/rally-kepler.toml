@@ -91,3 +91,11 @@ sharphi = 1.8
 # The Kepler survey's forced window, as datasets/flight.toml carries it (exp/history:
 # a window per survey; run 349's 90 days by --set, the Rally value, removed).
 forced_window_surveys = [{survey = "Kepler", days = 30.0}]
+# exp/history trial: the forced rows stay on S3, not in the database.
+forced_in_database = false
+# exp/history trial, a science change: forced history from the second detection.
+forced_from_second_detection = true
+# exp/proposals: the floor (coverage_floor = false), the bound (bound = "field"), the
+# neighbour (neighbour_reference = true) and the gate (fatal_infobitssci_bit_mask 245760, bit
+# 14 on the gain match's residual) are this branch's base values, so a recipe repeating them
+# would repeat the base; `rapidpipe run diff 349` shows them.
