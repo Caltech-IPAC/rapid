@@ -201,12 +201,12 @@ forced_in_database = true
 # (history-measure). false, dev's: every trigger's object.
 forced_from_second_detection = false
 # dev's MAX_SOURCES_PER_CHIP (providers._cut_to_max_sources): the triggers
-# kept per source set, the highest |snr| first (fluxfit / fluxerr, the 3 px
-# aperture's for an unfitted xsource), so everything after it (history,
-# matches, forced photometry, the packets) sees only the survivors; -1 keeps
-# every trigger (dev's 0), 0 none. dev's value, 2000. dev marks it a
-# temporary stand-in for a real/bogus cut. The absolute value is new, not
-# dev's: a negative source ranks by its strength, not last.
+# kept per source set, so everything after it (history, matches, forced
+# photometry, the packets) sees only the survivors; -1 keeps every trigger
+# (dev's 0), 0 none. dev's value, 2000. dev ranks by S/N and marks it a
+# temporary stand-in for a real/bogus cut; here the highest real/bogus score
+# (rb) first, then |snr| (fluxfit / fluxerr, the 3 px aperture's for an
+# unfitted xsource), a science change not dev's (failure-intent row 5).
 max_alerts = 2000
 # The packets are made from the set's xsources (prefiltered by
 # [difference.xsources_database_prefilter]), xobjects and xmemberships only

@@ -730,14 +730,17 @@ def packet_outputs(packet: dict) -> list[tuple[str, str]]:
 
 
 def cap_triggers(triggers: list[Source], max_alerts: int) -> tuple[list[Source], int]:
-    """`dev`'s ``_cut_to_max_sources``: the ``max_alerts`` triggers of highest |S/N|, in their
-    order, and how many were dropped; -1 keeps every trigger (`dev`'s 0), 0 keeps none.
+    """The ``max_alerts`` triggers of highest real/bogus score, in their order, and how many
+    were dropped; -1 keeps every trigger (`dev`'s 0), 0 keeps none.
 
-    `dev` ranks by signed S/N with a missing one last; here the absolute
-    value, so a negative source (``isdiffpos`` false, once the source set
-    carries them) ranks by its strength. A trigger without a PSF fit ranks
-    by its aperture S/N, as it did when 00.09 sent the aperture as its
-    psfFlux; a missing S/N still ranks last.
+    A science change, not `dev`'s: `dev`'s ``_cut_to_max_sources`` ranks by
+    S/N and marks itself a temporary stand-in "until a real-bogus score
+    exists to cut on"; the difference job's score (``rb``) is now on every
+    trigger, so the cap ranks by it. On run 349's packet job 390068 the S/N
+    ranking sent 1,662 triggers scoring below 0.5 and dropped 15 at 0.5 or
+    above (failure-intent row 5). A trigger with no score ranks after every
+    scored one; ties and unscored triggers rank by |S/N|, a trigger without
+    a PSF fit by its aperture S/N, a missing S/N last.
     """
     if max_alerts < 0 or len(triggers) <= max_alerts:
         return triggers, 0
@@ -747,7 +750,11 @@ def cap_triggers(triggers: list[Source], max_alerts: int) -> tuple[list[Source],
             return s.snr
         return s.apflux / s.apfluxerr if s.apflux is not None and s.apfluxerr else None
 
-    ranked = sorted(triggers, key=lambda s: (snr(s) is None, -abs(snr(s) or 0.0)))
+    def score(s: Source) -> float | None:
+        return s.rb if s.rb is not None and math.isfinite(s.rb) else None
+
+    ranked = sorted(triggers, key=lambda s: (score(s) is None, -(score(s) or 0.0),
+                                             snr(s) is None, -abs(snr(s) or 0.0)))
     kept = {s.sid for s in ranked[:max_alerts]}
     return [s for s in triggers if s.sid in kept], len(triggers) - max_alerts
 
@@ -862,8 +869,8 @@ def _read(job: JobContext) -> Read:
         triggers = [s for s in alertable if s.sid in aid_of]
         triggers, capped = cap_triggers(triggers, max_alerts)
         if capped:
-            logger.info("job %s: keeping the %d highest-|S/N| of %d triggers; %d dropped"
-                        " ([packet] max_alerts, dev's temporary stand-in for a real/bogus cut)",
+            logger.info("job %s: keeping the %d highest-scoring of %d triggers; %d dropped"
+                        " ([packet] max_alerts, ranked by real/bogus score)",
                         job.job, len(triggers), len(triggers) + capped, capped)
         aids = sorted({aid_of[s.sid] for s in triggers})
         fields = sorted({field_of[a] for a in aids})
