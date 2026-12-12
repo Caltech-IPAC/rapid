@@ -343,8 +343,15 @@ packet = 1
 # infobitssci & fatal_infobitssci_bit_mask is nonzero (rapid_docs
 # decision-infobitssci-gate, Russ Laher, 2026-12-06). Bits 0 to 5 are the
 # differencers' SExtractor catalogs not made. 253952 is bits 13 to 17, the
-# five checks the gate made before; it is to be tuned.
-fatal_infobitssci_bit_mask = 253952
+# five checks the gate made before; it is to be tuned. 245760 is bits 14 to
+# 17 (exp/roll-footprint, a proposal): bit 13, usable_fraction below
+# usable_fraction_min, is still graded but no longer holds a set, which goes
+# out over the part of the frame its reference covers. Run 349 (cuts-account,
+# 2026-12-12): 1,460 sets held for bit 13 alone, every one on a frame rolled
+# 26 to 71 deg from its reference, usable_fraction 0.58 to 0.86, and the
+# reference's inputs covering all of the frame's sky that existed before the
+# run's bound.
+fatal_infobitssci_bit_mask = 245760
 # Bits 6 to 12, on the science image and the reference PSF; the ruling's
 # values, none yet read on recorded differences. Bit 6: the L2 image's global
 # median (fits_data_statistics_with_clipping, finite pixels, DN over EXPTIME)

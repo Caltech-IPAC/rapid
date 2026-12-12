@@ -12,8 +12,9 @@ from the ``diffimages`` row of the difference job of the set's own exposure
 and SCA. The bits :func:`grade` sets are those of
 :data:`rapidpipe.products.diffimage.INFOBITSSCI_BITS` from 6 on (0 to 5 are
 the catalogs' outcomes, which the difference job sets itself); the shipped
-mask, 253952, is bits 13 to 17, the five checks the gate made on
-``job_metrics`` before:
+mask on exp/roll-footprint, 245760, is bits 14 to 17 (main's, 253952, is bits
+13 to 17, the five checks the gate made on ``job_metrics`` before; bit 13 is
+graded and recorded but no longer holds a set):
 
 - 13: ``usable_fraction`` below ``usable_fraction_min`` (lost sky: a
   reference that covers part of the SCA, non-finite difference pixels);
@@ -46,7 +47,7 @@ from rapidpipe.foundation.official import NotFound
 from rapidpipe.products.diffimage import INFOBITSSCI_BITS
 
 #: The ``[gate]`` table's defaults, for a run whose body predates a key.
-DEFAULTS = {"fatal_infobitssci_bit_mask": 253952,
+DEFAULTS = {"fatal_infobitssci_bit_mask": 245760,
             "sciimage_gmedian_max": 1.0, "sciimage_gdatascale_max": 0.1, "sciimage_percentpixsat_max": 10.0,
             "sciimage_fwhm_max": 5.0, "maglim_min": 22.0, "sfft_n_pos_sxcat_sources_min": 1000,
             "usable_fraction_min": 0.9, "registration_max_px": 0.25,

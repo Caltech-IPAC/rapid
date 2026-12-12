@@ -66,23 +66,29 @@ def test_a_number_the_job_could_not_compute_sets_no_bit():
     assert gate.grade({"n_xsources_read_positive": 500.0}) == 0
 
 
-def test_grade_sets_only_bits_6_to_17_and_the_shipped_mask_is_bits_13_to_17():
+def test_grade_sets_only_bits_6_to_17_and_the_shipped_mask_is_bits_14_to_17():
     worst = {**HEALTHY, "sciimage_gmedian": 9.0, "sciimage_gdatascale": 9.0, "sciimage_percentpixsat": 90.0,
              "sciimage_fwhm": 9.0, "sciimage_maglim": 10.0, "sfft_n_pos_sxcat_sources": 1,
              "refpsf_failed": True, "usable_fraction": 0.1, "registration_px": 2.0,
              "n_xsources_snr_gt20": 400.0, "core_fraction": 0.5, "ring_fraction": 0.5}
     assert gate.grade(worst) == sum(1 << bit for bit in range(6, 18))
-    assert gate.DEFAULTS["fatal_infobitssci_bit_mask"] == 253952 == sum(1 << bit for bit in range(13, 18))
+    assert gate.DEFAULTS["fatal_infobitssci_bit_mask"] == 245760 == sum(1 << bit for bit in range(14, 18))
 
 
 def test_judge_holds_on_a_fatal_bit_and_names_each_one():
     assert gate.judge(0)["send"] and gate.judge(None)["send"]
     assert gate.judge((1 << 6) | (1 << 12) | 0b111111)["send"]               # none of them fatal
-    held = gate.judge((1 << 13) | (1 << 16) | (1 << 6))
-    assert not held["send"] and held["metric"] == "infobitssci" and held["bound"] == 253952
-    assert held["bits"] == [13, 16] and held["value"] == (1 << 13) | (1 << 16) | (1 << 6)
-    assert "bit 13 (SFFTDIFFIMG USABLE FRACTION < 0.9)" in held["reason"]
+    held = gate.judge((1 << 14) | (1 << 16) | (1 << 6))
+    assert not held["send"] and held["metric"] == "infobitssci" and held["bound"] == 245760
+    assert held["bits"] == [14, 16] and held["value"] == (1 << 14) | (1 << 16) | (1 << 6)
+    assert "bit 14 (SFFTDIFFIMG REGISTRATION OFFSET > 0.25 pix)" in held["reason"]
     assert "bit 16 (|CORE_FRACTION| > 0.025)" in held["reason"] and "bit 6" not in held["reason"]
+
+
+def test_a_frame_its_reference_covers_only_in_part_is_graded_bit_13_and_sent():
+    graded = gate.grade({**HEALTHY, "usable_fraction": 0.6})
+    assert graded == 1 << 13 and gate.judge(graded)["send"]
+    assert not gate.judge(graded, {"fatal_infobitssci_bit_mask": 253952})["send"]      # main's mask holds it
 
 
 def test_a_runs_own_mask_moves_the_answer():
@@ -152,7 +158,7 @@ def test_a_difference_with_no_diffimages_row_holds_nothing():
 
 
 def test_decide_all_reads_any_number_of_sets_in_two_statements_and_judges_each_on_its_own():
-    conn = Cursor([[(1, 11), (2, 12), (3, 13)], [(11, 1 << 15), (12, 1 << 11), (13, 1 << 13)]])
+    conn = Cursor([[(1, 11), (2, 12), (3, 13)], [(11, 1 << 15), (12, 1 << 11), (13, 1 << 14)]])
     answers = gate.decide_all(conn, [1, 2, 3, 4])
     assert len(conn.sql) == 2
     assert {job: (a["send"], a["difference_job"]) for job, a in answers.items()} == {
@@ -160,5 +166,5 @@ def test_decide_all_reads_any_number_of_sets_in_two_statements_and_judges_each_o
 
 
 def test_a_runs_first_set_is_judged():
-    conn = Cursor([[(1, 11)], [(11, 1 << 13)]])
+    conn = Cursor([[(1, 11)], [(11, 1 << 14)]])
     assert not gate.decide_all(conn, [1])[1]["send"]
