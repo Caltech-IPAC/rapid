@@ -82,7 +82,7 @@ def test_judge_holds_on_a_fatal_bit_and_names_each_one():
     held = gate.judge((1 << 14) | (1 << 16) | (1 << 6))
     assert not held["send"] and held["metric"] == "infobitssci" and held["bound"] == 245760
     assert held["bits"] == [14, 16] and held["value"] == (1 << 14) | (1 << 16) | (1 << 6)
-    assert "bit 14 (SFFTDIFFIMG REGISTRATION OFFSET > 0.25 pix)" in held["reason"]
+    assert "bit 14 (GAINMATCH REGISTRATION RESIDUAL > 0.25 pix)" in held["reason"]
     assert "bit 16 (|CORE_FRACTION| > 0.025)" in held["reason"] and "bit 6" not in held["reason"]
 
 
