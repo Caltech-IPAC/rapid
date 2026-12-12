@@ -172,3 +172,44 @@ def test_xsource_counts_take_the_positive_rows_read_and_the_kept_positives_above
         "n_xsources_read_positive": 140, "n_xsources_snr_gt20": 2}
     assert metrics.xsource_counts(0, np.array([], dtype=bool), np.array([])) == {
         "n_xsources_read_positive": 0, "n_xsources_snr_gt20": 0}
+
+
+def test_a_star_with_a_saturated_pixel_near_it_is_not_a_residual_star_given_the_dq():
+    reference = gaussians(STARS, 1.1)
+    saturated = np.zeros(reference.shape, bool)
+    saturated[int(STARS[0][1]) + 4, int(STARS[0][0])] = True        # within the ring's 6 px
+    saturated[int(STARS[1][1]) + 9, int(STARS[1][0])] = True        # beyond it
+    stars = metrics.unsaturated_stars(found(STARS), reference.shape, reference, saturated)
+    assert STARS[0] not in stars and STARS[1] in stars and len(stars) == len(STARS) - 1
+
+
+def test_the_ring_is_measured_on_unsaturated_stars_and_the_core_on_every_star(tmp_path):
+    """failure-intent row 4: the ring residual is taken where the science image records the star."""
+    import pyarrow as pa
+
+    from rapidpipe.stages import difference
+
+    reference = gaussians(STARS, 1.1)
+    bad = STARS[:10]                                    # most stars saturated, with a residual
+    diff = 0.1 * gaussians(bad, 1.1) - 0.1 * gaussians(bad, 2.0)
+    dq = np.zeros(reference.shape, np.uint32)
+    for x, y in bad:
+        dq[int(round(y)), int(round(x))] = metrics.DQ_SATURATED | 4
+    for name, data in (("ref", reference), ("diff", diff), ("cov", np.ones_like(reference))):
+        fits.PrimaryHDU(data.astype(np.float32)).writeto(tmp_path / f"{name}.fits")
+    sources = pa.table({"xfit": [5.0], "yfit": [5.0], "fluxfit": [100.0], "fluxerr": [1.0]})
+    catalog = pa.table({"x_fit": [5.0], "y_fit": [5.0], "flux_fit": [100.0], "flux_err": [1.0]})
+
+    def measure(science_dq):
+        recorded = {}
+        difference._quality_metrics(
+            recorded, found(STARS), thresh=0.5, candidates=1, sources=sources, catalog=catalog,
+            in_footprint=np.array([False]), gainmatched_reference=tmp_path / "ref.fits",
+            difference=tmp_path / "diff.fits", coverage=tmp_path / "cov.fits",
+            reference_xy=np.empty((0, 2)), science_dq=science_dq)
+        return recorded
+
+    without, given = measure(None), measure(dq)
+    assert without["core_fraction"] > 0.025 and without["ring_fraction"] < -0.015
+    assert given["ring_fraction"] == pytest.approx(0, abs=1e-6)
+    assert given["core_fraction"] == without["core_fraction"]

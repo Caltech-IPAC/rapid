@@ -1195,7 +1195,8 @@ def run(job: JobContext) -> None:
             catalog=catalog, in_footprint=in_footprint,
             gainmatched_reference=w(output_resampled_gainmatched_reference_image),
             difference=w(published_image),
-            coverage=w(output_resampled_reference_cov_map), reference_xy=reference_xy)
+            coverage=w(output_resampled_reference_cov_map), reference_xy=reference_xy,
+            science_dq=_science_dq(w(science_image_filename)))
     metrics.update(n_candidates_negative=int(negative_candidates),
                    n_sources_negative=negative_sources.num_rows)
     dx, dy = metrics.get("registration_dx_px"), metrics.get("registration_dy_px")
@@ -1794,10 +1795,16 @@ def _catalog_stars(reference_sky: list, header, reference: np.ndarray) -> tuple[
     return found, np.asarray(stars, dtype=float).reshape(-1, 2)
 
 
+def _science_dq(path: Path) -> np.ndarray | None:
+    """The science L2's ``DQ`` extension, None when it has none."""
+    with fits.open(path) as hdul:
+        return np.array(hdul["DQ"].data) if "DQ" in hdul else None
+
+
 def _quality_metrics(metrics: dict, found: np.ndarray, *, thresh: float,
                      candidates: int, sources: pa.Table, catalog: pa.Table, in_footprint: np.ndarray,
                      gainmatched_reference: Path, difference: Path, coverage: Path,
-                     reference_xy: np.ndarray) -> list[dict]:
+                     reference_xy: np.ndarray, science_dq: np.ndarray | None = None) -> list[dict]:
     """Add :mod:`rapidpipe.science.difference.metrics`' numbers to ``metrics``.
 
     Reads the job's own published files back from its work directory, all
@@ -1805,7 +1812,11 @@ def _quality_metrics(metrics: dict, found: np.ndarray, *, thresh: float,
     residual stars and the ring count read (the reference PSF measurement's
     finder stars, or :func:`_catalog_stars`'), ``reference_xy`` the reference
     mosaic catalog mapped onto it, ``catalog`` the uncapped PSF-fit catalog and
-    ``in_footprint`` the kept sources' bright-footprint mask. Returns the
+    ``in_footprint`` the kept sources' bright-footprint mask, ``science_dq``
+    the science L2's DQ (None without one): ``ring_fraction`` is measured on
+    the residual stars chosen among those with no SATURATED pixel within
+    the ring's radius, ``core_fraction`` on the job's stars as before
+    (failure-intent row 4; absent when no unsaturated star is left). Returns the
     residual stars with their positions, which the manifest records beside
     the metrics for a reader's gallery.
     """
@@ -1816,6 +1827,13 @@ def _quality_metrics(metrics: dict, found: np.ndarray, *, thresh: float,
     metrics["n_candidates"] = int(candidates)
     stars = quality.residual_stars(found, diff.shape, gainmatched)
     residual = quality.residuals(gainmatched, diff, stars)
+    if science_dq is not None:
+        unsaturated = quality.unsaturated_stars(found, diff.shape, gainmatched,
+                                                quality.saturated_pixels(science_dq, diff.shape))
+        residual.pop("ring_fraction", None)
+        ring = quality.residuals(gainmatched, diff, unsaturated)
+        if "ring_fraction" in ring:
+            residual["ring_fraction"] = ring["ring_fraction"]
     metrics.update(residual)
     columns = sources.to_pydict()
     flux = np.asarray(columns["fluxfit"], dtype=float)
