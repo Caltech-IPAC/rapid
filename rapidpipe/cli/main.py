@@ -189,6 +189,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import contextlib
 import dataclasses
 import datetime
 import getpass
@@ -770,7 +771,7 @@ def _send_own_set(connect_job, job_id: int) -> dict:
 
 
 def _submit_item(connect_fn, run: int, settings: dict, item: dict, job_definition: str,
-                 job_queue: str | None) -> int:
+                 job_queue: str | None, client: Any = None) -> int:
     """Record a planned job and submit it to Batch as ``job run``, not waiting for it.
 
     Parameters
@@ -787,6 +788,8 @@ def _submit_item(connect_fn, run: int, settings: dict, item: dict, job_definitio
         The Batch job definition.
     job_queue : str or None
         The prompt queue, ``RAPIDPIPE_BATCH_JOB_QUEUE`` when ``None``.
+    client : Batch client, optional
+        The caller's, reused; a new one per submission when ``None``.
 
     Returns
     -------
@@ -799,7 +802,7 @@ def _submit_item(connect_fn, run: int, settings: dict, item: dict, job_definitio
                       memory_mib=launch.memory_mib(settings, item["stage"]),
                       vcpus=launch.vcpus(settings, item["stage"]),
                       environment_extra=launch.job_environment(settings),
-                      queue=item.get("queue") or job_queue, one_attempt="queue" in item)
+                      queue=item.get("queue") or job_queue, one_attempt="queue" in item, client=client)
     return job_id
 
 
@@ -977,7 +980,14 @@ def _loop(args: argparse.Namespace) -> int:
     spot = None if args.local else launch.spot(settings)
 
     def submit(item: dict) -> int:
-        return _submit_item(connect_loop, args.run, settings, item, args.job_definition, args.job_queue)
+        return _submit_item(connect_submit, args.run, settings, item, args.job_definition, args.job_queue, batch)
+
+    held = []
+
+    def connect_submit():   # a pass's submissions share one connection: opened at its first, closed with the pass
+        if not held:
+            held.append(passing.enter_context(connect_loop()))
+        return contextlib.nullcontext(held[0])
 
     def submit_local(item: dict) -> int:      # job local's path: record, run here, publish
         return _run_item_here(connect_loop, args.run, root, item)
@@ -1010,9 +1020,11 @@ def _loop(args: argparse.Namespace) -> int:
                                     args.max_intake, unsent_sets=unsent_sets, stage=args.stage, queue="local",
                                     draining=asked.is_set)
         else:
-            summary = loop.run_pass(connect_loop, args.run, selection, stems, submit,
-                                    args.max_intake, batch, rerun, spot=spot, stage=args.stage,
-                                    draining=asked.is_set)
+            with contextlib.ExitStack() as passing:
+                held.clear()
+                summary = loop.run_pass(connect_loop, args.run, selection, stems, submit,
+                                        args.max_intake, batch, rerun, spot=spot, stage=args.stage,
+                                        draining=asked.is_set)
         summary["seconds"] = round(time.monotonic() - started, 1)
         summary["at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         print(json.dumps(summary, sort_keys=True), flush=True)

@@ -983,6 +983,28 @@ def test_a_pass_reports_its_submissions_by_queue(monkeypatch):
     assert summary["queues"] == {"spot-q": [500, 501], "prompt": [502]}
 
 
+def test_a_passs_submissions_share_one_connection_and_the_loops_batch_client(monkeypatch):
+    """A connection opened per submission (its login read from SSM and Secrets Manager) and a new Batch
+    client per submission were most of a submission's time; a pass's submissions use one of each."""
+    stems = [stem(p, 1, 1) for p in (1, 2, 3)]
+    batch, conns, clients = Batch({}), [], []
+    monkeypatch.setattr(loop, "snapshot", lambda conn, run: snap())
+    monkeypatch.setattr(loop, "exposure_ids", lambda conn, dataset, names: resolved(*stems))
+    monkeypatch.setattr(cli, "connect", lambda **kw: contextlib.nullcontext(object()))
+    monkeypatch.setattr(cli.foundation, "run_show", lambda conn, run: {"settings": SETTINGS})
+    monkeypatch.setattr(cli.foundation, "create_job", lambda conn, run, stage, *a: conns.append(conn) or 91)
+    monkeypatch.setattr(cli.launch, "submit",
+                        lambda *a, conn, client=None, **kw: conns.append(conn) or clients.append(client) or "b-91")
+    monkeypatch.setattr(cli.launch, "job_environment", lambda settings: {})
+    monkeypatch.setattr(cli.storage, "s3_client", lambda unsigned=False: Pages([s + "_cal.asdf" for s in stems]))
+    monkeypatch.setattr(cli.launch, "batch_client", lambda: batch)
+    monkeypatch.setattr(loop, "reconcile", lambda conn, run, client, *a: {"retrying": []})
+    monkeypatch.setattr(loop.attempts, "run_entries", lambda conn, run: [])
+    cli.main(["loop", "--run", "12", "--filters", "F146", "--scas", "8", "--job-definition", "jd", "--once"])
+    assert len(conns) == 6 and len({id(c) for c in conns}) == 1
+    assert clients == [batch] * 3
+
+
 OU = "openuniverse"
 
 
