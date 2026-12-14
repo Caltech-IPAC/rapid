@@ -199,6 +199,18 @@ class _Ssm:
 KAFKA = {"bootstrap_servers_parameter": "/k/b", "topic_parameter": "/k/t", "max_request_bytes_parameter": "/k/m"}
 
 
+def test_a_launcher_with_its_own_endpoint_gives_the_job_its_database_and_nothing_else(monkeypatch, batch_env):
+    """A host login has PGHOST and PGDATABASE: its jobs work in that database, on the job definition's server."""
+    ssm = _Ssm()
+    monkeypatch.setenv("RAPID_PARAMETER_PATH", "/rapid/x")
+    monkeypatch.setenv("PGHOST", "db.elsewhere")
+    monkeypatch.setenv("PGDATABASE", "second")
+    monkeypatch.setattr(launch, "_environments", {})
+    assert launch.job_environment({}, ssm) == {"PGDATABASE": "second"} and ssm.calls == 0
+    monkeypatch.setenv("PGDATABASE", "third")       # another database, in the same process
+    assert launch.job_environment({}, ssm) == {"PGDATABASE": "third"}
+
+
 def test_the_job_environment_stands_for_every_ssm_read_and_is_read_once(monkeypatch, batch_env):
     from rapidpipe.foundation import publish_kafka
 

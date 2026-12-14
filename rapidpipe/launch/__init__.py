@@ -15,7 +15,8 @@ a committed value: ``RAPIDPIPE_BATCH_JOB_QUEUE``, the job definition (name,
 ``name:revision`` or ARN) as an argument, ``RAPIDPIPE_OUTPUTS_ROOT`` (an
 ``s3://`` URL, passed into the container), ``RAPID_DB_SECRET_ID`` passed in
 when set (the job definition's ``RAPID_PARAMETER_PATH`` names the
-database otherwise, ``rapidpipe.db.connection``), and optionally
+database otherwise, ``rapidpipe.db.connection``), the launcher's own
+database name (:func:`job_environment`), and optionally
 ``RAPIDPIPE_BATCH_JOB_NAME_PREFIX`` (default ``rapid``). ``boto3`` is
 imported only by :func:`batch_client`, the one indirection a test replaces.
 
@@ -140,13 +141,23 @@ def job_environment(settings: dict, ssm: Any = None) -> dict[str, str]:
     (``rapidpipe.foundation.publish_kafka.environment``) when the settings
     have the table. A job given both reads no SSM parameter. ``ssm`` is a
     test's SSM client.
+
+    A process with its own ``PGHOST`` passes its ``PGDATABASE``, the database
+    it is itself connected to and so the one holding the job's row, and
+    leaves the host, the port and the secret to the job definition: a
+    database server may hold several databases, and the definition names
+    one. Either way a job works in its launcher's database.
     """
     path = os.environ.get("RAPID_PARAMETER_PATH")
     kafka = settings.get("kafka")
     tree = None if os.environ.get("PGHOST") else path
-    key = (tree, path, tuple(sorted((kafka or {}).items())))    # path: the [kafka] names are under its environment
+    database = os.environ.get("PGDATABASE") if os.environ.get("PGHOST") else None
+    # path: the [kafka] names are under its environment
+    key = (tree, database, path, tuple(sorted((kafka or {}).items())))
     if key not in _environments:
         found = parameter_tree_environment(tree, ssm_client=ssm) if tree else {}
+        if database:
+            found["PGDATABASE"] = database
         if kafka:
             found.update(publish_kafka.environment(kafka, ssm))
         _environments[key] = found
