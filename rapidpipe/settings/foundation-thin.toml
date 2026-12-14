@@ -103,11 +103,14 @@ F213 = 25.4
 # finds its model: the deployment names the bucket, never this file. A
 # Batch job is given that bucket in its environment by its job definition
 # (RAPIDPIPE_REFERENCES_BUCKET) and never reads the parameter; a person's
-# shell and the daily supply job read it. root,
+# shell and the daily supply job read it. The name is under the environment
+# the reader runs in (rapidpipe.products.parameters: the first component of
+# RAPID_PARAMETER_PATH, rapid without it); one starting with / is used as
+# written. root,
 # a full s3:// or file:// prefix holding the three, replaces both for a run
 # (--set): a local walkthrough's directory.
 root = ""
-bucket_parameter = "/rapid/pipeline/s3/catalogs-bucket"
+bucket_parameter = "pipeline/s3/catalogs-bucket"
 key = "crds"
 
 [pixel_area_map]
@@ -419,10 +422,11 @@ registration_max_px = 0.25
 # New, not dev's: `rapidpipe publish` produces official packet sets to the
 # topic. The SSM parameter names, never their values: the deployment holds
 # the cluster's bootstrap servers (IAM auth), the topic and the largest
-# request the producer may send.
-bootstrap_servers_parameter = "/rapid/scratch/kafka/bootstrap-servers"
-topic_parameter = "/rapid/scratch/kafka/topic"
-max_request_bytes_parameter = "/rapid/scratch/kafka/max-request-bytes"
+# request the producer may send. Each is under the reader's environment, as
+# [crds_store] bucket_parameter is.
+bootstrap_servers_parameter = "scratch/kafka/bootstrap-servers"
+topic_parameter = "scratch/kafka/topic"
+max_request_bytes_parameter = "scratch/kafka/max-request-bytes"
 
 # The reference stage (rapidpipe.stages.reference), one subtable per dev
 # ini section. Every value is the dev default the ported step reads, from
@@ -1055,7 +1059,8 @@ photutils_cols_prefilter_only = true
 # values, under model_key: a Batch job from its environment, where its job
 # definition gives it (RAPIDPIPE_MODEL_BUCKET), anything else by reading
 # the parameter. The model's version is the prefix's last path component.
-# The parameter is the pipeline's own tree, /rapid/pipeline (/rapid/rebuild
+# The parameter is in the environment's pipeline tree, /rapid/pipeline in
+# production (/rapid/rebuild
 # until the adoption window, decision 10), which the scratch and production
 # job roles and the Operators' workstations all read; under
 # /rapid/scratch the production job role could not read it (program 1049's
@@ -1069,7 +1074,7 @@ photutils_cols_prefilter_only = true
 # because the inputs bucket is write-once and the rubrat/ prefix's
 # SHA256SUMS could not take the file.
 model_prefix = ""
-model_bucket_parameter = "/rapid/pipeline/s3/inputs-bucket"
+model_bucket_parameter = "pipeline/s3/inputs-bucket"
 model_key = "rubrat-onnx/2026-10-06_canonical9_seed42"
 model = "best.onnx"
 feats_scaler = "canonical_9.json"

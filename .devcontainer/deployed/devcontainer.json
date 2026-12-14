@@ -26,7 +26,7 @@
     "PYTHONPATH": "/code",
     // The image's Python environment (the Containerfile's RAPID_PYTHON) is not on its PATH.
     "PATH": "/opt/rapid/conda/envs/rapid/bin:${containerEnv:PATH}",
-    "RAPID_PARAMETER_PATH": "/rapid/pipeline",
+    "RAPID_PARAMETER_PATH": "${localEnv:RAPID_PARAMETER_PATH:/rapid/pipeline}",
     "RAPIDPIPE_OUTPUTS_ROOT": "${localEnv:RAPIDPIPE_OUTPUTS_ROOT}",
     "RAPIDPIPE_BATCH_JOB_QUEUE": "${localEnv:RAPIDPIPE_BATCH_JOB_QUEUE}",
     "AWS_DEFAULT_REGION": "${localEnv:AWS_DEFAULT_REGION:us-east-1}",

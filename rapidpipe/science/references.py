@@ -58,13 +58,13 @@ from typing import Any
 from urllib.parse import unquote, urlparse
 
 from rapidpipe.exitcodes import CommandExit, ExitCode
-from rapidpipe.products import storage
+from rapidpipe.products import parameters, storage
 
 #: The reference kinds the store holds, each a prefix under its root.
 KINDS = ("epsf", "area", "distortion")
 
 #: ``[crds_store]`` of a run whose stored settings predate the table.
-DEFAULTS = {"root": "", "bucket_parameter": "/rapid/pipeline/s3/catalogs-bucket", "key": "crds"}
+DEFAULTS = {"root": "", "bucket_parameter": "pipeline/s3/catalogs-bucket", "key": "crds"}
 
 #: A run's own prefix for a kind, as ``(table, key)`` of its settings.
 OVERRIDES = {"epsf": ("psf", "epsf_cache"), "area": ("pixel_area_map", "store")}
@@ -116,7 +116,8 @@ def bucket(parameter: str, variable: str, ssm: Any = None) -> str:
     :class:`~rapidpipe.exitcodes.CommandExit` (exit 64, never retried) and
     does not fall back to the read: a fallback would go unnoticed until
     thousands of jobs start together. Any other process reads the
-    parameter, once.
+    parameter, once, under its own environment
+    (:func:`rapidpipe.products.parameters.full_name`).
     """
     if os.environ.get(variable):
         return os.environ[variable]
@@ -125,6 +126,7 @@ def bucket(parameter: str, variable: str, ssm: Any = None) -> str:
                           f"{variable} is not in this Batch job's environment, and a Batch job reads no SSM"
                           f" parameter ({parameter}): the job definition sets it, or the run names the"
                           " location in its settings")
+    parameter = parameters.full_name(parameter)
     if parameter not in _buckets:
         if ssm is None:
             import boto3

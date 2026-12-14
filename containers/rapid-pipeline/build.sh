@@ -25,7 +25,8 @@
 # with consumer-gate.py mounted in (that file's header says what it
 # proves): once with the host's network, to read the kete kernel set and
 # the real/bogus model from the stores the shipped settings name, with the
-# credentials and region of whoever runs the build; then with no network
+# credentials, region and environment (RAPID_PARAMETER_PATH, production's
+# without it) of whoever runs the build; then with no network
 # and the host's strace mounted in, to run the real consumers traced. A
 # gate that fails removes the image's tag and exits 1, so a caller that
 # stops on this script's failure (rapid_systems' pipeline-build, the one
@@ -223,6 +224,7 @@ else
     echo "build.sh: no strace on this host, so the consumer gate cannot run" >&2
   elif gate --network=host -e AWS_DEFAULT_REGION -e AWS_REGION \
          -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN \
+         -e RAPID_PARAMETER_PATH \
          "${tag}" /gate/consumer-gate.py fetch /gate/inputs &&
        gate --network=none -v "${tracer}:/gate/strace:ro" \
          "${tag}" /gate/consumer-gate.py run /gate/inputs --strace /gate/strace; then

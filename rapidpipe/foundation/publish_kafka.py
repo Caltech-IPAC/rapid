@@ -112,6 +112,7 @@ from rapid_alert_packet import schema_id, wire
 
 from rapidpipe.foundation import gate
 from rapidpipe.foundation.prefix import get, is_staged
+from rapidpipe.products import parameters
 
 logger = logging.getLogger(__name__)
 
@@ -428,7 +429,8 @@ def endpoint(kafka_settings: dict, ssm: Any = None) -> dict[str, Any]:
     """The bootstrap servers, topic and maximum request bytes the ``[kafka]`` table's parameters hold.
 
     From the environment :data:`ENVIRONMENT` names when all three are set (a job its launcher
-    passed them to), else from SSM.
+    passed them to), else from SSM, under this process's environment
+    (:func:`rapidpipe.products.parameters.full_name`).
     """
     if all(os.environ.get(name) for name in ENVIRONMENT.values()):
         return {"bootstrap_servers": os.environ[ENVIRONMENT["bootstrap_servers_parameter"]].split(","),
@@ -439,7 +441,7 @@ def endpoint(kafka_settings: dict, ssm: Any = None) -> dict[str, Any]:
         ssm = boto3.client("ssm")
 
     def value(name: str) -> str:
-        return ssm.get_parameter(Name=kafka_settings[name])["Parameter"]["Value"]
+        return ssm.get_parameter(Name=parameters.full_name(kafka_settings[name]))["Parameter"]["Value"]
 
     return {"bootstrap_servers": value("bootstrap_servers_parameter").split(","),
             "topic": value("topic_parameter"),
