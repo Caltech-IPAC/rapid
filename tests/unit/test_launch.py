@@ -199,16 +199,31 @@ class _Ssm:
 KAFKA = {"bootstrap_servers_parameter": "/k/b", "topic_parameter": "/k/t", "max_request_bytes_parameter": "/k/m"}
 
 
-def test_a_launcher_with_its_own_endpoint_gives_the_job_its_database_and_nothing_else(monkeypatch, batch_env):
-    """A host login has PGHOST and PGDATABASE: its jobs work in that database, on the job definition's server."""
+def test_a_launcher_with_its_own_endpoint_gives_the_job_its_server_and_its_database(monkeypatch, batch_env):
+    """A host login has PGHOST, PGPORT and PGDATABASE: its jobs work on that server, in that database."""
     ssm = _Ssm()
     monkeypatch.setenv("RAPID_PARAMETER_PATH", "/rapid/x")
-    monkeypatch.setenv("PGHOST", "db.elsewhere")
+    monkeypatch.setenv("PGHOST", "db2.elsewhere")
+    monkeypatch.setenv("PGPORT", "6432")
     monkeypatch.setenv("PGDATABASE", "second")
     monkeypatch.setattr(launch, "_environments", {})
-    assert launch.job_environment({}, ssm) == {"PGDATABASE": "second"} and ssm.calls == 0
+    assert launch.job_environment({}, ssm) == {"PGHOST": "db2.elsewhere", "PGPORT": "6432", "PGDATABASE": "second"}
+    assert ssm.calls == 0                            # and the secret is left to the job definition
     monkeypatch.setenv("PGDATABASE", "third")       # another database, in the same process
-    assert launch.job_environment({}, ssm) == {"PGDATABASE": "third"}
+    assert launch.job_environment({}, ssm)["PGDATABASE"] == "third"
+    monkeypatch.setenv("PGHOST", "db.elsewhere")    # another server, in the same process
+    assert launch.job_environment({}, ssm)["PGHOST"] == "db.elsewhere"
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost", "::1", "/var/run/postgresql"])
+def test_a_launcher_whose_server_only_it_can_reach_gives_the_job_its_database_alone(monkeypatch, batch_env, host):
+    """A tunnel's end, a local container or a socket is no address for a job: it keeps the definition's server."""
+    monkeypatch.setenv("RAPID_PARAMETER_PATH", "/rapid/x")
+    monkeypatch.setenv("PGHOST", host)
+    monkeypatch.setenv("PGPORT", "15432")
+    monkeypatch.setenv("PGDATABASE", "second")
+    monkeypatch.setattr(launch, "_environments", {})
+    assert launch.job_environment({}, _Ssm()) == {"PGDATABASE": "second"}
 
 
 def test_the_job_environment_stands_for_every_ssm_read_and_is_read_once(monkeypatch, batch_env):

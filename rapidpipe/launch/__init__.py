@@ -16,7 +16,7 @@ a committed value: ``RAPIDPIPE_BATCH_JOB_QUEUE``, the job definition (name,
 ``s3://`` URL, passed into the container), ``RAPID_DB_SECRET_ID`` passed in
 when set (the job definition's ``RAPID_PARAMETER_PATH`` names the
 database otherwise, ``rapidpipe.db.connection``), the launcher's own
-database name (:func:`job_environment`), and optionally
+database server and database name (:func:`job_environment`), and optionally
 ``RAPIDPIPE_BATCH_JOB_NAME_PREFIX`` (default ``rapid``). ``boto3`` is
 imported only by :func:`batch_client`, the one indirection a test replaces.
 
@@ -142,22 +142,29 @@ def job_environment(settings: dict, ssm: Any = None) -> dict[str, str]:
     have the table. A job given both reads no SSM parameter. ``ssm`` is a
     test's SSM client.
 
-    A process with its own ``PGHOST`` passes its ``PGDATABASE``, the database
-    it is itself connected to and so the one holding the job's row, and
-    leaves the host, the port and the secret to the job definition: a
-    database server may hold several databases, and the definition names
-    one. Either way a job works in its launcher's database.
+    A process with its own ``PGHOST`` passes its ``PGHOST``, ``PGPORT`` and
+    ``PGDATABASE``, the server and the database it is itself connected to
+    and so the ones holding the job's row, and leaves the secret to the job
+    definition: an environment may have several database servers and a
+    server several databases, and the definition names one of each. Either
+    way a job works on its launcher's server, in its launcher's database.
+    A ``PGHOST`` only this machine can reach (a loopback address, which is a
+    tunnel's end or a local container, or a socket's directory) is not
+    passed: the job keeps the definition's server and takes the database
+    alone.
     """
     path = os.environ.get("RAPID_PARAMETER_PATH")
     kafka = settings.get("kafka")
-    tree = None if os.environ.get("PGHOST") else path
-    database = os.environ.get("PGDATABASE") if os.environ.get("PGHOST") else None
+    host = os.environ.get("PGHOST")
+    tree = None if host else path
+    local = bool(host) and (host in ("localhost", "::1") or host.startswith(("127.", "/")))
+    own = {name: os.environ[name] for name in (("PGDATABASE",) if local else ("PGHOST", "PGPORT", "PGDATABASE"))
+           if host and os.environ.get(name)}
     # path: the [kafka] names are under its environment
-    key = (tree, database, path, tuple(sorted((kafka or {}).items())))
+    key = (tree, tuple(sorted(own.items())), path, tuple(sorted((kafka or {}).items())))
     if key not in _environments:
         found = parameter_tree_environment(tree, ssm_client=ssm) if tree else {}
-        if database:
-            found["PGDATABASE"] = database
+        found.update(own)
         if kafka:
             found.update(publish_kafka.environment(kafka, ssm))
         _environments[key] = found
