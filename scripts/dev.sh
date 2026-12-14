@@ -42,7 +42,7 @@
 # writes products under the work folder's out/ and points a packet job's
 # Kafka send at a closed local port, so nothing reaches the team's topic; the
 # deployed target sets
-# RAPID_PARAMETER_PATH to the pipeline's tree, /rapid/pipeline, so the container reaches the
+# RAPID_PARAMETER_PATH to the caller's, or /rapid/pipeline (production's tree), so the container reaches the
 # deployed database under the host's instance role (rapid_systems
 # docs/workstation-submission.md), and takes RAPIDPIPE_OUTPUTS_ROOT from the
 # caller's environment. A run against the deployed database is a real run:

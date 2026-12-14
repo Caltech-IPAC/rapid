@@ -499,7 +499,9 @@ another dataset.
 
 **Reference files.** A job reads its ePSF, distortion file and pixel
 area maps from the reference store and from nowhere else: the bucket the
-SSM parameter `/rapid/pipeline/s3/catalogs-bucket` names, under
+SSM parameter `/rapid/pipeline/s3/catalogs-bucket` names (in production;
+`rapidpipe.products.parameters` puts the shipped names under the
+environment of `RAPID_PARAMETER_PATH`), under
 `crds/epsf`, `crds/area` and `crds/distortion`, with no `--set` at `run
 create` (`[psf] epsf_cache`, `[pixel_area_map] store` and `[crds_store]
 root` remain a run's own overrides). The store is supplied by

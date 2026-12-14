@@ -143,9 +143,10 @@ def job_environment(settings: dict, ssm: Any = None) -> dict[str, str]:
     """
     path = os.environ.get("RAPID_PARAMETER_PATH")
     kafka = settings.get("kafka")
-    key = (None if os.environ.get("PGHOST") else path, tuple(sorted((kafka or {}).items())))
+    tree = None if os.environ.get("PGHOST") else path
+    key = (tree, path, tuple(sorted((kafka or {}).items())))    # path: the [kafka] names are under its environment
     if key not in _environments:
-        found = parameter_tree_environment(key[0], ssm_client=ssm) if key[0] else {}
+        found = parameter_tree_environment(tree, ssm_client=ssm) if tree else {}
         if kafka:
             found.update(publish_kafka.environment(kafka, ssm))
         _environments[key] = found
