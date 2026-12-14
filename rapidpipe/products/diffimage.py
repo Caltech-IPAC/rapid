@@ -36,7 +36,9 @@ CATALOG_OUTCOME_BITS: dict[tuple[str, str], int] = {
 }
 
 #: Every ``infobitssci`` bit: its number to the ``BITnnVAL`` card's comment and
-#: the ``[gate]`` threshold key whose value fills its ``{}`` (None for none).
+#: the ``[gate]`` threshold key whose value fills its ``{}`` (None for none);
+#: ``cdf/infobitssci.txt`` lists them in ``cdf/infobitsref.txt``'s layout, each key
+#: in place of its value (tests/unit/test_gate.py holds the two together).
 INFOBITSSCI_BITS: dict[int, tuple[str, str | None]] = {
     0: ("ZOGY POS SXCATALOG NOT MADE", None),
     1: ("ZOGY NEG SXCATALOG NOT MADE", None),

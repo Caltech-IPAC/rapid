@@ -24,7 +24,9 @@ import pytest
 from rapidpipe.foundation import gate
 from rapidpipe.products.diffimage import INFOBITSSCI_BITS, infobitssci_cards
 
-SHIPPED = Path(__file__).resolve().parents[2] / "rapidpipe" / "settings" / "foundation-thin.toml"
+ROOT = Path(__file__).resolve().parents[2]
+SHIPPED = ROOT / "rapidpipe" / "settings" / "foundation-thin.toml"
+DEFINITIONS = ROOT / "cdf" / "infobitssci.txt"
 HEALTHY = {"sciimage_gmedian": 0.4, "sciimage_gdatascale": 0.05, "sciimage_percentpixsat": 0.1,
            "sciimage_fwhm": 0.3, "sciimage_maglim": 25.0, "sfft_n_pos_sxcat_sources": 4000,
            "refpsf_failed": False, "usable_fraction": 0.9994, "registration_px": 0.123,
@@ -120,6 +122,14 @@ def test_every_threshold_a_bit_names_is_a_gate_key_and_its_card_fits():
                           ("BIT21VAL", 2097152, "RADIAL OFFSET REF-VS-SCI PSFS > 0.05")]
     assert all(10 + 20 + 3 + len(comment) <= 80 for _, _, comment in cards)
 
+
+
+def test_the_cdf_definitions_file_lists_every_bit_with_its_gate_key():
+    lines = DEFINITIONS.read_text().splitlines()
+    assert len(lines) == 32
+    for bit, line in enumerate(lines):
+        text, key = INFOBITSSCI_BITS.get(bit, ("RESERVED FOR FUTURE USE", None))
+        assert line == f"BIT{bit:02d}   = {bit:20d} / {text.replace('{}', key) if key else text}"
 
 class Cursor:
     """Answers the reads in order: the sets' sources inputs, then their differences' infobitssci."""
