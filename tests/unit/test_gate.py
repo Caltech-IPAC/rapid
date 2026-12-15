@@ -11,7 +11,9 @@ other job (decision-gate-xsources-fraction); ``judge`` holds a set when
 bit, a run's own mask moving the answer; a retired key in an older run body
 is ignored; the defaults are the shipped ``[gate]`` table's; ``decide``
 reads the set's difference job through its ``sources`` input and that job's
-``diffimages.infobitssci`` alone.
+``diffimages.infobitssci`` alone; the header cards are ``cdf/infobitssci.txt``'s,
+each key its threshold, the file held line for line to ``INFOBITSSCI_BITS``, and a
+line whose value is not ``2**nn`` or that names no ``[gate]`` key is refused.
 """
 
 from __future__ import annotations
@@ -111,7 +113,7 @@ def test_the_defaults_are_the_shipped_gate_table():
 
 def test_every_threshold_a_bit_names_is_a_gate_key_and_its_card_fits():
     assert {key for _, key in INFOBITSSCI_BITS.values() if key} <= set(gate.DEFAULTS)
-    cards = infobitssci_cards(gate.DEFAULTS)
+    cards = infobitssci_cards(DEFINITIONS, gate.DEFAULTS)
     assert [c[0] for c in cards] == [f"BIT{bit:02d}VAL" for bit in range(22)]
     assert cards[6] == ("BIT06VAL", 64, "SCIIMG GMEDIAN > 1 DN/S")
     assert cards[14] == ("BIT14VAL", 16384, "SFFTDIFFIMG REGISTRATION OFFSET > 0.25 pix")
@@ -130,6 +132,25 @@ def test_the_cdf_definitions_file_lists_every_bit_with_its_gate_key():
     for bit, line in enumerate(lines):
         text, key = INFOBITSSCI_BITS.get(bit, ("RESERVED FOR FUTURE USE", None))
         assert line == f"BIT{bit:02d}   = {2**bit:20d} / {text.replace('{}', key) if key else text}"
+
+
+@pytest.mark.parametrize("line, problem", [
+    ("BIT06   =                    6 / SCIIMG GMEDIAN > sciimage_gmedian_max DN/S", "not BITnn = 2**nn"),
+    ("BIT06   =                   64 / SCIIMG GMEDIAN > gmedian_ceiling DN/S", "'gmedian_ceiling' is not a [gate] key"),
+])
+def test_a_definitions_line_with_another_value_or_an_unknown_key_is_refused(tmp_path, line, problem):
+    definitions = tmp_path / "infobitssci.txt"
+    definitions.write_text(line + "\nBIT22   =              4194304 / RESERVED FOR FUTURE USE\n")
+    with pytest.raises(ValueError, match=problem.replace("[", r"\[").replace("*", r"\*")):
+        infobitssci_cards(definitions, gate.DEFAULTS)
+
+
+def test_the_cards_follow_the_file_not_the_code_table(tmp_path):
+    definitions = tmp_path / "infobitssci.txt"
+    definitions.write_text("BIT14   =                16384 / REGISTRATION > registration_max_px PIX\n\n")
+    assert infobitssci_cards(definitions, {"registration_max_px": 0.3}) == [
+        ("BIT14VAL", 16384, "REGISTRATION > 0.3 PIX")]
+
 
 class Cursor:
     """Answers the reads in order: the sets' sources inputs, then their differences' infobitssci."""
