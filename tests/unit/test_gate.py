@@ -129,7 +129,7 @@ def test_the_cdf_definitions_file_lists_every_bit_with_its_gate_key():
     assert len(lines) == 32
     for bit, line in enumerate(lines):
         text, key = INFOBITSSCI_BITS.get(bit, ("RESERVED FOR FUTURE USE", None))
-        assert line == f"BIT{bit:02d}   = {bit:20d} / {text.replace('{}', key) if key else text}"
+        assert line == f"BIT{bit:02d}   = {2**bit:20d} / {text.replace('{}', key) if key else text}"
 
 class Cursor:
     """Answers the reads in order: the sets' sources inputs, then their differences' infobitssci."""
