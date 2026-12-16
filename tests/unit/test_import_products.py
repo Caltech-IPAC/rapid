@@ -129,16 +129,17 @@ def sextractor_catalog(path: Path, rows: list[dict], extra: bool = True) -> None
 
 
 #: dev's loader's cuts on a 65-pixel image: kept, at the edge, sumrat <= 0.4, rb missing
-#: (-999, never cut), rb <= 0, aperture S/N <= 5.
+#: (-999, never cut), rb <= 0, aperture S/N <= 5. X_FIT and Y_FIT one-based, as dev writes them.
 XSOURCES_POSITIVE = [{"x": 10.0, "y": 20.0, "snr": 20.0, "SUMRAT": 0.9, "RB_SCORE": 0.8, "RB_LABEL": 1,
-                      "X_FIT": 9.02, "Y_FIT": 19.03},
+                      "X_FIT": 10.02, "Y_FIT": 20.03},
                      {"x": 1.5, "y": 20.0, "snr": 20.0, "SUMRAT": 0.9},
                      {"x": 12.0, "y": 20.0, "snr": 20.0, "SUMRAT": 0.2},
                      {"x": 14.0, "y": 20.0, "snr": 20.0, "SUMRAT": 0.9, "RB_SCORE": -999.0,
                       "RB_LABEL": -1, "FLUX_FIT": -999.0, "X_FIT": -999.0, "Y_FIT": -999.0},
                      {"x": 16.0, "y": 20.0, "snr": 20.0, "SUMRAT": 0.9, "RB_SCORE": 0.0},
                      {"x": 18.0, "y": 20.0, "snr": 3.0, "SUMRAT": 0.9}]
-XSOURCES_NEGATIVE = [{"x": 30.0, "y": 30.0, "snr": 9.0, "SUMRAT": 0.7, "RB_SCORE": 0.6, "FLAGS_FIT": 4}]
+XSOURCES_NEGATIVE = [{"x": 30.0, "y": 30.0, "snr": 9.0, "SUMRAT": 0.7, "RB_SCORE": 0.6, "FLAGS_FIT": 4,
+                      "X_FIT": 30.5, "Y_FIT": 30.5}]
 
 
 @pytest.fixture()
@@ -507,7 +508,7 @@ def test_xsources_are_devs_loaders_rows_with_the_extra_columns_dev_wrote(tmp_pat
         (1, 1, True), (2, 4, True), (3, 1, False)]
     assert (rows[0]["rb"], rows[0]["rblabel"], rows[0]["sumrat"]) == (0.8, 1, 0.9)
     assert rows[1]["rb"] is None and rows[1]["fluxfit"] is None and rows[1]["rblabel"] == -1
-    assert (rows[0]["xfit"], rows[0]["yfit"]) == pytest.approx((9.02, 19.03))   # dev's X_FIT, Y_FIT
+    assert (rows[0]["xfit"], rows[0]["yfit"]) == pytest.approx((9.02, 19.03))   # dev's one-based X_FIT, Y_FIT less 1
     assert rows[1]["xfit"] is None and rows[1]["yfit"] is None                  # its -999, unfitted
     assert (rows[2]["rb"], rows[2]["flagsfit"], rows[2]["fluxap1"]) == (0.6, 4, 100.0)
     assert {(r["pid"], r["expid"]) for r in rows} == {(EPOCHS[0]["pid"], EPOCHS[0]["expid"])}

@@ -50,5 +50,5 @@ def test_an_imported_epochs_both_signs_and_xsources_publish_and_are_official(con
                                                      (3, 1, False, 0.6)]
     assert _rows(conn, "SELECT xsid, round(xfit::numeric, 2), round(yfit::numeric, 2)"
                        " FROM xsources_official WHERE job = %s ORDER BY xsid", (job,)) == [
-        (1, Decimal("9.02"), Decimal("19.03")), (2, None, None), (3, Decimal("0.50"), Decimal("0.50"))]
+        (1, Decimal("9.02"), Decimal("19.03")), (2, None, None), (3, Decimal("29.50"), Decimal("29.50"))]
     assert _rows(conn, "SELECT count(*) FROM ONLY xsources") == [(0,)]

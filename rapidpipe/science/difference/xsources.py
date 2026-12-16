@@ -624,7 +624,10 @@ def catalog_extra_columns(catalog) -> dict[str, np.ndarray]:
     dict of str to numpy.ndarray
         Each of :data:`EXTRA_COLUMNS`' and :data:`FIT_POSITION_COLUMNS`' computed
         names, one float per row, NaN where the column is absent, holds
-        :data:`CATALOG_FILL_VALUE` or is not finite.
+        :data:`CATALOG_FILL_VALUE` or is not finite. ``x_fit`` and ``y_fit``
+        are zero-based: `dev` writes them one-based, so 1 is subtracted
+        unless the column's header line says ``(zero-based)``, as a catalog
+        the difference job writes does (rapid_docs decision-xsources-xfit).
     """
     out = {}
     for name in [n for n, _, _ in EXTRA_COLUMNS] + [n for n, _ in FIT_POSITION_COLUMNS]:
@@ -634,6 +637,8 @@ def catalog_extra_columns(catalog) -> dict[str, np.ndarray]:
             continue
         values = np.ma.filled(np.ma.asarray(catalog[source], dtype=np.float64), np.nan)
         values[(values == CATALOG_FILL_VALUE) | ~np.isfinite(values)] = np.nan
+        if name in ("x_fit", "y_fit") and "(zero-based)" not in (catalog[source].description or ""):
+            values = values - 1.0                     # dev's one-based position
         out[name] = values
     return out
 
