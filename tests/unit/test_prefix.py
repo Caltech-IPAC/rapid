@@ -6,7 +6,8 @@ absent one; ``put`` leaves a ``file://`` prefix alone and uploads a
 directory to an ``s3://`` prefix with ``manifest.json`` last; ``attempts``
 names the attempt directories present under an ``s3://`` job prefix; an
 ``unsigned`` get asks for an unsigned client; the
-download cache is made under ``TMPDIR`` and removed at process exit; a
+download cache is made under ``TMPDIR`` and removed at process exit;
+``discard`` removes a download and leaves a ``file://`` URL's own file; a
 download is the job's ``s3_read`` step with its bytes, a cached one is not;
 ``put``'s ``before_last`` runs after every other upload and before the
 manifest's.
@@ -108,6 +109,17 @@ def test_the_download_cache_is_made_under_tmpdir_and_removed_at_exit(monkeypatch
     (remove, *args), kwargs = registered[0]
     remove(*args, **kwargs)
     assert not cache.exists()
+
+
+def test_discard_removes_a_download_and_leaves_a_file_urls_own_file(s3, tmp_path):
+    s3.seed("bucket", "run/1/a.avro", b"packet")
+    download = prefix.get("s3://bucket/run/1/a.avro")
+    prefix.discard(download)
+    assert not download.exists()
+    own = tmp_path / "b.avro"
+    own.write_bytes(b"packet")
+    prefix.discard(prefix.get(own.as_uri()))
+    assert own.read_bytes() == b"packet"
 
 
 def test_an_unsigned_get_reads_through_an_unsigned_client(monkeypatch, tmp_path):

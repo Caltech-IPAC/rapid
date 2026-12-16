@@ -111,7 +111,7 @@ import psycopg2.extras
 from rapid_alert_packet import schema_id, wire
 
 from rapidpipe.foundation import gate
-from rapidpipe.foundation.prefix import get, is_staged
+from rapidpipe.foundation.prefix import discard, get
 from rapidpipe.products import parameters
 
 logger = logging.getLogger(__name__)
@@ -269,8 +269,7 @@ def messages(index: list[dict]) -> list[tuple[int, bytes]]:
             with path.open("rb") as stream:     # each block's record, inflated, by the block's offset
                 containers[row["filename"]] = {block.offset: block.bytes_.getvalue()
                                                for block in fastavro.block_reader(stream)}
-            if is_staged(path):
-                path.unlink()
+            discard(path)
         out.append((row["sid"], wire.header(schema_id(row["schema_version"]))
                     + containers[row["filename"]][row["byte_offset"]]))
     return out

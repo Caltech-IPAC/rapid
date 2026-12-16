@@ -8,7 +8,9 @@ by the URL their rows record. Two schemes, one function each way:
   ``file://``, a download into this process's cache for ``s3://``. Objects
   under a published prefix never change, so a cached download is reused.
   The cache is one ``mkdtemp`` directory under ``TMPDIR``, removed when the
-  process exits normally; a killed process leaves it behind.
+  process exits normally; a killed process leaves it behind. A caller done
+  with a download removes it sooner with :func:`discard`, so a long job's
+  disk does not grow by everything it has read.
 - :func:`put` makes a local directory's files appear under a prefix: a
   no-op for ``file://`` (the stage wrote there), an upload of every file
   for ``s3://`` with ``manifest.json`` last.
@@ -59,6 +61,12 @@ def cache_dir() -> Path:
 def is_staged(path: Path) -> bool:
     """Whether ``path`` is a download in this process's cache, not a ``file://`` URL's own file."""
     return _cache is not None and path.is_relative_to(_cache)
+
+
+def discard(path: Path) -> None:
+    """Remove a download the caller will not read again; a ``file://`` URL's own file is left alone."""
+    if is_staged(path):
+        path.unlink(missing_ok=True)
 
 
 def get(url: str, *, client: Any = None, unsigned: bool = False) -> Path:

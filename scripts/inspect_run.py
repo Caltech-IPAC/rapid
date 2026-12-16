@@ -170,7 +170,13 @@ def gallery(cur, run: int, job: int, out: Path) -> Path:
     import numpy as np
     from astropy.io import fits
 
-    from rapidpipe.foundation.prefix import get
+    from rapidpipe.foundation.prefix import discard, get
+
+    def image(url):
+        path = get(url)
+        data = fits.getdata(path, 0).astype(float)
+        discard(path)
+        return data
 
     cur.execute("SELECT d.filename, j.manifest -> 'difference' -> 'residual_stars', d.expid, x.name"
                 " FROM diffimages d JOIN jobs j ON j.id = d.job LEFT JOIN exposure_ids x"
@@ -178,9 +184,9 @@ def gallery(cur, run: int, job: int, out: Path) -> Path:
                 " WHERE d.job = %s", (job,))
     url, stars, expid, name = cur.fetchone()
     base = url.rsplit("/", 1)[0] + "/"
-    diff = fits.getdata(get(url), 0).astype(float)
-    sci = fits.getdata(get(base + SCIENCE), 0).astype(float)
-    ref = fits.getdata(get(base + REFERENCE), 0).astype(float)
+    diff = image(url)
+    sci = image(base + SCIENCE)
+    ref = image(base + REFERENCE)
     kept = []
     if not stars:
         cur.execute("SELECT s.xfit, s.yfit, s.fluxfit / s.fluxerr FROM sources_of(ARRAY[%s]::bigint[]) s"

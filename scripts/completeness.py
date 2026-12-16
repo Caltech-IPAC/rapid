@@ -85,9 +85,9 @@ from __future__ import annotations
 
 import argparse
 import io
-import os
 import re
 import sys
+import tempfile
 import time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -316,7 +316,7 @@ def _records(conn_rows: list[dict]) -> dict:
     their locators."""
     import fastavro
 
-    from rapidpipe.foundation.prefix import get
+    from rapidpipe.foundation.prefix import discard, get
     from rapidpipe.science.alerts.param_registry import dia_source_pair
 
     by_file = defaultdict(list)
@@ -325,7 +325,9 @@ def _records(conn_rows: list[dict]) -> dict:
 
     def decode(item):
         filename, rows = item
-        data = get(filename).read_bytes()
+        path = get(filename)
+        data = path.read_bytes()
+        discard(path)
         header_end = next(fastavro.block_reader(io.BytesIO(data))).offset
         got = {}
         for r in rows:
@@ -522,7 +524,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--no-history", action="store_true", help="skip decoding the packets")
     p.add_argument("--expids", help="comma-separated expids: count only these epochs")
     a = p.parse_args(argv)
-    out_dir = a.out or Path(os.environ.get("TMPDIR", ".")) / f"completeness-{a.run}"
+    out_dir = a.out or Path(tempfile.gettempdir()) / f"completeness-{a.run}"
     out_dir.mkdir(parents=True, exist_ok=True)
     t0 = time.perf_counter()
 
