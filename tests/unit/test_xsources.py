@@ -283,6 +283,21 @@ def test_devs_extra_columns_read_back_from_its_catalog_with_its_fill_value_null(
     assert np.isnan(extra["cfit"]).all() and len(extra["cfit"]) == 2
 
 
+
+@pytest.mark.parametrize("label, xfit", [("", 9.5), (" (zero-based)", 10.5)])
+def test_devs_one_based_fit_position_is_made_zero_based_unless_its_header_says_zero_based(tmp_path, label, xfit):
+    """decision-xsources-xfit: dev writes X_FIT and Y_FIT one-based; a catalog whose header line says
+    (zero-based), as the difference job's does, is read as it stands."""
+    lines = ["#   1 NUMBER                 Running object number",
+             f"#   2 X_FIT                  PhotUtils PSFPhotometry fitted x position{label} [pixel]",
+             f"#   3 Y_FIT                  PhotUtils PSFPhotometry fitted y position{label} [pixel]",
+             "1 10.5 20.5", "2 -999.0 -999.0"]
+    path = tmp_path / "cat.txt"
+    path.write_text("\n".join(lines) + "\n")
+    extra = xsources.catalog_extra_columns(xsources.read_catalog(path))
+    np.testing.assert_array_equal(extra["x_fit"], [xfit, np.nan])
+    np.testing.assert_array_equal(extra["y_fit"], [xfit + 10.0, np.nan])
+
 def test_the_xsources_prefilter_is_its_table_or_an_older_bodys_shared_one():
     table = {"sumrat_prefilter_threshold": 0.4}
     assert xsources.prefilter_table({"xsources_database_prefilter": table,
