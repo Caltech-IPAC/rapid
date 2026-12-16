@@ -200,6 +200,8 @@ def report(name: str, failures: list[str], detail: str, t0: float) -> bool:
 def read_output(job: int, table: str):
     (row,) = q("SELECT manifest FROM jobs WHERE id = %s", (job,))
     prefix = row["manifest"]["prefix"].rstrip("/") + "/"
+    if table == "forced":                        # written by every set, declared only when loaded
+        return pq.read_table(fetch(prefix + "forced.parquet"))
     (out,) = [o for o in row["manifest"]["outputs"] if o["table"] == table]
     return pq.read_table(fetch(prefix + out["path"]))
 

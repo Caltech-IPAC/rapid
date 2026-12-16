@@ -190,6 +190,12 @@ calibrated by zero point alone. The summary's ``calibration`` records the
 maps named, those the store lacked, how many fluxes had no zero point
 (null), and under ``zero_point_only`` each such map with its images (by
 ``expid`` and ``sca``), the images that name no map under a null ``map``.
+
+Under ``[packet] forced_in_database = false``, the shipped value, the set's
+``forced.parquet`` is the only record of its forced photometry: the manifest
+does not declare ``forced`` (:func:`packet_outputs`), so no row is loaded
+into the database, and no stored row is reused (:func:`reuse_read`), so every
+pair in the window is measured. The packets carry the same window either way.
 """
 
 from __future__ import annotations
@@ -669,6 +675,27 @@ class Read:
     revision: str = ""                           # runs.revision of the job's run
 
 
+def forced_in_database(packet: dict) -> bool:
+    """``[packet] forced_in_database``; true when absent, as in a body stored before the key."""
+    return bool(packet.get("forced_in_database", True))
+
+
+def reuse_read(cur, packet: dict, fields: list[int], aids: list[int], pids: list[int],
+               image_jobs: list[int]) -> tuple[dict[int, dict], dict[int, dict]]:
+    """:func:`reuse_rows`, or nothing read when the forced rows are not in the database."""
+    if not forced_in_database(packet):
+        return {}, {}
+    return reuse_rows(cur, fields, aids, pids, image_jobs)
+
+
+def packet_outputs(packet: dict) -> list[tuple[str, str]]:
+    """The manifest's declared tables: ``forced`` only when its rows are loaded into the database
+    (:func:`forced_in_database`); the file is written either way."""
+    outputs = [("packets", "packets.parquet"), ("forced", "forced.parquet"),
+               ("external", "external.parquet")]
+    return [o for o in outputs if o[0] != "forced" or forced_in_database(packet)]
+
+
 def cap_triggers(triggers: list[Source], max_alerts: int) -> tuple[list[Source], int]:
     """`dev`'s ``_cut_to_max_sources``: the ``max_alerts`` triggers of highest |S/N|, in their
     order, and how many were dropped; -1 keeps every trigger (`dev`'s 0), 0 keeps none.
@@ -903,8 +930,8 @@ def _read(job: JobContext) -> Read:
                 exptime=d["exptime"], mjdmid=d["mjdmid"], zptmag=d["zptmag"],
                 pixel_area_map=d["pixel_area_map"]))
 
-        reuse, reused_sets = reuse_rows(cur, fields, aids, [i.pid for i in images],
-                                        sorted({d["job"] for d in chosen}))
+        reuse, reused_sets = reuse_read(cur, job.settings["packet"], fields, aids,
+                                        [i.pid for i in images], sorted({d["job"] for d in chosen}))
         reads += [{"product": "packets", "key": k, "source_job": j}
                   for j, k in sorted(reused_sets.items())]
 
@@ -1656,8 +1683,7 @@ def run(job: JobContext) -> None:
                             load_map=area_map_loader(job.settings))
     # A source set with no triggers is a set of no packets, validly; one with triggers is not.
     with step("manifest"):
-        job.write_manifest([("packets", "packets.parquet"), ("forced", "forced.parquet"),
-                            ("external", "external.parquet")],
+        job.write_manifest(packet_outputs(job.settings["packet"]),
                            empty_ok=() if read.triggers else ("packets",), packet=summary, reads=read.reads,
                            metrics={"n_packets": summary["packets"],
                                     "n_packets_snr_gt20": summary["packets_snr_gt20"],
@@ -1855,6 +1881,7 @@ def write_set(read: Read, settings: dict, path: Path, prefix: str, dataset: str,
             "window_without_science_psf": sum(1 for i in window if i.sci_psf is None),
             "forced_rows": len(forced_rows),
             "forced_measured": measured, "forced_reused": len(forced_rows) - measured,
+            "forced_in_database": forced_in_database(settings),
             "calibration": calibrated,
             **{f"{kind}_matches": sum(len(m) for m in matches[kind] if m) for kind in CATALOG_KINDS},
             "catalogs": records,

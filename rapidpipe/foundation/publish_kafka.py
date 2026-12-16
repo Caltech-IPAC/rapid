@@ -416,6 +416,10 @@ ENVIRONMENT = {"bootstrap_servers_parameter": "RAPIDPIPE_KAFKA_BOOTSTRAP_SERVERS
                "max_request_bytes_parameter": "RAPIDPIPE_KAFKA_MAX_REQUEST_BYTES"}
 
 
+#: What an environment without a Kafka cluster holds as its bootstrap servers.
+NO_CLUSTER = ["none"]
+
+
 def environment(kafka_settings: dict, ssm: Any = None) -> dict[str, str]:
     """The ``[kafka]`` parameters' values as the environment :func:`endpoint` reads first."""
     found = endpoint(kafka_settings, ssm)

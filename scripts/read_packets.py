@@ -50,6 +50,7 @@ import fastavro
 import fastavro.validation
 import numpy as np
 import psycopg2.extras
+import pyarrow.parquet as pq
 from rapid_alert_packet import read_cutout
 from astropy.io import fits
 
@@ -151,10 +152,16 @@ def read_set(conn, job: int) -> tuple[dict, list[str]]:
     index = _query(conn, "SELECT p.* FROM packets_of(ARRAY[%s]::bigint[]) p WHERE"
                          " EXISTS (SELECT 1 FROM official o WHERE o.closed_at IS NULL"
                          " AND o.product = 'packets' AND o.job = p.job) ORDER BY p.sid", (job,))
-    forced = {r["forced_id"]: r for r in _query(
-        conn, "SELECT f.* FROM forced_of(ARRAY[%s]::bigint[]) f WHERE"
-              " EXISTS (SELECT 1 FROM official o WHERE o.closed_at IS NULL"
-              " AND o.product = 'packets' AND o.job = f.job)", (job,))}
+    (manifest,) = _query(conn, "SELECT manifest FROM jobs WHERE id = %s", (job,))
+    if any(o["table"] == "forced" for o in manifest["manifest"]["outputs"]):
+        rows = _query(conn, "SELECT f.* FROM forced_of(ARRAY[%s]::bigint[]) f WHERE"
+                            " EXISTS (SELECT 1 FROM official o WHERE o.closed_at IS NULL"
+                            " AND o.product = 'packets' AND o.job = f.job)", (job,))
+    else:                                        # [packet] forced_in_database = false: the file is the record
+        path = get(manifest["manifest"]["prefix"].rstrip("/") + "/forced.parquet")
+        rows = pq.read_table(path).to_pylist()
+        discard(path)
+    forced = {r["forced_id"]: r for r in rows}
     rids = sorted({r["rid"] for r in forced.values()})
     l2 = {r["rid"]: r for r in _query(
         conn, "SELECT rid, exptime, zptmag FROM l2files WHERE rid = ANY(%s)", (rids,))} if rids else {}
@@ -252,7 +259,7 @@ def read_set(conn, job: int) -> tuple[dict, list[str]]:
             stored = forced.get(entry["diaForcedSourceId"])
             if stored is None:
                 failures.append(f"{where}: forced {entry['diaForcedSourceId']} has no"
-                                " forced_official row")
+                                " forced row")
                 continue
             differ = [field for field, column in FORCED_FIELDS.items()
                       if not _same(entry[field], stored[column])]

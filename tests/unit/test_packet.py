@@ -48,8 +48,8 @@ from rapidpipe.science.catalogs.readers import catalog_reader
 from rapidpipe.science.statistics.sums import Sums
 from rapidpipe.stages.packet import (
     CatalogInput, Read, WindowImage, _plain, _separation, alert_catalog, cap_triggers, covering,
-    measure_forced, neighbour, reference_dates, reliability, set_reference_dates, sky_errors,
-    window_reach, write_set, xsource_fields)
+    measure_forced, neighbour, packet_outputs, reference_dates, reliability, reuse_read,
+    set_reference_dates, sky_errors, window_reach, write_set, xsource_fields)
 from tests.support import fakekete
 from tests.support.network import refuse_network
 from tests.support.catalogs import (
@@ -149,7 +149,7 @@ def source(epoch: int, sid: int, x: float, y: float, aid: int, zptmag: float | N
 
 def build(tmp_path, reuse_first_epoch: bool, gzipped: bool = False, unreadable: str | None = None,
           broken_catalog: str | None = None, zptmags: dict | None = None, area_maps: dict | None = None,
-          load_map=None, earlier: Source | None = None):
+          load_map=None, earlier: Source | None = None, settings: dict | None = None):
     """Two objects: A with members in epochs 1, 2 and 3; B (near the edge) only in epoch 2.
 
     The packet set is epoch 2's; epoch 3's detection of A is after the trigger.
@@ -241,7 +241,7 @@ def build(tmp_path, reuse_first_epoch: bool, gzipped: bool = False, unreadable: 
                 revision="0123456789abcdef0123456789abcdef01234567")
     out = tmp_path / "out"
     out.mkdir()
-    summary = write_set(read, SETTINGS, out, out.as_uri() + "/", "D", sync_seed="test",
+    summary = write_set(read, {**SETTINGS, **(settings or {})}, out, out.as_uri() + "/", "D", sync_seed="test",
                         **({"load_map": load_map} if load_map else {}))
     with (out / summary["avro"]).open("rb") as stream:
         records = list(fastavro.reader(stream))
@@ -1004,3 +1004,30 @@ def test_a_reused_pair_held_by_several_sets_takes_the_latest_processed_copy_in_a
         assert sorted(reuse) == [1, 2]
         assert reuse[1] == {k: v for k, v in row(1, 20, 61000.9).items() if k != "job"}, order
         assert reuse[2]["time_proc"] == 61000.1 and "job" not in reuse[2]
+
+
+class _NoReads:
+    def execute(self, *args, **kwargs):
+        raise AssertionError("the database was read")
+
+
+def test_forced_rows_kept_out_of_the_database_are_not_declared_nor_reused():
+    """Off, ``forced`` is not a declared table, so the publisher loads no row of it, and no stored
+    row is read for reuse; on (and absent, as in a body stored before the key), both happen."""
+    off = {"forced_in_database": False}
+    assert [t for t, _ in packet_outputs(off)] == ["packets", "external"]
+    assert reuse_read(_NoReads(), off, [1], [7], [101], [11]) == ({}, {})
+    for on in ({"forced_in_database": True}, {}):
+        assert [t for t, _ in packet_outputs(on)] == ["packets", "forced", "external"]
+        with pytest.raises(AssertionError, match="read"):
+            reuse_read(_NoReads(), on, [1], [7], [101], [11])
+
+
+def test_the_forced_file_and_the_packets_history_do_not_depend_on_where_its_rows_are_kept(tmp_path):
+    for kept in (True, False):
+        (tmp_path / str(kept)).mkdir()
+        out, summary, records = build(tmp_path / str(kept), reuse_first_epoch=False,
+                                      settings={"forced_in_database": kept})
+        assert len(pq.read_table(out / "forced.parquet")) == summary["forced_rows"] == 4
+        assert summary["forced_in_database"] is kept
+        assert {sid: len(r["prvDiaForcedSources"]) for sid, r in records.items()} == {1: 2, 2: 2}

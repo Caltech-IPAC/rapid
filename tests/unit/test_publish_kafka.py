@@ -434,3 +434,19 @@ def test_a_set_with_an_earlier_submission_still_running_is_left_to_it(outbox, wi
     window({11: "b-11"}, submitted=("b-straggler", "b-11"))      # hedged: the straggler was terminated, not yet gone
     assert _sweep(outbox, Batch({"b-11": "SUCCEEDED", "b-straggler": "RUNNING"}))["waiting"] == [11]
     assert 11 in _sweep(outbox, Batch({"b-11": "SUCCEEDED", "b-straggler": "FAILED"}))["sets"]
+
+
+def test_an_environment_without_a_cluster_sends_nothing_and_makes_no_producer(monkeypatch):
+    """Its bootstrap servers are "none": a packet job ends at once, and ``publish`` is a usage error."""
+    def refuse(*args):
+        raise AssertionError("a producer was made")
+
+    monkeypatch.setattr(publish_kafka, "producer", refuse)
+    for name, value in zip(publish_kafka.ENVIRONMENT.values(), ("none", "alerts", "4194304")):
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(cli.foundation, "job_show", lambda conn, job: {"run": 1})
+    monkeypatch.setattr(cli.foundation, "run_show", lambda conn, run: {"settings": {"kafka": {}}})
+    assert cli._send_own_set(lambda: contextlib.nullcontext(None), 7) == {"no_cluster": True}
+    with pytest.raises(cli.CommandExit) as stopped:
+        cli._publish(types.SimpleNamespace(settings=cli._SHIPPED_SETTINGS, dataset=None, topic=None, run=1))
+    assert stopped.value.code == int(ExitCode.USAGE)

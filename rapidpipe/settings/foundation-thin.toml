@@ -186,6 +186,14 @@ stamp_half_width = 64
 # Days before the trigger (dev PRV_WINDOW_DAYS, FORCED_WINDOW_DAYS).
 prv_window_days = 365.25
 forced_window_days = 30.0
+# New, not dev's: false keeps the forced rows out of the database. The set's
+# forced.parquet under its prefix is the record, holding every row its
+# packets carry; no forced_<field> row is loaded and no stored row is reused,
+# so every pair in a window is measured. Run 349 loaded 3.04 B rows, about
+# 751 GB, 94 % of the database; on 688 of its sets measuring again what reuse
+# supplied is 2 to 12 % of the pairs (runs 358, 363, 364). true, dev's:
+# loaded and reused.
+forced_in_database = false
 # dev's MAX_SOURCES_PER_CHIP (providers._cut_to_max_sources): the triggers
 # kept per source set, the highest |snr| first (fluxfit / fluxerr, the 3 px
 # aperture's for an unfitted xsource), so everything after it (history,
@@ -423,7 +431,8 @@ registration_max_px = 0.25
 # topic. The SSM parameter names, never their values: the deployment holds
 # the cluster's bootstrap servers (IAM auth), the topic and the largest
 # request the producer may send. Each is under the reader's environment, as
-# [crds_store] bucket_parameter is.
+# [crds_store] bucket_parameter is. An environment without a cluster holds
+# "none" as its bootstrap servers: its alerts are files and none is sent.
 bootstrap_servers_parameter = "scratch/kafka/bootstrap-servers"
 topic_parameter = "scratch/kafka/topic"
 max_request_bytes_parameter = "scratch/kafka/max-request-bytes"

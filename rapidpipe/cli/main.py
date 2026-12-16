@@ -751,7 +751,9 @@ def _send_own_set(connect_job, job_id: int) -> dict:
 
     Returns :func:`~rapidpipe.foundation.publish_kafka.deliver`'s result (``held``
     when the quality gate holds the set: nothing sent), or ``{"error": ...}``: a set this could not send stays unstamped for
-    ``rapidpipe publish``, and the job, published and bound, still exits 0.
+    ``rapidpipe publish``, and the job, published and bound, still exits 0. In an
+    environment without a cluster (``publish_kafka.NO_CLUSTER``) nothing is tried: a
+    producer would spend 30 s of every packet job failing to reach one.
     """
     logger = logging.getLogger("rapidpipe.cli")
     logger.info("packet set %d published and bound; producing it to the topic", job_id)
@@ -759,6 +761,9 @@ def _send_own_set(connect_job, job_id: int) -> dict:
         with connect_job() as conn:
             settings = foundation.run_show(conn, foundation.job_show(conn, job_id)["run"])["settings"]
             endpoint = publish_kafka.endpoint(settings["kafka"])
+            if endpoint["bootstrap_servers"] == publish_kafka.NO_CLUSTER:
+                logger.info("packet set %d: this environment has no Kafka cluster; not sent", job_id)
+                return {"no_cluster": True}
             producer = publish_kafka.producer(endpoint["bootstrap_servers"], endpoint["max_request_bytes"])
             try:
                 return publish_kafka.deliver(conn, job_id, producer, endpoint["topic"])
@@ -932,6 +937,8 @@ def _publish(args: argparse.Namespace) -> int:
         raise CommandExit(int(ExitCode.USAGE), "--dataset and --topic go together: a run's sets go to the "
                                                "topic its settings name, a dataset's copy to the one named here")
     endpoint = publish_kafka.endpoint(settings)
+    if endpoint["bootstrap_servers"] == publish_kafka.NO_CLUSTER:
+        raise CommandExit(int(ExitCode.USAGE), "this environment has no Kafka cluster: nothing to publish to")
     producer = publish_kafka.producer(endpoint["bootstrap_servers"], endpoint["max_request_bytes"])
 
     def connection():
