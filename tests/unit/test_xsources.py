@@ -324,9 +324,18 @@ def test_the_catalog_gains_devs_extra_columns_on_every_row_in_its_order_and_form
     assert rows[0][col["FLUX_FIT"]] == "-999.000000"              # the noise row: not fitted
     assert rows[0][col["N_PIXELS_FIT"]] == "-999" and rows[0][col["RB_LABEL"]] == "-1"
     assert rows[1][col["SUMRAT"]] == f"{extra['sumrat'][1]:.6f}" and "." not in rows[1][col["NNEG"]]
-    # Positions one-based, as XWIN_IMAGE's.
-    assert float(rows[1][col["X_FIT"]]) == pytest.approx(extra["x_fit"][1] + 1.0, abs=1e-6)
-    assert float(rows[1][col["X_FIT"]]) == pytest.approx(float(catalog["XWIN_IMAGE"][1]), abs=0.3)
+    # X_FIT and Y_FIT zero-based, as xsources' xfit; the DAOStarFinder peak one-based, as dev's.
+    assert float(rows[1][col["X_FIT"]]) == pytest.approx(extra["x_fit"][1], abs=1e-6)
+    assert float(rows[1][col["X_FIT"]]) == pytest.approx(float(catalog["XWIN_IMAGE"][1]) - 1.0, abs=0.3)
+    assert float(rows[1][col["Y_DAO_PEAK"]]) == extra["y_dao_peak"][1] + 1.0
+    # Every pixel position's header line names its convention; nothing else in the header changes.
+    described = {h[1:].split()[1]: h for h in lines if h.startswith("#")}
+    for name, base in xsources.CATALOG_POSITION_BASES.items():
+        assert f"({base}-based) [pixel]" in " ".join(described[name].split()), name
+    old_header = [line for line in CATALOG.read_text().splitlines() if line.startswith("#")]
+    new_header = [line for line in lines if line.startswith("#")][:len(old_header)]
+    changed = [new for old, new in zip(old_header, new_header) if old != new]
+    assert len(changed) == 6 and all(len(new) == len(old) for old, new in zip(old_header, new_header))
     # It reads back as dev's catalogs do.
     back = xsources.catalog_extra_columns(xsources.read_catalog(path))
     np.testing.assert_allclose(back["sumrat"], extra["sumrat"], atol=1e-6)
@@ -371,7 +380,10 @@ def test_the_parquet_copy_is_the_catalog_with_its_extra_columns_null_where_not_c
     assert table.column("FLUX_FIT")[0].as_py() is None and table.column("N_PIXELS_FIT")[0].as_py() is None
     assert table.schema.field("NNEG").type == pa.int32() and table.schema.field("SUMRAT").type == pa.float64()
     assert table.column("RB_LABEL").to_pylist()[:2] == [-1, 1]
-    assert table.column("X_FIT")[1].as_py() == pytest.approx(extra["x_fit"][1] + 1.0)
+    assert table.column("X_FIT")[1].as_py() == pytest.approx(extra["x_fit"][1])            # zero-based
+    assert table.column("X_DAO_PEAK")[1].as_py() == extra["x_dao_peak"][1] + 1               # one-based
+    bases = {f.name: f.metadata[b"base"].decode() for f in table.schema if f.metadata}
+    assert bases == xsources.CATALOG_POSITION_BASES
 
 def test_the_xsources_prefilter_is_its_table_or_an_older_bodys_shared_one():
     table = {"sumrat_prefilter_threshold": 0.4}
