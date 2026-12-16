@@ -91,7 +91,7 @@ import pyarrow.parquet as pq
 from rapid_alert_packet import read_cutout
 
 from rapidpipe.db.connection import connect
-from rapidpipe.foundation.prefix import get
+from rapidpipe.foundation.prefix import discard, get
 from rapidpipe.products import storage
 from rapidpipe.science.alerts.param_registry import dia_source_id
 
@@ -387,7 +387,9 @@ def packet_set_failures(job: int) -> tuple[list[str], Counter]:
         if row["source_job"] != sources_in[0]:
             bad.append(f"{where}: the index names source set {row['source_job']}, its input {sources_in[0]}")
         if row["filename"] not in containers:
-            data = fetch(row["filename"]).read_bytes()
+            path = fetch(row["filename"])
+            data = path.read_bytes()
+            discard(path)
             containers[row["filename"]] = (data, next(fastavro.block_reader(io.BytesIO(data))).offset)
         data, header_end = containers[row["filename"]]
         try:

@@ -54,7 +54,7 @@ from rapid_alert_packet import read_cutout
 from astropy.io import fits
 
 from rapidpipe.db.connection import connect
-from rapidpipe.foundation.prefix import get
+from rapidpipe.foundation.prefix import discard, get
 from rapidpipe.products.filters import RAPID_TO_ROMAN_FILTER_NAMES
 from rapidpipe.science.alerts import calibration
 from rapidpipe.science.alerts.assemble import load_schema
@@ -191,6 +191,7 @@ def read_set(conn, job: int) -> tuple[dict, list[str]]:
         if filename not in containers:
             path: Path = get(filename)
             data = path.read_bytes()
+            discard(path)
             schema = load_schema(row["schema_version"])
             records = list(fastavro.reader(io.BytesIO(data)))
             for record in records:

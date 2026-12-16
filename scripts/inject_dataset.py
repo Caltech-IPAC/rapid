@@ -96,6 +96,7 @@ import io
 import json
 import os
 import sys
+import tempfile
 import time
 from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor
@@ -104,7 +105,7 @@ from typing import Any, Callable
 
 CRDS_SERVER = "https://roman-crds.stsci.edu"
 os.environ.setdefault("CRDS_SERVER_URL", CRDS_SERVER)
-os.environ.setdefault("CRDS_PATH", str(Path(os.environ.get("TMPDIR", ".")) / "inject-dataset" / "crds"))
+os.environ.setdefault("CRDS_PATH", str(Path(tempfile.gettempdir()) / "inject-dataset" / "crds"))
 
 import hashlib  # noqa: E402 - after the CRDS environment
 import numpy as np  # noqa: E402
@@ -465,7 +466,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--catalog", type=Path, default=None,
                    help="local Parquet of the sources (src_id, ra, dec, mag_ref, mag_sci, any other columns); "
                         "replaces the drawn catalog, --per-image and --mag-range unused")
-    p.add_argument("--work", type=Path, default=Path(os.environ.get("TMPDIR", ".")) / "inject-dataset")
+    p.add_argument("--work", type=Path, default=Path(tempfile.gettempdir()) / "inject-dataset")
     p.add_argument("--dry-run", action="store_true")
     a = p.parse_args(argv)
     source = a.source_root.rstrip("/") + "/"

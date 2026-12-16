@@ -57,8 +57,8 @@ import argparse
 import importlib.util
 import io
 import math
-import os
 import sys
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -164,7 +164,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out", type=Path)
     p.add_argument("--no-history", action="store_true", help="skip decoding the packets")
     a = p.parse_args(argv)
-    out_dir = a.out or Path(os.environ.get("TMPDIR", ".")) / f"completeness-ou-{a.run}"
+    out_dir = a.out or Path(tempfile.gettempdir()) / f"completeness-ou-{a.run}"
     out_dir.mkdir(parents=True, exist_ok=True)
     radius = a.radius_px * PIXEL_ARCSEC
     t0 = time.perf_counter()
@@ -174,7 +174,7 @@ def main(argv: list[str] | None = None) -> int:
     from astropy.wcs import WCS
 
     from rapidpipe.db.connection import connect
-    from rapidpipe.foundation.prefix import get
+    from rapidpipe.foundation.prefix import discard, get
     from rapidpipe.products import storage
 
     def q(sql, params=()):
@@ -223,11 +223,13 @@ def main(argv: list[str] | None = None) -> int:
 
     def epoch(image: dict) -> tuple[pd.DataFrame, pd.DataFrame, float, dict]:
         """The epoch's index rows through its published WCS, its injected rows, ZPTMAG and start MJDs."""
-        with fits.open(get(image["filename"])) as hdul:
+        path = get(image["filename"])
+        with fits.open(path) as hdul:
             header = hdul[1].header
             wcs = WCS(header)
             starts = {int(i): float(s) for i, s in zip(hdul["TRANSIENTS"].data["id"],
                                                        hdul["TRANSIENTS"].data["start_mjd"])}
+        discard(path)
         index = index_of(image["filter"], pointing(image["stem"]), image["sca"])
         ra, dec = wcs.all_pix2world(index["x"].to_numpy() - 1.0, index["y"].to_numpy() - 1.0, 0)
         index = index.assign(ra_c=ra % 360.0, dec_c=dec, expid=image["expid"], sca=image["sca"])

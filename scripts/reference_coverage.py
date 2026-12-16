@@ -633,7 +633,7 @@ def build(references: list[dict], l2: list[dict], filters: dict[int, str], overr
     """
     from astropy.io import fits
 
-    from rapidpipe.foundation.prefix import get
+    from rapidpipe.foundation.prefix import discard, get
 
     records, outlines, figures = [], {}, []
     for index, reference in enumerate(references):
@@ -646,7 +646,9 @@ def build(references: list[dict], l2: list[dict], filters: dict[int, str], overr
         real, url = None, coverage_map_url(reference) if drawn else None
         if url is not None:
             try:
-                real = np.asarray(fits.getdata(get(url), 0), dtype=float)
+                path = get(url)
+                real = np.array(fits.getdata(path, 0), dtype=float)
+                discard(path)
                 measured = coverage.coverage_fraction(real, depth_at)
             except Exception as exc:  # noqa: BLE001 -- a missing or unreadable map is reported, not fatal
                 logger.warning("job %s: coverage map %s not read: %r", reference["job"], url, exc)
