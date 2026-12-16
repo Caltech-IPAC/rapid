@@ -298,6 +298,81 @@ def test_devs_one_based_fit_position_is_made_zero_based_unless_its_header_says_z
     np.testing.assert_array_equal(extra["x_fit"], [xfit, np.nan])
     np.testing.assert_array_equal(extra["y_fit"], [xfit + 10.0, np.nan])
 
+
+def _extra_with_rb(catalog) -> dict:
+    extra, _ = xsources.extra_columns(catalog, image(), np.ones((120, 120)), psf(), settings())
+    n = len(catalog)
+    return {**extra, "rb_score": np.linspace(0.1, 0.9, n), "rb_label": np.array([-1.0] + [1.0] * (n - 1))}
+
+
+def test_the_catalog_gains_devs_extra_columns_on_every_row_in_its_order_and_format(tmp_path):
+    path = tmp_path / "sfftdiffimage_masked.txt"
+    path.write_text(CATALOG.read_text())
+    catalog = xsources.read_catalog(path)
+    extra = _extra_with_rb(catalog)
+    names = xsources.append_catalog_columns(path, extra)
+    assert names == [name for _, name, _, _ in xsources.CATALOG_COLUMNS]
+    lines = path.read_text().splitlines()
+    rows = [line.split() for line in lines if not line.startswith("#")]
+    ncols = len(CATALOG.read_text().splitlines()[-1].split())
+    header = [line for line in lines if line.startswith("#")][-len(names):]
+    assert [h[1:].split()[:2] for h in header] == [[str(ncols + 1 + i), n] for i, n in enumerate(names)]
+    assert len(rows) == len(catalog) == 5 and all(len(r) == ncols + len(names) for r in rows)
+    old = [line.split() for line in CATALOG.read_text().splitlines() if not line.startswith("#")]
+    assert [r[:ncols] for r in rows] == old                       # SExtractor's columns untouched
+    col = {name: ncols + i for i, name in enumerate(names)}
+    assert rows[0][col["FLUX_FIT"]] == "-999.000000"              # the noise row: not fitted
+    assert rows[0][col["N_PIXELS_FIT"]] == "-999" and rows[0][col["RB_LABEL"]] == "-1"
+    assert rows[1][col["SUMRAT"]] == f"{extra['sumrat'][1]:.6f}" and "." not in rows[1][col["NNEG"]]
+    # Positions one-based, as XWIN_IMAGE's.
+    assert float(rows[1][col["X_FIT"]]) == pytest.approx(extra["x_fit"][1] + 1.0, abs=1e-6)
+    assert float(rows[1][col["X_FIT"]]) == pytest.approx(float(catalog["XWIN_IMAGE"][1]), abs=0.3)
+    # It reads back as dev's catalogs do.
+    back = xsources.catalog_extra_columns(xsources.read_catalog(path))
+    np.testing.assert_allclose(back["sumrat"], extra["sumrat"], atol=1e-6)
+    np.testing.assert_allclose(back["rb_score"], extra["rb_score"], atol=1e-6)
+    assert np.isnan(back["flux_fit"][0])
+
+
+def test_without_a_score_the_rb_columns_are_not_written_and_a_column_twice_is_refused(tmp_path):
+    path = tmp_path / "cat.txt"
+    path.write_text(CATALOG.read_text())
+    extra, _ = xsources.extra_columns(xsources.read_catalog(path), image(), np.ones((120, 120)), psf(),
+                                      settings())
+    names = xsources.append_catalog_columns(path, extra)
+    assert names[-1] == "NBAD" and "RB_SCORE" not in names
+    with pytest.raises(ValueError, match="already in the catalog"):
+        xsources.append_catalog_columns(path, extra)
+    with pytest.raises(ValueError, match="values for 5 rows"):
+        short = tmp_path / "short.txt"
+        short.write_text(CATALOG.read_text())
+        xsources.append_catalog_columns(short, {k: v[:3] for k, v in extra.items()})
+
+
+def test_an_empty_catalog_gains_the_header_lines_and_no_rows(tmp_path):
+    path = tmp_path / "empty.txt"
+    path.write_text("\n".join(l for l in CATALOG.read_text().splitlines() if l.startswith("#")) + "\n")
+    catalog = xsources.read_catalog(path)
+    extra, _ = xsources.extra_columns(catalog, image(), np.ones((120, 120)), psf(), settings())
+    xsources.append_catalog_columns(path, extra)
+    assert len(xsources.read_catalog(path)) == 0
+    assert "SUMRAT" in xsources.read_catalog(path).colnames
+
+
+def test_the_parquet_copy_is_the_catalog_with_its_extra_columns_null_where_not_computed():
+    import pyarrow as pa
+
+    catalog = xsources.read_catalog(CATALOG)
+    extra = _extra_with_rb(catalog)
+    table = xsources.catalog_parquet(catalog, extra)
+    names = [name for _, name, _, _ in xsources.CATALOG_COLUMNS]
+    assert table.column_names == catalog.colnames + names and table.num_rows == 5
+    assert table.column("NUMBER").to_pylist() == list(catalog["NUMBER"])
+    assert table.column("FLUX_FIT")[0].as_py() is None and table.column("N_PIXELS_FIT")[0].as_py() is None
+    assert table.schema.field("NNEG").type == pa.int32() and table.schema.field("SUMRAT").type == pa.float64()
+    assert table.column("RB_LABEL").to_pylist()[:2] == [-1, 1]
+    assert table.column("X_FIT")[1].as_py() == pytest.approx(extra["x_fit"][1] + 1.0)
+
 def test_the_xsources_prefilter_is_its_table_or_an_older_bodys_shared_one():
     table = {"sumrat_prefilter_threshold": 0.4}
     assert xsources.prefilter_table({"xsources_database_prefilter": table,
