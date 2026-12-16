@@ -3,7 +3,8 @@
 - :data:`INFOBITSSCI_BITS`, the bits of `diffimages.infobitssci` (rapid_docs
   decision-infobitssci-gate): bits 0 to 5 one per differencer and sign, set
   when no SExtractor catalog was made (`catalog_outcome_bit`), and bits 6 to
-  17 the difference's quality checks, each against a ``[gate]`` threshold;
+  21 the difference's quality checks, each against a ``[gate]`` threshold
+  (18 to 21, the resampled reference's PSF: decision-infobitssci-refpsf-bits);
   :func:`infobitssci_cards` writes them as the difference image's
   ``BITnnVAL`` cards.
 - :data:`SOURCE_FLAG_BRIGHT_FOOTPRINT` and
@@ -55,6 +56,10 @@ INFOBITSSCI_BITS: dict[int, tuple[str, str | None]] = {
     15: ("FRAC_POS_XSOURCES_SNR_GT20 > {}", "snr_gt20_fraction_max"),
     16: ("|CORE_FRACTION| > {}", "core_fraction_max_abs"),
     17: ("|RING_FRACTION| > {}", "ring_fraction_max_abs"),
+    18: ("RESAMP REFIMG PSF NSTARS < {}", "refpsf_stars_min"),
+    19: ("RESAMP REFIMG PSF ADDED VARIANCE < {} pix^2", "ref_sci_added_variance_min_px2"),
+    20: ("RESAMP REFIMG PSF ADDED VARIANCE > {} pix^2", "ref_sci_added_variance_max_px2"),
+    21: ("RADIAL OFFSET REF-VS-SCI PSFS > {}", "psf_centroid_offset_radial_px_max"),
 }
 
 
