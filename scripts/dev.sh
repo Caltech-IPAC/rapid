@@ -82,7 +82,7 @@ TAG_PREFIX="${RAPID_DEV_TAG_PREFIX:-}"
 POD="${RAPID_DEV_POD:-rapid-dev}"
 DB_CONTAINER="$POD-db"
 DB_PASSWORD="${RAPID_DEV_DB_PASSWORD:-local}"
-PG_IMAGE="${RAPID_DEV_PG_IMAGE:-docker.io/library/postgres:18}"
+PG_IMAGE="${RAPID_DEV_PG_IMAGE:-mirror.gcr.io/library/postgres:18}"
 
 die() { echo "dev.sh: $*" >&2; exit 1; }
 

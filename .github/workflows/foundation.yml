@@ -50,10 +50,7 @@ jobs:
       - name: install Q3C into the service container
         run: |
           set -euo pipefail
-          cid=$(docker ps --filter "ancestor=postgres:18" --format '{{.ID}}' | head -1)
-          if [ -z "$cid" ]; then
-            cid=$(docker ps --format '{{.ID}} {{.Image}}' | grep -i postgres | head -1 | cut -d' ' -f1)
-          fi
+          cid=${{ job.services.postgres.id }}
           docker exec "$cid" apt-get update -qq
           docker exec "$cid" apt-get install -y --no-install-recommends postgresql-18-q3c
           # The Q3C package can require a newer server than the image runs, and installing it
