@@ -34,8 +34,9 @@ Five things differ from `dev`:
   The published catalogs carry the columns as `dev`'s do
   (:func:`append_catalog_columns`, ``-999`` where not computed, each
   position's header naming its convention) and a Parquet copy (:func:`catalog_parquet`, null where not
-  computed; rapid_docs decision-sfft-catalog-extra-columns), ``X_FIT`` and
-  ``Y_FIT`` zero-based there, where `dev`'s are one-based.
+  computed; rapid_docs decision-sfft-catalog-extra-columns), its extra
+  positions, ``X_FIT``, ``Y_FIT``, ``X_DAO_PEAK`` and ``Y_DAO_PEAK``,
+  zero-based there, where `dev`'s are one-based.
 - The features reach the classifier at full precision, where `dev`
   reads them back from its text catalog (``.6f``), as for ``sources``
   (:mod:`.realbogus`).
@@ -132,8 +133,8 @@ CATALOG_COLUMNS = (
     ("sharpness", "SHARPNESS", False, "PhotUtils DAOStarFinder sharpness"),
     ("roundness1", "ROUNDNESS1", False, "PhotUtils DAOStarFinder roundness from symmetry"),
     ("roundness2", "ROUNDNESS2", False, "PhotUtils DAOStarFinder roundness from marginal fits"),
-    ("x_dao_peak", "X_DAO_PEAK", True, "Pixel x where DAOStarFinder columns measured (one-based) [pixel]"),
-    ("y_dao_peak", "Y_DAO_PEAK", True, "Pixel y where DAOStarFinder columns measured (one-based) [pixel]"),
+    ("x_dao_peak", "X_DAO_PEAK", True, "Pixel x where DAOStarFinder columns measured (zero-based) [pixel]"),
+    ("y_dao_peak", "Y_DAO_PEAK", True, "Pixel y where DAOStarFinder columns measured (zero-based) [pixel]"),
     ("dao_flags", "DAO_FLAGS", True, "Bad pixels in core for DAOStarFinder columns (bits)"),
     ("flux_fit", "FLUX_FIT", False, "PhotUtils PSFPhotometry fitted flux"),
     ("snr_fit", "SNR_FIT", False, "PhotUtils PSFPhotometry flux_fit / flux_err"),
@@ -151,16 +152,13 @@ CATALOG_COLUMNS = (
     ("rb_score", "RB_SCORE", False, "RuBR-AT real/bogus score in [0,1], 1 = real-like; fill if not scored"),
     ("rb_label", "RB_LABEL", True, "RuBR-AT real/bogus label: 1 real, 0 bogus, -1 not scored"),
 )
-#: The pixel positions among them that the catalog holds one-based, as `dev`'s does
-#: (zero-based in memory); ``x_fit`` and ``y_fit`` stay zero-based, as ``xsources``'
-#: ``xfit`` and ``yfit`` (rapid_docs decision-sfft-catalog-extra-columns).
-CATALOG_ONE_BASED = frozenset({"x_dao_peak", "y_dao_peak"})
 #: Each pixel position of a published SFFT SExtractor catalog and its convention, which its
 #: header line's description and its Parquet field's ``base`` metadata name: SExtractor's
-#: own one-based, then the extra columns'.
+#: own one-based; the extra columns' zero-based, as in memory and as ``xsources``' ``xfit``
+#: and ``yfit``, where `dev`'s are one-based (rapid_docs decision-sfft-catalog-extra-columns).
 CATALOG_POSITION_BASES = {
     **{name: "one" for name in ("X_IMAGE", "Y_IMAGE", "XWIN_IMAGE", "YWIN_IMAGE", "XPEAK_IMAGE", "YPEAK_IMAGE")},
-    "X_DAO_PEAK": "one", "Y_DAO_PEAK": "one", "X_FIT": "zero", "Y_FIT": "zero",
+    "X_DAO_PEAK": "zero", "Y_DAO_PEAK": "zero", "X_FIT": "zero", "Y_FIT": "zero",
 }
 _HEADER_LINE = re.compile(r"(?P<lead>#\s*\d+\s+(?P<name>\S+)\s+)(?P<text>.*?)(?P<gap>\s+)(?P<unit>\[[^\]]*\])\s*$")
 
@@ -701,7 +699,7 @@ def catalog_columns(extra: dict[str, np.ndarray]) -> dict[str, tuple[np.ndarray,
     -------
     dict of str to tuple
         Catalog name to ``(values, integer-valued, description)``: the values
-        float, NaN where not computed, the positions one-based; the rb columns
+        float, NaN where not computed, the positions zero-based; the rb columns
         only when ``extra`` has them.
     """
     out = {}
@@ -711,7 +709,7 @@ def catalog_columns(extra: dict[str, np.ndarray]) -> dict[str, tuple[np.ndarray,
                 continue
             raise KeyError(f"extra column {name} was not computed")
         values = np.asarray(extra[name], dtype=np.float64)
-        out[catalog_name] = (values + 1.0 if name in CATALOG_ONE_BASED else values, integer, description)
+        out[catalog_name] = (values, integer, description)
     return out
 
 
@@ -907,7 +905,7 @@ def xsources_table(parts: Sequence[dict[str, np.ndarray]]):
 
 
 __all__: Sequence[str] = (
-    "CATALOG_COLUMNS", "CATALOG_FILL_VALUE", "CATALOG_ONE_BASED", "CATALOG_POSITION_BASES", "EDGE_MARGIN", "EXTRA_COLUMNS", "FIT_POSITION_COLUMNS", "MOMENT_COLUMNS", "PHOTUTILS_COLUMNS", "POSITION_ERROR_COLUMNS",
+    "CATALOG_COLUMNS", "CATALOG_FILL_VALUE", "CATALOG_POSITION_BASES", "EDGE_MARGIN", "EXTRA_COLUMNS", "FIT_POSITION_COLUMNS", "MOMENT_COLUMNS", "PHOTUTILS_COLUMNS", "POSITION_ERROR_COLUMNS",
     "SEXTRACTOR_COLUMNS", "aperture_snr", "append_catalog_columns", "catalog_columns",
     "catalog_extra_columns", "catalog_parquet", "daofind_columns", "extra_columns", "fit_selection", "photutils_columns",
     "positions_within_image", "prefilter", "prefilter_table", "rb_input", "read_catalog", "snap_to_daofind_peak", "threshold",
