@@ -341,6 +341,9 @@ def test_the_catalog_gains_devs_extra_columns_on_every_row_in_its_order_and_form
     np.testing.assert_allclose(back["sumrat"], extra["sumrat"], atol=1e-6)
     np.testing.assert_allclose(back["rb_score"], extra["rb_score"], atol=1e-6)
     assert np.isnan(back["flux_fit"][0])
+    # Its (zero-based) X_FIT and Y_FIT read back as they stand, not as dev's one-based ones.
+    np.testing.assert_allclose(back["x_fit"], extra["x_fit"], atol=1e-6)
+    np.testing.assert_allclose(back["y_fit"], extra["y_fit"], atol=1e-6)
 
 
 def test_without_a_score_the_rb_columns_are_not_written_and_a_column_twice_is_refused(tmp_path):
