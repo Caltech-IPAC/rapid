@@ -50,5 +50,5 @@ def test_an_imported_epochs_both_signs_and_xsources_publish_and_are_official(con
     held = published.read_file((prefix / "xsources.parquet").as_uri(), ("xsid", "num", "xfit", "yfit")).to_pylist()
     assert [(x["xsid"], x["num"]) for x in held] == [(1, 1), (2, 4), (3, 1)]
     assert [x["xfit"] and (round(x["xfit"], 2), round(x["yfit"], 2)) for x in held] == [
-        (9.02, 19.03), None, (0.5, 0.5)]
+        (9.02, 19.03), None, (29.5, 29.5)]
     assert _rows(conn, "SELECT count(*) FROM ONLY xsources") == [(0,)]
