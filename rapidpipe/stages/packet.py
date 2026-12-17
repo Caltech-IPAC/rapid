@@ -223,10 +223,8 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 from astropy.time import Time
-from psycopg2 import sql
 from psycopg2.extras import RealDictCursor
 
-from rapidpipe.foundation.children import field_child_name, set_children
 from rapidpipe.foundation.local import JobContext
 from rapidpipe.foundation.prefix import cache_dir, get, is_staged, local_path
 from rapidpipe.foundation.steps import add as add_count
@@ -249,6 +247,7 @@ from rapidpipe.science.alerts.cutouts import CUTOUT_FILES, extract_stamp, load_f
 from rapidpipe.science.alerts.param_registry import midpoint_mjd
 from rapidpipe.science.alerts.records import Cutouts, ForcedPhot, ObjectRecord, Source
 from rapidpipe.science.difference.realbogus import version_of
+from rapidpipe.science.spatial import field_neighbours, sky_cell, sky_cells
 from rapidpipe.science.statistics.sums import Sums
 
 logger = logging.getLogger(__name__)
@@ -314,33 +313,47 @@ SOURCE_JOINS = (
     " LEFT JOIN diffimages di ON di.job = s.job AND di.pid = s.pid"
     " LEFT JOIN l2files lf ON lf.rid = di.rid")
 
-#: The trigger set's xmemberships: its xsources' xobjects and their fields, from the children of
-#: ``xmemberships`` its difference job wrote (``xmemberships_of``), never the parent (``{aid}``
-#: ``xaid``, ``{sid}`` ``xsid``; the templates are filled by :data:`ALERT_CATALOG`).
-TRIGGER_SQL = ("SELECT {sid} AS sid, object_job, {aid} AS aid, field FROM {memberships}_of(ARRAY[%s]::bigint[])"
+#: The reads of the tables divided by sky (schema.sql, "The pieces of the divided tables") each name
+#: the sky cells they need as values, ``cells``, so PostgreSQL opens only those pieces. A read of many
+#: keys probes the key's index once per key (``LATERAL`` with ``OFFSET 0``, which the planner cannot
+#: flatten into a join): it keeps no statistics of a divided table as a whole, so a join's estimate
+#: could choose to scan the pieces.
+
+#: The trigger set's xmemberships, in the cells its job's row names: its xsources' xobjects and their
+#: fields (``{aid}`` ``xaid``, ``{sid}`` ``xsid``; the templates are filled by :data:`ALERT_CATALOG`).
+TRIGGER_SQL = ("SELECT {sid} AS sid, object_job, {aid} AS aid, field FROM {memberships}"
+               " WHERE cell = ANY(%(cells)s::integer[]) AND job = %(own)s"
                " ORDER BY {sid}, {aid}, object_job")
 
-#: The triggers' objects' founding positions, from their fields' children of ``objects``, the
-#: (job, aid) pairs' filter inside each child's query (``packet_origin_rows``).
-ORIGINS_SQL = ("SELECT o.{aid} AS aid, o.ra0, o.dec0 FROM packet_origin_rows(NULL::{objects},"
-               " %s::integer[], %s::bigint[], %s::bigint[]) o")
+#: The triggers' objects' founding positions, each looked up in its own cell.
+ORIGINS_SQL = (
+    "SELECT o.{aid} AS aid, o.ra0, o.dec0"
+    " FROM unnest(%(object_cells)s::integer[], %(jobs)s::bigint[], %(aids)s::bigint[]) k (cell, job, aid)"
+    " CROSS JOIN LATERAL (SELECT * FROM {objects} o WHERE o.cell = ANY(%(cells)s::integer[])"
+    " AND o.cell = k.cell AND o.job = k.job AND o.{aid} = k.aid OFFSET 0) o")
 
-#: The memberships of the triggers' objects whose source set is official, and the set's own, from
-#: the objects' fields' children of ``memberships`` (an object's memberships are filed under its field).
-#: An xmembership's set is official through its ``sources`` binding, as its xsources are. Both
-#: conditions are inside each child's query (``packet_membership_rows``).
+#: The memberships of the triggers' objects whose source set is official, and the set's own, each
+#: object's in its own cell (an object's memberships are filed under its field). An xmembership's
+#: set is official through its ``sources`` binding, as its xsources are.
 MEMBERSHIPS_SQL = (
-    "SELECT m.{aid} AS aid, m.source_job, m.{sid} AS sid FROM packet_membership_rows(NULL::{memberships},"
-    " %(fields)s::integer[], %(jobs)s::bigint[], %(aids)s::bigint[], %(own)s::bigint) m")
+    "SELECT m.{aid} AS aid, m.source_job, m.{sid} AS sid"
+    " FROM unnest(%(object_cells)s::integer[], %(jobs)s::bigint[], %(aids)s::bigint[]) k (cell, job, aid)"
+    " CROSS JOIN LATERAL (SELECT * FROM {memberships} m WHERE m.cell = ANY(%(cells)s::integer[])"
+    " AND m.cell = k.cell AND m.object_job = k.job AND m.{aid} = k.aid OFFSET 0) m"
+    " WHERE m.job = %(own)s OR EXISTS (SELECT 1 FROM official o WHERE o.closed_at IS NULL"
+    " AND o.product = 'sources' AND o.job = m.job)")
 
-#: Those members' source rows, from one child table of ``sources`` (never the parent: a query
-#: there visits every child, rapidpipe.foundation.children).
+#: Those members' source rows. A member is filed under its own field, which is its object's or one
+#: beside it, since it lies within the match radius of the object: the cells are those fields'.
 MEMBER_ROWS_SQL = (
-    "SELECT {columns} FROM {{child}} s" + SOURCE_JOINS
-    + " WHERE (s.job, s.{sid}) IN (SELECT * FROM unnest(%(jobs)s::bigint[], %(sids)s::bigint[]))")
+    "SELECT {columns} FROM unnest(%(jobs)s::bigint[], %(sids)s::bigint[]) k (job, sid)"
+    " CROSS JOIN LATERAL (SELECT * FROM {parent} s WHERE s.cell = ANY(%(cells)s::integer[])"
+    " AND s.job = k.job AND s.{sid} = k.sid OFFSET 0) s" + SOURCE_JOINS)
 
-#: The job's own source set's alertable rows, from its child table.
-OWN_ROWS_SQL = "SELECT {columns} FROM {{child}} s" + SOURCE_JOINS + " WHERE s.job = %s AND {alertable} ORDER BY s.{sid}"
+#: The job's own source set's alertable rows, in the cells its job's row names.
+OWN_ROWS_SQL = ("SELECT {columns} FROM {parent} s" + SOURCE_JOINS
+                + " WHERE s.cell = ANY(%(cells)s::integer[]) AND s.job = %(own)s AND {alertable}"
+                " ORDER BY s.{sid}")
 
 #: An xsource row as it is read: the columns :func:`xsource_fields` maps to a :class:`Source`.
 XSOURCE_COLUMNS = (
@@ -356,8 +369,8 @@ XSOURCE_COLUMNS = (
 class AlertCatalog:
     """The tables a packet set is made from, and how their rows are read.
 
-    ``alertable`` is the own set's trigger condition, its one ``%s`` the
-    flags value. One instance, :data:`ALERT_CATALOG`: the sources path it
+    ``alertable`` is the own set's trigger condition on the ``flags`` value.
+    One instance, :data:`ALERT_CATALOG`: the sources path it
     was a choice against was retired with the ``sources`` table.
     """
     parent: str
@@ -378,7 +391,7 @@ class AlertCatalog:
 #: The tables the packets are made from (rapid_docs decision-packets-from-xsources): the xsources,
 #: xobjects and xmemberships; an xsource triggers when its SExtractor flags equal the value given.
 ALERT_CATALOG = AlertCatalog("xsources", "xobjects", "xmemberships", "xaid", "xsid", XSOURCE_COLUMNS,
-                             "s.flags = %s")
+                             "s.flags = %(flags)s")
 
 #: The one value ``[packet] alert_catalog`` may hold, kept only so a stored run body that names
 #: the retired ``"sources"`` path is refused by name rather than read against a dropped table.
@@ -550,38 +563,35 @@ REFERENCE_FRAMES_SQL = (
 #: The columns of a reused forced row: its set's job, then the row as ``forced.parquet`` holds it.
 REUSE_COLUMNS = ("job", *FORCED_SCHEMA.names)
 
-#: Official packet sets' forced rows of the triggers' objects on the window's images, from one
-#: field's child of ``forced`` (a forced row is filed under its object's field), each with its set's
+#: Official packet sets' forced rows of the triggers' objects on the window's images, in the
+#: objects' cells (a forced row is filed under its object's field), each with its set's
 #: job, in no order (:func:`reuse_rows` chooses among copies). Only these rows can be reused: a
 #: pair's ``forced_id`` hashes its object. Run 277's job 160585 read every object's rows on its
 #: images, 3.8 M of which 19,650 were reused, and died at 5,120 MiB (packet-window-lean).
-#: The child is probed through its ``(aid, pid)`` index once per distinct object (``LATERAL`` with
+#: The ``(aid, pid)`` index is probed once per distinct object (``LATERAL`` with
 #: ``OFFSET 0``, so the probe cannot be flattened into a join), because ``aid`` is a position hash and
 #: every earlier run and dataset of the same stars has rows of the same objects there: as
-#: ``aid = ANY(...)`` the planner overestimated the matches about 6.4-fold and chose a parallel scan of
-#: the whole child on some children (run 306, reuse-read-plan). With ``pid`` in the index the probe
-#: passes over the index entries of the object's other rows and visits the heap only for the
-#: window's; on an ``aid``-only index (before database/2026-12-09-forced-aid-pid-index.sql) it
-#: visits every row of each object, about one heap page each, and drops the others by ``pid``.
+#: ``aid = ANY(...)`` the planner overestimated the matches about 6.4-fold and chose a parallel scan
+#: (run 306, reuse-read-plan). With ``pid`` in the index the probe passes over the index entries of
+#: the object's other rows and visits the heap only for the window's.
 #: The columns are named, not the whole row, and there is no ``ORDER BY``: a sort of whole-row
 #: values by ``ctid`` spilled about 166 MB to temporary files a call in run 313, where the read
 #: was 24 % of the database's time (db-load).
 REUSE_SQL = ("SELECT " + ", ".join(f"r.{c}" for c in REUSE_COLUMNS)
              + " FROM (SELECT DISTINCT unnest(%(aids)s::bigint[]) AS aid) a CROSS JOIN LATERAL"
-             " (SELECT " + ", ".join(f"f.{c}" for c in REUSE_COLUMNS) + " FROM {child} f"
-             " WHERE f.aid = a.aid AND f.pid = ANY(%(pids)s::integer[]) OFFSET 0) r"
+             " (SELECT " + ", ".join(f"f.{c}" for c in REUSE_COLUMNS) + " FROM forced f"
+             " WHERE f.cell = ANY(%(cells)s::integer[]) AND f.aid = a.aid AND f.pid = ANY(%(pids)s::integer[]) OFFSET 0) r"
              " WHERE EXISTS (SELECT 1 FROM official o WHERE o.closed_at IS NULL"
              " AND o.product = 'packets' AND o.job = r.job)")
 
-#: The official packet sets holding any forced row on the window's images in the given fields'
-#: children, with their keys: the ``packets`` reads the manifest records, one row per set, in one
+#: The official packet sets holding any forced row on the window's images in the given fields,
+#: with their keys: the ``packets`` reads the manifest records, one row per set, in one
 #: statement. A set holds a row on an image only if that image was in its window, and a packet job
 #: records a ``diffimages`` read of every image of its window, so the sets that can hold one are
 #: those with such a read of one of these images' jobs (``job_inputs``, by ``source_job``); each
-#: of those that is official is then asked for one row on these images through each child's
-#: ``(job, forced_id)`` index, the search ending at the first. ``{held}`` is :data:`REUSE_HELD_SQL`
-#: for each child. The read this replaces joined every forced row on those images to its set, and
-#: a child has no index on ``pid``, so it read each child whole (run 289: 345 children, 129 GB, 62
+#: of those that is official is then asked for one row on these images through the
+#: ``(job, forced_id)`` index, the search ending at the first. The read this replaces joined every
+#: forced row on those images to its set, with no index on ``pid`` (run 289: 129 GB read, 62
 #: sessions in it at once, the read step 5 s to 2,000 s; publish-throughput).
 REUSE_SETS_SQL = ("WITH sharing AS MATERIALIZED (SELECT DISTINCT i.job FROM job_inputs i"
                   " WHERE i.source_job = ANY(%(image_jobs)s::bigint[])"
@@ -592,12 +602,8 @@ REUSE_SETS_SQL = ("WITH sharing AS MATERIALIZED (SELECT DISTINCT i.job FROM job_
                   " FROM sharing s JOIN official o"
                   " ON o.closed_at IS NULL AND o.product = 'packets' AND o.job = s.job)"
                   " SELECT s.* FROM sets s CROSS JOIN LATERAL"
-                  " (SELECT 1 FROM ({held}) rows LIMIT 1) held")
-
-#: One child's part of :data:`REUSE_SETS_SQL`: one forced row of the set on the window's images.
-#: The ``LIMIT`` keeps the planner from joining the child whole.
-REUSE_HELD_SQL = ("(SELECT 1 FROM {child} f WHERE f.job = s.job"
-                  " AND f.pid = ANY(%(pids)s::integer[]) LIMIT 1)")
+                  " (SELECT 1 FROM forced f WHERE f.cell = ANY(%(cells)s::integer[]) AND f.job = s.job"
+                  " AND f.field = ANY(%(fields)s::integer[]) AND f.pid = ANY(%(pids)s::integer[]) LIMIT 1) held")
 
 #: Window images whose files are fetched ahead of the one being measured (``measure_forced``), each
 #: by its own fetch thread. 1 was the smallest within 5 % of the fastest at 0, 1, 2 and 4 on run 277's
@@ -748,9 +754,8 @@ def _member_rows(cur, object_jobs: list[int], aids: list[int], own: int,
                  fields: list[int], catalog: AlertCatalog = ALERT_CATALOG) -> list[dict]:
     """The xmembers of the triggers' xobjects, each with its xobject's ``member_aid``.
 
-    The xmemberships first (:data:`MEMBERSHIPS_SQL`), then the members' rows
-    from the child tables of ``xsources`` that hold them, one query per child
-    (:data:`MEMBER_ROWS_SQL`), never the parent. A member appears once per
+    The xmemberships first (:data:`MEMBERSHIPS_SQL`), then the members' own rows
+    (:data:`MEMBER_ROWS_SQL`). A member appears once per
     xobject, ordered by xobject, source set and xsource id.
 
     Parameters
@@ -762,7 +767,7 @@ def _member_rows(cur, object_jobs: list[int], aids: list[int], own: int,
     own : int
         The job's own source set, whose memberships count before it is official.
     fields : list of int
-        The objects' fields, whose children of ``memberships`` hold their memberships.
+        Each object's field, in their order.
     catalog : AlertCatalog, optional
         The tables read (:data:`ALERT_CATALOG`).
 
@@ -771,21 +776,15 @@ def _member_rows(cur, object_jobs: list[int], aids: list[int], own: int,
     list of dict
         One row per (object, member) with the catalog's columns and ``member_aid``.
     """
-    cur.execute(catalog.sql(MEMBERSHIPS_SQL), {"jobs": object_jobs, "aids": aids, "own": own,
-                                  "fields": sorted(set(fields))})
+    cur.execute(catalog.sql(MEMBERSHIPS_SQL),
+                {"jobs": object_jobs, "aids": aids, "own": own, "cells": sky_cells(fields),
+                 "object_cells": [sky_cell(f) for f in fields]})
     links = {(r["aid"], r["source_job"], r["sid"]) for r in cur.fetchall()}
-    children = set_children(cur, catalog.parent, {job for _, job, _ in links})
-    wanted: dict[str, set[tuple[int, int]]] = {}
-    for _, job, sid in links:
-        if job in children:
-            wanted.setdefault(children[job], set()).add((job, sid))
-    found: dict[tuple[int, int], dict] = {}
-    for child, keys in sorted(wanted.items()):
-        keys = sorted(keys)
-        cur.execute(sql.SQL(catalog.sql(MEMBER_ROWS_SQL)).format(child=sql.Identifier(child)),
-                    {"jobs": [k[0] for k in keys], "sids": [k[1] for k in keys]})
-        for row in cur.fetchall():
-            found[(row["source_job"], row["sid"])] = dict(row)
+    keys = sorted({(job, sid) for _, job, sid in links})
+    around = set(fields).union(*(field_neighbours(f) for f in set(fields)))
+    cur.execute(catalog.sql(MEMBER_ROWS_SQL), {"jobs": [k[0] for k in keys], "sids": [k[1] for k in keys],
+                                               "cells": sky_cells(around)})
+    found = {(row["source_job"], row["sid"]): dict(row) for row in cur.fetchall()}
     return [{"member_aid": aid, **found[(job, sid)]}
             for aid, job, sid in sorted(links) if (job, sid) in found]
 
@@ -813,7 +812,7 @@ def _read(job: JobContext) -> Read:
     max_alerts = job.settings["packet"]["max_alerts"]
     alert_catalog(job.settings)                  # refuses a body naming the retired sources path
     catalog = ALERT_CATALOG
-    alertable_flags = (int(job.settings["associate"]["xsource_flags"]),)
+    alertable_flags = int(job.settings["associate"]["xsource_flags"])
 
     def as_source(row):
         return Source.from_row(xsource_fields(row))
@@ -823,16 +822,14 @@ def _read(job: JobContext) -> Read:
     reads: list[dict] = []
 
     with job.connect() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
-        own_child = set_children(cur, catalog.parent, [source_job]).get(source_job)
-        rows = []
-        if own_child is not None:                # none: the set loaded no rows
-            cur.execute(sql.SQL(catalog.sql(OWN_ROWS_SQL)).format(child=sql.Identifier(own_child)),
-                        (source_job, *alertable_flags))
-            rows = cur.fetchall()
+        cur.execute("SELECT cells FROM jobs WHERE id = %s", (source_job,))
+        own_set = {"own": source_job, "cells": cur.fetchone()["cells"], "flags": alertable_flags}
+        cur.execute(catalog.sql(OWN_ROWS_SQL), own_set)
+        rows = cur.fetchall()
         alertable = [as_source(r) for r in rows]
         exposures = {(r["dataset"], r["expid"]): r["exposure_job"] for r in rows}
 
-        cur.execute(catalog.sql(TRIGGER_SQL), (source_job,))
+        cur.execute(catalog.sql(TRIGGER_SQL), own_set)
         aid_of, object_job, field_of = {}, {}, {}
         for r in cur.fetchall():                 # ordered by aid: the lowest is first
             if r["sid"] not in aid_of:
@@ -847,7 +844,9 @@ def _read(job: JobContext) -> Read:
                         job.job, len(triggers), len(triggers) + capped, capped)
         aids = sorted({aid_of[s.sid] for s in triggers})
         fields = sorted({field_of[a] for a in aids})
-        cur.execute(catalog.sql(ORIGINS_SQL), (fields, [object_job[a] for a in aids], aids))
+        cur.execute(catalog.sql(ORIGINS_SQL), {
+            "cells": sky_cells(fields), "object_cells": [sky_cell(field_of[a]) for a in aids],
+            "jobs": [object_job[a] for a in aids], "aids": aids})
         origin = {r["aid"]: (r["ra0"], r["dec0"]) for r in cur.fetchall()}
         # The triggers share one image, so one cut serves them all: nDiaSources' span (history()).
         trigger_mjd = max((s.mjdobs for s in triggers), default=0.0)
@@ -859,8 +858,8 @@ def _read(job: JobContext) -> Read:
         objects: dict[int, tuple[float, float, Sums]] = {
             aid: (*origin[aid], Sums(*origin[aid])) for aid in aids}
         member_sets = set()
-        for row in _member_rows(cur, [object_job[a] for a in aids], aids, source_job, fields,
-                                catalog):
+        for row in _member_rows(cur, [object_job[a] for a in aids], aids, source_job,
+                                [field_of[a] for a in aids], catalog):
             aid = row.pop("member_aid")
             member = as_source(row)
             member.aid = aid
@@ -995,7 +994,7 @@ def reuse_rows(cur, fields: list[int], aids: list[int], pids: list[int],
     copy of the latest ``time_proc``, then of the highest set job: the copies differ only in
     their own ``time_proc`` (run 313, db-load), so the choice decides only a reused row's
     ``time_proc``, its ``prvDiaForcedSources`` entry's ``timeProcessedMjd``, and it does not
-    depend on where the rows lie in the child. The read before this one took the copy last in the child's storage order.
+    depend on where the rows lie in the table.
 
     Parameters
     ----------
@@ -1013,29 +1012,20 @@ def reuse_rows(cur, fields: list[int], aids: list[int], pids: list[int],
     sets: dict[int, dict] = {}
     if not fields or not aids or not pids:
         return reuse, sets
-    children = sorted(field_child_name("forced", f) for f in set(fields))
-    cur.execute("SELECT c FROM unnest(%s::text[]) c WHERE to_regclass('public.' || quote_ident(c))"
-                " IS NOT NULL", (children,))
-    present = {r["c"] for r in cur.fetchall()}
-    children = [c for c in children if c in present]
-    if not children:
-        return reuse, sets
-    params = {"aids": aids, "pids": pids, "image_jobs": image_jobs}
-    held = sql.SQL(" UNION ALL ").join(sql.SQL(REUSE_HELD_SQL).format(child=sql.Identifier(c))
-                                       for c in children)
-    cur.execute(sql.SQL(REUSE_SETS_SQL).format(held=held), params)
+    params = {"aids": aids, "pids": pids, "image_jobs": image_jobs, "fields": fields,
+              "cells": sky_cells(fields)}
+    cur.execute(REUSE_SETS_SQL, params)
     for row in cur.fetchall():
         sets[row["job"]] = {"dataset": row["p_dataset"], "expid": row["p_expid"],
                             "sca": row["p_sca"], "fid": row["p_fid"]}
     rank: dict[int, tuple[float, int]] = {}      # forced_id -> its chosen copy's (time_proc, job)
-    for child in children:
-        cur.execute(sql.SQL(REUSE_SQL).format(child=sql.Identifier(child)), params)
-        for row in cur:                          # one row object at a time, never a list of them
-            order = (row["time_proc"], row.pop("job"))
-            held = rank.get(row["forced_id"])
-            if held is None or order > held:
-                rank[row["forced_id"]] = order
-                reuse[row["forced_id"]] = dict(row)
+    cur.execute(REUSE_SQL, params)
+    for row in cur:                              # one row object at a time, never a list of them
+        order = (row["time_proc"], row.pop("job"))
+        held = rank.get(row["forced_id"])
+        if held is None or order > held:
+            rank[row["forced_id"]] = order
+            reuse[row["forced_id"]] = dict(row)
     return reuse, sets
 
 

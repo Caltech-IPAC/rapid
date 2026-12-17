@@ -127,8 +127,8 @@ class World:
     def catalog(self) -> list[tuple]:
         """The field's objects of the dataset, of every run, as a difference job reads them:
         (job, aid, ra0, dec0)."""
-        return self.rows("SELECT o.job, o.aid, o.ra0, o.dec0 FROM objects_in(%s, %s) o"
-                         " ORDER BY o.job, o.aid", ([FIELD], DATASET))
+        return self.rows("SELECT o.job, o.aid, o.ra0, o.dec0 FROM objects o WHERE o.field = %s AND o.dataset = %s"
+                         " ORDER BY o.job, o.aid", (FIELD, DATASET))
 
     def difference(self, run: int, epoch: int, sca: int, flux_scale: float = 1.0,
                    jitter: float = 0.0, catalog: list[tuple] | None = None, expects=CURRENT,

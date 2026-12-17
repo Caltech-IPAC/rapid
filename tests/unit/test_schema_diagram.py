@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from rapidpipe.foundation.children import FIELD_PARENTS
+from rapidpipe.foundation.publish import DIVIDED
 
 ROOT = Path(__file__).resolve().parents[2]
 _SPEC = importlib.util.spec_from_file_location("schema_diagram", ROOT / "scripts" / "schema_diagram.py")
@@ -17,7 +17,7 @@ _SPEC.loader.exec_module(schema_diagram)
 
 SCHEMA = (ROOT / "database" / "schema.sql").read_text()
 TABLES = schema_diagram.parse(SCHEMA)
-PARENTS = schema_diagram.child_parents(SCHEMA)
+IN_PIECES = schema_diagram.divided(SCHEMA)
 
 
 def test_every_table_is_read_with_its_columns():
@@ -37,7 +37,7 @@ def test_constraint_lines_are_not_read_as_columns():
 def test_every_declared_reference_is_read():
     read = sum(1 for cols in TABLES.values() for c in cols if c[3])
     assert read == len(re.findall(r"REFERENCES \w+ \(\w+\)", SCHEMA))
-    assert ("jobs", "id") in [c[3] for c in TABLES["memberships"]]
+    assert ("jobs", "id") in [c[3] for c in TABLES["packets"]]
 
 
 def test_a_convention_column_the_schema_lacks_is_refused():
@@ -48,7 +48,7 @@ def test_a_convention_column_the_schema_lacks_is_refused():
 
 def test_the_committed_dot_matches_schema_sql():
     committed = (ROOT / "database" / "schema.dot").read_text()
-    assert committed == schema_diagram.to_dot(TABLES, PARENTS), (
+    assert committed == schema_diagram.to_dot(TABLES, IN_PIECES), (
         "database/schema.dot is stale: run python scripts/schema_diagram.py and commit "
         "database/schema.dot and database/schema.svg")
 
@@ -56,16 +56,11 @@ def test_the_committed_dot_matches_schema_sql():
 def test_dot_only_writes_the_dot_beside_out(tmp_path):
     out = tmp_path / "schema.svg"
     assert schema_diagram.main(["--out", str(out), "--dot-only"]) == 0
-    assert (tmp_path / "schema.dot").read_text() == schema_diagram.to_dot(TABLES, PARENTS)
+    assert (tmp_path / "schema.dot").read_text() == schema_diagram.to_dot(TABLES, IN_PIECES)
     assert not out.exists()
 
 
-def test_the_parents_of_child_tables_are_marked_with_their_childrens_names():
-    assert PARENTS == {"sources": "sources_<yyyymmdd>_<sca>", "xsources": "xsources_<yyyymmdd>_<sca>",
-                       **{t: f"{t}_<field>" for t in FIELD_PARENTS}}
-    dot = schema_diagram.to_dot(TABLES, PARENTS)
-    for parent in ("sources", "xsources"):
-        assert f"rows in children {parent}_&lt;yyyymmdd&gt;_&lt;sca&gt;" in dot
-    for parent in FIELD_PARENTS:
-        assert f"rows in children {parent}_&lt;field&gt;" in dot
-    assert dot.count("rows in children") == 2 + len(FIELD_PARENTS)
+def test_the_tables_divided_by_sky_are_marked():
+    assert IN_PIECES == DIVIDED                                # the tables the publisher gives a cell
+    dot = schema_diagram.to_dot(TABLES, IN_PIECES)
+    assert dot.count("divided by sky cell") == len(DIVIDED)

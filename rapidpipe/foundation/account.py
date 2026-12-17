@@ -5,8 +5,8 @@ as its last line when it drains. It is the one routine look at a run: it
 informs one decision, whether someone in operations needs to look at the run,
 and it gives no verdict on the products' content. It reads ``jobs``,
 ``official``, ``l2files`` by job, ``diffimages`` and ``job_inputs`` through the
-gate, and the jobs' manifests (``job_metrics``); it never reads a child table
-of the field-split or date-split products, a file, the topic or Batch.
+gate, and the jobs' manifests (``job_metrics``); it never reads a table
+divided by sky, a file, the topic or Batch.
 
 :func:`account` returns one dict:
 

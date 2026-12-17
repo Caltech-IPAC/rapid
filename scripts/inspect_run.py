@@ -189,8 +189,8 @@ def gallery(cur, run: int, job: int, out: Path) -> Path:
     ref = image(base + REFERENCE)
     kept = []
     if not stars:
-        cur.execute("SELECT s.xfit, s.yfit, s.fluxfit / s.fluxerr FROM sources_of(ARRAY[%s]::bigint[]) s"
-                    " WHERE s.fluxerr > 0", (job,))
+        cur.execute("SELECT s.xfit, s.yfit, s.fluxfit / s.fluxerr FROM sources s"
+                    " WHERE s.job = %s AND s.fluxerr > 0", (job,))
         kept = cur.fetchall()
     stars, chosen = cutout_stars(stars, kept, diff.shape)
     finite = diff[np.isfinite(diff)]

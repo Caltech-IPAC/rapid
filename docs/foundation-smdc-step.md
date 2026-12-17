@@ -400,23 +400,17 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
 GRANT USAGE ON SCHEMA public TO rapid_read;
 GRANT SELECT ON ALL TABLES IN SCHEMA public TO rapid_read;
 ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT SELECT ON TABLES TO rapid_read;
-GRANT EXECUTE ON FUNCTION create_catalog_child(text, double precision, integer) TO rapid_pipeline;
-GRANT EXECUTE ON FUNCTION create_field_child(text, integer) TO rapid_pipeline;
 ```
 
 Check: no table (`relkind` `r`, `p`) of `public` fails
 `has_table_privilege('rapid_pipeline', oid,
 'SELECT,INSERT,UPDATE,DELETE,MAINTAIN')` and no sequence fails
-`has_sequence_privilege(..., 'USAGE,SELECT,UPDATE')`; `rapid_pipeline`
-passes `has_function_privilege(..., 'create_catalog_child(text,double
-precision,integer)', 'EXECUTE')` and `has_function_privilege(...,
-'create_field_child(text,integer)', 'EXECUTE')`, the functions that make
-the child tables of `sources` and `xsources`, and of `objects`,
-`memberships`, `packets` and `forced`, as the schema's owner; `SELECT
+`has_sequence_privilege(..., 'USAGE,SELECT,UPDATE')` (it makes no table, so it
+needs no function's grant); `SELECT
 q3c_version()` answers; `rp run show 1` exits 64, "run 1 does not exist"
 (connected, empty). On a database that holds rows (2026-11-14): first
 `pg_dump` of `public` in custom format to the backups bucket's `archive/`,
-the children's data excluded by their exact names from `pg_inherits`,
+the data of the tables' pieces excluded by their exact names from `pg_inherits`,
 listed back with `pg_restore -l`; the transaction runs as `postgres` by
 `podman exec -i rapid-postgres psql -X -f -` on the database host with
 `lock_timeout` set, restarts the identity columns of `runs` and `jobs`

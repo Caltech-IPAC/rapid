@@ -53,11 +53,11 @@ EPOCHS = [{"expid": 101, "rid": 7001, "pid": 9001, "rfid": 55, "l2": "l2/one.fit
 
 
 def schema_columns(table: str) -> set[str]:
-    body = re.search(rf"CREATE TABLE {table} \((.*?)\n\);", (REPO / "database/schema.sql").read_text(),
+    body = re.search(rf"CREATE TABLE {table} \((.*?)\n\)[^;]*;", (REPO / "database/schema.sql").read_text(),
                      re.S).group(1)
     names = {line.split()[0] for line in body.splitlines()
              if line.strip() and not line.strip().startswith(("UNIQUE", "CHECK", "--"))}
-    return names - {"job", "created"}
+    return names - {"job", "cell", "created"}
 
 
 def wcs_header(n: int) -> fits.Header:
@@ -454,7 +454,7 @@ KEPT_SOURCE_IDS = {("l2files", "rid"), ("diffimages", "pid"), ("refimages", "rfi
 def identity_columns() -> set[tuple[str, str]]:
     schema = (REPO / "database/schema.sql").read_text()
     identities = set()
-    for table, body in re.findall(r"CREATE TABLE (\w+) \((.*?)\n\);", schema, re.S):
+    for table, body in re.findall(r"CREATE TABLE (\w+) \((.*?)\n\)[^;]*;", schema, re.S):
         identities |= {(table, line.split()[0]) for line in body.splitlines()
                        if "AS IDENTITY" in line}
     return identities

@@ -180,14 +180,13 @@ def test_the_catalog_views_follow_the_source_sets_bindings(conn):
     with conn.cursor() as cur:
         run, d1 = _run_and_job(cur)
         d2, d3 = _job(cur, run), _job(cur, run)
-        cur.execute("SELECT create_field_child('objects', 1), create_field_child('memberships', 1)")
         for aid, ra0 in ((1, 10.0), (2, 11.0)):
-            cur.execute("INSERT INTO objects_1 (job, aid, dataset, field, ra0, dec0)"
-                        " VALUES (%s, %s, 'D', 1, %s, -5.0)", (d1, aid, ra0))
+            cur.execute("INSERT INTO objects (job, aid, dataset, field, cell, ra0, dec0)"
+                        " VALUES (%s, %s, 'D', 1, 5, %s, -5.0)", (d1, aid, ra0))
         members = [(d1, 1, 0.0, 0.0, 10.0), (d2, 1, 2e-6, -1e-6, 12.0), (d3, 1, 4e-6, 0.0, 99.0),
                    (d3, 2, 0.0, 0.0, 5.0)]
-        cur.executemany("INSERT INTO memberships_1 (job, object_job, aid, field, source_job, sid, dra,"
-                        " ddec, flux) VALUES (%s, %s, %s, 1, %s, 1, %s, %s, %s)",
+        cur.executemany("INSERT INTO memberships (job, object_job, aid, field, cell, source_job, sid, dra,"
+                        " ddec, flux) VALUES (%s, %s, %s, 1, 5, %s, 1, %s, %s, %s)",
                         [(j, d1, aid, j, dra, ddec, flux) for j, aid, dra, ddec, flux in members])
         for epoch, job in ((1, d1), (2, d2)):
             _open(cur, job, f'{{"dataset": "D", "expid": {epoch}, "sca": 1, "fid": 1}}', "sources")
@@ -199,10 +198,6 @@ def test_the_catalog_views_follow_the_source_sets_bindings(conn):
         objects = cur.fetchall()
         cur.execute("SELECT count(*) FROM objects")
         (stored,) = cur.fetchone()
-        cur.execute("SELECT * FROM objects_official ORDER BY job, aid")
-        view = cur.fetchall()
-        cur.execute("SELECT * FROM objects_official_in(ARRAY[1, 2]) ORDER BY job, aid")
-        assert cur.fetchall() == view
 
     assert official == [d1, d2]
     ((aid, n, sumra, sumra2, sumdec, sumflux, sumflux2, objects_run),) = objects
@@ -212,15 +207,13 @@ def test_the_catalog_views_follow_the_source_sets_bindings(conn):
 
 
 def test_an_object_names_no_survey(conn):
-    """objects, xobjects, their field children and official views carry no
+    """objects, xobjects and their official views carry no
     ``survey`` (objects-without-survey: surveys overlap, and an object's members
     may come from more than one); the run records it. One object id in one
     field from runs of two surveys is two rows, told apart by founding job, and
     a job founding it twice is refused."""
     with conn.cursor() as cur:
-        cur.execute("SELECT create_field_child('objects', 1), create_field_child('xobjects', 1)")
-        for relation in ("objects", "objects_1", "objects_official",
-                         "xobjects", "xobjects_1", "xobjects_official"):
+        for relation in ("objects", "objects_official", "xobjects", "xobjects_official"):
             assert "survey" not in _columns(cur, relation), relation
         founders = []
         cur.execute("INSERT INTO datasets (name, description) VALUES ('D', 'a test dataset')"
@@ -230,16 +223,16 @@ def test_an_object_names_no_survey(conn):
                         " VALUES ('t', 'test', 'abc', '{}', %s, 'D') RETURNING id", (survey,))
             founders.append(_job(cur, cur.fetchone()[0]))
         for job in founders:
-            cur.execute("INSERT INTO objects_1 (job, aid, dataset, field, ra0, dec0)"
-                        " VALUES (%s, 7, 'D', 1, 359.9999, -5.0)", (job,))
-            cur.execute("INSERT INTO xobjects_1 (job, xaid, dataset, field, ra0, dec0, flux0)"
-                        " VALUES (%s, 7, 'D', 1, 0.0001, -5.0, 1.5)", (job,))
-        cur.execute("SELECT o.job, r.survey FROM objects_in(ARRAY[1]) o"
+            cur.execute("INSERT INTO objects (job, aid, dataset, field, cell, ra0, dec0)"
+                        " VALUES (%s, 7, 'D', 1, 5, 359.9999, -5.0)", (job,))
+            cur.execute("INSERT INTO xobjects (job, xaid, dataset, field, cell, ra0, dec0, flux0)"
+                        " VALUES (%s, 7, 'D', 1, 5, 0.0001, -5.0, 1.5)", (job,))
+        cur.execute("SELECT o.job, r.survey FROM objects o"
                     " JOIN jobs j ON j.id = o.job JOIN runs r ON r.id = j.run ORDER BY o.job")
         assert cur.fetchall() == [(founders[0], "GBTDS"), (founders[1], "HLWAS")]
         with pytest.raises(errors.UniqueViolation):
-            cur.execute("INSERT INTO objects_1 (job, aid, dataset, field, ra0, dec0)"
-                        " VALUES (%s, 7, 'D', 1, 359.9999, -5.0)", (founders[0],))
+            cur.execute("INSERT INTO objects (job, aid, dataset, field, cell, ra0, dec0)"
+                        " VALUES (%s, 7, 'D', 1, 5, 359.9999, -5.0)", (founders[0],))
 
 
 @pytest.mark.skipif(os.environ.get("CI") != "true",
