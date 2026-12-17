@@ -297,7 +297,7 @@ from rapidpipe.science.difference.tools import ToolFailed, ToolRunner
 from rapidpipe.science.intake import gzip_file
 from rapidpipe.science.load.catalogs import source_set, sources_prefilter
 from rapidpipe.science.spatial import (field_center, field_neighbours, healpix_indexes,
-                                       image_centre_and_corners, tessellation_field)
+                                       image_centre_and_corners, sky_cells, tessellation_field)
 
 logger = logging.getLogger(__name__)
 
@@ -317,9 +317,10 @@ REFERENCE_CATALOG_COLUMNS = ["ALPHAWIN_J2000", "DELTAWIN_J2000", "FLUX_AUTO", "F
 
 #: `dev`'s pass 2 uses the field's inclusion cone only for a tile with this many neighbours.
 #: The fields' objects of the job's dataset as they stand: every published difference job's founded
-#: ones, of every run (objects-across-runs), read from those fields' children of ``objects``
-#: (``objects_in`` of the dataset), never the parent.
-OBJECTS_SQL = "SELECT o.job, o.aid, o.field, o.ra0, o.dec0 FROM objects_in(%s::integer[], %s) o"
+#: ones, of every run (objects-across-runs). The fields' sky cells, named as values, keep the read to
+#: their pieces of the table (schema.sql, "The pieces of the divided tables").
+OBJECTS_SQL = ("SELECT o.job, o.aid, o.field, o.ra0, o.dec0 FROM objects o"
+               " WHERE o.cell = ANY(%s::integer[]) AND o.field = ANY(%s::integer[]) AND o.dataset = %s")
 
 OBJECTS_SCHEMA = pa.schema([
     ("aid", pa.int64()), ("dataset", pa.string()), ("field", pa.int32()),
@@ -331,9 +332,9 @@ MEMBERSHIPS_SCHEMA = pa.schema([
     ("dra", pa.float64()), ("ddec", pa.float64()), ("flux", pa.float64()),
 ])
 
-#: The fields' xobjects of the job's dataset as they stand, of every run, from those fields' children
-#: of ``xobjects``.
-XOBJECTS_SQL = "SELECT o.job, o.xaid, o.field, o.ra0, o.dec0 FROM xobjects_in(%s::integer[], %s) o"
+#: The fields' xobjects of the job's dataset as they stand, of every run, read likewise.
+XOBJECTS_SQL = ("SELECT o.job, o.xaid, o.field, o.ra0, o.dec0 FROM xobjects o"
+                " WHERE o.cell = ANY(%s::integer[]) AND o.field = ANY(%s::integer[]) AND o.dataset = %s")
 
 XOBJECTS_SCHEMA = pa.schema([
     ("xaid", pa.int64()), ("dataset", pa.string()), ("field", pa.int32()),
@@ -1447,14 +1448,14 @@ def associate(job: JobContext, sources: pa.Table, image_field: int) -> tuple[lis
                 and r["fluxerr"] > 0 and r["fluxfit"] / r["fluxerr"] >= float(settings["min_snr"])]
     near = _with_neighbours({r["field"] for r in accepted})
     with job.connect() as conn, conn.cursor() as cur:
-        cur.execute(OBJECTS_SQL, (sorted(near), job.dataset))
+        cur.execute(OBJECTS_SQL, (sky_cells(near), sorted(near), job.dataset))
         found = cur.fetchall()
         conn.commit()
     objects = {aid: (owner, ra0, dec0) for owner, aid, _, ra0, dec0 in found}
     field_of = {(owner, aid): field for owner, aid, field, _, _ in found}
     epoch = associate_epoch(objects, accepted, job=job.job, radius=radius)
     field_of.update({(job.job, r["aid"]): r["field"] for r in epoch.founded})
-    # Each membership is filed under its object's field (schema.sql: the field children).
+    # Each membership is filed under its object's field (schema.sql).
     memberships = [{**m, "field": field_of[m["object_job"], m["aid"]]} for m in epoch.memberships]
     pq.write_table(pa.Table.from_pylist(
         [{**r, "dataset": job.dataset} for r in epoch.founded],
@@ -1494,7 +1495,7 @@ def xassociate(job: JobContext, xsources: pa.Table) -> tuple[list, dict, dict]:
         int(settings["xsource_flags"]))
     near = _with_neighbours({r["field"] for r in rows})
     with job.connect() as conn, conn.cursor() as cur:
-        cur.execute(XOBJECTS_SQL, (sorted(near), job.dataset))
+        cur.execute(XOBJECTS_SQL, (sky_cells(near), sorted(near), job.dataset))
         found = cur.fetchall()
         conn.commit()
     xobjects = {xaid: (owner, ra0, dec0) for owner, xaid, _, ra0, dec0 in found}

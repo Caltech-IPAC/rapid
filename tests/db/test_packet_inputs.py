@@ -23,17 +23,11 @@ from __future__ import annotations
 
 import contextlib
 import io
-import logging
-import os
-import re
 from datetime import datetime
 
 import fastavro
-import psycopg2
-import psycopg2.extras
 import pyarrow as pa
 import pytest
-import pyarrow.parquet as pq
 
 from rapidpipe.foundation import change, create_job, create_run, publish, published, run_job
 from rapidpipe.foundation.local import local_path
@@ -41,9 +35,8 @@ from rapidpipe.science.alerts import kona
 from rapidpipe.science.alerts.param_registry import dia_source_pair
 from rapidpipe.science.catalogs.store import gaia_from_table
 from rapidpipe.stages import packet
-from tests.db.foundation_helpers import alert_index, register_datasets, write_attempt
-from tests.db.test_child_reads import _script
-from tests.db.test_children import xsource_rows
+from tests.db.foundation_helpers import alert_index, register_datasets, write_attempt, xsource_rows
+from tests.db.test_named_reads import _script
 from tests.support import fakekete
 from tests.support.catalogs import ra_offset, write_hp6_store, write_lvs_store, write_ss_store
 from tests.unit.test_packet import MJD, SETTINGS, corners, wcs, write_epoch, write_l2, write_refcat
@@ -321,54 +314,6 @@ def test_a_reference_without_its_catalog_row_fails_the_packet_job(connect, tmp_p
     with pytest.raises(ValueError, match="no refimcatalogs row"):
         run_job(lambda: contextlib.closing(connect()), job, tmp_path.as_uri(), packet.run)
     assert query(conn, "SELECT state FROM jobs WHERE id = %s", (job,)) == [("failed",)]
-
-
-#: A statement that reads a parent of child tables (or its official view), not a named child.
-PARENT_READ = re.compile(r'\b(?:FROM|JOIN)\s+"?x?sources(?:_official)?"?(?=[\s;)]|$)', re.I)
-
-
-def test_a_packet_job_reads_its_sources_from_child_tables_never_the_parent(connect, tmp_path,
-                                                                          monkeypatch):
-    """rapidpipe.foundation.children: the set's own child and the members' children, by name;
-    its memberships, objects and forced rows through the field children's functions.
-
-    Every statement the job sends is recorded: the stage's ``RealDictCursor`` and the plain
-    cursor ``set_children`` opens.
-    """
-    statements: list[str] = []
-
-    class RecordingDict(psycopg2.extras.RealDictCursor):
-        def execute(self, query, vars=None):
-            result = super().execute(query, vars)
-            statements.append(self.query.decode())
-            return result
-
-    class Recording(psycopg2.extras.LoggingConnection):
-        def filter(self, msg, curs):
-            statements.append(msg.decode() if isinstance(msg, bytes) else msg)
-            return msg
-
-    def recording():
-        connection = psycopg2.connect(
-            host=os.environ["PGHOST"], port=os.environ.get("PGPORT", "5432"),
-            dbname=os.environ["PGDATABASE"], user=os.environ["PGUSER"],
-            password=os.environ.get("PGPASSWORD", ""), connection_factory=Recording)
-        connection.initialize(logging.getLogger("packet-sql"))
-        return contextlib.closing(connection)
-
-    monkeypatch.setattr(packet, "RealDictCursor", RecordingDict)
-    conn = connect()
-    job, *_ = packet_job(conn, tmp_path)
-    result = run_job(recording, job, tmp_path.as_uri(), packet.run)
-
-    assert result["published"]
-    for function in ("xmemberships_of(", "packet_membership_rows(", "packet_origin_rows("):
-        assert any(f"FROM {function}" in s for s in statements), function  # the stage's reads were seen
-    assert any("quote_ident(c)" in s for s in statements)        # the reuse read's children probed
-    assert [s for s in statements if PARENT_READ.search(s)] == []
-    children = [s for s in statements if re.search(r'FROM "xsources_\d{8}_8" s', s)]
-    assert len(children) == 2                                     # the set's own, its members'
-    assert not any(re.search(r'FROM "sources_\d{8}_8"', s) for s in statements)  # never the sources
 
 
 @pytest.mark.parametrize("max_alerts, kept", [(1, [201]), (-1, [201, 202])])

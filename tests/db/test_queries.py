@@ -37,8 +37,8 @@ Q3C = {
     # Driven from the cone, or from the reference through its field (the
     # tessellation tile) when the planner finds that narrower.
     "diffimages_in_cone_with_reference": {"diffimages_radec_idx", "diffimages_field_idx"},
-    # Read through objects_official_in, whose children's q3c indexes (copied from the parent's,
-    # tests/db/test_field_children.py) its plan does not show: no index asserted here.
+    # A divided table's plan names its pieces' own indexes, and by the fields the (dataset, field,
+    # job) one may be the narrower: no index asserted here.
     "objects_in_cone": set(),
 }
 #: Spatial statements that need no q3c, and the index each must reach.

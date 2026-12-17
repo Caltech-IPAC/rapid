@@ -16,11 +16,11 @@ import pytest
 from rapidpipe.foundation import PublishError, apply, create_run, job_show, publish, published
 from rapidpipe.foundation import catalog as object_catalog
 from rapidpipe.foundation.prefix import local_path
+from rapidpipe.products.spatial import sky_cell
 from tests.db.foundation_helpers import (
-    DATASET, FIELD_KEY, SURVEY, memberships_rows, new_job, new_run, objects_rows, open_bindings,
-    register_datasets, wait_until_blocked, write_attempt,
+    DATASET, FIELD_KEY, NOV4, SURVEY, memberships_rows, new_job, new_run, objects_rows, open_bindings,
+    register_datasets, wait_until_blocked, write_attempt, xsource_rows,
 )
-from tests.db.test_children import NOV4, xsource_rows
 
 
 def _count(conn, table, job):
@@ -329,10 +329,9 @@ def test_two_founders_either_side_of_a_boundary_serialise_on_a_shared_lock_and_e
         cur.execute("SELECT object_job, aid FROM memberships WHERE job = %s", (b,))
         assert cur.fetchall() == [(a, 7)]
         # The attached membership is filed under the surviving object's field, 1, not B's 2.
-        cur.execute("SELECT tableoid::regclass::text, field FROM memberships WHERE job = %s", (b,))
-        assert cur.fetchall() == [("memberships_1", 1)]
-        cur.execute("SELECT parent, field FROM job_fields WHERE job = %s ORDER BY 1, 2", (b,))
-        assert cur.fetchall() == [("memberships", 1)]
+        cur.execute("SELECT m.field, m.cell, j.cells FROM memberships m JOIN jobs j ON j.id = m.job"
+                    " WHERE m.job = %s", (b,))
+        assert cur.fetchall() == [(1, sky_cell(1), [sky_cell(1)])]
     a_conn.commit()
 
 
@@ -366,8 +365,6 @@ def test_a_job_that_founded_nothing_publishes_while_another_holds_its_fields_loc
     with conn.cursor() as cur:
         cur.execute("SELECT object_job, aid, field FROM memberships WHERE job = %s", (c,))
         assert cur.fetchall() == [(a, 7, 1)]
-        cur.execute("SELECT parent, field FROM job_fields WHERE job = %s ORDER BY 1, 2", (c,))
-        assert cur.fetchall() == [("memberships", 1)]
     conn.commit()
 
 
@@ -516,14 +513,17 @@ def test_a_load_that_takes_fewer_rows_than_it_was_given_publishes_nothing(connec
     conn = connect()
     job, prefix = _xset(conn, tmp_path, [0, 0, 0])
     with conn.cursor() as cur:
-        cur.execute("SELECT create_catalog_child('xsources', %s, 8)", (NOV4,))
-        child = cur.fetchone()[0]
         cur.execute("CREATE FUNCTION pg_temp.lose() RETURNS trigger LANGUAGE plpgsql AS"
                     " $$ BEGIN RETURN CASE WHEN NEW.xsid = 2 THEN NULL ELSE NEW END; END $$")
-        cur.execute(f"CREATE TRIGGER lose BEFORE INSERT ON {child} FOR EACH ROW EXECUTE FUNCTION pg_temp.lose()")
+        cur.execute("CREATE TRIGGER lose BEFORE INSERT ON xsources FOR EACH ROW EXECUTE FUNCTION pg_temp.lose()")
     conn.commit()
-    with pytest.raises(PublishError, match="2 of 3 rows loaded"):
-        publish(conn, job, 1, prefix)
+    try:
+        with pytest.raises(PublishError, match="2 of 3 rows loaded"):
+            publish(conn, job, 1, prefix)
+    finally:
+        with conn.cursor() as cur:
+            cur.execute("DROP TRIGGER lose ON xsources")
+        conn.commit()
     assert job_show(conn, job)["state"] == "launched" and _count(conn, "xsources", job) == 0
 
 

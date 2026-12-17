@@ -59,9 +59,9 @@ def thresholds(table: dict) -> dict:
 
 
 def schema_columns(table: str) -> list[str]:
-    body = re.search(rf"CREATE TABLE {table} \((.*?)\n\);", (REPO / "database/schema.sql").read_text(),
+    body = re.search(rf"CREATE TABLE {table} \((.*?)\n\)[^;]*;", (REPO / "database/schema.sql").read_text(),
                      re.S).group(1)
-    return [m for m in re.findall(r"^\s+(\w+) ", body, re.M) if m not in ("UNIQUE", "job")]
+    return [m for m in re.findall(r"^\s+(\w+) ", body, re.M) if m not in ("UNIQUE", "job", "cell")]
 
 
 def test_the_catalog_reads_with_the_vector_columns_named_as_devs_loader_reads_them():

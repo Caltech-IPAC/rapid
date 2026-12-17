@@ -171,7 +171,7 @@ def read_set(conn, job: int) -> tuple[dict, list[str]]:
     # the sources path was retired 2026-11-11).
     member_of = {(r["object_job"], r["aid"], r["sid"]) for r in _query(
         conn, "SELECT m.object_job, m.xaid AS aid, m.xsid AS sid"
-              " FROM xmemberships_of(ARRAY[%s]::bigint[]) m", (packet_set["source_job"],))}
+              " FROM xmemberships m WHERE m.job = %s", (packet_set["source_job"],))}
     size = 2 * int(settings["settings"]["packet"]["stamp_half_width"]) + 1
     key = index[0]
     chip_rows = _query(conn, """

@@ -39,8 +39,6 @@ def _connection(live: bool, statements: list[str]):
                 self.row = ("launched", 1, None, None)
             elif statement.startswith("SELECT state FROM jobs"):
                 self.row = ("launched",)
-            elif "create_catalog_child" in statement:
-                self.row = ("sources_20261104_8",)
             elif "FROM job_inputs" in statement:
                 self.rows = [("sources", {"expid": 1}, None)]
             elif "SELECT 1 FROM official" in statement:
@@ -79,8 +77,8 @@ def test_the_publisher_runs_no_analyze_and_nothing_after_it_publishes(tmp_path, 
         path = tmp_path / f"{table}.parquet"
         outputs.append(one_row_output(path, table))
     (tmp_path / "manifest.json").write_text(json.dumps({"outputs": outputs}))
-    # Loaded, so bindable; mjdobs and sca place the sources rows in their child.
-    monkeypatch.setattr(publisher, "_rows", lambda path, output: [{"mjdobs": 61348.7, "sca": 8}])
+    # Loaded, so bindable; its field gives a sources row its sky cell.
+    monkeypatch.setattr(publisher, "_rows", lambda path, output: [{"field": 7, "sca": 8}])
     monkeypatch.setattr(publisher, "_all_loaded", lambda cur, table, given: None)
     monkeypatch.setattr(publisher, "_insert", lambda cur, table, rows, job: None)
     statements: list[str] = []

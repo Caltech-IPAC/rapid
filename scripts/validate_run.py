@@ -118,11 +118,6 @@ KEYS = {
 TABLES = ("exposures", "l2files", "refimages", "refimimages", "refimcatalogs", "refimmeta", "diffimages",
           "diffimmeta", "psfs", "sources", "xsources", "objects", "memberships", "xobjects", "xmemberships",
           "packets", "forced", "catalogs")
-#: Tables whose rows live in child tables, read through <table>_of(jobs) (schema.sql), never the
-#: parent, a read of which visits every child (rapid_docs decisions.md, children-reads).
-CHILD_TABLES = ("sources", "xsources", "objects", "memberships", "xobjects", "xmemberships", "forced")
-#: The jobs of the run ``%(run)s`` names, as the bigint[] ``rows_of`` takes.
-RUN_JOBS = "ARRAY(SELECT id FROM jobs WHERE run = %(run)s)"
 #: the tables' other columns naming a job
 JOB_COLUMNS = {"memberships": ("source_job", "object_job"), "xmemberships": ("source_job", "object_job"),
                "packets": ("source_job",)}
@@ -163,26 +158,6 @@ def each(check, items: list) -> list:
         return list(pool.map(check, items))
 
 
-def rows_of(table: str, jobs: str) -> str:
-    """The FROM item that reads ``table``'s rows of the jobs ``jobs`` names.
-
-    Parameters
-    ----------
-    table : str
-        A product table.
-    jobs : str
-        An SQL ``bigint[]`` expression naming the jobs whose rows are wanted.
-
-    Returns
-    -------
-    str
-        ``<table>_of(<jobs>)`` for a table of :data:`CHILD_TABLES`, which reads
-        the jobs' child tables only; otherwise the table itself, which the
-        caller's own condition on ``job`` narrows.
-    """
-    return f"{table}_of({jobs})" if table in CHILD_TABLES else table
-
-
 def keyed(product: str, alias: str = "t") -> str:
     built = "jsonb_build_object(" + ", ".join(f"'{c}', {alias}.{c}" for c in KEYS[product]) + ")"
     # A science PSF's key has no psf_set (psfs_official's key match strips the null).
@@ -210,7 +185,7 @@ def check_lineage(run: int) -> bool:
     t0, bad = time.perf_counter(), []
     for table in TABLES:
         for col in ("job", *JOB_COLUMNS.get(table, ())):
-            (r,) = q(f"SELECT count(*) n FROM {rows_of(table, RUN_JOBS)} t"
+            (r,) = q(f"SELECT count(*) n FROM {table} t"
                      " JOIN jobs rj ON rj.id = t.job AND rj.run = %(run)s"
                      f" LEFT JOIN jobs j ON j.id = t.{col} WHERE j.state IS DISTINCT FROM 'published'",
                      {"run": run})
@@ -218,21 +193,20 @@ def check_lineage(run: int) -> bool:
                 bad.append(f"{table}.{col}: {r['n']} rows of the run naming an unpublished job")
     n_inputs, inputs_declared = 0, Counter()
     for product in KEYS:
-        # Each distinct (source job, key) is resolved once, not once per input row: a source job's rows
-        # are read by a function over its child tables.
+        # Each distinct (source job, key) is resolved once, not once per input row.
         ins = ("FROM job_inputs i JOIN jobs rj ON rj.id = i.job"
                " WHERE rj.run = %(run)s AND i.kind = 'input' AND i.product = %(product)s")
         rows = q(f"""WITH pairs AS MATERIALIZED (SELECT DISTINCT i.source_job, i.key {ins}),
                      resolved AS MATERIALIZED (
                        SELECT p.source_job, p.key FROM pairs p
-                       WHERE EXISTS (SELECT 1 FROM {rows_of(product, 'ARRAY[p.source_job]')} t
+                       WHERE EXISTS (SELECT 1 FROM {product} t
                                      JOIN jobs pj ON pj.id = t.job AND pj.state = 'published'
                                      WHERE t.job = p.source_job AND p.key = {keyed(product)})),
                      empty AS MATERIALIZED (
                        SELECT s.source_job FROM (SELECT DISTINCT source_job FROM pairs) s
                        JOIN jobs sj ON sj.id = s.source_job
                        WHERE sj.state = 'published' AND coalesce(sj.manifest -> 'empty_ok' ? %(product)s, false)
-                         AND NOT EXISTS (SELECT 1 FROM {rows_of(product, 'ARRAY[s.source_job]')} t
+                         AND NOT EXISTS (SELECT 1 FROM {product} t
                                          WHERE t.job = s.source_job))
                    SELECT i.job, i.kind, i.key, i.source_job,
                           EXISTS (SELECT 1 FROM empty e WHERE e.source_job = i.source_job) AS declared_empty
@@ -260,11 +234,11 @@ def check_lineage(run: int) -> bool:
     for product in KEYS:
         rows = q(f"""SELECT o.id, o.job, o.key,
                        rj.state = 'published' AND coalesce(rj.manifest -> 'empty_ok' ? %(product)s, false)
-                       AND NOT EXISTS (SELECT 1 FROM {rows_of(product, 'ARRAY[o.job]')} t
+                       AND NOT EXISTS (SELECT 1 FROM {product} t
                                        WHERE t.job = o.job) AS declared_empty
                      FROM official o JOIN jobs rj ON rj.id = o.job
                      WHERE rj.run = %(run)s AND o.product = %(product)s AND NOT EXISTS (
-                       SELECT 1 FROM {rows_of(product, 'ARRAY[o.job]')} t
+                       SELECT 1 FROM {product} t
                        JOIN jobs j ON j.id = t.job AND j.state = 'published'
                        WHERE t.job = o.job AND o.key = {keyed(product)})""",
                  {"run": run, "product": product})
@@ -324,7 +298,7 @@ def job_table_failures(j: dict) -> tuple[list[str], int, int]:
         per_table[objects] -= len(gone)
         per_table[memberships] += reconcile["attached_memberships"] - moved
     for table in TABLES:
-        (r,) = q(f"SELECT count(*) n FROM {rows_of(table, 'ARRAY[%(job)s]::bigint[]')} t"
+        (r,) = q(f"SELECT count(*) n FROM {table} t"
                  " WHERE t.job = %(job)s", {"job": j["id"]})
         if table in per_table and r["n"] != per_table[table]:
             bad.append(f"job {j['id']} {table}: {per_table[table]} rows to load, table {r['n']}")
@@ -351,12 +325,17 @@ def members_by_aid(job: int, pairs: list[tuple[int, int]]) -> dict:
     """(object_job, xaid) -> {(source job, xsid): mjdobs}: the xobjects' xmembers in the source sets
     packet job ``job`` recorded reading (its attempt's ``manifest.json``)."""
     read = sorted({r["source_job"] for r in published.reads(published.manifest_row(q, job)["prefix"], _s3) if r["product"] == "sources"})
+    # The sets' rows are in the sky cells their jobs name: the read opens those pieces alone.
+    (around,) = q("SELECT array(SELECT DISTINCT unnest(cells) FROM jobs WHERE id = ANY(%s::bigint[])) c", (read,))
     rows = q("SELECT DISTINCT m.object_job, m.xaid AS aid, m.source_job, m.xsid AS sid, s.mjdobs"
-             " FROM xmemberships_of(%(read)s::bigint[]) m"
-             " JOIN xsources_of(%(read)s::bigint[]) s ON s.job = m.source_job AND s.xsid = m.xsid"
-             " WHERE (m.object_job, m.xaid) IN"
-             " (SELECT * FROM unnest(%(jobs)s::bigint[], %(aids)s::bigint[]))",
-             {"read": read, "jobs": [p[0] for p in pairs], "aids": [p[1] for p in pairs]})
+             " FROM unnest(%(jobs)s::bigint[], %(aids)s::bigint[]) k (job, aid)"
+             " JOIN LATERAL (SELECT * FROM xmemberships m WHERE m.cell = ANY(%(cells)s::integer[])"
+             " AND m.object_job = k.job AND m.xaid = k.aid"
+             " AND m.job = ANY(%(read)s::bigint[]) OFFSET 0) m ON true"
+             " JOIN LATERAL (SELECT * FROM xsources s WHERE s.cell = ANY(%(cells)s::integer[])"
+             " AND s.job = m.source_job AND s.xsid = m.xsid OFFSET 0) s"
+             " ON true",
+             {"read": read, "cells": around["c"], "jobs": [p[0] for p in pairs], "aids": [p[1] for p in pairs]})
     out = defaultdict(dict)
     for r in rows:
         out[(r["object_job"], r["aid"])][(r["source_job"], r["sid"])] = r["mjdobs"]
@@ -513,8 +492,8 @@ def check_twice(a: int, b: int) -> bool:
     cols = [r["column_name"] for r in q("SELECT column_name FROM information_schema.columns"
                                         " WHERE table_name = 'sources' ORDER BY ordinal_position")]
     keep = ", ".join(c for c in cols if c not in ("job", "pid"))
-    ra = q(f"SELECT {keep} FROM sources_of(ARRAY[%s]::bigint[]) ORDER BY sid", (a,))
-    rb = q(f"SELECT {keep} FROM sources_of(ARRAY[%s]::bigint[]) ORDER BY sid", (b,))
+    ra = q(f"SELECT {keep} FROM sources WHERE job = %s ORDER BY sid", (a,))
+    rb = q(f"SELECT {keep} FROM sources WHERE job = %s ORDER BY sid", (b,))
     differ = sum(1 for x, y in zip(ra, rb) if not all(rpk._same(x[c], y[c]) for c in x))
     if len(ra) != len(rb) or differ:
         bad.append(f"jobs {a} and {b}: {len(ra)} and {len(rb)} source rows, {differ} differ")
@@ -556,7 +535,7 @@ def check_counts(run: int, scas: set[int] | None = None) -> bool:
            for (stage, state), n in sorted(Counter((j["stage"], j["state"]) for j in unfinished).items())]
     if not jobs:
         bad.append(f"run {run} has no jobs")
-    rows = {t: q(f"SELECT count(*) n FROM {rows_of(t, RUN_JOBS)} x JOIN jobs j ON j.id = x.job"
+    rows = {t: q(f"SELECT count(*) n FROM {t} x JOIN jobs j ON j.id = x.job"
                  " WHERE j.run = %(run)s", {"run": run})[0]["n"] for t in TABLES}
     (o,) = q("SELECT count(*) n FROM official o JOIN jobs j ON j.id = o.job WHERE j.run = %s"
              " AND o.closed_at IS NULL", (run,))

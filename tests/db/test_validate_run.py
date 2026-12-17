@@ -25,8 +25,7 @@ from pathlib import Path
 from rapidpipe.foundation import change, create_job, create_run, publish
 from rapidpipe.foundation.prefix import local_path
 from tests.db.foundation_helpers import (
-    DATASET, SURVEY, new_job, register_datasets, write_attempt)
-from tests.db.test_children import NOV4, source_rows
+    DATASET, NOV4, SURVEY, new_job, register_datasets, source_rows, write_attempt)
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 sys.path.insert(0, str(SCRIPTS))

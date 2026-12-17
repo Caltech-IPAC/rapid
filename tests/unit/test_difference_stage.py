@@ -90,11 +90,11 @@ MJDOBS = 61273.0087
 
 
 def schema_columns(table: str) -> set[str]:
-    body = re.search(rf"CREATE TABLE {table} \((.*?)\n\);", (REPO / "database/schema.sql").read_text(),
+    body = re.search(rf"CREATE TABLE {table} \((.*?)\n\)[^;]*;", (REPO / "database/schema.sql").read_text(),
                      re.S).group(1)
     names = {line.split()[0] for line in body.splitlines()
              if line.strip() and not line.strip().startswith(("UNIQUE", "CHECK", "--"))}
-    return names - {"job", "created"}
+    return names - {"job", "cell", "created"}
 
 
 # dev's socsims [SFFT] block: no cross-convolution, so SFFT writes its plain file names.
