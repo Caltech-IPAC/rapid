@@ -440,9 +440,9 @@ DIA_SOURCE_PARAMS = (
     #                 STUB, "may fold into flags bitmask (spreadsheet: 'flags dict?')"),
     # Param("refFluxFlag",   ["null", "boolean"], "Reference flux measurement failed (stub)",
     #                 STUB, "may fold into flags bitmask (spreadsheet: 'flags dict?')"),
-    # The match ellipse widened along the motion by the orbit's uncertainty, positive sources only
-    # (00.11, Emily, 2026-12-16; rapid_docs decision-ss-match-uncertainty). Was a 0.5 arcsec circle.
-    Param("isSSCandidate", ["null", "boolean"], "Positive source with a known solar system object within its match ellipse (null=not run)",
+    # The match ellipse widened along the motion by the orbit's uncertainty, a source of either sign
+    # (00.11, Emily, 2026-12-17; rapid_docs decision-ss-match-uncertainty). Was a 0.5 arcsec circle.
+    Param("isSSCandidate", ["null", "boolean"], "Known solar system object predicted within its match ellipse (null=not run)",
                     IMPLEMENTED, "computed: crossmatch.ss_candidate, the first ssMatch's normSep at most 1",
                     attr="is_ss_candidate"),
 
