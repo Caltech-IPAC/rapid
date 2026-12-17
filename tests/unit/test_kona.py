@@ -280,7 +280,25 @@ def test_predict_gives_the_objects_in_the_cone_with_their_hg_magnitude():
     hg = {"2024 AB": (18.0, math.nan, math.nan), "433": (math.nan, 0.2, 1e-3)}
     eph = kona.ephemeris_from_header(l2_header())
     found = kona.predict(day_states, hg, eph, 10.0, 5.0, radius_deg=0.15)
-    assert found == {"2024 AB": (10.0, 5.0, 23.0), "433": (10.1, 5.05, None)}   # no H: no magnitude
+    assert {d: v[:3] for d, v in found.items()} == {"2024 AB": (10.0, 5.0, 23.0),
+                                                    "433": (10.1, 5.05, None)}   # no H: no magnitude
+    assert found["2024 AB"][4] is None                  # no sigma_t: no sigmaAlong
+    assert found["433"][4] == 0.0                       # the fake's object does not move
+    assert all(0.0 <= v[3] < 360.0 for v in found.values())   # moving against Roman's velocity
+
+
+def test_sky_motion_gives_the_motion_angle_and_the_along_track_sigma():
+    # On the RA/Dec origin the line of sight is x, East is y and North is z.
+    assert kona.sky_motion(0.0, 0.0, 2.0, (0, 0, 0), (0, 1, 0), math.nan)[0] == pytest.approx(90.0)
+    assert kona.sky_motion(0.0, 0.0, 2.0, (0, 0, 0), (0, 0, 1), math.nan)[0] == pytest.approx(0.0)
+    assert kona.sky_motion(0.0, 0.0, 2.0, (0, 0, 0), (0, -1, -1), math.nan)[0] == pytest.approx(225.0)
+    assert kona.sky_motion(90.0, 0.0, 2.0, (0, 0, 0), (-1, 0, 0), math.nan)[0] == pytest.approx(90.0)
+    assert kona.sky_motion(0.0, 0.0, 2.0, (0, 0, 0), (0.5, 0, 0), math.nan) == (None, None)  # radial only
+    # 0.01 au/d across the line of sight (the 0.3 along it does not count), 1e-3 d at 2 au: 5e-6 rad
+    pa, sigma = kona.sky_motion(0.0, 0.0, 2.0, (0.3, 0.01, 0.0), (0, 1, 0), 1e-3)
+    assert pa == pytest.approx(90.0) and sigma == pytest.approx(5e-6 * 206264.806)
+    assert kona.sky_motion(0.0, 0.0, 2.0, (0.3, 0.01, 0.0), (0, 1, 0), math.nan)[1] is None
+    assert kona.sky_motion(0.0, 0.0, 0.0, (0.3, 0.01, 0.0), (0, 1, 0), 1e-3)[1] is None
 
 
 def test_sigma_t_is_the_mean_anomaly_sigma_over_the_mean_motion():
