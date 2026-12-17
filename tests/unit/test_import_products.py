@@ -37,7 +37,8 @@ from tests.support.catalogs import write_gaia_store
 
 REPO = Path(__file__).resolve().parents[2]
 RA, DEC = 267.96138, -28.72761
-SETTINGS = {"import": {"max_sources": 3, "xy_fit_min": -0.5, "xy_fit_max_offset": 0.5,
+SETTINGS = {"associate": {"xsource_flags": 0},
+            "import": {"max_sources": 3, "xy_fit_min": -0.5, "xy_fit_max_offset": 0.5,
                        "limmag_nsigma": 5.0, "limmag_clip_sigma": 3.0, "limmag_maxiters": 10},
             "difference": {"sources_database_prefilter": {"sumrat_prefilter_threshold": 0.4,
                                                  "rb_prefilter_threshold": 0.0,
@@ -501,7 +502,9 @@ def test_xsources_are_devs_loaders_rows_with_the_extra_columns_dev_wrote(tmp_pat
     assert "xsources" in {o["table"] for o in manifest["outputs"]}
     assert manifest["xsources"] == {"read": {"positive": 6, "negative": 1},
                                     "kept": {"positive": 2, "negative": 1}}
-    assert set(pq.read_schema(prefix / "xsources.parquet").names) == schema_columns("xsources")
+    assert set(pq.read_schema(prefix / "xsources.parquet").names) > schema_columns("xsources")
+    (declared,) = [o for o in manifest["outputs"] if o["table"] == "xsources"]
+    assert set(declared["loaded"]["columns"]) == schema_columns("xsources") and declared["loaded"]["where"] == {"flags": 0}
     rows = read(prefix, "xsources")
     assert [(r["xsid"], r["num"], r["isdiffpos"]) for r in rows] == [
         (1, 1, True), (2, 4, True), (3, 1, False)]

@@ -13,8 +13,9 @@ truth row (an injected source in an injected epoch) of an (expid, SCA) the
 run has an official difference image for; truth epochs without one, or whose
 exposure the dataset has no id for, are reported as unprocessed, never
 counted as missed. For each truth row, the nearest official source of the
-same (expid, SCA) within ``--radius`` arcsec is its detection; the detection is **alerted** when ``packets_official`` has a
-row for it (a left join, so a detection without a packet stays detected),
+same (expid, SCA) within ``--radius`` arcsec is its detection, of every row of the set's ``xsources.parquet``
+(the database holds only those that can trigger); it is **alerted** when an official packet set's index
+file has a row for it (a left join, so a detection without a packet stays detected),
 and **sent** when its packet set carries the topic's acknowledgement
 (``jobs.kafka_published_at``); an alerted set not sent is the quality
 gate's hold (or a send still owed), reported as held. ``in_field`` marks a
@@ -360,36 +361,90 @@ def truth_files(intake: dict, truth: list | None = None) -> list[str]:
         Bucket=bucket, Prefix=prefix).get("Contents", []) if o["Key"].endswith(".parquet")]
 
 
-#: A detection's flux: its fit's, else the 3 px aperture's, as the packet stage's psfFlux
-#: (rapid_docs decision-packets-from-xsources).
-XSOURCE_FLUX = ("CASE WHEN s.fluxfit IS NOT NULL AND s.snrfit IS NOT NULL AND s.snrfit <> 0"
-                " AND s.fluxfit <> 'NaN' AND s.snrfit <> 'NaN' THEN s.fluxfit ELSE s.fluxap1 END")
+#: Sets' files read at once.
+FILE_READS = 16
+
+#: The columns of :func:`detections` and of :func:`alerts`.
+DETECTIONS = ["job", "sid", "expid", "sca", "ra", "dec", "fluxfit", "flags", "rb", "in_field", "isdiffpos"]
+ALERTS = ["job", "source_job", "sid", "object_job", "aid", "expid", "sca", "trigger_mjd", "filename",
+          "byte_offset", "byte_length", "sent"]
 
 
-def detections_sql(settings: dict, expids: bool = False) -> str:
-    """The run's official detections' query, one ``%s`` the run (a second, the expid list, when
-    ``expids``): the xsources its packets are made from (the sources path was retired
-    2026-11-11; ``settings`` is kept for the signature), so a packet's ``(source_job, sid)``
-    joins its trigger. An xsource's ``sid`` is its ``xsid``, its ``fluxfit`` :data:`XSOURCE_FLUX`
-    and its ``flags`` SExtractor's; ``rb`` is the set's RuBR-AT score."""
-    del settings
-    return (f"SELECT s.job, s.xsid AS sid, s.expid, s.sca, s.ra, s.dec, {XSOURCE_FLUX} AS fluxfit, s.flags,"
-            " s.rb, s.field = d.field AS in_field, s.isdiffpos"
-            " FROM xsources_of(ARRAY(SELECT o.job FROM official o JOIN jobs j ON j.id = o.job"
-            " WHERE o.closed_at IS NULL AND o.product = 'sources' AND j.run = %s)) s"
-            " JOIN diffimages d ON d.pid = s.pid" + (" WHERE s.expid = ANY(%s)" if expids else ""))
+def _files(rows: list[dict], read, columns: list[str]) -> pd.DataFrame:
+    """``read(row)``'s frame for each of ``rows``, :data:`FILE_READS` at a time, as one frame of ``columns``."""
+    with ThreadPoolExecutor(FILE_READS) as pool:
+        parts = [f for f in pool.map(read, rows) if len(f)]
+    return pd.concat(parts, ignore_index=True)[columns] if parts else pd.DataFrame(columns=columns)
 
 
-#: Rows a server-side cursor hands over per round trip when ``load`` reads a run's catalogs.
-CHUNK = 500_000
+def _client(urls):
+    """One S3 client for every read thread; none when no URL is on S3."""
+    from rapidpipe.products import storage
+
+    return storage.s3_client() if any(u.startswith("s3://") for u in urls) else None
+
+
+def detections(q, run: int, expids: list[int] | None = None) -> pd.DataFrame:
+    """Every detection of the run's official source sets, of ``expids`` when given (:data:`DETECTIONS`).
+
+    From each set's ``xsources.parquet``, since the database holds only those that can trigger or be
+    matched. ``q`` is a query callable returning dicts. ``sid`` is the ``xsid``, so a packet's
+    ``(source_job, sid)`` joins its trigger; ``fluxfit`` is the fit's, else the 3 px aperture's;
+    ``flags`` are SExtractor's and ``rb`` the RuBR-AT score."""
+    from rapidpipe.foundation.published import read_file
+
+    sets = q("SELECT d.job, d.field, j.manifest ->> 'prefix' AS prefix, x.value ->> 'path' AS path"
+             " FROM official o JOIN jobs j ON j.id = o.job JOIN diffimages d ON d.job = o.job"
+             " CROSS JOIN LATERAL jsonb_array_elements(j.manifest -> 'outputs') x"
+             " WHERE o.closed_at IS NULL AND o.product = 'sources' AND j.run = %s"
+             " AND x.value ->> 'table' = 'xsources'"
+             + (" AND d.expid = ANY(%s)" if expids is not None else "") + " ORDER BY d.job",
+             (run, expids) if expids is not None else (run,))
+    client = _client(s["prefix"] for s in sets)
+
+    def read(s: dict) -> pd.DataFrame:
+        f = read_file(s["prefix"].rstrip("/") + "/" + s["path"],
+                      ("xsid", "expid", "sca", "ra", "dec", "fluxfit", "snrfit", "fluxap1", "flags", "rb", "field",
+                       "isdiffpos"), client).to_pandas()
+        fit, snr = f["fluxfit"].astype(float), f["snrfit"].astype(float)
+        return f.assign(job=s["job"], sid=f["xsid"], in_field=f["field"] == s["field"], rb=f["rb"].astype(float),
+                        fluxfit=fit.where(fit.notna() & snr.notna() & (snr != 0), f["fluxap1"]))[DETECTIONS]
+
+    return _files(sets, read, DETECTIONS)
+
+
+def alerts(q, run: int, expids: list[int] | None = None) -> pd.DataFrame:
+    """Every alert of the run's official packet sets, of ``expids`` when given (:data:`ALERTS`), from each set's
+    index file; ``sent``: its set was sent."""
+    from rapidpipe.foundation.published import read_file
+
+    sets = q("SELECT p.job, p.index_filename, j.kafka_published_at IS NOT NULL AS sent"
+             " FROM packets_official p JOIN jobs j ON j.id = p.job WHERE p.run = %s AND p.npackets > 0"
+             + (" AND p.expid = ANY(%s)" if expids is not None else "") + " ORDER BY p.job",
+             (run, expids) if expids is not None else (run,))
+    client = _client(s["index_filename"] for s in sets)
+    return _files(sets, lambda s: read_file(s["index_filename"], [c for c in ALERTS if c not in ("job", "sent")], client)
+                  .to_pandas().assign(job=s["job"], sent=s["sent"]), ALERTS)
+
+
+def sets_read(q, jobs) -> dict[int, set[int]]:
+    """The source sets each of the packet jobs ``jobs`` recorded reading, from its attempt's manifest."""
+    from rapidpipe.foundation.published import reads
+
+    rows = q("SELECT id, manifest ->> 'prefix' AS prefix FROM jobs WHERE id = ANY(%s)",
+             (sorted({int(j) for j in jobs}),))
+    client = _client(r["prefix"] for r in rows)
+    with ThreadPoolExecutor(FILE_READS) as pool:
+        listed = pool.map(lambda r: {e["source_job"] for e in reads(r["prefix"], client)
+                                     if e["product"] == "sources"}, rows)
+        return {r["id"]: s for r, s in zip(rows, listed)}
 
 
 def load(conn, run_id: int, expids: set[int] | None = None) -> dict:
     """A run's rows this script reads: ``run`` (dataset, settings), ``shift``, ``names`` (the dataset's
-    ``exposure_ids``, name to id), ``sources``, ``packets``, ``diffs`` (the (expid, SCA) with an official
-    difference image), the difference jobs' ``metrics`` and the packet jobs' ``read_sets``. ``expids`` restricts the two catalogs
-    in the database (a GBTDS run's 60 M xsources never leave the server for a sample), and each
-    arrives through a server-side cursor in :data:`CHUNK`-row frames, never as one list of dicts."""
+    ``exposure_ids``, name to id), ``sources`` (:func:`detections`), ``packets`` (:func:`alerts`), ``diffs``
+    (the (expid, SCA) with an official difference image), the difference jobs' ``metrics`` and the packet
+    jobs' ``read_sets`` (:func:`sets_read`). ``expids`` restricts which sets' files are read."""
     import psycopg2.extras
 
     def q(sql, params=()):
@@ -399,50 +454,21 @@ def load(conn, run_id: int, expids: set[int] | None = None) -> dict:
         conn.commit()
         return rows
 
-    def frame(name, sql, params=()):
-        parts = []
-        with conn.cursor(name=f"completeness_{name}") as cur:
-            cur.itersize = CHUNK
-            cur.execute(sql, params)
-            while chunk := cur.fetchmany(CHUNK):
-                parts.append(pd.DataFrame.from_records(chunk, columns=[c[0] for c in cur.description]))
-        conn.commit()
-        return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
-
-    sample = (sorted(int(e) for e in expids),) if expids is not None else ()
+    sample = sorted(int(e) for e in expids) if expids is not None else None
     (run,) = q("SELECT dataset, settings FROM runs WHERE id = %s", (run_id,))
     names = {r["name"]: r["expid"] for r in q("SELECT name, expid FROM exposure_ids WHERE dataset = %s",
                                               (run["dataset"],))}
     intake = run["settings"]["settings"]["intake"] if "settings" in run["settings"] else run["settings"]["intake"]
     shift = tuple(float(v) for v in intake.get("crpix_shift", [0.0, 0.0]))
     body = run["settings"]["settings"] if "settings" in run["settings"] else run["settings"]
-    sources = frame("sources", detections_sql(body, expids is not None), (run_id, *sample))
-    packets = frame(
-        "packets",
-        "SELECT p.job, p.source_job, p.sid, p.object_job, p.aid, p.expid, p.sca, p.trigger_mjd,"
-        " p.filename, p.byte_offset, p.byte_length, j.kafka_published_at IS NOT NULL AS sent"
-        " FROM packets_of(ARRAY(SELECT o.job FROM official o JOIN jobs r ON r.id = o.job"
-        " WHERE o.closed_at IS NULL AND o.product = 'packets' AND r.run = %s)) p"
-        " JOIN jobs j ON j.id = p.job" + (" WHERE p.expid = ANY(%s)" if expids is not None else ""),
-        (run_id, *sample))
+    sources, packets = detections(q, run_id, sample), alerts(q, run_id, sample)
     diffs = {(r["expid"], r["sca"]) for r in q(
         "SELECT expid, sca FROM diffimages_official WHERE run = %s", (run_id,))}
     metrics = pd.DataFrame(q(
         "SELECT expid, sca, metric, value FROM job_metrics WHERE run = %s AND stage = 'difference'"
         " AND state = 'published' AND metric IN ('n_candidates', 'n_sources_snr_gt20',"
         " 'n_sources_near_bright_px', 'n_sources_ring_snr_gt20', 'container_seconds')", (run_id,)))
-    read_sets = defaultdict(set)
-    if len(packets):
-        for r in q("SELECT i.job, i.source_job FROM job_inputs i WHERE i.kind = 'input'"
-                   " AND i.product = 'sources' AND i.job = ANY(%s)",
-                   (sorted({int(j) for j in packets["job"]}),)):
-            read_sets[r["job"]].add(r["source_job"])
-    if not len(sources):
-        sources = pd.DataFrame(columns=["job", "sid", "expid", "sca", "ra", "dec", "fluxfit", "flags", "rb",
-                                        "in_field", "isdiffpos"])
-    if not len(packets):
-        packets = pd.DataFrame(columns=["job", "source_job", "sid", "object_job", "aid", "expid", "sca",
-                                        "trigger_mjd", "filename", "byte_offset", "byte_length", "sent"])
+    read_sets = sets_read(q, packets["job"])
     before_mjd = body.get("reference", {}).get("selection", {}).get("before_mjd")
     return {"run": run, "intake": intake, "shift": shift, "before_mjd": before_mjd, "names": names,
             "sources": sources, "packets": packets, "diffs": diffs, "metrics": metrics, "read_sets": read_sets}

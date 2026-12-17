@@ -695,7 +695,8 @@ def xsource_rows(catalog, extra: dict[str, np.ndarray], *, isdiffpos: bool, key:
 
 
 def xsources_table(parts: Sequence[dict[str, np.ndarray]]):
-    """The set's ``xsources`` rows as the parquet table the publisher loads.
+    """The set's xsources, every row and column, as its ``xsources.parquet`` holds them (:func:`database_rows`:
+    those the database takes).
 
     Parameters
     ----------
@@ -705,7 +706,7 @@ def xsources_table(parts: Sequence[dict[str, np.ndarray]]):
     Returns
     -------
     pyarrow.Table
-        Every ``xsources`` column but ``job``; ``xsid`` numbers the rows from
+        Every column; ``xsid`` numbers the rows from
         1 in order; a missing extra value is null.
     """
     import pyarrow as pa
@@ -739,10 +740,43 @@ def xsources_table(parts: Sequence[dict[str, np.ndarray]]):
     return pa.table(table)
 
 
+#: The columns of the database's ``xsources`` (schema.sql): those the packet stage reads for a
+#: trigger and an object's earlier detections (``rapidpipe.stages.packet.XSOURCE_COLUMNS``), the sky
+#: position and time a search goes by, and the keys. The file has every other.
+DATABASE_COLUMNS = (
+    "xsid", "dataset", "expid", "sca", "fid", "pid", "isdiffpos", "ra", "dec", "x", "y", "fluxap1",
+    "fluxerrap1", "awinimage", "bwinimage", "flags", "field", "hp6", "hp9", "mjdobs", "rb", "sharpness",
+    "roundness1", "roundness2", "fluxfit", "snrfit", "redchi", "npixfit", "flagsfit", "cfit", "rblabel",
+    "errx2win", "erry2win", "errawinworld", "errbwinworld", "errthetawinworld", "x2win", "y2win", "xywin")
+
+
+def database_rows(table, flags: int) -> dict:
+    """What the database takes of a set's :func:`xsources_table`, its output's ``loaded`` (:mod:`rapidpipe.foundation.publish`).
+
+    The rows whose SExtractor ``flags`` equal ``flags``, ``[associate]
+    xsource_flags``: the cross-match accepts no other, so no other is a
+    member of an object or a trigger, or is read again.
+
+    Parameters
+    ----------
+    table : pyarrow.Table
+        The set's rows, every one.
+    flags : int
+        The run's ``[associate] xsource_flags``.
+
+    Returns
+    -------
+    dict
+        ``where``, ``columns`` (:data:`DATABASE_COLUMNS`) and ``rows``, how many rows that is.
+    """
+    selected = int(np.count_nonzero(table.column("flags").to_numpy() == int(flags)))
+    return {"where": {"flags": int(flags)}, "columns": list(DATABASE_COLUMNS), "rows": selected}
+
+
 __all__: Sequence[str] = (
-    "CATALOG_FILL_VALUE", "EDGE_MARGIN", "EXTRA_COLUMNS", "FIT_POSITION_COLUMNS", "MOMENT_COLUMNS", "PHOTUTILS_COLUMNS", "POSITION_ERROR_COLUMNS",
+    "CATALOG_FILL_VALUE", "DATABASE_COLUMNS", "EDGE_MARGIN", "EXTRA_COLUMNS", "FIT_POSITION_COLUMNS", "MOMENT_COLUMNS", "PHOTUTILS_COLUMNS", "POSITION_ERROR_COLUMNS",
     "SEXTRACTOR_COLUMNS", "aperture_snr",
-    "catalog_extra_columns", "daofind_columns", "extra_columns", "fit_selection", "photutils_columns",
+    "catalog_extra_columns", "daofind_columns", "database_rows", "extra_columns", "fit_selection", "photutils_columns",
     "positions_within_image", "prefilter", "prefilter_table", "rb_input", "read_catalog", "snap_to_daofind_peak", "threshold",
     "xsource_rows", "xsources_table",
 )

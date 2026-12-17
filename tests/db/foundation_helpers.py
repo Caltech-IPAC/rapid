@@ -14,10 +14,14 @@ from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
+from psycopg2.extras import RealDictCursor
 
-from rapidpipe.foundation import change, create_job, create_run
+from rapidpipe.foundation import change, create_job, create_run, published
+from rapidpipe.science.difference.xsources import database_rows
 
 SURVEY, DATASET = "S", "D"
+#: The files of a packet set whose name is not its table's.
+FILE_NAMES = {"packets": "packet_set.parquet", "packet_index": "packets.parquet"}
 FIELD_KEY = {"dataset": DATASET, "field": 1}
 
 
@@ -44,16 +48,39 @@ def register_datasets(target, *names: str) -> None:
 
 
 def write_attempt(root: Path, tables: dict[str, list[dict]]) -> str:
-    """Write each table's rows as ``<table>.parquet`` and a manifest under ``root``; return its URL."""
+    """Write each table's rows as ``<table>.parquet`` and a manifest under ``root``; return its URL.
+
+    As the stages declare them: of ``xsources`` the database takes the rows with flags 0, in its own
+    columns; ``packet_index`` and ``external`` are kept only as files. A packet set's files have the
+    packet stage's names.
+    """
     root.mkdir(parents=True)
     outputs = []
     for table, rows in tables.items():
-        path = root / f"{table}.parquet"
-        pq.write_table(pa.Table.from_pylist(rows), path)
-        outputs.append({"table": table, "path": path.name,
+        path = root / FILE_NAMES.get(table, f"{table}.parquet")
+        data = pa.Table.from_pylist(rows)
+        pq.write_table(data, path)
+        loaded = {}
+        if table in ("packet_index", "external"):
+            loaded = {"loaded": False}
+        elif table == "xsources" and rows:
+            part = database_rows(data, 0)
+            loaded = {"loaded": {**part, "columns": [c for c in part["columns"] if c in data.column_names]}}
+        outputs.append({"table": table, "path": path.name, "rows": len(rows), **loaded,
                         "checksum": "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()})
     (root / "manifest.json").write_text(json.dumps({"outputs": outputs}))
     return root.as_uri()
+
+
+def alert_index(conn, job: int) -> list[dict]:
+    """A packet set's alerts, from the index file its row names."""
+    def query(sql, params):
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(sql, params)
+            rows = cur.fetchall()
+        conn.commit()
+        return rows
+    return published.alert_index(query, job)
 
 
 def objects_rows(n: int = 3) -> list[dict]:

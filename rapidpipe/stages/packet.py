@@ -5,8 +5,8 @@ Foundation plan v5, Part 2: a new port of `dev`'s ``alerts/`` package. It
 runs as ``rapidpipe job local --stage packet`` under
 :class:`rapidpipe.foundation.local.JobContext`: it reads what its job's
 recorded inputs name in one short transaction, never the official views,
-builds every packet in memory, writes the Avro container, the index and
-the forced-photometry and Gaia rows and returns; ``job local`` publishes.
+builds every packet in memory, writes the Avro container, its index and
+the forced-photometry and catalog-match rows and returns; ``job local`` publishes.
 
 Scope: ``{"expid", "sca", "fid"}``, the packet set's key without the
 dataset (the run's). Recorded inputs at launch, every one an ``input`` row:
@@ -33,7 +33,8 @@ dataset (the run's). Recorded inputs at launch, every one an ``input`` row:
 
 Read at execution, as the object catalog stands (the plan's amendment of
 2026-10-24: best information at the time), and recorded exactly in the
-manifest's ``reads``, which the publisher writes to ``job_inputs``:
+manifest's ``reads``, of which the publisher writes to ``job_inputs`` the ones
+no other row gives (:func:`rapidpipe.foundation.publish.recorded_reads`):
 
 - the triggers' xobjects and their xmembers: every xmembership of those
   xobjects whose source set is official, and the set's own; ``sources``
@@ -154,13 +155,17 @@ trigger's difference and science images, read by both, and a science PSF
 shared by several window images, are not decompressed again.
 
 Outputs under the prefix: ``packets/<expid>-<sca>-<fid>.avro`` (one Avro
-object container, deflate level 6, one record per block), declared tables
-``packets`` (``packets.parquet``, the index: each record's block offset and
-length from ``fastavro.block_reader``), ``forced`` (``forced.parquet``,
-every row the packets carry, measured or reused, so the set is
-self-contained) and ``external`` (``external.parquet``, the catalog matches,
-each row naming its catalog's job; ``catid`` is Gaia's ``source_id`` or NED's
-``prefname``).
+object container, deflate level 6, one record per block); the declared table
+``packets`` (``packet_set.parquet``: the set's one row, naming the Avro file,
+the index and the number of alerts, 0 for a set of none); and, kept only as
+files, ``packet_index`` (``packets.parquet``, the index, one row per alert: its
+trigger, its object and its record's block offset and length from
+``fastavro.block_reader``; the send and the checks read it), ``external``
+(``external.parquet``, the catalog matches, each row naming its catalog's job;
+``catid`` is Gaia's ``source_id`` or NED's ``prefname``) and ``forced``
+(``forced.parquet``, every row the packets carry, measured or reused, so the
+set is self-contained), which is a table too under ``[packet]
+forced_in_database``.
 The manifest's ``metrics``: ``n_packets``, the set's packets, and
 ``n_packets_snr_gt20``, those whose source's fit flux over its error is
 above 20 (``n_packets_bright_footprint`` was retired with the sources
@@ -193,7 +198,7 @@ maps named, those the store lacked, how many fluxes had no zero point
 
 Under ``[packet] forced_in_database = false``, the shipped value, the set's
 ``forced.parquet`` is the only record of its forced photometry: the manifest
-does not declare ``forced`` (:func:`packet_outputs`), so no row is loaded
+declares it as a file alone (:func:`packet_outputs`), so no row is loaded
 into the database, and no stored row is reused (:func:`reuse_read`), so every
 pair in the window is measured. The packets carry the same window either way.
 """
@@ -257,6 +262,14 @@ TRIGGER_EPSILON_DAYS = 1e-6
 #: Slack on the window's reach for images a little larger than the trigger's (distortion).
 WINDOW_REACH_MARGIN = 1.05
 
+#: The ``packets`` row (schema.sql) of a set.
+SET_SCHEMA = pa.schema([
+    ("dataset", pa.string()), ("expid", pa.int32()), ("sca", pa.int16()), ("fid", pa.int16()),
+    ("source_job", pa.int64()), ("trigger_mjd", pa.float64()), ("band", pa.string()),
+    ("schema_version", pa.string()), ("npackets", pa.int32()),
+    ("filename", pa.string()), ("index_filename", pa.string()),
+])
+#: The index file's columns, one row per alert.
 INDEX_SCHEMA = pa.schema([
     ("dataset", pa.string()), ("expid", pa.int32()), ("sca", pa.int16()), ("fid", pa.int16()),
     ("object_job", pa.int64()), ("aid", pa.int64()), ("field", pa.int32()), ("source_job", pa.int64()),
@@ -688,12 +701,12 @@ def reuse_read(cur, packet: dict, fields: list[int], aids: list[int], pids: list
     return reuse_rows(cur, fields, aids, pids, image_jobs)
 
 
-def packet_outputs(packet: dict) -> list[tuple[str, str]]:
-    """The manifest's declared tables: ``forced`` only when its rows are loaded into the database
-    (:func:`forced_in_database`); the file is written either way."""
-    outputs = [("packets", "packets.parquet"), ("forced", "forced.parquet"),
-               ("external", "external.parquet")]
-    return [o for o in outputs if o[0] != "forced" or forced_in_database(packet)]
+def packet_outputs(packet: dict) -> list[tuple]:
+    """The manifest's declared outputs: the set's row, and the products kept only as files, ``forced``
+    among them unless its rows are loaded into the database (:func:`forced_in_database`)."""
+    return [("packets", "packet_set.parquet"), ("packet_index", "packets.parquet", False),
+            ("forced", "forced.parquet") if forced_in_database(packet) else ("forced", "forced.parquet", False),
+            ("external", "external.parquet", False)]
 
 
 def cap_triggers(triggers: list[Source], max_alerts: int) -> tuple[list[Source], int]:
@@ -1681,10 +1694,9 @@ def run(job: JobContext) -> None:
                             sync_seed=f"{job.job}/{job.attempt}",
                             reliability=reliability(job.settings),
                             load_map=area_map_loader(job.settings))
-    # A source set with no triggers is a set of no packets, validly; one with triggers is not.
     with step("manifest"):
         job.write_manifest(packet_outputs(job.settings["packet"]),
-                           empty_ok=() if read.triggers else ("packets",), packet=summary, reads=read.reads,
+                           packet=summary, reads=read.reads,
                            metrics={"n_packets": summary["packets"],
                                     "n_packets_snr_gt20": summary["packets_snr_gt20"],
                                     "packet_read_s": round(read_s, 3),
@@ -1834,7 +1846,7 @@ def write_set(read: Read, settings: dict, path: Path, prefix: str, dataset: str,
                 order.append((source, aid))
                 # One row per catalogue entry of this source: an LVS galaxy is a NED object under
                 # the same name, and one import job registers both copies, so a source matched in
-                # both would otherwise write `external`'s key twice (run 241). The NED-LVS row wins:
+                # both would otherwise be in `external` twice (run 241). The NED-LVS row wins:
                 # LVS is a subset of NED, so anything matched there can be looked up in NED, and
                 # LVS carries the more (Emily, 2026-11-14). The kinds are visited in that order of
                 # preference, a later kind replacing an earlier one under the same key.
@@ -1868,7 +1880,13 @@ def write_set(read: Read, settings: dict, path: Path, prefix: str, dataset: str,
                   "byte_offset": offset, "byte_length": size}
                  for (source, aid), (offset, size, _) in zip(order, blocks)]
 
-        for rows, schema, filename in ((index, INDEX_SCHEMA, "packets.parquet"),
+        image = read.trigger_image
+        packet_set = {"dataset": dataset, "expid": read.key["expid"], "sca": read.key["sca"],
+                      "fid": read.key["fid"], "source_job": read.source_job, "trigger_mjd": image.midpoint,
+                      "band": image.band, "schema_version": VERSION, "npackets": len(index),
+                      "filename": url, "index_filename": prefix + "packets.parquet"}
+        for rows, schema, filename in (([packet_set], SET_SCHEMA, "packet_set.parquet"),
+                                       (index, INDEX_SCHEMA, "packets.parquet"),
                                        (forced_rows, FORCED_SCHEMA, "forced.parquet"),
                                        (external, EXTERNAL_SCHEMA, "external.parquet")):
             pq.write_table(pa.Table.from_pylist(rows, schema=schema), path / filename)

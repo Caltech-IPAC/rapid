@@ -79,10 +79,10 @@ def connect():
                 cur.execute("TRUNCATE runs, jobs, job_inputs, official, exposure_ids CASCADE")
                 cur.execute("DELETE FROM datasets WHERE name <> 'flight'")
                 # The child tables: of sources and xsources one per UT date and SCA, of
-                # objects, memberships, packets and forced one per field.
+                # objects, memberships and forced one per field.
                 cur.execute("SELECT inhrelid::regclass::text FROM pg_inherits WHERE inhparent IN"
                             " ('sources'::regclass, 'xsources'::regclass, 'objects'::regclass,"
-                            " 'memberships'::regclass, 'packets'::regclass, 'forced'::regclass,"
+                            " 'memberships'::regclass, 'forced'::regclass,"
                             " 'xobjects'::regclass, 'xmemberships'::regclass)")
                 for (child,) in cur.fetchall():
                     cur.execute(f"DROP TABLE {child}")

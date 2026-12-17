@@ -197,23 +197,11 @@ def main(argv: list[str] | None = None) -> int:
                    " JOIN refimages r ON r.job = n.source_job JOIN refimimages i ON i.job = r.job AND i.rfid = r.rfid"
                    " JOIN l2files l ON l.rid = i.rid JOIN jobs ij ON ij.id = l.job JOIN filters f ON f.fid = l.fid"
                    " WHERE d.run = %s", (a.run,))
-        body = run["settings"]["settings"] if "settings" in run["settings"] else run["settings"]
-        sources = pd.DataFrame(q(completeness.detections_sql(body), (a.run,)))
-        packets = pd.DataFrame(q(
-            "SELECT p.job, p.source_job, p.sid, p.object_job, p.aid, p.expid, p.sca, p.trigger_mjd,"
-            " p.filename, p.byte_offset, p.byte_length, j.kafka_published_at IS NOT NULL AS sent"
-            " FROM packets_of(ARRAY(SELECT o.job FROM official o JOIN jobs r ON r.id = o.job"
-            " WHERE o.closed_at IS NULL AND o.product = 'packets' AND r.run = %s)) p"
-            " JOIN jobs j ON j.id = p.job", (a.run,)))
+        sources, packets = completeness.detections(q, a.run), completeness.alerts(q, a.run)
         metrics = pd.DataFrame(q(
             "SELECT expid, sca, metric, value FROM job_metrics WHERE run = %s AND stage = 'difference'"
             " AND state = 'published' AND metric IN ('n_candidates', 'container_seconds')", (a.run,)))
-        read_sets: dict = {}
-        if len(packets):
-            for r in q("SELECT i.job, i.source_job FROM job_inputs i WHERE i.kind = 'input'"
-                       " AND i.product = 'sources' AND i.job = ANY(%s)",
-                       (sorted({int(j) for j in packets["job"]}),)):
-                read_sets.setdefault(r["job"], set()).add(r["source_job"])
+        read_sets = completeness.sets_read(q, packets["job"])
 
     client = storage.s3_client(unsigned=True)
 
@@ -251,11 +239,6 @@ def main(argv: list[str] | None = None) -> int:
                        in zip(images, epochs)], ignore_index=True)
     truth["src_id"] = truth["object_id"]
     truth["group"] = groups(truth, starts, in_reference, reference_end)
-    if not len(sources):
-        sources = pd.DataFrame(columns=["job", "sid", "expid", "sca", "ra", "dec", "fluxfit", "flags", "in_field"])
-    if not len(packets):
-        packets = pd.DataFrame(columns=["job", "source_job", "sid", "object_job", "aid", "expid", "sca",
-                                        "trigger_mjd", "filename", "byte_offset", "byte_length", "sent"])
     rows = completeness.join(completeness.match(truth, sources, radius), sources, packets)
     evaluated = rows[rows["group"] == "evaluated"]
     table = completeness.bins(evaluated)

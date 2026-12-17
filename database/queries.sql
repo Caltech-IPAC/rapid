@@ -22,11 +22,14 @@
 --   xsources_of(jobs), which read the named source sets' child tables only,
 --   never the parent tables or their _official views, whose every read visits
 --   every child (schema.sql; rapid_docs decisions.md, children-reads).
--- - objects, memberships, packets and forced are read through
+-- - objects, memberships, xobjects, xmemberships and forced are read through
 --   <table>_in(fields) and <table>_of(jobs), and official objects through
 --   objects_official_in(fields), which read those fields' or jobs' child
 --   tables only. A row is filed under its object's field, so an object's
 --   field names every child holding its rows (decisions.md, field-children).
+-- - packets holds one row a set. Which alerts a set holds, and which object each
+--   carries, is set_alerts(sets) (schema.sql); where an alert's record is in the
+--   Avro file is in the set's index file, packets.index_filename.
 
 --------------------------------------------------------------------------------
 -- The plan's eight queries
@@ -62,26 +65,35 @@ ORDER BY o.aid, m.source_job, m.sid;
 -- name: object_history
 -- returns: kind, mjdobs, flux, fluxerr, job, id
 -- An object's official detections and the forced photometry of the packet
--- sets that carried it, once per forced id. kind is 'detection' (job, id =
--- the source set and sid) or 'forced' (job, id = the packet set and forced_id).
+-- sets that carried it, once per forced id. The object is one the alerts name,
+-- an xobject: its founding job and xaid. kind is 'detection' (job, id = the
+-- source set and xsid; a detection the PSF fit could not fit has no flux) or
+-- 'forced' (job, id = the packet set and forced_id; only sets whose forced rows
+-- were loaded, [packet] forced_in_database, else they are in each set's
+-- forced.parquet).
 -- Every row of the object is in its field's children.
-WITH f AS (SELECT ARRAY(SELECT o.field FROM objects_of(ARRAY[%(object_job)s]::bigint[]) o
-                        WHERE o.aid = %(aid)s) AS fields),
+WITH f AS (SELECT ARRAY(SELECT o.field FROM xobjects_of(ARRAY[%(object_job)s]::bigint[]) o
+                        WHERE o.xaid = %(aid)s) AS fields),
+members AS MATERIALIZED (
+    SELECT m.source_job, m.xsid
+    FROM xmemberships_in((SELECT fields FROM f)) m
+    WHERE m.object_job = %(object_job)s AND m.xaid = %(aid)s),
 m AS MATERIALIZED (
-    SELECT m.source_job, m.sid
-    FROM memberships_in((SELECT fields FROM f)) m
-    WHERE m.object_job = %(object_job)s AND m.aid = %(aid)s
-      AND EXISTS (SELECT 1 FROM official b WHERE b.closed_at IS NULL AND b.product = 'sources'
-                  AND b.job = m.job)),
+    SELECT * FROM members m
+    WHERE EXISTS (SELECT 1 FROM official b WHERE b.closed_at IS NULL AND b.product = 'sources'
+                  AND b.job = m.source_job)),
 p AS MATERIALIZED (
-    SELECT DISTINCT p.job FROM packets_in((SELECT fields FROM f)) p
-    WHERE p.object_job = %(object_job)s AND p.aid = %(aid)s)
+    SELECT DISTINCT a.job
+    FROM set_alerts(ARRAY(SELECT p.job FROM packets p
+                          WHERE p.source_job IN (SELECT source_job FROM members))) a
+    WHERE a.object_job = %(object_job)s AND a.aid = %(aid)s)
 SELECT * FROM (
     SELECT 'detection' AS kind, s.mjdobs, s.fluxfit::double precision AS flux,
-           s.fluxerr::double precision AS fluxerr, m.source_job AS job, m.sid AS id
+           s.fluxfit::double precision / nullif(s.snrfit, 0) AS fluxerr, m.source_job AS job,
+           m.xsid AS id
     FROM m
-    JOIN sources_of(ARRAY(SELECT DISTINCT source_job FROM m)) s
-        ON s.job = m.source_job AND s.sid = m.sid
+    JOIN xsources_of(ARRAY(SELECT DISTINCT source_job FROM m)) s
+        ON s.job = m.source_job AND s.xsid = m.xsid
     UNION ALL
     (SELECT DISTINCT ON (fo.forced_id) 'forced', fo.mjdobs, fo.psf_flux, fo.psf_fluxerr, fo.job,
             fo.forced_id
@@ -93,56 +105,70 @@ ORDER BY mjdobs, kind, job, id;
 
 -- name: packet_history_by_observation
 -- returns: job, sid, aid, object_job, source_job, trigger_mjd, schema_version, binding
--- Every packet ever made for an image key, every version; binding is the
+-- Every alert ever made for an image key, every version; binding is the
 -- open packet binding of its set, or null for a superseded or unbound set.
--- A packet set names its own source set's key among its inputs.
-SELECT p.job, p.sid, p.aid, p.object_job, p.source_job, p.trigger_mjd, p.schema_version,
+WITH p AS MATERIALIZED (
+    SELECT * FROM packets p
+    WHERE p.dataset = %(dataset)s AND p.expid = %(expid)s AND p.sca = %(sca)s AND p.fid = %(fid)s)
+SELECT p.job, a.sid, a.aid, a.object_job, a.source_job, p.trigger_mjd, p.schema_version,
        o.id AS binding
-FROM packets_of(ARRAY(SELECT DISTINCT i.job FROM job_inputs i
-                      WHERE i.kind = 'input' AND i.product = 'sources'
-                        AND i.key = jsonb_build_object('dataset', %(dataset)s::text,
-                            'expid', %(expid)s::integer, 'sca', %(sca)s::smallint,
-                            'fid', %(fid)s::smallint))) p
+FROM set_alerts(ARRAY(SELECT job FROM p)) a
+JOIN p ON p.job = a.job
 LEFT JOIN official o ON o.closed_at IS NULL AND o.product = 'packets' AND o.job = p.job
-WHERE p.dataset = %(dataset)s AND p.expid = %(expid)s AND p.sca = %(sca)s AND p.fid = %(fid)s
-ORDER BY p.job, p.sid;
+ORDER BY p.job, a.sid;
 
 -- name: packet_history_by_source
 -- returns: job, expid, sca, fid, aid, object_job, trigger_mjd, binding
--- Every packet triggered by one source (source set, sid), every version: of
--- the packet sets that name that source set among their inputs.
-SELECT p.job, p.expid, p.sca, p.fid, p.aid, p.object_job, p.trigger_mjd, o.id AS binding
-FROM packets_of(ARRAY(SELECT DISTINCT i.job FROM job_inputs i
-                      WHERE i.source_job = %(source_job)s AND i.kind = 'input'
-                        AND i.product = 'sources')) p
+-- Every alert triggered by one source (source set, sid), every version: of
+-- the packet sets made from that source set.
+SELECT p.job, p.expid, p.sca, p.fid, a.aid, a.object_job, p.trigger_mjd, o.id AS binding
+FROM set_alerts(ARRAY(SELECT p.job FROM packets p WHERE p.source_job = %(source_job)s)) a
+JOIN packets p ON p.job = a.job
 LEFT JOIN official o ON o.closed_at IS NULL AND o.product = 'packets' AND o.job = p.job
-WHERE p.source_job = %(source_job)s AND p.sid = %(sid)s
+WHERE a.sid = %(sid)s
 ORDER BY p.job;
 
 -- name: packet_history_by_object
 -- returns: job, expid, sca, fid, source_job, sid, object_job, trigger_mjd, binding
--- An object's alert history: every packet, every version, that carried it,
--- from its field's children.
-SELECT p.job, p.expid, p.sca, p.fid, p.source_job, p.sid, p.object_job, p.trigger_mjd,
+-- An object's alert history: every alert, every version, that carried it. Its
+-- triggers are its members, so the sets are those made from its members' source
+-- sets, found in its field's children.
+WITH members AS MATERIALIZED (
+    SELECT DISTINCT m.source_job
+    FROM xmemberships_in(ARRAY(SELECT o.field FROM xobjects_of(ARRAY[%(object_job)s]::bigint[]) o
+                               WHERE o.xaid = %(aid)s)) m
+    WHERE m.object_job = %(object_job)s AND m.xaid = %(aid)s)
+SELECT p.job, p.expid, p.sca, p.fid, a.source_job, a.sid, a.object_job, p.trigger_mjd,
        o.id AS binding
-FROM packets_in(ARRAY(SELECT o.field FROM objects_of(ARRAY[%(object_job)s]::bigint[]) o
-                      WHERE o.aid = %(aid)s)) p
+FROM set_alerts(ARRAY(SELECT p.job FROM packets p
+                      WHERE p.source_job IN (SELECT source_job FROM members))) a
+JOIN packets p ON p.job = a.job
 LEFT JOIN official o ON o.closed_at IS NULL AND o.product = 'packets' AND o.job = p.job
-WHERE p.object_job = %(object_job)s AND p.aid = %(aid)s
-ORDER BY p.trigger_mjd, p.job;
+WHERE a.object_job = %(object_job)s AND a.aid = %(aid)s
+ORDER BY p.trigger_mjd, p.job, a.sid;
 
 -- name: ancestors_of_packet_set
 -- returns: job, stage, run, state, bound
--- Every job a packet set descends from, through recorded inputs, nearest
--- first by job id: its source set, the difference jobs whose objects that set
--- read and the members and window it read itself, images, PSF, reference,
--- catalogs. bound: whether the job holds an open binding.
+-- Every job a packet set descends from, nearest first by job id: its source
+-- set, the source sets and window images it read, the difference jobs that
+-- founded the objects each of those matched, images, the official exposures of
+-- those images, PSF, reference, catalogs. Through recorded inputs, the
+-- matched xobjects' founders and the exposures' official rows; a founding job a
+-- difference saw and matched nothing of is in that attempt's manifest.json
+-- alone. bound: whether the job holds an open binding.
 WITH RECURSIVE up (job) AS (
     SELECT i.source_job FROM job_inputs i
     WHERE i.job = %(packet_job)s AND i.kind = 'input' AND i.source_job IS NOT NULL
     UNION
-    SELECT i.source_job FROM up u
-    JOIN job_inputs i ON i.job = u.job AND i.kind = 'input' AND i.source_job IS NOT NULL
+    SELECT e.job FROM up u CROSS JOIN LATERAL (
+        SELECT i.source_job AS job FROM job_inputs i
+        WHERE i.job = u.job AND i.kind = 'input' AND i.source_job IS NOT NULL
+        UNION ALL
+        SELECT m.object_job FROM xmemberships_of(ARRAY[u.job]) m WHERE m.object_job <> u.job
+        UNION ALL
+        SELECT o.job FROM l2files l JOIN official o ON o.closed_at IS NULL AND o.product = 'exposures'
+            AND o.key = jsonb_build_object('dataset', l.dataset, 'expid', l.expid)
+        WHERE l.job = u.job) e
 )
 SELECT j.id AS job, j.stage, j.run, j.state,
        EXISTS (SELECT 1 FROM official o WHERE o.closed_at IS NULL AND o.job = j.id) AS bound
@@ -152,13 +178,17 @@ ORDER BY j.id DESC;
 -- name: descendants_of_reference
 -- returns: job, stage, run, state, bound_products
 -- Every job that read a reference image, directly or through what it
--- produced: the work a bad reference taints. bound_products: the products
+-- produced: the work a bad reference taints. A difference job passes it on by
+-- its image and its source set, and by the xobjects it founded to every
+-- difference that matched one. bound_products: the products
 -- each still holds an open binding for (what a correction must rebind).
 WITH RECURSIVE down (job) AS (
     SELECT r.job FROM refimages r WHERE r.rfid = %(rfid)s
     UNION
-    SELECT i.job FROM down d
-    JOIN job_inputs i ON i.source_job = d.job AND i.kind = 'input'
+    SELECT e.job FROM down d CROSS JOIN LATERAL (
+        SELECT i.job FROM job_inputs i WHERE i.source_job = d.job AND i.kind = 'input'
+        UNION ALL
+        SELECT x FROM xobject_matchers(d.job) x) e
 )
 SELECT j.id AS job, j.stage, j.run, j.state,
        array_remove(array_agg(DISTINCT o.product), NULL) AS bound_products

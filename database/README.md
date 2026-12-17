@@ -16,6 +16,25 @@ the pipeline imports.
   It creates the Q3C extension and its indexes when Q3C is installed and
   says so in a NOTICE when it is not, as on a developer's container.
 
+  A row is in the database only if the pipeline or a named query searches
+  for it. The rest of what a job made and read is in the files of the attempt
+  it published, which its row leads to: `jobs.manifest` names the attempt's
+  `prefix` and, under `outputs`, each file, its rows and what the database
+  took of it (`rapidpipe.foundation.publish`; read through
+  `rapidpipe.foundation.published`).
+
+  | Product | In the database | In files |
+  |---|---|---|
+  | `xsources` | the rows whose SExtractor `flags` equal `[associate] xsource_flags`, 40 columns | every row and column: `xsources.parquet`, same `xsid` |
+  | `packets` | one row a set: its files and its count | one row an alert: `packets.parquet` (`packets.index_filename`); the alerts: the Avro file |
+  | `external` | nothing | `external.parquet` |
+  | `forced` | nothing, unless `[packet] forced_in_database` | `forced.parquet` |
+  | `job_inputs` | inputs chosen at launch; of the reads, those no other row gives | every read: `reads` in `manifest.json` |
+
+  `set_alerts(sets)` gives a packet set's alerts, trigger and object, from the
+  rows that stay (its source set's members and their strengths), so an
+  object's and an observation's alert histories are answered without a file.
+
   `sources` is split by UT observation date and SCA, as `dev`'s is: its
   rows live in child tables that inherit it, one per UT day of `mjdobs`
   and SCA, `sources_<yyyymmdd>_<sca>` (for example `sources_20261104_8`),
@@ -27,19 +46,20 @@ the pipeline imports.
   table grants only, and loads it by bulk `COPY`; its `EXECUTE` is
   granted to that role alone (`docs/foundation-smdc-step.md`).
 
-  `xsources`, `dev`'s table of the SFFT difference image's SExtractor
-  sources (positive and negative, with `dev`'s extra columns), is split
+  `xsources`, of `dev`'s table of the SFFT difference image's SExtractor
+  sources (positive and negative) the rows that can trigger an alert or be
+  matched to an object, is split
   and loaded the same way, `xsources_<yyyymmdd>_<sca>`. Its rows belong to
   the difference job's source set and are official when the set is
   (`xsources_official` joins the set's `sources` binding).
 
-  `objects`, `memberships`, `packets` and `forced` are split by field, as
+  `objects`, `memberships` and `forced` are split by field, as
   `dev`'s `astroobjects` and `merges` are, and so are `xobjects` and
   `xmemberships`, `dev`'s `xastroobjects` and `xmerges`: the xsources'
   catalog, which the SFFT difference job's cross-match writes: one child per Roman
   tessellation field, `<parent>_<field>` (for example `objects_1234`),
   each row filed under its object's field, so an object's row, its
-  memberships, its packet rows and its forced photometry share one
+  memberships and its forced photometry share one
   field's children. Each carries a `field` column and a child `CHECK
   (field = <field>)`; the parents hold no rows. The publisher makes a child
   through `create_field_child(parent, field)`, owned and granted like
@@ -80,7 +100,7 @@ the pipeline imports.
   column with its declared foreign keys (solid) and the references the code
   follows by convention (dashed); a parent of child tables (`sources`,
   `xsources`, `objects`, `memberships`, `xobjects`, `xmemberships`,
-  `packets`, `forced`) is marked with its children's names. `scripts/schema_diagram.py` draws it from
+  `forced`) is marked with its children's names. `scripts/schema_diagram.py` draws it from
   `schema.sql` through `schema.dot` with Graphviz; a change to `schema.sql`
   reruns it (`tests/unit/test_schema_diagram.py` fails on a stale
   `schema.dot`).
@@ -137,6 +157,9 @@ the pipeline imports.
   `(aid)` index replaced by `(aid, pid)` on the parent and every child, for
   the packet stage's reuse read; applied after flight-kepler-9 is deleted,
   while the children are nearly empty, with no packet job running).
+  No dated file brings an existing database to the reduced tables above
+  (`xsources`, `packets`, `job_inputs`, no `external`): round 2 of the data
+  model is made in a new database, from `schema.sql`.
 
   Applying one is one command, run by whoever merges the pull request that
   adds it, from an Operator host, with no database login of their own: in a

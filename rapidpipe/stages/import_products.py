@@ -72,7 +72,8 @@ the rows of SFFT's two SExtractor catalogs that `dev`'s XSources loader
 (``loadSECatIntoDBSourcesTable.py``) keeps, with the extra columns and rb
 scores `dev` wrote into them (:mod:`rapidpipe.science.difference.xsources`)
 and the run's ``[difference.xsources_database_prefilter]`` cuts; a directory with
-neither catalog imports none, and one with only one is rejected (exit 65).
+neither catalog imports none, and one with only one is rejected (exit 65). The
+database takes those that can trigger or be matched (``database_rows``).
 The manifest records the sources kept per sign (``sources_kept``) and the
 xsources read and kept per sign (``xsources``, null when none were
 imported). rapid_docs ``decisions.md``, import-both-signs. ``reference`` writes
@@ -223,7 +224,9 @@ def run(job: JobContext) -> None:
     for table, rows in tables.items():
         data = rows if isinstance(rows, pa.Table) else pa.Table.from_pylist(rows)
         pq.write_table(data, job.path / f"{table}.parquet")
-        outputs.append((table, f"{table}.parquet"))
+        outputs.append((table, f"{table}.parquet") if table != "xsources" else
+                       (table, f"{table}.parquet",
+                        xsources.database_rows(data, job.settings["associate"]["xsource_flags"])))
     job.write_manifest(outputs, **recorded)
 
 

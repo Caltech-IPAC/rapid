@@ -229,9 +229,15 @@ def test_a_job_writes_its_difference_image_row_and_source_set(tmp_path, files, f
     assert [o["table"] for o in manifest(prefix)["outputs"]] == [
         "diffimages", "sources", "xsources", "diffimmeta", "objects", "memberships", "xobjects",
         "xmemberships"]
-    for table in ("diffimages", "sources", "xsources", "diffimmeta", "objects", "memberships", "xobjects",
+    for table in ("diffimages", "sources", "diffimmeta", "objects", "memberships", "xobjects",
                   "xmemberships"):
         assert set(pq.read_schema(prefix / f"{table}.parquet").names) == schema_columns(table)
+    # Of the xsources' file, which holds every one, the database takes those the cross-match accepts.
+    (declared,) = [o for o in manifest(prefix)["outputs"] if o["table"] == "xsources"]
+    everyone = read(prefix, "xsources")
+    assert declared["rows"] == len(everyone) and set(declared["loaded"]["columns"]) == schema_columns("xsources")
+    assert declared["loaded"]["where"] == {"flags": 0}
+    assert declared["loaded"]["rows"] == sum(x["flags"] == 0 for x in everyone)
     (row,) = read(prefix, "diffimages")
     assert {k: row[k] for k in ("pid", "dataset", "expid", "sca", "fid", "rid", "rfid")} == {
         "pid": PID, **KEY, "rid": RID, "rfid": RFID}

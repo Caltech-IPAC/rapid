@@ -10,9 +10,10 @@ its locks before it loads, since a load before the locks is thrown away when the
 
 from __future__ import annotations
 
-import hashlib
 import importlib
 import json
+
+from tests.support.outputs import one_row_output
 
 # The package re-exports the function ``publish`` under the module's name.
 publisher = importlib.import_module("rapidpipe.foundation.publish")
@@ -67,11 +68,10 @@ def _publish(tmp_path, monkeypatch, looks):
     outputs = []
     for table in ("sources", "xsources"):
         path = tmp_path / f"{table}.parquet"
-        path.write_bytes(table.encode())
-        outputs.append({"table": table, "path": path.name,
-                        "checksum": "sha256:" + hashlib.sha256(table.encode()).hexdigest()})
+        outputs.append(one_row_output(path, table))
     (tmp_path / "manifest.json").write_text(json.dumps({"outputs": outputs}))
-    monkeypatch.setattr(publisher, "_rows", lambda path: [{"mjdobs": 61348.7, "sca": 3, "rb": 0.5}])
+    monkeypatch.setattr(publisher, "_rows", lambda path, output: [{"mjdobs": 61348.7, "sca": 3, "rb": 0.5}])
+    monkeypatch.setattr(publisher, "_all_loaded", lambda cur, table, given: None)
     events: list[str] = []
     holder = iter(looks)       # whether another publisher holds a field's lock at each look
 

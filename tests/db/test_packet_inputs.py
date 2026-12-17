@@ -35,13 +35,13 @@ import pyarrow as pa
 import pytest
 import pyarrow.parquet as pq
 
-from rapidpipe.foundation import change, create_job, create_run, publish, run_job
+from rapidpipe.foundation import change, create_job, create_run, publish, published, run_job
 from rapidpipe.foundation.local import local_path
 from rapidpipe.science.alerts import kona
 from rapidpipe.science.alerts.param_registry import dia_source_pair
 from rapidpipe.science.catalogs.store import gaia_from_table
 from rapidpipe.stages import packet
-from tests.db.foundation_helpers import register_datasets, write_attempt
+from tests.db.foundation_helpers import alert_index, register_datasets, write_attempt
 from tests.db.test_child_reads import _script
 from tests.db.test_children import xsource_rows
 from tests.support import fakekete
@@ -232,7 +232,7 @@ def test_a_packet_job_matches_the_registered_ss_days_predictions_from_the_l2_hea
     assert [(m["designation"], m["predVMag"]) for m in record["ssMatches"]] == [("2024 AB", pytest.approx(23.0))]
     assert record["ssMatches"][0]["sep"] == pytest.approx(0.3, abs=0.01)
     assert record["diaSource"]["isSSCandidate"] is True
-    assert query(conn, "SELECT catid, catalog_job FROM external WHERE job = %s", (job,)) == [("2024 AB", founder)]
+    assert [(m["catid"], m["catalog_job"]) for m in external(conn, job)] == [("2024 AB", founder)]
     recorded = query(conn, "SELECT key ->> 'name' FROM job_inputs WHERE job = %s AND kind = 'input'"
                            " AND product = 'catalogs' ORDER BY 1", (job,))
     assert recorded == [("gaia",), ("ss",)]
@@ -250,9 +250,9 @@ def test_a_source_matched_to_one_name_in_ned_and_ned_lvs_publishes_one_external_
     (record,) = _records(conn, job).values()
     assert [m["prefName"] for m in record["nedMatches"]] == ["COSMOS 0518787"]
     assert [m["prefName"] for m in record["lvsMatches"]] == ["COSMOS 0518787"]
-    rows = query(conn, "SELECT catid, catalog_job, sep FROM external WHERE job = %s", (job,))
-    assert [(catid, catalog_job) for catid, catalog_job, _ in rows] == [("COSMOS 0518787", founder)]
-    assert rows[0][2] == pytest.approx(record["lvsMatches"][0]["sep"])
+    (row,) = external(conn, job)
+    assert (row["catid"], row["catalog_job"]) == ("COSMOS 0518787", founder)
+    assert row["sep"] == pytest.approx(record["lvsMatches"][0]["sep"])
 
 
 def test_a_run_body_without_a_catalog_switch_has_that_match_off(connect, tmp_path):
@@ -273,10 +273,12 @@ def test_a_packet_job_reads_the_catalog_as_it_stands_and_records_the_read(connec
     result = run_job(lambda: contextlib.closing(connect()), job, tmp_path.as_uri(), packet.run)
     assert result["published"] and result["refusal"] is None
 
-    index = query(conn, "SELECT object_job, aid, filename, byte_offset, byte_length"
-                        " FROM packets_official WHERE job = %s", (job,))
-    assert [(o, a) for o, a, *_ in index] == [(founder, 201)]
-    (_, _, filename, offset, length), = index
+    (row,) = alert_index(conn, job)
+    assert (row["object_job"], row["aid"]) == (founder, 201)
+    filename, offset, length = row["filename"], row["byte_offset"], row["byte_length"]
+    assert query(conn, "SELECT npackets, source_job, trigger_mjd, band, schema_version, filename"
+                       " FROM packets_official WHERE job = %s", (job,)) == [
+        (1, founder, row["trigger_mjd"], row["band"], row["schema_version"], filename)]
     data = local_path(filename).read_bytes()
     with local_path(filename).open("rb") as stream:
         header_end = next(fastavro.block_reader(stream)).offset
@@ -289,8 +291,10 @@ def test_a_packet_job_reads_the_catalog_as_it_stands_and_records_the_read(connec
     recorded = query(conn, "SELECT product, source_job FROM job_inputs WHERE job = %s"
                            " AND kind = 'input' ORDER BY product, source_job", (job,))
     assert ("sources", founder) in recorded and ("diffimages", founder) in recorded
-    assert ("l2files", founder) in recorded and ("sources", stray) not in recorded
-    assert ("exposures", exposure) in recorded
+    assert not {"l2files", "exposures"} & {product for product, _ in recorded}     # the rows above give them
+    everything = {(r["product"], r["source_job"]) for r in reads_of(conn, job)}
+    assert {("sources", founder), ("diffimages", founder), ("l2files", founder),
+            ("exposures", exposure)} <= everything and ("sources", stray) not in everything
     source = record["diaSource"]
     assert source["exposureTime"] == 60.0
     assert {WIRE_NAMES[k]: v for k, v in IDENTIFIERS.items() if k in WIRE_NAMES} == {
@@ -376,8 +380,10 @@ def test_the_cap_drops_the_weaker_triggers_before_anything_is_measured(connect, 
     job, *_ = packet_job(conn, tmp_path, max_alerts=max_alerts, second_source=True)
     result = run_job(lambda: contextlib.closing(connect()), job, tmp_path.as_uri(), packet.run)
     assert result["published"] and result["refusal"] is None
-    assert [a for (a,) in query(conn, "SELECT aid FROM packets_official WHERE job = %s ORDER BY aid",
-                                (job,))] == kept
+    assert sorted(r["aid"] for r in alert_index(conn, job)) == kept
+    # The cut is the stage's own in the histories too: the stronger of the two, by its S/N.
+    assert query(conn, "SELECT aid FROM set_alerts(ARRAY[%s]::bigint[]) ORDER BY aid", (job,)) == [
+        (a,) for a in kept]
     assert [a for (a,) in query(conn, "SELECT DISTINCT aid FROM forced WHERE job = %s ORDER BY aid",
                                 (job,))] == kept
     ((dropped, packets),) = query(
@@ -451,6 +457,18 @@ def xsource(xsid: int, column: float, line: float, **columns) -> dict:
             "x": column, "y": line, "isdiffpos": True, **columns}
 
 
+def external(conn, job) -> list[dict]:
+    """The packet set's catalog matches, from the file its row leads to."""
+    ((prefix,),) = query(conn, "SELECT manifest ->> 'prefix' FROM jobs WHERE id = %s", (job,))
+    return published.read_file(prefix.rstrip("/") + "/external.parquet").to_pylist()
+
+
+def reads_of(conn, job) -> list[dict]:
+    """Everything the job recorded reading, from its attempt's manifest."""
+    ((prefix,),) = query(conn, "SELECT manifest ->> 'prefix' FROM jobs WHERE id = %s", (job,))
+    return published.reads(prefix)
+
+
 def _records(conn, job) -> dict[int, dict]:
     """The packet set's records, by the xsid their diaSourceId packs."""
     ((filename,),) = query(conn, "SELECT DISTINCT filename FROM packets WHERE job = %s", (job,))
@@ -478,8 +496,9 @@ def test_an_xsources_packet_set_is_made_from_the_xsources_their_xobjects_and_xme
     result = run_job(lambda: contextlib.closing(connect()), job, tmp_path.as_uri(), packet.run)
     assert result["published"] and result["refusal"] is None
 
-    assert query(conn, "SELECT object_job, aid, sid FROM packets_official WHERE job = %s ORDER BY sid",
-                 (job,)) == [(founder, 201, 1), (founder, 202, 2)]
+    assert [(r["object_job"], r["aid"], r["sid"]) for r in alert_index(conn, job)] == [
+        (founder, 201, 1), (founder, 202, 2)]
+    assert query(conn, "SELECT count(*) FROM xsources WHERE job = %s", (founder,)) == [(3,)]   # not flags 2
     assert {a for (a,) in query(conn, "SELECT aid FROM forced WHERE job = %s", (job,))} == {201, 202}
     records = _records(conn, job)
     fitted, aperture = records[1], records[2]
@@ -517,7 +536,7 @@ def test_an_xsources_packet_set_is_made_from_the_xsources_their_xobjects_and_xme
     validate = _script("validate_run")
     validate._s3 = None
     assert validate.packet_set_failures(job)[0] == []
-    assert len(validate.members_by_aid(job, [(founder, 201)], "x")[(founder, 201)]) == 1
+    assert len(validate.members_by_aid(job, [(founder, 201)])[(founder, 201)]) == 1
 
 
 def test_a_run_body_naming_the_retired_sources_path_is_refused(connect, tmp_path):
@@ -565,7 +584,8 @@ def test_a_detection_carries_the_dates_of_its_own_references_frames_that_hold_it
     """rapid_docs decision-reference-dates: a previous detection's ``firstRefMjd`` and
     ``lastRefMjd`` are the earliest and latest of the frames, of the reference its own job named,
     whose footprint holds it: not the frame half a degree away, though it is the oldest. The
-    trigger, whose import job named no reference, carries null. The reference is recorded as read."""
+    trigger, whose import job named no reference, carries null. The reference is listed as read in the
+    manifest, not in job_inputs, where the earlier detection's own difference job names it."""
     conn = connect()
     job, founder, *_ = packet_job(conn, tmp_path)
     live = query(conn, "SELECT run FROM jobs WHERE id = %s", (job,))[0][0]
@@ -608,5 +628,6 @@ def test_a_detection_carries_the_dates_of_its_own_references_frames_that_hold_it
     assert (previous["firstRefMjd"], previous["lastRefMjd"]) == (
         pytest.approx(MJD[1] - 400.0 + half, abs=1e-9), pytest.approx(MJD[1] - 300.0 + half, abs=1e-9))
     recorded = query(conn, "SELECT source_job FROM job_inputs WHERE job = %s AND kind = 'input'"
-                           " AND product = 'refimages' ORDER BY source_job", (job,))
-    assert [j for (j,) in recorded] == sorted([founder, reference])  # the named input, and the one read
+                           " AND product = 'refimages'", (job,))
+    assert recorded == [(founder,)]                                  # the named input
+    assert [r["source_job"] for r in reads_of(conn, job) if r["product"] == "refimages"] == [reference]

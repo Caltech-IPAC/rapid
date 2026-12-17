@@ -37,7 +37,7 @@ send to its run's own topic and nothing else; nothing records a copy, so
 a second copy sends every set again and a consumer keys on the identity.
 
 Each packet of a set is read from the outbox (the container the
-``packets`` index names, through :func:`rapidpipe.foundation.prefix.get`;
+set's index file names, through :func:`rapidpipe.foundation.prefix.get`;
 a download is removed from the cache once read, and a set sent again is
 downloaded again) and sent as one message:
 
@@ -112,6 +112,7 @@ from rapid_alert_packet import schema_id, wire
 
 from rapidpipe.foundation import gate
 from rapidpipe.foundation.prefix import discard, get
+from rapidpipe.foundation.published import alert_index
 from rapidpipe.products import parameters
 
 logger = logging.getLogger(__name__)
@@ -217,12 +218,10 @@ def container_ended(conn, batch_client: Callable[[], Any], jobs: list[int]) -> l
 
 
 def set_index(conn, job: int) -> list[dict]:
-    """One packet set's index rows: ``sid``, ``filename``, ``byte_offset``, ``byte_length``, ``schema_version``.
-
-    Read from the children of ``packets`` the set was filed in (``packets_of``), never the parent.
-    """
-    return _query(conn, "SELECT sid, filename, byte_offset, byte_length, schema_version"
-                        " FROM packets_of(ARRAY[%s]::bigint[]) ORDER BY sid", (job,))
+    """One packet set's alerts by ``sid``, from its index file (:func:`rapidpipe.foundation.published.alert_index`):
+    ``sid``, ``filename``, ``byte_offset``, ``byte_length``, ``schema_version``."""
+    return alert_index(lambda sql, params: _query(conn, sql, params), job,
+                       ("sid", "filename", "byte_offset", "byte_length", "schema_version"))
 
 
 def set_gate(conn, job: int) -> dict | None:
