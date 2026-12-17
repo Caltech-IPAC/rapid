@@ -19,6 +19,13 @@ the packet stage takes from ``[packet] ned_host_selection``, where `dev`
 reads the module constant ``NED_SELECTION_ENABLED``; its default is
 `dev`'s, off.
 
+The departure in the solar-system association (2026-12-16, rapid_docs
+decision-ss-match-uncertainty): a match is judged against an ellipse
+aligned with the object's motion and widened along it by its orbit
+uncertainty, the list is ordered by ``norm_sep`` and reaches 12 arcsec,
+and only a positive source can be a candidate (:func:`ss_candidate`);
+`dev` uses a fixed 0.5 arcsec circle and the nearest within 7.04 arcsec.
+
 KONA: the stage loads `dev`'s nightly predictions JSON
 (``{expid: {designation: [ra, dec, vmag]}}``, `dev`'s
 ``alerts/cli.py:load_kona_predictions``) only when ``[alerts] kona_file`` is
@@ -31,7 +38,6 @@ from typing import Any, Callable
 
 import numpy as np
 
-from rapidpipe.science.alerts.cutouts import STAMP_HALF_WIDTH
 from rapidpipe.science.alerts.records import GaiaMatch, LvsMatch, NedMatch, RefMatch, SSMatch
 
 logger = logging.getLogger(__name__)
@@ -43,22 +49,32 @@ logger = logging.getLogger(__name__)
 
 ROMAN_PIXEL_SCALE_ARCSEC = 0.11  # WFI plate scale [arcsec/pixel]
 
-# Report known objects within the cutout stamp's inscribed circle.
-SS_MATCH_RADIUS_ARCSEC = STAMP_HALF_WIDTH * ROMAN_PIXEL_SCALE_ARCSEC  # ~7.0
+# Report known objects within 12 arcsec, beyond the 129 pixel cutout's corners (10 arcsec),
+# so an object whose orbit uncertainty can put it in the frame is listed; `dev` used the
+# stamp's inscribed circle, STAMP_HALF_WIDTH * ROMAN_PIXEL_SCALE_ARCSEC (7.04). As shipped
+# from [packet] ss_radius_arcsec (rapid_docs decision-ss-match-uncertainty).
+SS_MATCH_RADIUS_ARCSEC = 12.0
 
-# Keep at most this many matches per alert (nearest first).
+# Keep at most this many matches per alert, smallest normSep first.
 SS_MATCH_NMAX = 3
 
-# A match closer than this makes the detection a solar-system candidate
-# (diaSource.isSSCandidate). TODO: tune once KONA runs on real fields;
-# should comfortably exceed the ephemeris + astrometry error budget.
+# The match ellipse (rapid_docs decision-ss-match-uncertainty; `dev` used a fixed 0.5 arcsec
+# circle): half-width SS_CANDIDATE_SEP_ARCSEC across the object's motion, and along it
+# min(hypot(SS_CANDIDATE_SEP_ARCSEC, SS_ALONG_NSIGMA * sigmaAlong), SS_ALONG_CAP_ARCSEC),
+# never less than SS_CANDIDATE_SEP_ARCSEC. A source inside it (normSep <= 1) that is
+# positive is a solar-system candidate (diaSource.isSSCandidate). The multiplier and the cap
+# are [packet] ss_along_nsigma and ss_along_cap_arcsec as shipped.
 SS_CANDIDATE_SEP_ARCSEC = .5
+SS_ALONG_NSIGMA = 3.0
+SS_ALONG_CAP_ARCSEC = 3.0
 
 
 def match_ss_predictions(ra: float, dec: float,
-                         predictions: dict[str, tuple[float, float, float | None]],
+                         predictions: dict[str, tuple],
                          radius_arcsec: float = SS_MATCH_RADIUS_ARCSEC,
-                         n_max: int = SS_MATCH_NMAX) -> list[SSMatch]:
+                         n_max: int = SS_MATCH_NMAX,
+                         along_nsigma: float = SS_ALONG_NSIGMA,
+                         along_cap_arcsec: float = SS_ALONG_CAP_ARCSEC) -> list[SSMatch]:
     """Associate KONA predictions with one detection position.
 
     Parameters
@@ -66,18 +82,29 @@ def match_ss_predictions(ra: float, dec: float,
     ra, dec : float
         Detection position, ICRS [deg].
     predictions : dict
-        ``{designation: (ra_deg, dec_deg, vmag_or_None)}`` for the
-        detection's exposure, as produced by rapid_kona.kona().
+        ``{designation: (ra_deg, dec_deg, vmag_or_None, motion_pa_or_None,
+        sigma_along_or_None)}`` for the detection's exposure
+        (:func:`rapidpipe.science.alerts.kona.predict`); shorter tuples
+        (``dev``'s ``(ra, dec[, vmag])``) are read as having no motion and
+        no uncertainty.
     radius_arcsec : float, optional
         Maximum angular separation to report.
     n_max : int, optional
-        Keep at most this many matches, nearest first.
+        Keep at most this many matches, smallest normSep first.
+    along_nsigma, along_cap_arcsec : float, optional
+        The match ellipse's widening along the motion: its half-length is
+        ``min(hypot(SS_CANDIDATE_SEP_ARCSEC, along_nsigma * sigma_along),
+        along_cap_arcsec)``, never below ``SS_CANDIDATE_SEP_ARCSEC``.
 
     Returns
     -------
     list of SSMatch
-        The nearest predictions within `radius_arcsec`, sorted by
-        separation; empty when none are close enough.
+        The predictions within `radius_arcsec`, sorted by ``norm_sep`` (the
+        separation in units of the match ellipse, ties by separation);
+        empty when none are close enough. A prediction with no motion
+        angle or no ``sigma_along`` has the SS_CANDIDATE_SEP_ARCSEC circle.
+        Not in `dev`, which sorts by separation (rapid_docs
+        decision-ss-match-uncertainty).
     """
     if not predictions:
         return []
@@ -101,15 +128,29 @@ def match_ss_predictions(ra: float, dec: float,
         np.cos(dec0) * np.sin(pdec)
         - np.sin(dec0) * np.cos(pdec) * np.cos(dra))) % 360.0
 
+    # The match ellipse, aligned with each object's motion: along and across it, its
+    # half-length along (widened by the orbit's uncertainty, capped, never below the floor)
+    floor = SS_CANDIDATE_SEP_ARCSEC
+    entries = [predictions[d] for d in desigs]
+    motion = np.array([e[3] if len(e) > 3 and e[3] is not None else np.nan for e in entries], dtype=float)
+    sigma = np.array([e[4] if len(e) > 4 and e[4] is not None else np.nan for e in entries], dtype=float)
+    widen = np.isfinite(motion) & np.isfinite(sigma)
+    half_along = np.where(widen, np.clip(np.hypot(floor, along_nsigma * np.nan_to_num(sigma)),
+                                         floor, max(along_cap_arcsec, floor)), floor)
+    offset = np.radians(pa_deg - np.nan_to_num(motion))
+    along, across = sep_arcsec * np.cos(offset), sep_arcsec * np.sin(offset)
+    norm_sep = np.hypot(along / half_along, across / floor)
+
     keep = np.flatnonzero(sep_arcsec <= radius_arcsec)
-    keep = keep[np.argsort(sep_arcsec[keep])][:n_max]
+    keep = keep[np.lexsort((sep_arcsec[keep], norm_sep[keep]))][:n_max]
     # entry[2] is the predicted V mag; tolerate pre-vmag KONA output, which
     # wrote (ra, dec) 2-tuples
     return [SSMatch(designation=desigs[i],
                     ra=float(pred[i, 0]), dec=float(pred[i, 1]),
                     sep=float(sep_arcsec[i]), pa=float(pa_deg[i]),
-                    predvmag=(entry[2] if len(entry := predictions[desigs[i]]) > 2
-                              else None))
+                    predvmag=(entries[i][2] if len(entries[i]) > 2 else None),
+                    norm_sep=float(norm_sep[i]),
+                    sigma_along=(float(sigma[i]) if np.isfinite(sigma[i]) else None))
             for i in keep]
 
 
@@ -1023,18 +1064,17 @@ def match_gaiacat(ra: Any, dec: Any, catalog: NedCatalog,
 # Per-image passes: `dev`'s provider methods, over plain records
 # ---------------------------------------------------------------------------
 
-def associate_ss(detection: Any, predictions: "dict[str, tuple] | None") -> "list[SSMatch] | None":
-    """`dev`'s ``AlertDataProvider.get_ss_matches`` (providers.py L1898-1934), given the predictions.
+def ss_candidate(matches: "list[SSMatch] | None", positive: bool) -> "bool | None":
+    """``diaSource.isSSCandidate``: a positive source whose first ssMatch is inside its ellipse.
 
-    Sets ``detection.is_ss_candidate`` as a side effect: True when the
-    nearest match is within :data:`SS_CANDIDATE_SEP_ARCSEC`, False when the
-    association ran clean, None when it could not run (no predictions for
-    the exposure). Returns the matches, ``[]``, or None to match.
+    None when the match did not run (``matches`` None), as `dev`'s
+    ``AlertDataProvider.get_ss_matches``; else True when ``positive`` and
+    the first match (the smallest ``norm_sep``, :func:`match_ss_predictions`)
+    has ``norm_sep`` at most 1. A negative source is never a candidate: an
+    asteroid in the reference leaves its hole where it was then, not at the
+    science-time prediction. `dev` flags any source whose nearest match is
+    within 0.5 arcsec (rapid_docs decision-ss-match-uncertainty).
     """
-    if predictions is None:
-        detection.is_ss_candidate = None
+    if matches is None:
         return None
-    matches = match_ss_predictions(detection.ra, detection.dec, predictions)
-    detection.is_ss_candidate = bool(
-        matches and matches[0].sep <= SS_CANDIDATE_SEP_ARCSEC)
-    return matches
+    return bool(positive and matches and matches[0].norm_sep is not None and matches[0].norm_sep <= 1.0)
