@@ -2,7 +2,7 @@
 """The alert schema's parameter registry, ported from `dev`.
 
 Source: `origin/dev`'s ``alerts/param_registry.py`` (Emily Everetts, 07/2026),
-schema 00.07, edited in the rebuild since (schema 00.10); the
+schema 00.07, edited in the rebuild since (schema 00.11); the
 three reliability params (``reliability``, ``reliabilityThreshold``,
 ``reliabilityVersion``) are `dev`'s since rb-port, their sources the
 rebuild's (``[packet]`` for `dev`'s ``[ALERTS]``, ``[difference.rubrat]``
@@ -55,7 +55,7 @@ from typing import Any, Callable, TypeAlias
 
 from rapidpipe.products.filters import RAPID_TO_ROMAN_FILTER_NAMES
 
-VERSION = "00.10"
+VERSION = "00.11"
 
 # Keep for type checking and function hints
 AvroType: TypeAlias = str | list["AvroType"] | dict[str, Any]
@@ -440,9 +440,11 @@ DIA_SOURCE_PARAMS = (
     #                 STUB, "may fold into flags bitmask (spreadsheet: 'flags dict?')"),
     # Param("refFluxFlag",   ["null", "boolean"], "Reference flux measurement failed (stub)",
     #                 STUB, "may fold into flags bitmask (spreadsheet: 'flags dict?')"),
-    Param("isSSCandidate", ["null", "boolean"], "Known solar system object predicted within 0.5 arcsec (null=not run)",
-                    IMPLEMENTED, "computed: KONA predictions within crossmatch.SS_CANDIDATE_SEP_ARCSEC",
-                    attr="is_ss_candidate"), #TODO: tune the separation cut
+    # The match ellipse widened along the motion by the orbit's uncertainty, positive sources only
+    # (00.11, Emily, 2026-12-16; rapid_docs decision-ss-match-uncertainty). Was a 0.5 arcsec circle.
+    Param("isSSCandidate", ["null", "boolean"], "Positive source with a known solar system object within its match ellipse (null=not run)",
+                    IMPLEMENTED, "computed: crossmatch.ss_candidate, the first ssMatch's normSep at most 1",
+                    attr="is_ss_candidate"),
 
     # --- The reference this detection was made against (moved from diaObject, which is
     # filter-independent while a reference is per field and filter, 2026-11-16) ---
@@ -704,6 +706,12 @@ SS_MATCH_PARAMS = (
     # predVMag, not magV: the "pred" says it is a prediction, not a measured magnitude (Emily, 2026-12-09)
     Param("predVMag",      ["null", "float"],  "Predicted V-band magnitude from MPC H/G (null=no catalogued H) [mag]",
                         IMPLEMENTED, _SS_SRC, attr="predvmag"),
+    # 00.11 (Emily, 2026-12-16; rapid_docs decision-ss-match-uncertainty): the match ellipse, 0.5 arcsec
+    # across the motion and min(hypot(0.5, ss_along_nsigma * sigmaAlong), ss_along_cap_arcsec) along it.
+    Param("normSep",       "float",            "Separation in units of the orbit-uncertainty match ellipse (<=1 inside)",
+                        IMPLEMENTED, "computed: crossmatch.match_ss_predictions", attr="norm_sep"),
+    Param("sigmaAlong",    ["null", "float"],  "1-sigma orbit position uncertainty along the object's motion (null=no catalogued uncertainty) [arcsec]",
+                        IMPLEMENTED, "computed: kona.sky_motion, from SBDB's sigma_ma over n", attr="sigma_along"),
 )
 
 
@@ -1004,12 +1012,14 @@ ALERT_PARAMS = (
                                      "reused forced rows calibrated at assembly"),
 
     # --- Solar system -----------------------------------------------------------
-    # KONA predictions: at most 3, nearest first, within 7.04 arcsec as
-    # shipped (the cutout's inscribed circle); empty if none. Null: not run.
+    # KONA predictions: at most 3, smallest normSep first, within 12 arcsec as
+    # shipped (beyond the cutout's corners; 7.04, its inscribed circle, before 00.11);
+    # empty if none. Null: not run.
     Param("ssMatches",          ["null", {"type": "array", "items": "@ssMatch"}],
-                                "Nearest known solar system objects (null=not run)",
-                        IMPLEMENTED, "assemble.assemble_alert() via crossmatch.associate_ss() "
-                                     "([packet] ss_radius_arcsec, ss_max_matches)"),
+                                "Known solar system objects near the source, smallest normSep first (null=not run)",
+                        IMPLEMENTED, "assemble.assemble_alert() via crossmatch.match_ss_predictions() "
+                                     "([packet] ss_radius_arcsec, ss_max_matches, ss_along_nsigma, "
+                                     "ss_along_cap_arcsec)"),
 
     # --- Reference-catalog cross-match -------------------------------------------
     # Reference-image catalog (the field's coadd SExtractor catalog), split

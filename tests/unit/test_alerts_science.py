@@ -64,9 +64,9 @@ def _object_row(object_id, sid, **overrides):
 
 def test_packaged_schema_matches_the_registry():
     assert assemble.schema_problems() == []
-    assert assemble.SCHEMA_VERSION == VERSION == "00.10"
+    assert assemble.SCHEMA_VERSION == VERSION == "00.11"
     schema = assemble.load_schema()
-    assert schema["name"] == "rapid.v00_10.alert"
+    assert schema["name"] == "rapid.v00_11.alert"
 
 
 def test_schema_problems_names_a_drifted_file(tmp_path):
@@ -75,7 +75,7 @@ def test_schema_problems_names_a_drifted_file(tmp_path):
         target = root / path.relative_to(assemble.SCHEMA_ROOT)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(path.read_text())
-    alert = root / "00" / "10" / "rapid.v00_10.alert.avsc"
+    alert = root / "00" / "11" / "rapid.v00_11.alert.avsc"
     data = json.loads(alert.read_text())
     data["fields"] = data["fields"][:-1]
     alert.write_text(json.dumps(data))
@@ -92,7 +92,7 @@ def _copy_packaged_schema(root):
 
 
 def test_gen_schema_reproduces_the_packaged_files_byte_for_byte(tmp_path):
-    """The checked-in 00.10 files are exactly what the writer makes from the registry."""
+    """The checked-in 00.11 files are exactly what the writer makes from the registry."""
     assert gen_schema.generate(schema_root=tmp_path, out=io.StringIO()) is True
     for path in assemble.schema_paths():
         written = tmp_path / path.relative_to(assemble.SCHEMA_ROOT)
@@ -104,15 +104,15 @@ def test_gen_schema_check_flags_a_type_change(tmp_path):
     root = tmp_path / "schema"
     _copy_packaged_schema(root)
     assert gen_schema.main(["--check", "--schema-root", str(root)]) == 0
-    source = root / "00" / "10" / "rapid.v00_10.diaSource.avsc"
+    source = root / "00" / "11" / "rapid.v00_11.diaSource.avsc"
     data = json.loads(source.read_text())
     field = next(f for f in data["fields"] if f["name"] == "ra")
     field["type"] = "float"
     source.write_text(json.dumps(data))
-    assert assemble.schema_problems(root) == ["rapid.v00_10.diaSource.avsc differs from the registry"]
+    assert assemble.schema_problems(root) == ["rapid.v00_11.diaSource.avsc differs from the registry"]
     out = io.StringIO()
     assert gen_schema.generate(schema_root=root, check=True, out=out) is False
-    assert "DIFFERS  rapid.v00_10.diaSource.avsc" in out.getvalue()
+    assert "DIFFERS  rapid.v00_11.diaSource.avsc" in out.getvalue()
     assert '-      "type": "float"' in out.getvalue()
     assert gen_schema.main(["--check", "--schema-root", str(root)]) == 1
 
@@ -215,7 +215,7 @@ def test_assemble_alert_is_devs_packet():
     earlier = _source(2, mjdobs=61200.0, aid=900)
     alert = _alert(prv=[earlier], cutout=b"FITS")
     assert set(alert) == {p.name for p in ALERT_PARAMS if p.status is not NOT_USED}
-    assert alert["schemaVersion"] == "00.10"
+    assert alert["schemaVersion"] == "00.11"
     assert alert["diaObject"]["diaObjectId"] == 900 and "diaObjectId" not in alert["diaSource"]
     assert alert["diaSource"]["isNegative"] is False
     assert alert["diaSource"]["isSSCandidate"] is None
