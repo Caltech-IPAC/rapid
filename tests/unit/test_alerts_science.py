@@ -204,7 +204,7 @@ def _alert(sid=1, *, prv=(), cutout=None, source=None, reliability=(None, None))
     source = source or _source(sid)
     obj = ObjectRecord.from_row(_object_row(900, sid), strict=True)
     ss = None                                        # the solar-system match did not run
-    source.is_ss_candidate = crossmatch.ss_candidate(ss, True)
+    source.is_ss_candidate = crossmatch.ss_candidate(ss)
     return assemble.assemble_alert(source, obj, list(prv), ss_matches=ss, ref_matches=None,
                                    ned_matches=None, cutouts=Cutouts(difference=cutout),
                                    time_proc=61274.0, reliability=reliability,
@@ -415,17 +415,16 @@ def test_an_empty_container_is_a_readable_header():
     assert list(fastavro.reader(io.BytesIO(buf.getvalue()))) == []
 
 
-def test_match_ss_predictions_without_motion_is_the_circle_and_flags_positive_sources():
+def test_match_ss_predictions_without_motion_is_the_circle_and_flags_the_source():
     source = _source(1)
     predictions = {"2026 AB": (269.45, -28.77 + 0.1 / 3600, 18.0),     # `dev`'s (ra, dec, vmag)
                    "far": (270.0, -28.0, None)}
     matches = crossmatch.match_ss_predictions(source.ra, source.dec, predictions)
     assert [m.designation for m in matches] == ["2026 AB"]
     assert matches[0].norm_sep == pytest.approx(0.2) and matches[0].sigma_along is None
-    assert crossmatch.ss_candidate(matches, True) is True
-    assert crossmatch.ss_candidate(matches, False) is False     # a negative source never is
-    assert crossmatch.ss_candidate([], True) is False
-    assert crossmatch.ss_candidate(None, True) is None          # the match did not run
+    assert crossmatch.ss_candidate(matches) is True             # of either sign
+    assert crossmatch.ss_candidate([]) is False
+    assert crossmatch.ss_candidate(None) is None                # the match did not run
 
 
 def _north(arcsec):  # a prediction `arcsec` North of _source(1)
@@ -443,7 +442,7 @@ def test_the_ss_match_ellipse_widens_along_the_motion_by_the_orbit_uncertainty()
     # 1.5" ahead along a northward motion: hypot(0.5, 3 * 0.5) = 1.58" half-length, inside
     m = one(_north(1.5), 0.0, 0.5)
     assert m.norm_sep == pytest.approx(1.5 / np.hypot(0.5, 1.5), rel=1e-4) and m.sigma_along == 0.5
-    assert crossmatch.ss_candidate([m], True) is True
+    assert crossmatch.ss_candidate([m]) is True
     assert one(_north(1.5), 0.0, None).norm_sep == pytest.approx(3.0, rel=1e-4)    # no sigma: the circle
     assert one(_east(1.5), 0.0, 0.5).norm_sep == pytest.approx(3.0, rel=1e-4)      # across: 0.5" stays
     assert one(_north(1.5), None, 0.5).norm_sep == pytest.approx(3.0, rel=1e-4)    # no motion: the circle

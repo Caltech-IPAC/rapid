@@ -23,7 +23,7 @@ The departure in the solar-system association (2026-12-16, rapid_docs
 decision-ss-match-uncertainty): a match is judged against an ellipse
 aligned with the object's motion and widened along it by its orbit
 uncertainty, the list is ordered by ``norm_sep`` and reaches 12 arcsec,
-and only a positive source can be a candidate (:func:`ss_candidate`);
+and a source of either sign inside the ellipse is a candidate (:func:`ss_candidate`);
 `dev` uses a fixed 0.5 arcsec circle and the nearest within 7.04 arcsec.
 
 KONA: the stage loads `dev`'s nightly predictions JSON
@@ -61,8 +61,8 @@ SS_MATCH_NMAX = 3
 # The match ellipse (rapid_docs decision-ss-match-uncertainty; `dev` used a fixed 0.5 arcsec
 # circle): half-width SS_CANDIDATE_SEP_ARCSEC across the object's motion, and along it
 # min(hypot(SS_CANDIDATE_SEP_ARCSEC, SS_ALONG_NSIGMA * sigmaAlong), SS_ALONG_CAP_ARCSEC),
-# never less than SS_CANDIDATE_SEP_ARCSEC. A source inside it (normSep <= 1) that is
-# positive is a solar-system candidate (diaSource.isSSCandidate). The multiplier and the cap
+# never less than SS_CANDIDATE_SEP_ARCSEC. A source inside it (normSep <= 1), of either
+# sign, is a solar-system candidate (diaSource.isSSCandidate). The multiplier and the cap
 # are [packet] ss_along_nsigma and ss_along_cap_arcsec as shipped.
 SS_CANDIDATE_SEP_ARCSEC = .5
 SS_ALONG_NSIGMA = 3.0
@@ -1064,17 +1064,17 @@ def match_gaiacat(ra: Any, dec: Any, catalog: NedCatalog,
 # Per-image passes: `dev`'s provider methods, over plain records
 # ---------------------------------------------------------------------------
 
-def ss_candidate(matches: "list[SSMatch] | None", positive: bool) -> "bool | None":
-    """``diaSource.isSSCandidate``: a positive source whose first ssMatch is inside its ellipse.
+def ss_candidate(matches: "list[SSMatch] | None") -> "bool | None":
+    """``diaSource.isSSCandidate``: the source's first ssMatch is inside its ellipse.
 
     None when the match did not run (``matches`` None), as `dev`'s
-    ``AlertDataProvider.get_ss_matches``; else True when ``positive`` and
-    the first match (the smallest ``norm_sep``, :func:`match_ss_predictions`)
-    has ``norm_sep`` at most 1. A negative source is never a candidate: an
-    asteroid in the reference leaves its hole where it was then, not at the
-    science-time prediction. `dev` flags any source whose nearest match is
+    ``AlertDataProvider.get_ss_matches``; else True when the first match
+    (the smallest ``norm_sep``, :func:`match_ss_predictions`) has
+    ``norm_sep`` at most 1, for a source of either sign: a negative one
+    there is most likely the object's own hole in the reference (a slow
+    mover), no more a transient. `dev` flags a source whose nearest match is
     within 0.5 arcsec (rapid_docs decision-ss-match-uncertainty).
     """
     if matches is None:
         return None
-    return bool(positive and matches and matches[0].norm_sep is not None and matches[0].norm_sep <= 1.0)
+    return bool(matches and matches[0].norm_sep is not None and matches[0].norm_sep <= 1.0)

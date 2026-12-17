@@ -404,7 +404,7 @@
                 "boolean"
             ],
             "default": null,
-            "doc": "Positive source with a known solar system object within its match ellipse (null=not run)"
+            "doc": "Known solar system object predicted within its match ellipse (null=not run)"
         },
         {
             "name": "firstRefMjd",

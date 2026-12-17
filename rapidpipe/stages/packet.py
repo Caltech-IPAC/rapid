@@ -1539,8 +1539,8 @@ def _ss_matches(reader: Any, ra0: float, dec0: float, mjd: float,
     checked, and each trigger associated (:func:`match_ss_predictions`,
     with ``[packet] ss_radius_arcsec``, ``ss_max_matches``,
     ``ss_along_nsigma`` and ``ss_along_cap_arcsec``) and flagged
-    (:func:`ss_candidate`, ``isSSCandidate``: a positive trigger inside its
-    first match's ellipse). The record names the day, its epoch and
+    (:func:`ss_candidate`, ``isSSCandidate``: a trigger of either sign
+    inside its first match's ellipse). The record names the day, its epoch and
     object count, the days from the day's noon to the observation
     (negative when the day is the later), the cone, the number
     predicted in it and the kernel set kete ran on (``[packet]
@@ -1566,7 +1566,7 @@ def _ss_matches(reader: Any, ra0: float, dec0: float, mjd: float,
     for source in sources:
         found = match_ss_predictions(source.ra, source.dec, predictions, radius_arcsec=radius, n_max=n_max,
                                      along_nsigma=nsigma, along_cap_arcsec=cap)
-        source.is_ss_candidate = ss_candidate(found, bool(source.isdiffpos))
+        source.is_ss_candidate = ss_candidate(found)
         matches.append(found)
     record = {"release": day, "epoch_jd": info.get("epoch_jd"), "n_objects": info.get("n_objects"),
               "gap_days": round(mjd + 2400000.5 - noon_jd(day), 3), "mid_time": eph.mid_time, "n_in_cone": len(predictions),
