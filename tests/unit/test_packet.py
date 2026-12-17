@@ -1,6 +1,6 @@
 """The packet stage's assembly (``write_set``) on a synthetic object set and two small images.
 
-Contracts: every record is valid 00.10; a member detected after the
+Contracts: every record is valid 00.11; a member detected after the
 trigger is not a previous detection and is not counted in nDiaSources;
 each index row's offset and length hold exactly its record; the three
 cutouts are (2 half width + 1) pixels square with off-chip pixels zero;
@@ -283,6 +283,9 @@ def test_records_are_valid_and_history_is_bounded_by_the_trigger(tmp_path):
     # the solar-system match: the day before the trigger's date, the predictions in the chip's cone
     assert [(m["designation"], m["predVMag"]) for m in a["ssMatches"]] == [("2024 AB", pytest.approx(23.0))]
     assert a["ssMatches"][0]["sep"] == pytest.approx(0.3, abs=0.01) and a["diaSource"]["isSSCandidate"] is True
+    # 00.11: the day has no sigma_t, so no sigmaAlong and the 0.5" circle: normSep is sep / 0.5
+    assert a["ssMatches"][0]["sigmaAlong"] is None
+    assert a["ssMatches"][0]["normSep"] == pytest.approx(a["ssMatches"][0]["sep"] / 0.5, rel=1e-5)
     # B, 4.7" from A, sees the same object within the 12" radius but is no candidate (the day has
     # no sigma_t, so the 0.5" circle)
     b = records[2]
