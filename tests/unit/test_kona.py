@@ -123,8 +123,8 @@ class Jpl:
 
 def table(*objects) -> bytes:
     """An orbit table as JPL answers: ``objects`` are ``(designation, ra, dec)``."""
-    return json.dumps({"fields": ["pdes", "H", "G", "ra", "dec"],
-                       "data": [[d, 11.0, 0.15, ra, dec] for d, ra, dec in objects]}).encode()
+    return json.dumps({"fields": ["pdes", "H", "G", "sigma_ma", "n", "ra", "dec"],
+                       "data": [[d, 11.0, 0.15, 2e-4, 0.25, ra, dec] for d, ra, dec in objects]}).encode()
 
 
 def l2_header(cards=EPHEMERIS) -> fits.Header:
@@ -277,10 +277,20 @@ def test_days_and_epochs():
 def test_predict_gives_the_objects_in_the_cone_with_their_hg_magnitude():
     day_states = [fakekete.State(d, None, fakekete.Vector((1, 0, 0), ra=ra, dec=dec), fakekete.Vector((0, 0, 0)))
                   for d, ra, dec in (("2024 AB", 10.0, 5.0), ("433", 10.1, 5.05), ("far", 40.0, 5.0))]
-    hg = {"2024 AB": (18.0, math.nan), "433": (math.nan, 0.2)}
+    hg = {"2024 AB": (18.0, math.nan, math.nan), "433": (math.nan, 0.2, 1e-3)}
     eph = kona.ephemeris_from_header(l2_header())
     found = kona.predict(day_states, hg, eph, 10.0, 5.0, radius_deg=0.15)
     assert found == {"2024 AB": (10.0, 5.0, 23.0), "433": (10.1, 5.05, None)}   # no H: no magnitude
+
+
+def test_sigma_t_is_the_mean_anomaly_sigma_over_the_mean_motion():
+    assert kona.sigma_t_days(2e-4, 0.5) == pytest.approx(4e-4)
+    assert kona.sigma_t_days(0.0, 0.25) == 0.0
+    for sigma_ma, n in ((math.nan, 0.5), (2e-4, math.nan), (None, 0.5), (2e-4, 0.0), (2e-4, -0.1),
+                        (-1e-4, 0.5), ("", 0.5), (math.inf, 0.5)):
+        assert math.isnan(kona.sigma_t_days(sigma_ma, n)), (sigma_ma, n)   # missing, open orbit or bad
+    fields = kona.ORBITS_URL.split("fields=", 1)[1].split("&", 1)[0].split(",")
+    assert {"sigma_ma", "n"} <= set(fields)
 
 
 def test_the_reader_lists_the_days_picks_one_by_date_and_loads_its_files(tmp_path):
@@ -296,6 +306,7 @@ def test_the_reader_lists_the_days_picks_one_by_date_and_loads_its_files(tmp_pat
     states, hg, record = reader.load("20271007")
     assert [s.desig for s in states] == ["433", "2024 AB"] and hg["2024 AB"][0] == 18.0
     assert math.isnan(hg["433"][1]) and record["epoch_jd"] == 2461685.5 and reader.n_reads == 1
+    assert all(math.isnan(v[2]) for v in hg.values())    # a day written before sigma_t was kept
     assert kona.read_days(str(root)) == ["20271005", "20271007"]
     with pytest.raises(ValueError, match="no day"):
         kona.SsReader((tmp_path / "empty").as_uri())
@@ -310,6 +321,8 @@ def test_ingest_day_writes_the_states_the_hg_table_and_the_record(tmp_path, monk
         desig = ["433", "2024 AB", "-146 P1"]
         H = [11.0, float("nan"), float("nan")]
         G = [0.15, float("nan"), float("nan")]
+        sigma_ma = [2e-4, float("nan"), 1.0]         # deg; JPL gives no sigma for 2024 AB
+        n = [0.5, 0.2, float("nan")]                 # deg/d
         ra = [10.0, 12.0, 14.0]
         dec = [5.0, 5.0, 5.0]
         jd = [fakekete.EPOCH_JD, fakekete.EPOCH_JD, 1667909.5]   # an ancient comet: outside the kernels
@@ -322,7 +335,8 @@ def test_ingest_day_writes_the_states_the_hg_table_and_the_record(tmp_path, monk
     assert json.loads((tmp_path / "ss" / "20271007" / kona.SS_INFO).read_text()) == record
     reader = kona.SsReader(str(tmp_path / "ss"))
     states, hg, _ = reader.load("20271007")
-    assert [s.desig for s in states] == ["433", "2024 AB"] and hg["433"] == (11.0, 0.15)
+    assert [s.desig for s in states] == ["433", "2024 AB"] and hg["433"] == (11.0, 0.15, pytest.approx(4e-4))
+    assert math.isnan(hg["2024 AB"][2])                         # no sigma_ma: no sigma_t
     # a day already written is left as it is (the bucket seals a release create-once)
     Orbits.desig = ["433"]
     assert kona.ingest_day(str(tmp_path / "ss"), "20271007", **INGEST) == record
@@ -452,7 +466,8 @@ def test_a_days_files_are_conditional_creates_as_the_sealed_bucket_requires(tmp_
     calls = []
     monkeypatch.setattr(Store, "put_bytes", lambda self, rel, data, create_once=False: calls.append((rel, create_once)))
     monkeypatch.setattr(fakekete.horizons, "fetch_known_orbit_data",
-                        staticmethod(lambda: type("O", (), {"desig": [], "H": [], "G": [], "ra": [], "dec": []})()))
+                        staticmethod(lambda: type("O", (), {"desig": [], "H": [], "G": [], "sigma_ma": [], "n": [],
+                                                            "ra": [], "dec": []})()))
     kona.ingest_day(str(tmp_path / "ss"), "20271008", **INGEST)
     assert calls == [(f"20271008/{kona.STATES_NAME}", True), (f"20271008/{kona.HG_NAME}", True),
                      (f"20271008/{kona.SS_INFO}", True)]
