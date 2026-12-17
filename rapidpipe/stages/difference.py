@@ -2051,6 +2051,8 @@ def _run_sfft(*, kit, work_dir, settings, seed, science_image_filename,
              "negative": (detection_negative.replace(".fits", ".txt"), diffimage_negative)},
             uncertainty_image=diffimage_unc, psf_image=fit_psf or names["diffpsf"],
             science=filename_bkg_subbed_science_image, reference=gainmatched_reference)
+        if catalogs.xsources is not None:
+            catalogs.files += catalogs.xsources["files"]
     return names, catalogs
 
 
@@ -2082,14 +2084,17 @@ def _xsources_columns(kit, work_dir: Path, settings: dict[str, Any], rb, signs: 
         ``catalogs`` and ``extra`` by sign (:func:`xsources.extra_columns`,
         ``rb_score`` and ``rb_label`` added when scored), ``fitted`` and
         ``scored`` counts by sign, each scored sign's :func:`_score_rb` summary
-        as ``rb``, the image's ``naxis`` and the ``seconds``; None when neither
-        sign's catalog was made. A sign with no catalog reads no rows.
+        as ``rb``, the image's ``naxis``, the ``seconds`` and ``files``, the
+        Parquet copies written; None when neither sign's catalog was made. A
+        sign with no catalog reads no rows. Each made catalog gets its extra
+        columns appended (:func:`xsources.append_catalog_columns`) and its
+        Parquet copy (:func:`xsources.catalog_parquet`).
     """
     start = time.perf_counter()
     error = fits.getdata(work_dir / uncertainty_image, 0)
     psf_data, psf_header = fits.getdata(work_dir / psf_image, 0, header=True)
     oversampling = psfmodel.oversampling(psf_header)
-    out: dict[str, Any] = {"catalogs": {}, "extra": {}, "fitted": {}, "scored": {}, "rb": {}}
+    out: dict[str, Any] = {"catalogs": {}, "extra": {}, "fitted": {}, "scored": {}, "rb": {}, "files": []}
     read = {sign: xsources.read_catalog(work_dir / name) for sign, (name, _) in signs.items()
             if (work_dir / name).exists()}
     if not read:
@@ -2117,6 +2122,12 @@ def _xsources_columns(kit, work_dir: Path, settings: dict[str, Any], rb, signs: 
         out["catalogs"][sign] = catalog
         out["extra"][sign] = extra
         out["naxis"] = (data.shape[1], data.shape[0])
+        if sign in read:
+            # Every source, before the prefilter, as dev's catalog holds them; the Parquet copy beside it.
+            xsources.append_catalog_columns(work_dir / catalog_name, extra)
+            parquet = catalog_name.replace(".txt", ".parquet")
+            pq.write_table(xsources.catalog_parquet(catalog, extra), work_dir / parquet)
+            out["files"].append(parquet)
     out["seconds"] = round(time.perf_counter() - start, 3)
     return out
 
