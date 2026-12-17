@@ -230,7 +230,7 @@ from rapidpipe.science.alerts.assemble import (
 from rapidpipe.science.alerts.crossmatch import (
     GAIA_DEFAULT_REF_EPOCH, GAIA_PM_MAX_ARCSEC_PER_YEAR, NED_CONE_SLACK_ARCSEC, SS_CANDIDATE_SEP_ARCSEC,
     build_gaiacat, build_lvscat, build_nedcat, epoch_offset_years, load_refcat, match_gaiacat,
-    match_lvscat, match_nedcat, match_refcat, match_ss_predictions)
+    match_lvscat, match_nedcat, match_refcat, match_ss_predictions, ss_candidate)
 from rapidpipe.science.alerts.kona import (
     ephemeris_from_header, l2_primary_header, noon_jd, predict, use_kernels)
 from rapidpipe.science.catalogs.readers import CATALOG_KINDS, catalog_reader, cone_of_corners
@@ -1536,8 +1536,11 @@ def _ss_matches(reader: Any, ra0: float, dec0: float, mjd: float,
     oldest day when every day is later), its states moved to the trigger
     image's midpoint (its ``midpointMjd``) with the observatory state from
     the L2 primary header's ephemeris, the chip's cone
-    checked, and each trigger associated (:func:`associate_ss`, which
-    marks ``isSSCandidate``). The record names the day, its epoch and
+    checked, and each trigger associated (:func:`match_ss_predictions`,
+    with ``[packet] ss_radius_arcsec``, ``ss_max_matches``,
+    ``ss_along_nsigma`` and ``ss_along_cap_arcsec``) and flagged
+    (:func:`ss_candidate`, ``isSSCandidate``: a positive trigger inside its
+    first match's ellipse). The record names the day, its epoch and
     object count, the days from the day's noon to the observation
     (negative when the day is the later), the cone, the number
     predicted in it and the kernel set kete ran on (``[packet]
@@ -1556,10 +1559,14 @@ def _ss_matches(reader: Any, ra0: float, dec0: float, mjd: float,
     eph = ephemeris_from_header(l2_primary_header(image.l2), image.midpoint)   # predicted at midpointMjd
     predictions = predict(states, hg, eph, ra0, dec0, float(settings["ss_cone_radius_deg"]))
     radius, n_max = float(settings["ss_radius_arcsec"]), int(settings["ss_max_matches"])
+    # A body without the ellipse's keys predates it (2026-12-16): the 0.5 arcsec circle, as it ran.
+    nsigma = float(settings.get("ss_along_nsigma", 0.0))
+    cap = float(settings.get("ss_along_cap_arcsec", SS_CANDIDATE_SEP_ARCSEC))
     matches = []
     for source in sources:
-        found = match_ss_predictions(source.ra, source.dec, predictions, radius_arcsec=radius, n_max=n_max)
-        source.is_ss_candidate = bool(found and found[0].sep <= SS_CANDIDATE_SEP_ARCSEC)
+        found = match_ss_predictions(source.ra, source.dec, predictions, radius_arcsec=radius, n_max=n_max,
+                                     along_nsigma=nsigma, along_cap_arcsec=cap)
+        source.is_ss_candidate = ss_candidate(found, bool(source.isdiffpos))
         matches.append(found)
     record = {"release": day, "epoch_jd": info.get("epoch_jd"), "n_objects": info.get("n_objects"),
               "gap_days": round(mjd + 2400000.5 - noon_jd(day), 3), "mid_time": eph.mid_time, "n_in_cone": len(predictions),
