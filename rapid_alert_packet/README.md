@@ -43,9 +43,13 @@ left off. Clients that share a group share the alerts out between them,
 each alert going to one of them, so run two clients under one group to
 split the work. Your groups are yours alone: you may use any group name
 that begins with your username and a hyphen, and no other. The file sets
-one, `<username>-main`; to read the whole stream a second time, say for
-testing, give another client a different name of that form, such as
-`<username>-test`.
+one, `<username>-main`.
+
+To read the stream again you do not need another group: rewind the one
+you have, by seeking your client to the beginning. In `confluent-kafka`
+that is an `on_assign` callback given to `subscribe` (below); in
+`kafka-python` it is `consumer.seek_to_beginning()`. A second group, such
+as `<username>-test`, is for a second reader that keeps its own place.
 
 Keep it readable by you only (`chmod 600 rapid.properties`) and out of
 version control. To check the connection before writing any code, with
@@ -61,10 +65,16 @@ from rapid_alert_packet import deserialize_alert, read_cutout
 
 with open("rapid.properties") as lines:
     config = dict(line.strip().split("=", 1) for line in lines if "=" in line and not line.startswith("#"))
-config["auto.offset.reset"] = "earliest"     # a new group starts from the oldest alert kept
+config["auto.offset.reset"] = "earliest"     # a group with no place yet starts from the oldest alert kept
 
 consumer = Consumer(config)
 consumer.subscribe(["<topic>"])
+# To read again from the start, under the same group:
+#     def rewind(consumer, partitions):
+#         for partition in partitions:
+#             partition.offset = OFFSET_BEGINNING      # from confluent_kafka import OFFSET_BEGINNING
+#         consumer.assign(partitions)
+#     consumer.subscribe(["<topic>"], on_assign=rewind)
 try:
     while True:
         message = consumer.poll(10.0)
