@@ -287,8 +287,7 @@ def job_table_failures(j: dict) -> tuple[list[str], int, int]:
         if not (reconcile and reconcile["reconciled"]):
             continue
         # Founded objects the publisher attached elsewhere are not rows; their memberships moved.
-        stored = {r[ident] for r in q(f"SELECT {ident} FROM {objects}_of(ARRAY[%s]::bigint[])",
-                                      (j["id"],))}
+        stored = {r[ident] for r in q(f"SELECT {ident} FROM {objects} WHERE job = %s", (j["id"],))}
         gone = set(pq.read_table(parquet[objects], columns=[ident]).column(ident).to_pylist()) - stored
         members = pq.read_table(parquet[memberships], columns=["object_job", ident]).to_pylist()
         moved = sum(1 for m in members if m["object_job"] == j["id"] and m[ident] in gone)
