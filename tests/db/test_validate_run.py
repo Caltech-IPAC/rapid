@@ -12,7 +12,8 @@ it, a failure naming the reading job when the producer declares nothing, and
 a failure when the producer holds rows the input does not resolve to.
 ``check.py``'s ``tables`` on a sample of a run's published jobs examines
 that many of them and reads ``sample passed``, never ``passed``; on every
-job it reads ``passed``. Run by foundation.yml against database/schema.sql.
+job it reads ``passed``. ``tables`` passes a job whose founded objects the
+publisher attached to others' since its read. Run by foundation.yml against database/schema.sql.
 """
 
 from __future__ import annotations
@@ -25,7 +26,8 @@ from pathlib import Path
 from rapidpipe.foundation import change, create_job, create_run, publish
 from rapidpipe.foundation.prefix import local_path
 from tests.db.foundation_helpers import (
-    DATASET, NOV4, SURVEY, new_job, register_datasets, source_rows, write_attempt)
+    DATASET, NOV4, SURVEY, new_job, new_run, register_datasets, source_rows, write_attempt)
+from tests.db.test_publish import _member, _x_attempt, _xmember
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
@@ -162,3 +164,24 @@ def test_check_tables_on_a_sample_reads_sample_passed_and_on_every_job_passed(co
         full = check.perform(check.BY_NAME["tables"], run, None, None, {})
     assert (sample.state, sample.examined, sample.of, sample.first_failure) == ("sample passed", 1, 3, None)
     assert (full.state, full.examined, full.of) == ("passed", 3, 3)
+
+
+def test_tables_passes_a_job_whose_founded_objects_were_attached_to_anothers(connect, tmp_path, monkeypatch):
+    """A and B founded an object and an xobject at one star, A published first: B's files hold one row more of
+    each than the tables, which its recorded reconcile accounts for."""
+    conn = connect()
+    run = new_run(conn)
+    a, b = new_job(conn, run), new_job(conn, run)
+    for job, at in ((a, 10.0), (b, 10.00005)):
+        here = {"ra0": at, "dec0": -5.0}
+        publish(conn, job, 1, _x_attempt(tmp_path, job, [{"aid": job, **here}], [_member(job, job, job, 1)],
+                                         [{"xaid": job, **here}], [_xmember(job, job, job, 1)], [], [1]))
+    with conn.cursor() as cur:
+        cur.execute("SELECT manifest->'reconcile'->'reconciled', manifest->'xreconcile'->'reconciled'"
+                    " FROM jobs WHERE id = %s", (b,))
+        assert cur.fetchone() == (1, 1)
+    conn.commit()
+
+    (row,) = _validate(monkeypatch, conn).q("SELECT id, manifest FROM jobs WHERE id = %s", (b,))
+    failures, _, _ = validate_run.job_table_failures(row)
+    assert failures == []
