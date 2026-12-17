@@ -64,6 +64,13 @@ class Vector:
     def __sub__(self, other: "Vector") -> "Vector":
         return Vector([a - b for a, b in zip(self.xyz, other.xyz)], self.frame, self._ra, self._dec)
 
+    def __iter__(self):
+        return iter(self.xyz)
+
+    @property
+    def r(self) -> float:
+        return sum(v * v for v in self.xyz) ** 0.5
+
     @property
     def as_equatorial(self) -> "Vector":
         return self

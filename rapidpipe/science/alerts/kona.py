@@ -503,26 +503,65 @@ def day_to_read(days: list[str], mjd: float) -> str:
 # The per-exposure step
 # ---------------------------------------------------------------------------
 
+#: Radians to arcseconds.
+_RAD_TO_ARCSEC = 180.0 / math.pi * 3600.0
+
+
+def sky_motion(ra: float, dec: float, delta: float, v_obj: Any, v_rel: Any,
+               sigma_t: float) -> tuple[float | None, float | None]:
+    """An object's direction of motion on the sky and its along-track position sigma.
+
+    ``ra``, ``dec`` (deg) and ``delta`` (au) place the object as the
+    observer sees it; ``v_obj`` is its heliocentric velocity and ``v_rel``
+    its velocity relative to the observer, both equatorial (au/d, three
+    components). Returns the position angle of the motion, East of North
+    (deg, None when the object does not move across the line of sight), and
+    ``sigmaAlong`` (arcsec): the object's velocity across the line of sight
+    times ``sigma_t`` (days), over ``delta``. None when ``sigma_t`` is not
+    finite (:func:`sigma_t_days`) or ``delta`` is not positive.
+    """
+    a, d = math.radians(ra), math.radians(dec)
+    los = (math.cos(d) * math.cos(a), math.cos(d) * math.sin(a), math.sin(d))
+    east = (-math.sin(a), math.cos(a), 0.0)
+    north = (-math.sin(d) * math.cos(a), -math.sin(d) * math.sin(a), math.cos(d))
+
+    def dot(u: Any, v: Any) -> float:
+        return sum(float(x) * float(y) for x, y in zip(u, v))
+
+    me, mn = dot(v_rel, east), dot(v_rel, north)
+    motion_pa = math.degrees(math.atan2(me, mn)) % 360.0 if (me or mn) else None
+    if not (math.isfinite(sigma_t) and delta > 0):
+        return motion_pa, None
+    radial = dot(v_obj, los)
+    v_perp = math.sqrt(max(dot(v_obj, v_obj) - radial * radial, 0.0))
+    return motion_pa, v_perp * sigma_t / delta * _RAD_TO_ARCSEC
+
+
 def predict(states: list, hg: dict[str, tuple[float, float, float]], eph: Ephemeris, ra: float, dec: float,
-            radius_deg: float = CONE_RADIUS_DEG) -> dict[str, tuple[float, float, float | None]]:
-    """`dev`'s per-image loop: ``{designation: (ra, dec, vmag)}`` of the objects in the cone.
+            radius_deg: float = CONE_RADIUS_DEG) -> dict[str, tuple]:
+    """`dev`'s per-image loop: ``{designation: (ra, dec, vmag, motion_pa, sigma_along)}`` in the cone.
 
     ``states`` are a day's propagated states, moved by n-body to the
     exposure mid-time; the cone of ``radius_deg`` about ``(ra, dec)`` is
     checked from the observer :func:`observer_state` places. ``vmag`` is
     the HG model's apparent V, None without an H or beyond the model's
-    phase range.
+    phase range. ``motion_pa`` and ``sigma_along`` are :func:`sky_motion`'s,
+    from the object's ``sigma_t`` in ``hg`` (not in `dev`, rapid_docs
+    decision-ss-match-uncertainty).
     """
     k = _kete()
     observer, image_time = observer_state(eph)
     fov = k.fov.ConeFOV(k.Vector.from_ra_dec(float(ra), float(dec)), float(radius_deg), observer)
     current = k.propagate_n_body(states, image_time.jd)
     visible = k.fov_state_check(current, [fov])
-    found: dict[str, tuple[float, float, float | None]] = {}
+    found: dict[str, tuple] = {}
     for seen in visible:
         for state in seen.states:
             vec = (state.pos - seen.fov.observer.pos).as_equatorial
-            h_mag, g_param, _sigma_t = hg.get(str(state.desig), (math.nan, math.nan, math.nan))
+            h_mag, g_param, sigma_t = hg.get(str(state.desig), (math.nan, math.nan, math.nan))
+            motion_pa, sigma_along = sky_motion(
+                float(vec.ra), float(vec.dec), float(vec.r), list(state.vel.as_equatorial),
+                list((state.vel - seen.fov.observer.vel).as_equatorial), float(sigma_t))
             if math.isnan(g_param):
                 g_param = DEFAULT_G_PARAM
             vmag = None
@@ -531,7 +570,7 @@ def predict(states: list, hg: dict[str, tuple[float, float, float]], eph: Epheme
                                               h_mag=h_mag, g_param=g_param)
                 if not math.isfinite(vmag):
                     vmag = None
-            found[str(state.desig)] = (float(vec.ra), float(vec.dec), vmag)
+            found[str(state.desig)] = (float(vec.ra), float(vec.dec), vmag, motion_pa, sigma_along)
     return found
 
 
@@ -588,4 +627,4 @@ def read_days(location: str) -> list[str]:
 __all__ = ["CONE_RADIUS_DEG", "DEFAULT_G_PARAM", "Ephemeris", "HG_NAME", "KernelSetError", "ORBITS_URL",
            "SS_INFO", "SS_RELEASE", "STATES_NAME", "SsReader", "day_of", "day_to_read", "days_of",
            "ephemeris_from_header", "fetch_orbit_table", "ingest_day", "l2_primary_header", "noon_jd",
-           "observer_state", "predict", "read_days", "sigma_t_days", "stage_kernels", "use_kernels"]
+           "observer_state", "predict", "read_days", "sigma_t_days", "sky_motion", "stage_kernels", "use_kernels"]
