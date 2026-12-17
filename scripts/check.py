@@ -248,8 +248,7 @@ Outcome = tuple[int, int | None, list[str], str | None]
 
 PACKET_SETS = ("SELECT j.id, coalesce((j.manifest -> 'packet' ->> 'forced_rows')::bigint, 0) AS forced_rows"
                " FROM jobs j WHERE j.run = %s AND j.stage = 'packet' AND j.state = 'published'")
-BOUND = (" AND EXISTS (SELECT 1 FROM official o JOIN job_fields f ON f.job = o.job AND f.parent = 'packets'"
-         " WHERE o.job = j.id AND o.closed_at IS NULL AND o.product = 'packets')")
+BOUND = " AND EXISTS (SELECT 1 FROM packets_official p WHERE p.job = j.id AND p.npackets > 0)"
 
 
 def packet_sets(run: int, bound: bool = False) -> list[int]:
@@ -369,8 +368,8 @@ CHECKS = (
           " an hour at run 298's size)", "jobs", None, run_lineage),
     Check("counts", "the run has jobs and none is failed, launched or running", "the run's rows in every"
           " table, counted (about an hour at run 298's size)", "jobs", None, run_counts),
-    Check("tables", "every published job's Parquet outputs equal its table rows in count and its manifest's"
-          " checksums, and no table holds rows the job did not declare", "the jobs' Parquet bytes, the"
+    Check("tables", "every published job's Parquet outputs hold the rows its stage made at its manifest's"
+          " checksums, its tables the rows selected of them, and no table rows the job did not declare", "the jobs' Parquet bytes, the"
           " packet sets' forced.parquet most of it (100 jobs: about 2 minutes at run 298's size)",
           "published jobs", 100, run_tables),
     Check("packets", "every packet's locator decodes to its record, of its recorded source set, its trigger"

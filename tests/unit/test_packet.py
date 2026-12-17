@@ -1012,13 +1012,18 @@ class _NoReads:
 
 
 def test_forced_rows_kept_out_of_the_database_are_not_declared_nor_reused():
-    """Off, ``forced`` is not a declared table, so the publisher loads no row of it, and no stored
-    row is read for reuse; on (and absent, as in a body stored before the key), both happen."""
+    """Off, ``forced`` is declared as a file alone, so the publisher loads no row of it, and no stored
+    row is read for reuse; on (and absent, as in a body stored before the key), both happen. The
+    alerts' index and the catalog matches are files alone either way."""
     off = {"forced_in_database": False}
-    assert [t for t, _ in packet_outputs(off)] == ["packets", "external"]
+    def split(packet):
+        outputs = packet_outputs(packet)
+        return [o[0] for o in outputs if o[2:] == ()], [o[0] for o in outputs if o[2:] == (False,)]
+
+    assert split(off) == (["packets"], ["packet_index", "forced", "external"])
     assert reuse_read(_NoReads(), off, [1], [7], [101], [11]) == ({}, {})
     for on in ({"forced_in_database": True}, {}):
-        assert [t for t, _ in packet_outputs(on)] == ["packets", "forced", "external"]
+        assert split(on) == (["packets", "forced"], ["packet_index", "external"])
         with pytest.raises(AssertionError, match="read"):
             reuse_read(_NoReads(), on, [1], [7], [101], [11])
 

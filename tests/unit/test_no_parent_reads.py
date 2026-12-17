@@ -1,7 +1,7 @@
 """No pipeline code, operator script or named query reads a parent of child tables.
 
 ``sources`` and ``xsources`` keep their rows in child tables by date and SCA, and
-``objects``, ``memberships``, ``xobjects``, ``xmemberships``, ``packets`` and ``forced``
+``objects``, ``memberships``, ``xobjects``, ``xmemberships`` and ``forced``
 theirs in child tables by field
 (``database/schema.sql``); a read of a parent or its ``_official`` view visits every
 child. The pipeline reads a set's child by name (``rapidpipe.foundation.children``), SQL
@@ -19,7 +19,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 #: A FROM or JOIN of a parent or its view, not of a child (``sources_20261104_8``) or a function.
-PARENT_READ = re.compile(r'\b(?:FROM|JOIN)\s+"?(?:x?sources|x?objects|x?memberships|packets|forced)'
+PARENT_READ = re.compile(r'\b(?:FROM|JOIN)\s+"?(?:x?sources|x?objects|x?memberships|forced)'
                          r'(?:_official)?"?(?=[\s;)"]|$)', re.I)
 READERS = sorted([*REPO.glob("rapidpipe/**/*.py"), *REPO.glob("scripts/*.py"),
                   REPO / "database" / "queries.sql"])
@@ -38,9 +38,9 @@ def test_no_reader_queries_a_parent_of_child_tables(path):
     ("FROM xsources_official", True), ('FROM "sources" s', True),
     ("FROM sources_of(ARRAY[1]) s", False), ('FROM "sources_20261104_8" s', False),
     ("FROM xsources_20261104_18", False), ("FROM memberships m", True),
-    ("JOIN objects o ON", True), ("FROM packets_official p", True), ("FROM forced f", True),
+    ("JOIN objects o ON", True), ("FROM packets_official p", False), ("FROM forced f", True),
     ("FROM objects_official_in(ARRAY[1]) o", False), ("FROM memberships_of(ARRAY[1]) m", False),
-    ("FROM packets_in(ARRAY[1]) p", False), ('FROM "forced_1234" f', False),
+    ('FROM "forced_1234" f', False),
     ("FROM job_fields f", False), ("FROM xobjects o", True), ("JOIN xmemberships_official m", True),
     ("FROM xobjects_in(ARRAY[1]) o", False), ("FROM xmemberships_of(ARRAY[1]) m", False),
     ("FROM xobjects_official_in(ARRAY[1]) o", False)])

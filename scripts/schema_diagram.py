@@ -43,7 +43,7 @@ GROUPS = {
     "refimages": ["refimages", "refimimages", "refimcatalogs", "refimmeta"],
     "diffimages": ["diffimages", "diffimmeta"],
     "sources": ["sources", "xsources", "memberships", "objects", "xmemberships", "xobjects"],
-    "packets": ["packets", "forced", "external"],
+    "packets": ["packets", "forced"],
 }
 #: References the code follows that the schema does not declare:
 #: (table, column, referenced table, referenced column).
@@ -59,13 +59,9 @@ CONVENTION = [
     ("memberships", "sid", "sources", "sid"),
     ("xmemberships", "xaid", "xobjects", "xaid"),
     ("xmemberships", "xsid", "xsources", "xsid"),
-    ("packets", "aid", "objects", "aid"),
-    ("packets", "sid", "sources", "sid"),
     ("forced", "aid", "objects", "aid"),
     ("forced", "rid", "l2files", "rid"),
     ("forced", "pid", "diffimages", "pid"),
-    ("external", "sid", "sources", "sid"),
-    ("external", "catalog_job", "catalogs", "job"),
 ]
 TYPES = [
     (r"double precision", "float8"),

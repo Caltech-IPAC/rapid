@@ -16,10 +16,15 @@ jobs of ``--run``:
   rows and bindings apart, and not resolved; every ``expects`` binding names
   its product and key.
 - ``tables``: the run has a published job; every published job's declared
-  Parquet outputs hold as many rows as its table rows, match their manifest
-  checksums, and no table holds rows of the job that it did not declare.
-- ``packets``: every packet set of the run decodes, by its index, to the
-  records of its sid, object and trigger, its source set is its recorded
+  Parquet outputs hold the rows its stage made and match their manifest
+  checksums; the tables hold as many rows of the job as the manifest says
+  the database takes of each file (all, a selection, or none of a product
+  kept only as a file), and none it did not declare; and the reads its
+  ``manifest.json`` lists that ``job_inputs`` keeps
+  (``rapidpipe.foundation.publish.recorded_reads``) are there.
+- ``packets``: every packet set of the run has the alerts its row counts and
+  ``set_alerts`` (``schema.sql``) answers for it, trigger and object alike, and
+  decodes, by its index file, to the records of its sid, object and trigger, its source set is its recorded
   input and its trigger a member of the object, every history detection
   precedes the trigger, ``nDiaSources`` counts the object's members in the
   source sets the job recorded reading, at or before the trigger, every cutout
@@ -91,7 +96,9 @@ import pyarrow.parquet as pq
 from rapid_alert_packet import read_cutout
 
 from rapidpipe.db.connection import connect
+from rapidpipe.foundation import published
 from rapidpipe.foundation.prefix import discard, get
+from rapidpipe.foundation.publish import recorded_reads
 from rapidpipe.products import storage
 from rapidpipe.science.alerts.param_registry import dia_source_id
 
@@ -106,27 +113,19 @@ KEYS = {
     "packets": ("dataset", "expid", "sca", "fid"),
     "refimages": ("dataset", "field", "fid"),
     "psfs": ("dataset", "psf_set", "fid", "sca", "kind"),
-    "objects": ("dataset", "field"),
-    "xobjects": ("dataset", "field"),
     "catalogs": ("dataset", "name", "version"),
 }
-#: Products whose input rows may name part of their rows' key: a difference job's catalogue read is
-#: one row per founding job keyed by the dataset alone (rapid_docs decision-catalog-reads-by-job), and
-#: rows recorded before it name the field too, so such a row resolves to a row whose key contains it.
-PARTIAL_INPUT_KEYS = frozenset({"objects", "xobjects"})
 TABLES = ("exposures", "l2files", "refimages", "refimimages", "refimcatalogs", "refimmeta", "diffimages",
           "diffimmeta", "psfs", "sources", "xsources", "objects", "memberships", "xobjects", "xmemberships",
-          "packets", "forced", "external", "catalogs")
+          "packets", "forced", "catalogs")
 #: Tables whose rows live in child tables, read through <table>_of(jobs) (schema.sql), never the
 #: parent, a read of which visits every child (rapid_docs decisions.md, children-reads).
-CHILD_TABLES = ("sources", "xsources", "objects", "memberships", "xobjects", "xmemberships", "packets",
-                "forced")
+CHILD_TABLES = ("sources", "xsources", "objects", "memberships", "xobjects", "xmemberships", "forced")
 #: The jobs of the run ``%(run)s`` names, as the bigint[] ``rows_of`` takes.
 RUN_JOBS = "ARRAY(SELECT id FROM jobs WHERE run = %(run)s)"
-#: the child tables' other columns naming a job
+#: the tables' other columns naming a job
 JOB_COLUMNS = {"memberships": ("source_job", "object_job"), "xmemberships": ("source_job", "object_job"),
-               "packets": ("object_job", "source_job"),
-               "external": ("source_job", "catalog_job")}
+               "packets": ("source_job",)}
 FORCED_COMPARED = ("forced_id", "psf_flux", "psf_fluxerr", "science_flux", "science_fluxerr", "flags",
                    "time_proc", "x", "y", "ra", "dec", "pid")
 
@@ -198,12 +197,7 @@ def report(name: str, failures: list[str], detail: str, t0: float) -> bool:
 
 
 def read_output(job: int, table: str):
-    (row,) = q("SELECT manifest FROM jobs WHERE id = %s", (job,))
-    prefix = row["manifest"]["prefix"].rstrip("/") + "/"
-    if table == "forced":                        # written by every set, declared only when loaded
-        return pq.read_table(fetch(prefix + "forced.parquet"))
-    (out,) = [o for o in row["manifest"]["outputs"] if o["table"] == table]
-    return pq.read_table(fetch(prefix + out["path"]))
+    return published.output(q, job, table, client=_s3)
 
 
 def run_jobs(run: int, stage: str | None = None) -> list[int]:
@@ -225,17 +219,15 @@ def check_lineage(run: int) -> bool:
     n_inputs, inputs_declared = 0, Counter()
     for product in KEYS:
         # Each distinct (source job, key) is resolved once, not once per input row: a source job's rows
-        # are read by a function over its child tables, and run 289's 19.2 million xobjects inputs name
-        # 3,647 source jobs, so reading them per row never returned (5,375 s on one product).
+        # are read by a function over its child tables.
         ins = ("FROM job_inputs i JOIN jobs rj ON rj.id = i.job"
                " WHERE rj.run = %(run)s AND i.kind = 'input' AND i.product = %(product)s")
-        match = "<@" if product in PARTIAL_INPUT_KEYS else "="
         rows = q(f"""WITH pairs AS MATERIALIZED (SELECT DISTINCT i.source_job, i.key {ins}),
                      resolved AS MATERIALIZED (
                        SELECT p.source_job, p.key FROM pairs p
                        WHERE EXISTS (SELECT 1 FROM {rows_of(product, 'ARRAY[p.source_job]')} t
                                      JOIN jobs pj ON pj.id = t.job AND pj.state = 'published'
-                                     WHERE t.job = p.source_job AND p.key {match} {keyed(product)})),
+                                     WHERE t.job = p.source_job AND p.key = {keyed(product)})),
                      empty AS MATERIALIZED (
                        SELECT s.source_job FROM (SELECT DISTINCT source_job FROM pairs) s
                        JOIN jobs sj ON sj.id = s.source_job
@@ -294,17 +286,27 @@ def check_lineage(run: int) -> bool:
 
 
 def job_table_failures(j: dict) -> tuple[list[str], int, int]:
-    """One published job's declared outputs against its manifest and its table rows."""
+    """One published job's declared outputs against its manifest and its table rows, and its recorded reads."""
     bad, n_outputs, n_rows = [], 0, 0
     prefix = j["manifest"]["prefix"].rstrip("/") + "/"
     per_table, parquet = Counter(), {}
     for out in j["manifest"]["outputs"]:
         path = fetch(prefix + out["path"])
-        per_table[out["table"]] += pq.read_metadata(path).num_rows
+        held, part = pq.read_metadata(path).num_rows, out.get("loaded")
+        if held != out["rows"]:
+            bad.append(f"job {j['id']} {out['path']}: {held} rows, its stage made {out['rows']}")
+        if part is not False:
+            per_table[out["table"]] += held if part is None else part["rows"]
         parquet[out["table"]] = path
         n_outputs += 1
         if out["checksum"] != "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest():
             bad.append(f"job {j['id']} {out['path']}: the checksum differs from the manifest's")
+    listed = {(r["product"], r["source_job"]) for r in recorded_reads(published.reads(prefix, _s3))}
+    kept = {(r["product"], r["source_job"]) for r in q(
+        "SELECT product, source_job FROM job_inputs WHERE job = %s AND kind = 'input'", (j["id"],))}
+    if listed - kept:
+        bad.append(f"job {j['id']}: {len(listed - kept)} reads its manifest.json lists are not in job_inputs,"
+                   f" the first {min(listed - kept)}")
     for key, objects, memberships, ident in (("reconcile", "objects", "memberships", "aid"),
                                              ("xreconcile", "xobjects", "xmemberships", "xaid")):
         reconcile = j["manifest"].get(key)
@@ -325,7 +327,7 @@ def job_table_failures(j: dict) -> tuple[list[str], int, int]:
         (r,) = q(f"SELECT count(*) n FROM {rows_of(table, 'ARRAY[%(job)s]::bigint[]')} t"
                  " WHERE t.job = %(job)s", {"job": j["id"]})
         if table in per_table and r["n"] != per_table[table]:
-            bad.append(f"job {j['id']} {table}: Parquet {per_table[table]} rows, table {r['n']}")
+            bad.append(f"job {j['id']} {table}: {per_table[table]} rows to load, table {r['n']}")
         elif table not in per_table and r["n"]:
             bad.append(f"job {j['id']} {table}: {r['n']} rows and no declared output")
         n_rows += r["n"]
@@ -345,15 +347,14 @@ def check_tables(run: int) -> bool:
                   f" {n_rows} rows: counts equal, checksums match", t0)
 
 
-def members_by_aid(job: int, pairs: list[tuple[int, int]], x: str = "") -> dict:
-    """(object_job, aid) -> {(source job, sid): mjdobs}: the objects' members in the source sets
-    packet job ``job`` recorded reading; ``x`` ``"x"``: the xobjects' xmembers, by xaid and xsid."""
-    read = [r["source_job"] for r in q("SELECT source_job FROM job_inputs WHERE job = %s"
-                                       " AND kind = 'input' AND product = 'sources'", (job,))]
-    rows = q(f"SELECT DISTINCT m.object_job, m.{x}aid AS aid, m.source_job, m.{x}sid AS sid, s.mjdobs"
-             f" FROM {x}memberships_of(%(read)s::bigint[]) m"
-             f" JOIN {x}sources_of(%(read)s::bigint[]) s ON s.job = m.source_job AND s.{x}sid = m.{x}sid"
-             f" WHERE (m.object_job, m.{x}aid) IN"
+def members_by_aid(job: int, pairs: list[tuple[int, int]]) -> dict:
+    """(object_job, xaid) -> {(source job, xsid): mjdobs}: the xobjects' xmembers in the source sets
+    packet job ``job`` recorded reading (its attempt's ``manifest.json``)."""
+    read = sorted({r["source_job"] for r in published.reads(published.manifest_row(q, job)["prefix"], _s3) if r["product"] == "sources"})
+    rows = q("SELECT DISTINCT m.object_job, m.xaid AS aid, m.source_job, m.xsid AS sid, s.mjdobs"
+             " FROM xmemberships_of(%(read)s::bigint[]) m"
+             " JOIN xsources_of(%(read)s::bigint[]) s ON s.job = m.source_job AND s.xsid = m.xsid"
+             " WHERE (m.object_job, m.xaid) IN"
              " (SELECT * FROM unnest(%(jobs)s::bigint[], %(aids)s::bigint[]))",
              {"read": read, "jobs": [p[0] for p in pairs], "aids": [p[1] for p in pairs]})
     out = defaultdict(dict)
@@ -364,8 +365,16 @@ def members_by_aid(job: int, pairs: list[tuple[int, int]], x: str = "") -> dict:
 
 def packet_set_failures(job: int) -> tuple[list[str], Counter]:
     bad, counts = [], Counter()
-    index = q("SELECT * FROM packets_of(ARRAY[%s]::bigint[]) ORDER BY sid", (job,))
-    inputs = q("SELECT product, source_job FROM job_inputs WHERE job = %s AND kind = 'input'", (job,))
+    index = published.alert_index(q, job, client=_s3)
+    (row,) = q("SELECT npackets FROM packets WHERE job = %s", (job,))
+    if row["npackets"] != len(index):
+        bad.append(f"packet job {job}: its row counts {row['npackets']} alerts, its index file {len(index)}")
+    answered = {(r["source_job"], r["sid"], r["object_job"], r["aid"])
+                for r in q("SELECT * FROM set_alerts(ARRAY[%s]::bigint[])", (job,))}
+    differ = answered ^ {(r["source_job"], r["sid"], r["object_job"], r["aid"]) for r in index}
+    if differ:
+        bad.append(f"packet job {job}: set_alerts and the index file differ in {len(differ)} alerts,"
+                   f" the first {min(differ)}")
     (named,) = q("SELECT array_agg(DISTINCT i.source_job) s FROM job_inputs i JOIN job_inputs e"
                  " ON e.job = i.job AND e.kind = 'expects' AND e.product = 'packets' AND e.key = i.key"
                  " WHERE i.job = %s AND i.kind = 'input' AND i.product = 'sources'", (job,))
@@ -382,7 +391,7 @@ def packet_set_failures(job: int) -> tuple[list[str], Counter]:
     size = 2 * int(run_row["settings"]["packet"]["stamp_half_width"]) + 1
     # The index's aid and sid name xobjects and xsources (rapid_docs decision-packets-from-xsources;
     # the sources path was retired 2026-11-11).
-    members = members_by_aid(job, sorted({(r["object_job"], r["aid"]) for r in index}), "x")
+    members = members_by_aid(job, sorted({(r["object_job"], r["aid"]) for r in index}))
     containers = {}
     for row in index:
         where = f"packet job {job} sid {row['sid']}"

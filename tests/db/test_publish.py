@@ -13,13 +13,14 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from rapidpipe.foundation import PublishError, apply, create_run, job_show, publish
+from rapidpipe.foundation import PublishError, apply, create_run, job_show, publish, published
 from rapidpipe.foundation import catalog as object_catalog
 from rapidpipe.foundation.prefix import local_path
 from tests.db.foundation_helpers import (
     DATASET, FIELD_KEY, SURVEY, memberships_rows, new_job, new_run, objects_rows, open_bindings,
     register_datasets, wait_until_blocked, write_attempt,
 )
+from tests.db.test_children import NOV4, xsource_rows
 
 
 def _count(conn, table, job):
@@ -192,7 +193,7 @@ def test_reconcile_attaches_a_founder_to_one_founded_since_the_read_and_records_
         connect, tmp_path):
     """Jobs A and B of one run both read an empty catalog and founded an object at one star,
     0.18 arcseconds apart; A publishes first; B's object is not inserted and its membership
-    goes to A's, rebased; B's read (empty) and A's (empty) are in job_inputs; a job C that read
+    goes to A's, rebased; a job C that read
     A's object publishes its own founder elsewhere untouched."""
     conn = connect()
     run = new_run(conn)
@@ -216,9 +217,11 @@ def test_reconcile_attaches_a_founder_to_one_founded_since_the_read_and_records_
         ((owner, aid, dra),) = cur.fetchall()
     conn.commit()
     assert (owner, aid) == (a, 7) and dra == pytest.approx(0.1e-4 + d)
-    assert [(i["product"], i["source_job"]) for i in job_show(conn, c)["inputs"]
-            if i["kind"] == "input"] == [("objects", a)]
-    assert job_show(conn, c)["manifest"]["reconcile"]["reconciled"] == 0
+    shown = job_show(conn, c)
+    assert shown["inputs"] == []          # its membership's object_job names A; its manifest.json its read
+    assert "reads" not in shown["manifest"]
+    assert [r["source_job"] for r in published.reads(shown["manifest"]["prefix"])] == [a]
+    assert shown["manifest"]["reconcile"]["reconciled"] == 0
 
 
 def test_a_founder_attaches_to_another_runs_object_of_its_dataset_and_never_another_datasets(
@@ -337,7 +340,7 @@ def test_a_job_that_founded_nothing_publishes_while_another_holds_its_fields_loc
     """A job C that read A's object and only joined it founded nothing, so it has nothing to
     reconcile and takes no lock: while another transaction holds field 1's lock of the dataset,
     as a founding publisher would, C publishes at its first try; its membership is on A's object,
-    its read, 150 entries long, is in job_inputs, and its reconcile is recorded as not read."""
+    its read, 150 entries long, is in its manifest.json, and its reconcile is recorded as not read."""
     holder, conn = connect(), connect()
     run = new_run(holder)
     a, c = new_job(holder, run), new_job(holder, run)
@@ -359,8 +362,7 @@ def test_a_job_that_founded_nothing_publishes_while_another_holds_its_fields_loc
     shown = job_show(conn, c)
     assert shown["manifest"]["reconcile"] == {
         "objects_between": None, "reconciled": 0, "attached_memberships": 0}
-    assert [(i["product"], i["source_job"]) for i in shown["inputs"]
-            if i["kind"] == "input"] == [("objects", a)] * 150
+    assert [r["source_job"] for r in published.reads(prefix)] == [a] * 150 and shown["inputs"] == []
     with conn.cursor() as cur:
         cur.execute("SELECT object_job, aid, field FROM memberships WHERE job = %s", (c,))
         assert cur.fetchall() == [(a, 7, 1)]
@@ -432,7 +434,7 @@ def test_reconcile_attaches_a_founded_xobject_to_one_founded_since_the_read(conn
     empty xobjects catalog and founded an xobject at one star; A publishes first; B's xobject is
     not inserted and its xmembership goes to A's, rebased, recorded as xreconcile beside the
     objects' reconcile (B's objects, elsewhere, are untouched); a job C that read A's xobjects
-    records that read and founds nothing."""
+    founds nothing."""
     conn = connect()
     run = new_run(conn)
     a, b, c = (new_job(conn, run) for _ in range(3))
@@ -459,8 +461,108 @@ def test_reconcile_attaches_a_founded_xobject_to_one_founded_since_the_read(conn
         assert cur.fetchall() == [(b, 5)]
     conn.commit()
     assert (owner, xaid) == (a, 7) and dra == pytest.approx(0.1e-4 + d)
-    assert [(i["product"], i["source_job"]) for i in job_show(conn, c)["inputs"]
-            if i["kind"] == "input"] == [("xobjects", a)]
     # C founded no xobject, so its xobjects catalog was neither locked nor read.
     assert job_show(conn, c)["manifest"]["xreconcile"] == {
         "objects_between": None, "reconciled": 0, "attached_memberships": 0}
+
+
+def _xset(conn, tmp_path, flags: list[int], **changes) -> tuple[int, str]:
+    """A job expecting a ``sources`` binding and its attempt: a set with no ``sources`` rows (declared
+    empty) and one xsource per entry of ``flags``; ``changes`` edit the xsources' manifest entry."""
+    run = new_run(conn, live=True)
+    job = new_job(conn, run, expects=[{"product": "sources", "key": {"dataset": DATASET, "expid": 1},
+                                       "binding": None}])
+    rows = [{**r, "flags": f} for r, f in zip(xsource_rows(NOV4, 8, n=len(flags)), flags)]
+    root = tmp_path / f"job-{job}"
+    write_attempt(root, {"sources": [], "xsources": rows})
+    manifest = json.loads((root / "manifest.json").read_text())
+    (entry,) = [o for o in manifest["outputs"] if o["table"] == "xsources"]
+    entry.update({k: v for k, v in changes.items() if k != "selected"})
+    if "selected" in changes:
+        entry["loaded"]["rows"] = changes["selected"]
+    manifest["empty_ok"] = ["sources", "xsources"]
+    (root / "manifest.json").write_text(json.dumps(manifest))
+    return job, root.as_uri()
+
+
+@pytest.mark.parametrize("flags, loaded", [([0, 2, 0, 4], [1, 3]), ([2, 4], [])])
+def test_a_table_loaded_in_part_takes_the_rows_selected_none_being_a_valid_answer(
+        connect, tmp_path, flags, loaded):
+    conn = connect()
+    job, prefix = _xset(conn, tmp_path, flags)
+    result = publish(conn, job, 1, prefix)
+    assert result["refusal"] is None and result["group"] is not None
+    with conn.cursor() as cur:
+        cur.execute("SELECT xsid FROM xsources WHERE job = %s ORDER BY xsid", (job,))
+        assert [x for (x,) in cur.fetchall()] == loaded
+    conn.commit()
+    held = published.read_file(prefix + "/xsources.parquet").to_pylist()
+    assert [x["xsid"] for x in held] == list(range(1, len(flags) + 1)) and "classstar" in held[0]
+
+
+@pytest.mark.parametrize("changes, message", [({"rows": 5}, "holds 4 rows, its stage made 5"),
+                                              ({"selected": 3}, "its stage selected 3")])
+def test_a_file_or_a_selection_that_is_not_what_the_stage_made_publishes_nothing(
+        connect, tmp_path, changes, message):
+    conn = connect()
+    job, prefix = _xset(conn, tmp_path, [0, 2, 0, 4], **changes)
+    with pytest.raises(PublishError, match=message):
+        publish(conn, job, 1, prefix)
+    assert job_show(conn, job)["state"] == "launched" and _count(conn, "xsources", job) == 0
+
+
+def test_a_load_that_takes_fewer_rows_than_it_was_given_publishes_nothing(connect, tmp_path):
+    """A trigger that drops a row stands in for a load that loses one without an error."""
+    conn = connect()
+    job, prefix = _xset(conn, tmp_path, [0, 0, 0])
+    with conn.cursor() as cur:
+        cur.execute("SELECT create_catalog_child('xsources', %s, 8)", (NOV4,))
+        child = cur.fetchone()[0]
+        cur.execute("CREATE FUNCTION pg_temp.lose() RETURNS trigger LANGUAGE plpgsql AS"
+                    " $$ BEGIN RETURN CASE WHEN NEW.xsid = 2 THEN NULL ELSE NEW END; END $$")
+        cur.execute(f"CREATE TRIGGER lose BEFORE INSERT ON {child} FOR EACH ROW EXECUTE FUNCTION pg_temp.lose()")
+    conn.commit()
+    with pytest.raises(PublishError, match="2 of 3 rows loaded"):
+        publish(conn, job, 1, prefix)
+    assert job_show(conn, job)["state"] == "launched" and _count(conn, "xsources", job) == 0
+
+
+def test_a_product_kept_only_as_a_file_loads_nothing_and_must_hold_what_its_stage_made(connect, tmp_path):
+    """``external`` has no table: its file is checked and the job binds; one short of a row, or a
+    product that has a table declared as a file alone, publishes nothing."""
+    conn = connect()
+    run = new_run(conn, live=True)
+    key = {"dataset": DATASET, "expid": 1, "sca": 8, "fid": 1}
+    matches = [{"catid": str(n), "ra": 1.0, "dec": 1.0} for n in range(3)]
+
+    def attempt(job, edit=lambda outputs: None) -> str:
+        root = tmp_path / f"job-{job}"
+        write_attempt(root, {"packets": [{**key, "source_job": job, "trigger_mjd": 1.0, "band": "F184",
+                                          "schema_version": "00.10", "npackets": 0, "filename": "a",
+                                          "index_filename": "i"}], "external": matches})
+        manifest = json.loads((root / "manifest.json").read_text())
+        edit({o["table"]: o for o in manifest["outputs"]})
+        (root / "manifest.json").write_text(json.dumps(manifest))
+        return root.as_uri()
+
+    short, tabled = new_job(conn, run), new_job(conn, run)
+    with pytest.raises(PublishError, match="external.parquet holds 3 rows, its stage made 4"):
+        publish(conn, short, 1, attempt(short, lambda outputs: outputs["external"].update(rows=4)))
+    with pytest.raises(PublishError, match="'packets' is not a product kept only as a file"):
+        publish(conn, tabled, 1, attempt(tabled, lambda outputs: outputs["packets"].update(loaded=False)))
+    job = new_job(conn, run, expects=[{"product": "packets", "key": key, "binding": None}])
+    result = publish(conn, job, 1, attempt(job))
+    assert result["refusal"] is None and result["group"] is not None          # a set of no alerts binds
+    (entry,) = [o for o in job_show(conn, job)["manifest"]["outputs"] if o["table"] == "external"]
+    assert entry["loaded"] is False and entry["rows"] == 3
+
+
+def test_job_inputs_keeps_the_reads_no_other_row_gives():
+    """The window's images; a source set only when its image is not among them; PSFs and reused packet
+    sets; none of what the memberships, the images or their jobs' own inputs give."""
+    reads = [{"product": p, "key": {}, "source_job": j} for p, j in (
+        ("diffimages", 1), ("sources", 1), ("sources", 2), ("l2files", 3), ("exposures", 4), ("refimages", 5),
+        ("psfs", 6), ("packets", 7), ("objects", 8), ("xobjects", 8))]
+    publisher = importlib.import_module("rapidpipe.foundation.publish")
+    assert [(r["product"], r["source_job"]) for r in publisher.recorded_reads(reads)] == [
+        ("diffimages", 1), ("sources", 2), ("psfs", 6), ("packets", 7)]

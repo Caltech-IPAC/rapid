@@ -1,4 +1,4 @@
-"""The field children of objects, memberships, packets and forced: made, loaded by COPY and read at publish.
+"""The field children of objects, memberships and forced: made, loaded by COPY and read at publish.
 
 ``database/schema.sql``'s ``create_field_child`` makes ``<parent>_<field>``,
 inheriting the parent with a ``CHECK`` on its field; ``rapidpipe.foundation.publish``
@@ -50,13 +50,6 @@ def _member(job: int, aid: int, field: int, sid: int) -> dict:
             "dra": 1e-6 * sid, "ddec": 0.0, "flux": 100.0 + sid}
 
 
-def _packet(source_job: int, aid: int, field: int, sid: int) -> dict:
-    return {"dataset": DATASET, "expid": 1, "sca": 8, "fid": 1, "object_job": source_job, "aid": aid,
-            "field": field, "source_job": source_job, "sid": sid, "trigger_mjd": 61348.2,
-            "band": "F184", "schema_version": "00.07", "filename": "p.avro",
-            "byte_offset": 100 * sid, "byte_length": 100}
-
-
 def _forced(aid: int, field: int, forced_id: int) -> dict:
     return {"forced_id": forced_id, "aid": aid, "field": field, "rid": 1, "pid": 1, "expid": 1,
             "sca": 8, "fid": 1, "band": "F184", "mjdobs": 61348.2, "ra": 10.0, "dec": -5.0,
@@ -98,7 +91,6 @@ def _publish_two_fields(conn, tmp_path) -> tuple[int, int, int]:
         "xmemberships": [_xmember(diff, 1, 7, 1), _xmember(diff, 4, 9, 2), _xmember(diff, 4, 9, 3)]}))
     pkt = new_job(conn, run)
     publish(conn, pkt, 1, write_attempt(tmp_path / f"job-{pkt}", {
-        "packets": [_packet(diff, 1, 7, 1), _packet(diff, 3, 9, 3)],
         "forced": [_forced(1, 7, 11), _forced(3, 9, 33)]}))
     return run, diff, pkt
 
@@ -114,7 +106,7 @@ def test_each_row_lands_in_its_objects_field_child_and_the_parents_hold_none(con
     assert _rows(conn, "SELECT job, parent, field FROM job_fields ORDER BY 1, 2, 3") == [
         (diff, "memberships", 7), (diff, "memberships", 9), (diff, "objects", 7), (diff, "objects", 9),
         (diff, "xmemberships", 7), (diff, "xmemberships", 9), (diff, "xobjects", 7),
-        (diff, "xobjects", 9), (pkt, "forced", 7), (pkt, "forced", 9), (pkt, "packets", 7), (pkt, "packets", 9)]
+        (diff, "xobjects", 9), (pkt, "forced", 7), (pkt, "forced", 9)]
     # COPY keeps a NaN, a null and every digit of a float.
     assert _rows(conn, "SELECT psf_flux = 'NaN', psf_fluxerr, science_flux FROM forced_7") == [
         (True, None, 1.0 / 3.0)]

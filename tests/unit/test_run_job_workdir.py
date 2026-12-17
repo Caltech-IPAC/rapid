@@ -14,15 +14,28 @@ process's startup seconds.
 
 from __future__ import annotations
 
+import io
 import contextlib
 import json
 from pathlib import Path
 
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 
 from rapidpipe.foundation import local
 
 ROOT = "s3://outputs/foundation"
+
+
+def _parquet() -> bytes:
+    stream = io.BytesIO()
+    pq.write_table(pa.table({"n": [1, 2]}), stream)
+    return stream.getvalue()
+
+
+#: A small Parquet file's bytes: what the stages here write.
+ROWS = _parquet()
 
 
 class Cursor:
@@ -87,7 +100,7 @@ def connect():
 
 
 def write_a_file(job):
-    (job.path / "out.parquet").write_bytes(b"rows")
+    (job.path / "out.parquet").write_bytes(ROWS)
 
 
 def test_the_working_directory_is_removed_after_the_upload(workdirs):
@@ -104,7 +117,7 @@ def test_a_failed_stage_leaves_the_working_directory(workdirs):
     with pytest.raises(RuntimeError):
         local.run_job(connect, 5, ROOT, fail)
     (workdir,) = workdirs
-    assert (workdir / "out.parquet").read_bytes() == b"rows"
+    assert (workdir / "out.parquet").read_bytes() == ROWS
 
 
 def test_the_uploaded_manifest_carries_the_peak_memory_beside_the_stages_metrics(workdirs,
@@ -198,7 +211,7 @@ def test_the_manifest_carries_the_steps_the_upload_the_cpu_and_the_host(workdirs
     local.run_job(connect, 5, ROOT, busy)
     metrics = uploaded["metrics"]
     assert metrics["step_science_s"] >= 0 and metrics["step_s3_write_s"] >= 0
-    assert metrics["s3_write_bytes"] == len(b"rows")
+    assert metrics["s3_write_bytes"] == len(ROWS)
     assert metrics["cgroup_cpu_s"] == 2.5 and metrics["cgroup_cpu_wall_s"] >= 0
     assert metrics["host_vcpus"] >= 1 and metrics["startup_s"] > 0
 

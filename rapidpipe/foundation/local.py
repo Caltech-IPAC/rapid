@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 from urllib.parse import urlparse
 
+import pyarrow.parquet as pq
 from psycopg2.extras import Json, RealDictCursor
 
 from rapidpipe.exitcodes import CommandExit, ExitCode
@@ -84,9 +85,13 @@ class JobContext:
     def path(self) -> Path:
         return self.workdir if self.workdir is not None else local_path(self.prefix)
 
-    def write_manifest(self, outputs: Iterable[tuple[str, str]], empty_ok: Iterable[str] = (),
+    def write_manifest(self, outputs: Iterable[tuple], empty_ok: Iterable[str] = (),
                        **fields: Any) -> None:
-        """Write ``manifest.json`` declaring each ``(table, relative path)`` with its checksum.
+        """Write ``manifest.json`` declaring each ``(table, relative path)`` with its rows and checksum.
+
+        A third member says what the database takes of the file, the
+        output's ``loaded`` (:mod:`rapidpipe.foundation.publish`): a
+        selection, or ``False`` for a product kept only as the file.
 
         ``empty_ok`` names the tables that may validly hold no rows (the
         publisher refuses to bind an expected product that loaded none
@@ -94,13 +99,15 @@ class JobContext:
         ``provenance``).
         """
         declared = []
-        for table, relative in outputs:
+        for table, relative, *loaded in outputs:
             digest = hashlib.sha256()
             with (self.path / relative).open("rb") as stream:
                 for block in iter(lambda: stream.read(1 << 20), b""):
                     digest.update(block)
             declared.append({"table": table, "path": relative,
-                             "checksum": f"sha256:{digest.hexdigest()}"})
+                             "rows": pq.read_metadata(self.path / relative).num_rows,
+                             "checksum": f"sha256:{digest.hexdigest()}",
+                             **({"loaded": loaded[0]} if loaded else {})})
         if empty_ok:
             fields["empty_ok"] = sorted(empty_ok)
         (self.path / "manifest.json").write_text(json.dumps({**fields, "outputs": declared}, indent=1))

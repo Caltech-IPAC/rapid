@@ -9,9 +9,10 @@ the publisher committed is read.
 
 from __future__ import annotations
 
-import hashlib
 import importlib
 import json
+
+from tests.support.outputs import one_row_output
 
 publisher = importlib.import_module("rapidpipe.foundation.publish")
 
@@ -63,10 +64,8 @@ def _connection(committed: list[str]):
 
 def test_the_commit_that_publishes_a_job_carries_its_ended(tmp_path, monkeypatch):
     path = tmp_path / "diffimages.parquet"
-    path.write_bytes(b"d")
-    (tmp_path / "manifest.json").write_text(json.dumps({"outputs": [
-        {"table": "diffimages", "path": path.name, "checksum": "sha256:" + hashlib.sha256(b"d").hexdigest()}]}))
-    monkeypatch.setattr(publisher, "_rows", lambda path: [{"mjdobs": 61348.7, "sca": 8}])
+    (tmp_path / "manifest.json").write_text(json.dumps({"outputs": [one_row_output(path, "diffimages")]}))
+    monkeypatch.setattr(publisher, "_rows", lambda path, output: [{"mjdobs": 61348.7, "sca": 8}])
     monkeypatch.setattr(publisher, "_insert", lambda cur, table, rows, job: None)
     committed: list[str] = []
 

@@ -11,9 +11,10 @@ statement, under the locks.
 
 from __future__ import annotations
 
-import hashlib
 import importlib
 import json
+
+from tests.support.outputs import one_row_output
 
 # The package re-exports the function ``publish`` under the module's name.
 publisher = importlib.import_module("rapidpipe.foundation.publish")
@@ -87,16 +88,14 @@ def _attempt(tmp_path, tables: dict[str, list[dict]], monkeypatch, events: list,
     outputs = []
     for table in tables:
         path = tmp_path / f"{table}.parquet"
-        path.write_bytes(table.encode())
-        outputs.append({"table": table, "path": path.name,
-                        "checksum": "sha256:" + hashlib.sha256(table.encode()).hexdigest()})
+        outputs.append(one_row_output(path, table))
     (tmp_path / "manifest.json").write_text(json.dumps({"outputs": outputs, **manifest}))
-    monkeypatch.setattr(publisher, "_rows", lambda path: [dict(r) for r in tables[path.stem]])
+    monkeypatch.setattr(publisher, "_rows", lambda path, output: [dict(r) for r in tables[path.stem]])
+    monkeypatch.setattr(publisher, "_all_loaded", lambda cur, table, given: None)
     monkeypatch.setattr(publisher, "lock_wait", lambda tries: 0.0)
     monkeypatch.setattr(publisher, "_insert",
                         lambda cur, table, rows, job: events.append(("insert", table)))
     return tmp_path.as_uri() + "/"
-
 
 
 def _catalogs(monkeypatch, events, locks=None):
@@ -161,6 +160,8 @@ def _difference(tmp_path, monkeypatch, events, locks):
     _catalogs(monkeypatch, events, locks=locks)
     reads = [{"product": "xobjects", "key": {"dataset": "D"}, "source_job": 100 + i}
              for i in range(250)]
+    # Reads job_inputs keeps beside the ones it does not, which the reconcile takes from the manifest.
+    reads += [{"product": "diffimages", "key": {"dataset": "D"}, "source_job": 900 + i} for i in range(250)]
     source = {"mjdobs": 61348.7, "sca": 3}
     prefix = _attempt(tmp_path, {"diffimages": [{"pid": 1}], "sources": [source], "xsources": [source],
                                  "xobjects": [XOBJECT], "xmemberships": [XMEMBER],
@@ -180,8 +181,8 @@ UNDER = [("between", ("xobjects", list(range(100, 350)))), ("copy", "xobjects"),
 def test_a_first_try_loads_what_no_lock_protects_before_its_locks(tmp_path, monkeypatch):
     """The order of a publish that takes its locks at its first try: sources, xsources and the
     tables with no children load before the locks; under them come the reconcile's read, the
-    catalogs' rows, job_fields, and the job's read as one job_inputs statement however long it
-    is; one commit ends it. Those loads are no step of the hold."""
+    catalogs' rows, job_fields, and the reads job_inputs keeps as one statement however many they
+    are; one commit ends it. Those loads are no step of the hold."""
     events, metrics = _difference(tmp_path, monkeypatch, [], locks=[True])
 
     assert events == [*UNPROTECTED, LOCK, *UNDER]

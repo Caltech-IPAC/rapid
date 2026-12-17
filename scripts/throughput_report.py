@@ -44,9 +44,9 @@ What it prints, in Markdown, for the run's published jobs:
 - **The critical path of one exposure**: the packet job of median
   end-to-end time, back through each job's gating upstream job: of its
   ``job_inputs.source_job`` jobs that stopped before it was submitted, the
-  last to stop (an input whose job was still running, such as an earlier
-  epoch's difference read for association, did not hold it back); each
-  hop's gap, queue wait and run.
+  last to stop (an input whose job was still running did not hold it back;
+  the earlier differences whose objects a difference read are not among
+  them, and it never waited for one); each hop's gap, queue wait and run.
 - **Leads**: the largest host-hour items and what the numbers say of idle
   hosts and queue wait, ranked.
 

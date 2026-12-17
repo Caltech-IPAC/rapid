@@ -24,7 +24,7 @@ STATIC = ("filters", "scas", "surveys", "fields")
 PRODUCT_TABLES = (
     "exposures", "l2files", "refimages", "refimimages", "refimcatalogs", "refimmeta",
     "diffimages", "diffimmeta", "psfs", "sources", "xsources", "objects", "memberships", "packets",
-    "forced", "external", "catalogs",
+    "forced", "catalogs",
 )
 VIEWS = tuple(f"{t}_official" for t in PRODUCT_TABLES) + ("job_metrics",)
 
@@ -305,7 +305,7 @@ def test_every_bound_product_carries_the_dataset_in_its_key_and_its_view(conn):
     """Dataset is in every scientific key (plan Part 1): a table bound under
     its own product name holds ``dataset`` NOT NULL, its view exposes it, and
     a view that matches the binding's key builds the key with it. A set's
-    child rows (members, catalogs of a reference, forced and external rows of
+    child rows (members, catalogs of a reference, forced rows of
     a packet set) are bound through their set's job and carry no key."""
     with conn.cursor() as cur:
         views = _official_views(cur)

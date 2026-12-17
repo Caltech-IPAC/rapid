@@ -142,7 +142,9 @@ of SFFT's positive and negative SExtractor catalogs that its XSources loader
 keeps, uncapped, with the extra columns `dev`'s science pipeline adds to
 those catalogs, both signs scored by RuBR-AT: :func:`xsources_set`,
 :mod:`rapidpipe.science.difference.xsources`; a child of the source set,
-official with it),
+official with it; the database takes those that can trigger or be matched,
+:func:`~rapidpipe.science.difference.xsources.database_rows`, the file holds
+every one),
 ``objects`` and ``memberships`` (the association, :func:`associate`: the
 plan's amendment of 2026-10-24 moved it here from the retired associate
 stage; the job reads its dataset's objects of every run in its sources'
@@ -1180,7 +1182,8 @@ def run(job: JobContext) -> None:
             xsources_rows, xsources_record = xsources_set(sfft_catalogs.xsources, settings, key,
                                                           inputs.pid, inputs.mjdobs)
         pq.write_table(xsources_rows, job.path / "xsources.parquet")
-        outputs.append(("xsources", "xsources.parquet"))
+        outputs.append(("xsources", "xsources.parquet",
+                        xsources.database_rows(xsources_rows, job.settings["associate"]["xsource_flags"])))
         metrics.update(n_xsources=xsources_rows.num_rows,
                        n_xsources_read=sum(xsources_record["read"].values()),
                        n_xsources_fitted=sum(xsources_record["fitted"].values()),
@@ -1420,9 +1423,9 @@ def associate(job: JobContext, sources: pa.Table, image_field: int) -> tuple[lis
     fluxerr >= min_snr``), wherever on the image they fall, are grouped by
     their own field; one short read of the dataset's objects, of every run,
     in every such field and its neighbours (:data:`OBJECTS_SQL`), recorded exactly as the
-    founding jobs it saw (the manifest's ``reads``, one ``objects`` input
-    per founding job, keyed by the dataset, which the publisher records in
-    ``job_inputs``; :func:`catalog_reads`); then
+    founding jobs it saw (the manifest's ``reads``, one ``objects`` entry
+    per founding job, keyed by the dataset, which the publisher's reconcile
+    takes from there; :func:`catalog_reads`); then
     :func:`rapidpipe.science.crossmatch.memory.associate_epoch`, each source
     matched against its field's and the neighbours' objects and founding in
     its own field. Writes ``objects.parquet`` (founded here, each with its

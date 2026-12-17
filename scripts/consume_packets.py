@@ -49,6 +49,7 @@ import argparse
 import sys
 import time
 import tomllib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable, Iterable, Iterator
 
@@ -57,8 +58,12 @@ import fastavro.validation
 from rapid_alert_packet import deserialize_alert
 
 from rapidpipe.db.connection import connect
-from rapidpipe.foundation import publish_kafka
+from rapidpipe.foundation import publish_kafka, published
+from rapidpipe.products import storage
 from rapidpipe.science.alerts.assemble import load_schema
+
+#: Index files read at once.
+INDEX_READS = 16
 
 SHIPPED = Path(__file__).resolve().parents[1] / "rapidpipe" / "settings" / "foundation-thin.toml"
 
@@ -85,17 +90,19 @@ def sample(sets: list[dict]) -> set[int]:
 
 
 def index_sids(conn, jobs: list[int]) -> dict[int, set[int]]:
-    """Every packet ``sid`` of each of ``jobs``, from the index alone."""
-    out: dict[int, set[int]] = {job: set() for job in jobs}
-    for r in publish_kafka._query(conn, "SELECT job, sid FROM packets_of(%s::bigint[])", (jobs,)):
-        out[r["job"]].add(r["sid"])
-    return out
+    """Every packet ``sid`` of each of ``jobs``, from their index files alone."""
+    files = publish_kafka._query(conn, "SELECT job, index_filename FROM packets WHERE job = ANY(%s)"
+                                       " AND npackets > 0", (jobs,))
+    client = storage.s3_client() if any(r["index_filename"].startswith("s3://") for r in files) else None
+    with ThreadPoolExecutor(INDEX_READS) as pool:
+        sids = pool.map(lambda r: set(published.read_file(r["index_filename"], ("sid",), client)
+                                      .column("sid").to_pylist()), files)
+        return {job: set() for job in jobs} | {r["job"]: s for r, s in zip(files, sids)}
 
 
 def outbox(conn, job: int) -> tuple[dict[int, bytes], dict[int, str]]:
     """One set's outbox bytes and schema version for each of its packets, by ``sid``."""
-    index = publish_kafka._query(conn, "SELECT sid, filename, byte_offset, byte_length,"
-                                       " schema_version FROM packets_of(ARRAY[%s]::bigint[]) ORDER BY sid", (job,))
+    index = publish_kafka.set_index(conn, job)
     return dict(publish_kafka.messages(index)), {r["sid"]: r["schema_version"] for r in index}
 
 
