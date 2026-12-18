@@ -9,7 +9,8 @@ intake stage's conversion parameters and the difference stage's
 saturation level and seed, and the flight overlay its DQ mask; GAIN and
 RDNOISE are written into the PRIMARY and SCI headers with valid checksums,
 the pixels and other HDUs untouched; a DN/s image's GAIN carries its
-e- per DN/s comment.
+e- per DN/s comment; datascale is half the 16th-to-84th percentile
+spread, about sigma for Gaussian values.
 """
 
 from __future__ import annotations
@@ -150,3 +151,11 @@ def test_gain_comment_states_e_per_dn_per_sec(tmp_path):
         assert header.comments["GAIN"] == "[e- per DN/s] effective gain x EXPTIME"
         assert header["RDNOISE"] == pytest.approx(READOUT_NOISE)
         assert hdul[0].verify_checksum() == 1
+
+
+def test_datascale_is_half_the_16_to_84_percentile_spread():
+    values = np.arange(101, dtype=float)
+    assert script.datascale(values) == pytest.approx(0.5 * (84.0 - 16.0))
+
+    gaussian = np.random.default_rng(3).normal(5.0, 2.0, 200_000)
+    assert script.datascale(gaussian) == pytest.approx(2.0, rel=0.01)
