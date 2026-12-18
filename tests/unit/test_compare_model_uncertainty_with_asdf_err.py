@@ -6,7 +6,9 @@ less var_flat when that is given; pixels with dq != 0 are not used; a
 COMPLETE flux step (data possibly in MJy/sr) is refused unless allowed,
 and any other status is accepted; the shipped settings give the
 intake stage's conversion parameters and the difference stage's
-saturation level and seed, and the flight overlay its DQ mask.
+saturation level and seed, and the flight overlay its DQ mask; GAIN and
+RDNOISE are written into the PRIMARY and SCI headers with valid checksums,
+the pixels and other HDUs untouched.
 """
 
 from __future__ import annotations
@@ -111,3 +113,22 @@ def test_parameters_from_the_shipped_settings_and_flight_overlay():
                         script.REPO_ROOT / "rapidpipe" / "settings" / "datasets" / "flight.toml")
     conversion, *_ = script.pipeline_parameters(flight)
     assert conversion["dq_mask_bits"] == flight["intake"]["dq_mask_bits"] != 0
+
+
+def test_gain_keywords_are_written_to_primary_and_sci(tmp_path):
+    from astropy.io import fits
+
+    path = tmp_path / "l2.fits"
+    sci = np.arange(12, dtype=np.float32).reshape(3, 4)
+    fits.HDUList([fits.PrimaryHDU(), fits.ImageHDU(sci, name="SCI"),
+                  fits.ImageHDU(sci, name="ERR")]).writeto(path, checksum=True)
+
+    script.add_gain_keywords(str(path), GAIN, READOUT_NOISE)
+
+    with fits.open(path, checksum=True) as hdul:
+        for hdu in (hdul[0], hdul["SCI"]):
+            assert hdu.header["GAIN"] == pytest.approx(GAIN)
+            assert hdu.header["RDNOISE"] == pytest.approx(READOUT_NOISE)
+            assert hdu.verify_checksum() == 1
+        assert "GAIN" not in hdul["ERR"].header
+        np.testing.assert_array_equal(hdul["SCI"].data, sci)

@@ -16,7 +16,9 @@ Steps:
    of the MA table, so they are not the detector gain and CDS read noise.
 2. Convert the ASDF file to multi-extension FITS (SCI and ERR in DN) with
    main's ``rapidpipe.science.intake.asdf_to_fits``, as the intake stage
-   does, with the ``[intake]`` settings.
+   does, with the ``[intake]`` settings, and write the effective gain and
+   readout noise into its PRIMARY and SCI headers as GAIN [electrons/DN] and
+   RDNOISE [electrons].
 3. Compute the 3-sigma clipped mean of SCI with
    ``rapidpipe.science.difference.statistics.fits_data_statistics_with_clipping``
    and run ``rapidpipe.science.difference.reformat.
@@ -232,6 +234,32 @@ def pipeline_parameters(body):
             seed if seed >= 0 else None, bool(intake["rederive_wcs"]))
 
 
+def add_gain_keywords(fits_file, gain, readout_noise, extnames=("PRIMARY", "SCI")):
+    """Write the effective gain and readout noise as GAIN and RDNOISE into headers of a FITS file.
+
+    Parameters
+    ----------
+    fits_file : str
+        FITS file, updated in place; each updated HDU's checksum is recomputed.
+    gain : float
+        Effective gain [electrons/DN].
+    readout_noise : float
+        Effective readout noise [electrons].
+    extnames : sequence of str, optional
+        HDUs to update, by EXTNAME (PRIMARY for HDU 0).
+
+    Returns
+    -------
+    None
+    """
+    with fits.open(fits_file, mode="update") as hdul:
+        for extname in extnames:
+            hdu = hdul[0] if extname == "PRIMARY" else hdul[extname]
+            hdu.header["GAIN"] = (float(gain), "[e-/DN] effective gain from L2 var_poisson")
+            hdu.header["RDNOISE"] = (float(readout_noise), "[e-] effective readout noise from L2 err")
+            hdu.add_checksum()
+
+
 def plot_comparison(model_unc, err, data, dq, title, png_images, png_differences):
     """Plot the model uncertainty beside the ASDF ERR array, and their differences.
 
@@ -391,6 +419,9 @@ def main():
     except ConversionError as e:
         sys.exit(f"*** Error: rapidpipe.science.intake.asdf_to_fits could not convert {asdf_file}: {e}")
     print(f"Wrote {fits_file} with {len(result['hdus'])} HDUs; DQ-masked pixels = {result['dq_masked']}")
+    add_gain_keywords(fits_file, eff["gain"], eff["readout_noise"])
+    print(f"Added GAIN = {eff['gain']:.4f} e-/DN and RDNOISE = {eff['readout_noise']:.4f} e- "
+          f"to the PRIMARY and SCI headers of {fits_file}")
 
     # 3. Clipped mean and the simple-model uncertainty image, as the difference stage does.
     stats_sci = statistics.fits_data_statistics_with_clipping(fits_file, N_SIGMA, HDU_INDEX,
