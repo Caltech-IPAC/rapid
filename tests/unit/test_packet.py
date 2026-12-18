@@ -900,10 +900,11 @@ def test_a_map_that_is_in_the_store_and_cannot_be_read_fails_the_job(tmp_path):
 
 
 @pytest.mark.parametrize("lookahead", [0, 1, 2])
-def test_a_window_image_s_files_leave_the_cache_once_it_is_measured(tmp_path, monkeypatch, lookahead):
-    """Fetched as measurement reaches them: between measurements, an image already measured has
-    no file left in the download cache, except the trigger's cutout images (kept for the cutouts)
-    and a file a later image still reads (epoch 1's PSF, every epoch's science PSF here)."""
+def test_a_window_image_s_files_never_reach_the_disk_but_the_cutouts(tmp_path, monkeypatch, lookahead):
+    """Fetched into memory as measurement reaches them: at every measurement the download cache
+    holds only the trigger's cutout images, which the read fetched to disk and which stay for the
+    cutouts; a file several images read (epoch 1's PSF, every epoch's science PSF here) is
+    fetched once."""
     from tests.unit.fakes3 import FakeS3
     from rapidpipe.products import storage
     from rapidpipe.stages.packet import _beside_url, cutout_files
@@ -947,10 +948,11 @@ def test_a_window_image_s_files_leave_the_cache_once_it_is_measured(tmp_path, mo
     assert measured == 3 and sorted(r["rid"] for r in rows) == [201, 202, 203]
     cutouts = {"zogy_diffimage_masked.fits", "bkg_subbed_science_image.fits",
                "awaicgen_output_mosaic_image_resampled_gainmatched.fits"}
-    assert seen[202][1] == {"diffpsf.fits"}                      # measured; its PSF still read
-    assert seen[203][1] == {"diffpsf.fits"}
-    assert seen[203][2] == cutouts                               # measured; the cutouts' kept
+    for rid in (201, 202, 203):
+        assert seen[rid] == {1: set(), 2: cutouts, 3: set()}
     assert held(1) == set() and held(2) == cutouts and held(3) == set()   # before the job's cleanup
+    fetched = [key for call, key in s3.calls if call == "download_fileobj"]
+    assert fetched.count("e1/diffpsf.fits.gz") == 1 and len(fetched) == len(set(fetched))
 
 
 def test_the_forced_step_records_its_division_per_image(tmp_path, monkeypatch):

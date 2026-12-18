@@ -128,6 +128,13 @@ class FakeS3:
         with open(filename, "wb") as fh:
             fh.write(data)
 
+    def download_fileobj(self, bucket: str, key: str, fileobj: Any, **_: Any) -> None:
+        self.calls.append(("download_fileobj", key))
+        try:
+            fileobj.write(self._objects[(bucket, key)])
+        except KeyError:
+            raise FakeClientError("NoSuchKey") from None
+
     def head_object(self, *, Bucket: str, Key: str, **_: Any) -> dict:
         self.calls.append(("head_object", Key))
         try:
