@@ -1936,3 +1936,128 @@ def write_set(read: Read, settings: dict, path: Path, prefix: str, dataset: str,
             "catalogs": records,
             "catalogs_failed": sorted(kind for kind, r in records.items() if "error" in r),
             "timing_s": {k: round(v, 3) for k, v in timing.items()}}
+
+
+# ---------------------------------------------------------------------------
+# Once for many (round 3, task 4; a measurement, never merged): several sets'
+# windows measured in one pass, each window image fetched and prepared once.
+# ---------------------------------------------------------------------------
+
+def measure_forced_grouped(windows: list[list[WindowImage]], positions: list[list[fp.Position]],
+                           time_procs: list[float], sink: Callable[[int, list[dict]], None],
+                           keep: frozenset[str] = frozenset(), lookahead: int = LOOKAHEAD) -> list[int]:
+    """:func:`measure_forced` for several sets at once, no reuse: set ``k``'s rows are what
+    ``measure_forced(windows[k], positions[k], {}, time_procs[k])`` gives, handed to ``sink(k, rows)``
+    an image at a time. Each image of the joined window is fetched once, its products opened, the
+    science image's error computed (about every set's positions together, the same values,
+    :func:`~rapidpipe.science.alerts.forced.error_array`) and its PSFs loaded once; each set's
+    positions are then projected and fitted on it apart. Returns each set's measured count."""
+    by_rid: dict[int, WindowImage] = {}
+    for window in windows:
+        for image in window:
+            by_rid.setdefault(image.rid, image)
+    images = list(by_rid.values())
+    member = [{i.rid for i in window} for window in windows]
+    todo_of = []                                 # per image: [(set, positions to measure)]
+    corners = np.array([i.corners for i in images])
+    holds = [fp.contains_positions(corners, [p.ra for p in ps], [p.dec for p in ps]) if ps else None
+             for ps in positions]
+    for n, image in enumerate(images):
+        todo_of.append([(k, [positions[k][j] for j in np.flatnonzero(holds[k][n])])
+                        for k in range(len(windows)) if holds[k] is not None and image.rid in member[k]
+                        and holds[k][n].any()])
+    plan = [(image, todos) for image, todos in zip(images, todo_of) if todos]
+    queue = [_files(image) for image, _ in plan]
+    users = Counter(url for urls in queue for url in urls)
+    client = (storage.s3_client() if any(urlparse(u).scheme == "s3" for u in users) else None)
+    pool = ThreadPoolExecutor(max_workers=max(1, lookahead), thread_name_prefix="packet-fetch")
+    staged, counted = {}, set()
+    measured = [0] * len(windows)
+    submitted = 0
+    try:
+        with timed("forced_elapsed_s"):
+            for done, (image, todos) in enumerate(plan):
+                while submitted < len(queue) and submitted <= done + lookahead:
+                    for url in queue[submitted]:
+                        if url not in staged:
+                            staged[url] = pool.submit(_stage, url, client)
+                    submitted += 1
+                local = {}
+                with step("s3_read"), timed("forced_fetch_wait_s"):
+                    for url in queue[done]:
+                        local[url], fetched = staged[url].result()
+                        if url not in counted:
+                            counted.add(url)
+                            add_count("s3_read_bytes", fetched)
+                for k, rows in _measure_image_grouped(image, todos, local, time_procs):
+                    measured[k] += len(rows)
+                    sink(k, rows)
+                with timed("forced_remove_s"):
+                    for url in queue[done]:
+                        users[url] -= 1
+                        if not users[url]:
+                            del staged[url]
+                add_count("forced_images", 1)
+                add_count("forced_set_images", len(todos))
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+    return measured
+
+
+def _measure_image_grouped(image: WindowImage, todos: list[tuple[int, list[fp.Position]]],
+                           local: dict[str, Path | bytes], time_procs: list[float]):
+    """``(set, rows)`` for each of ``todos`` on ``image``, as :func:`_measure_image` gives them,
+    the image's products opened, its science error computed and its PSFs loaded once for all."""
+    merged = {k: {} for k, _ in todos}
+    for product, path, psf_url, uncert in (("diff", image.diff, image.diff_psf, image.diff_uncert),
+                                           ("science", image.sci, image.sci_psf, None)):
+        if psf_url is None:
+            continue
+        chip = fp.open_image(_readable(local[path]), uncert_path=_readable(local[uncert]) if uncert else None,
+                             label=product, timer=timed)
+        projected = []
+        for k, todo in todos:
+            with timed("forced_project_s"):
+                x, y, on_chip = fp.project_positions(chip.wcs, chip.shape, todo)
+            projected.append((k, todo, x, y, np.flatnonzero(on_chip)))
+        if not any(len(idx) for *_, idx in projected):
+            continue
+        error = chip.error
+        if error is None:
+            gain = chip.header.get("GAIN")
+            with timed(f"forced_error_{product}_s"):
+                at_x = np.concatenate([x[idx] for _, _, x, _, idx in projected])
+                at_y = np.concatenate([y[idx] for _, _, _, y, idx in projected])
+                error = fp.error_array(chip.data, product, gain=gain, mask=chip.mask, at=(at_x, at_y))
+        with timed("forced_psf_s"):
+            psf = fp.load_psf(_readable(local[psf_url]), timer=timed)
+        for k, todo, x, y, idx in projected:
+            if not len(idx):
+                continue
+            with timed("forced_fit_s"):
+                flux, fluxerr, flags = fp.psfphot(chip.data, error, chip.mask, psf, x[idx], y[idx])
+            for i, f, e, g in zip(idx, flux, fluxerr, flags):
+                m = fp.Measurement(pos_id=todo[i].pos_id, rid=int(image.rid), x=float(x[i]), y=float(y[i]),
+                                   flux=float(f), fluxerr=float(e), flags=int(g))
+                rec = merged[k].setdefault(m.pos_id, {
+                    "aid": m.pos_id, "rid": image.rid, "pid": image.pid, "expid": image.expid,
+                    "sca": image.sca, "fid": image.fid, "band": image.band,
+                    "mjdobs": image.mjdobs, "mjdmid": image.midpoint, "x": m.x, "y": m.y,
+                    "psf_flux": math.nan, "psf_fluxerr": math.nan,
+                    "science_flux": math.nan, "science_fluxerr": math.nan, "flags": 0})
+                if product == "diff":
+                    rec["psf_flux"], rec["psf_fluxerr"], rec["x"], rec["y"] = m.flux, m.fluxerr, m.x, m.y
+                else:
+                    rec["science_flux"], rec["science_fluxerr"] = m.flux, m.fluxerr
+                rec["flags"] |= int(m.flags)
+    for k, todo in todos:
+        by_aid = {p.pos_id: p for p in todo}
+        rows = list(merged[k].values())
+        for rec in rows:
+            p = by_aid[rec["aid"]]
+            rec.update(ra=p.ra, dec=p.dec, time_proc=time_procs[k],
+                       forced_id=fp.forced_measurement_id(image.rid, p.pos_id, p.ra, p.dec))
+            for name in ("psf_flux", "psf_fluxerr", "science_flux", "science_fluxerr"):
+                if not math.isfinite(rec[name]):
+                    rec[name] = None
+        yield k, rows
