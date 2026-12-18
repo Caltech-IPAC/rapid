@@ -64,7 +64,7 @@ SETTINGS = {"stamp_half_width": 64, "prv_window_days": 365.25, "forced_window_da
             "ned_radius_arcsec": 10.0, "ned_max_matches": 3, "ned_host_selection": False,
             "lvs_radius_arcsec": 30.0, "lvs_max_matches": 3,
             "ss_match": True, "ss_cone_radius_deg": 0.15, "ss_radius_arcsec": 12.0, "ss_max_matches": 3,
-            "ss_along_nsigma": 3.0, "ss_along_cap_arcsec": 3.0,
+            "ss_floor_arcsec": 1.0, "ss_along_nsigma": 3.0, "ss_along_cap_arcsec": 4.0,
             "refcat_radius_arcsec": 5.0, "refcat_max_matches": 3}
 SOURCE_JOB = {1: 11, 2: 12, 3: 13}    # epoch -> its source set's job
 MJD = {1: 61685.0, 2: 61686.0, 3: 61687.0}
@@ -283,11 +283,11 @@ def test_records_are_valid_and_history_is_bounded_by_the_trigger(tmp_path):
     # the solar-system match: the day before the trigger's date, the predictions in the chip's cone
     assert [(m["designation"], m["predVMag"]) for m in a["ssMatches"]] == [("2024 AB", pytest.approx(23.0))]
     assert a["ssMatches"][0]["sep"] == pytest.approx(0.3, abs=0.01) and a["diaSource"]["isSSCandidate"] is True
-    # 00.11: the day has no sigma_t, so no sigmaAlong and the 0.5" circle: normSep is sep / 0.5
+    # 00.11: the day has no sigma_t, so no sigmaAlong and the 1" circle: normSep is sep / 1
     assert a["ssMatches"][0]["sigmaAlong"] is None
-    assert a["ssMatches"][0]["normSep"] == pytest.approx(a["ssMatches"][0]["sep"] / 0.5, rel=1e-5)
+    assert a["ssMatches"][0]["normSep"] == pytest.approx(a["ssMatches"][0]["sep"] / 1.0, rel=1e-5)
     # B, 4.7" from A, sees the same object within the 12" radius but is no candidate (the day has
-    # no sigma_t, so the 0.5" circle)
+    # no sigma_t, so the 1" circle)
     b = records[2]
     assert [m["designation"] for m in b["ssMatches"]] == ["2024 AB"] and b["ssMatches"][0]["sep"] > 4.0
     assert b["diaSource"]["isSSCandidate"] is False

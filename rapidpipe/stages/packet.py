@@ -1538,7 +1538,7 @@ def _ss_matches(reader: Any, ra0: float, dec0: float, mjd: float,
     the L2 primary header's ephemeris, the chip's cone
     checked, and each trigger associated (:func:`match_ss_predictions`,
     with ``[packet] ss_radius_arcsec``, ``ss_max_matches``,
-    ``ss_along_nsigma`` and ``ss_along_cap_arcsec``) and flagged
+    ``ss_floor_arcsec``, ``ss_along_nsigma`` and ``ss_along_cap_arcsec``) and flagged
     (:func:`ss_candidate`, ``isSSCandidate``: a trigger of either sign
     inside its first match's ellipse). The record names the day, its epoch and
     object count, the days from the day's noon to the observation
@@ -1560,12 +1560,13 @@ def _ss_matches(reader: Any, ra0: float, dec0: float, mjd: float,
     predictions = predict(states, hg, eph, ra0, dec0, float(settings["ss_cone_radius_deg"]))
     radius, n_max = float(settings["ss_radius_arcsec"]), int(settings["ss_max_matches"])
     # A body without the ellipse's keys predates it (2026-12-16): the 0.5 arcsec circle, as it ran.
+    floor = float(settings.get("ss_floor_arcsec", SS_CANDIDATE_SEP_ARCSEC))
     nsigma = float(settings.get("ss_along_nsigma", 0.0))
-    cap = float(settings.get("ss_along_cap_arcsec", SS_CANDIDATE_SEP_ARCSEC))
+    cap = float(settings.get("ss_along_cap_arcsec", floor))
     matches = []
     for source in sources:
         found = match_ss_predictions(source.ra, source.dec, predictions, radius_arcsec=radius, n_max=n_max,
-                                     along_nsigma=nsigma, along_cap_arcsec=cap)
+                                     along_nsigma=nsigma, along_cap_arcsec=cap, floor_arcsec=floor)
         source.is_ss_candidate = ss_candidate(found)
         matches.append(found)
     record = {"release": day, "epoch_jd": info.get("epoch_jd"), "n_objects": info.get("n_objects"),

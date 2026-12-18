@@ -706,8 +706,9 @@ SS_MATCH_PARAMS = (
     # predVMag, not magV: the "pred" says it is a prediction, not a measured magnitude (Emily, 2026-12-09)
     Param("predVMag",      ["null", "float"],  "Predicted V-band magnitude from MPC H/G (null=no catalogued H) [mag]",
                         IMPLEMENTED, _SS_SRC, attr="predvmag"),
-    # 00.11 (Emily, 2026-12-16; rapid_docs decision-ss-match-uncertainty): the match ellipse, 0.5 arcsec
-    # across the motion and min(hypot(0.5, ss_along_nsigma * sigmaAlong), ss_along_cap_arcsec) along it.
+    # 00.11 (Emily, 2026-12-16; rapid_docs decision-ss-match-uncertainty): the match ellipse,
+    # ss_floor_arcsec across the motion and min(hypot(ss_floor_arcsec, ss_along_nsigma * sigmaAlong),
+    # ss_along_cap_arcsec) along it (shipped 1 and 4 arcsec, 2026-12-17).
     Param("normSep",       "float",            "Separation in units of the orbit-uncertainty match ellipse (<=1 inside)",
                         IMPLEMENTED, "computed: crossmatch.match_ss_predictions", attr="norm_sep"),
     Param("sigmaAlong",    ["null", "float"],  "1-sigma orbit position uncertainty along the object's motion (null=no catalogued uncertainty) [arcsec]",

@@ -421,7 +421,7 @@ def test_match_ss_predictions_without_motion_is_the_circle_and_flags_the_source(
                    "far": (270.0, -28.0, None)}
     matches = crossmatch.match_ss_predictions(source.ra, source.dec, predictions)
     assert [m.designation for m in matches] == ["2026 AB"]
-    assert matches[0].norm_sep == pytest.approx(0.2) and matches[0].sigma_along is None
+    assert matches[0].norm_sep == pytest.approx(0.1) and matches[0].sigma_along is None   # the 1" circle
     assert crossmatch.ss_candidate(matches) is True             # of either sign
     assert crossmatch.ss_candidate([]) is False
     assert crossmatch.ss_candidate(None) is None                # the match did not run
@@ -439,23 +439,26 @@ def test_the_ss_match_ellipse_widens_along_the_motion_by_the_orbit_uncertainty()
     def one(pos, motion_pa, sigma, **kw):
         found = crossmatch.match_ss_predictions(269.45, -28.77, {"x": (*pos, None, motion_pa, sigma)}, **kw)
         return found[0]
-    # 1.5" ahead along a northward motion: hypot(0.5, 3 * 0.5) = 1.58" half-length, inside
+    # 1.5" ahead along a northward motion: hypot(1, 3 * 0.5) = 1.80" half-length, inside
     m = one(_north(1.5), 0.0, 0.5)
-    assert m.norm_sep == pytest.approx(1.5 / np.hypot(0.5, 1.5), rel=1e-4) and m.sigma_along == 0.5
+    assert m.norm_sep == pytest.approx(1.5 / np.hypot(1.0, 1.5), rel=1e-4) and m.sigma_along == 0.5
     assert crossmatch.ss_candidate([m]) is True
-    assert one(_north(1.5), 0.0, None).norm_sep == pytest.approx(3.0, rel=1e-4)    # no sigma: the circle
-    assert one(_east(1.5), 0.0, 0.5).norm_sep == pytest.approx(3.0, rel=1e-4)      # across: 0.5" stays
-    assert one(_north(1.5), None, 0.5).norm_sep == pytest.approx(3.0, rel=1e-4)    # no motion: the circle
-    # capped at 3": 3.5" ahead is outside however poor the orbit
-    assert one(_north(3.5), 0.0, 100.0).norm_sep == pytest.approx(3.5 / 3.0, rel=1e-4)
-    assert one(_north(3.5), 0.0, 100.0, along_cap_arcsec=4.0).norm_sep < 1.0
+    assert one(_north(1.5), 0.0, None).norm_sep == pytest.approx(1.5, rel=1e-4)    # no sigma: the circle
+    assert one(_east(1.5), 0.0, 0.5).norm_sep == pytest.approx(1.5, rel=1e-4)      # across: 1" stays
+    assert one(_north(1.5), None, 0.5).norm_sep == pytest.approx(1.5, rel=1e-4)    # no motion: the circle
+    # capped at 4": 4.5" ahead is outside however poor the orbit
+    assert one(_north(4.5), 0.0, 100.0).norm_sep == pytest.approx(4.5 / 4.0, rel=1e-4)
+    assert one(_north(4.5), 0.0, 100.0, along_cap_arcsec=5.0).norm_sep < 1.0
     # a cap below the floor cannot narrow the circle
-    assert one(_north(0.4), 0.0, 100.0, along_cap_arcsec=0.1).norm_sep == pytest.approx(0.8, rel=1e-4)
+    assert one(_north(0.8), 0.0, 100.0, along_cap_arcsec=0.1).norm_sep == pytest.approx(0.8, rel=1e-4)
+    # dev's 0.5" floor, which a run body predating the ellipse keeps
+    assert one(_north(0.4), 0.0, None, floor_arcsec=0.5).norm_sep == pytest.approx(0.8, rel=1e-4)
+    assert one(_east(1.5), 0.0, 0.5, floor_arcsec=0.5).norm_sep == pytest.approx(3.0, rel=1e-4)
 
 
 def test_ss_matches_are_ordered_by_norm_sep_within_twelve_arcsec():
-    predictions = {"near, well known": (*_east(0.8), None, 0.0, 0.01),     # across: norm_sep 1.6
-                   "farther, poor orbit": (*_north(2.0), None, 0.0, 1.0),  # along, 3" half-length: 0.67
+    predictions = {"near, well known": (*_east(0.8), None, 0.0, 0.01),     # across: norm_sep 0.8
+                   "farther, poor orbit": (*_north(2.0), None, 0.0, 1.0),  # along, 3.16" half-length: 0.63
                    "beyond the radius": (*_north(12.5), None, 0.0, 1.0)}
     matches = crossmatch.match_ss_predictions(269.45, -28.77, predictions)
     assert [m.designation for m in matches] == ["farther, poor orbit", "near, well known"]
