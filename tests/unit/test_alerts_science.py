@@ -455,6 +455,19 @@ def test_an_image_with_no_good_pixel_has_no_error_array(masked):
         forced.error_array(data, "diff", mask=mask, box_size=8)
 
 
+def test_the_mesh_filter_is_photutils_median_filter_bit_for_bit():
+    """Edges (fewer neighbours, an even count), ties and every scale give photutils' own values."""
+    from photutils.utils._stats import nanmedian
+    from scipy.ndimage import generic_filter
+    from rapidpipe.science.alerts import forced
+
+    rng = np.random.default_rng(5)
+    for shape in ((1, 1), (1, 7), (2, 2), (9, 13), (64, 64)):
+        for mesh in (rng.normal(size=shape) * 1e3, np.round(rng.normal(size=shape), 1)):
+            want = generic_filter(mesh, nanmedian, size=3, mode="constant", cval=np.nan)
+            assert forced._median_filter_3x3(mesh).tobytes() == want.tobytes()
+
+
 @pytest.mark.parametrize("product, gain", [("diff", None), ("science", None), ("science", 2.0)])
 def test_the_error_about_positions_is_the_whole_images_error_bit_for_bit(product, gain):
     """Computed only about the positions, the error there is the whole image's, byte for byte."""

@@ -311,6 +311,20 @@ def _mesh_at(mesh, box_size, windows, dtype):
     return out
 
 
+def _median_filter_3x3(mesh):
+    """photutils ``Background2D``'s 3 by 3 median filter of a background mesh, bit for bit:
+    each cell the NaN-ignoring median (photutils' ``nanmedian``) of its neighbourhood, the mesh's
+    border extended with NaN, as its ``generic_filter(mesh, nanmedian, size=3, mode="constant",
+    cval=nan)``, computed in one call over every cell in place of one Python call a cell (0.06 s
+    an image, a quarter of the science image's error; round 3)."""
+    from numpy.lib.stride_tricks import sliding_window_view
+    from photutils.utils._stats import nanmedian
+
+    mesh = np.asarray(mesh)
+    padded = np.pad(mesh, 1, mode="constant", constant_values=np.nan)
+    return nanmedian(sliding_window_view(padded, (3, 3)).reshape(*mesh.shape, 9), axis=-1)
+
+
 def error_array(data, product, gain=None, mask=None, box_size=ERROR_BOX_PX, at=None):
     """Fallback per-pixel uncertainty for an image whose pipeline
     uncertainty product (PrevImage.diff_uncert / sci_uncert) is missing.
@@ -373,7 +387,8 @@ def error_array(data, product, gain=None, mask=None, box_size=ERROR_BOX_PX, at=N
         # default exclude_percentile rejects every box. The median/MAD
         # estimators are robust without the clip, and keeping the default
         # exclusion means a box is still dropped when it is mostly masked.
-        bkg = Background2D(data, box_size, mask=bad, filter_size=(3, 3),
+        # About positions, the meshes are filtered here (_median_filter_3x3), not by photutils.
+        bkg = Background2D(data, box_size, mask=bad, filter_size=(3, 3) if windows is None else (1, 1),
                            sigma_clip=None,
                            bkg_estimator=MedianBackground(),
                            bkg_rms_estimator=MADStdBackgroundRMS())
@@ -398,8 +413,9 @@ def error_array(data, product, gain=None, mask=None, box_size=ERROR_BOX_PX, at=N
             variance = bkg.background_rms.astype(np.float64) ** 2
         else:
             box = int(np.atleast_1d(bkg.box_size)[0])
-            rms_at = _mesh_at(bkg.background_rms_mesh, box, windows, data.dtype)
-            bkg_at = _mesh_at(bkg.background_mesh, box, windows, data.dtype) if poisson else {}
+            rms_at = _mesh_at(_median_filter_3x3(bkg.background_rms_mesh), box, windows, data.dtype)
+            bkg_at = (_mesh_at(_median_filter_3x3(bkg.background_mesh), box, windows, data.dtype)
+                      if poisson else {})
             variance = np.full(data.shape, np.nan)
             background = np.full(data.shape, np.nan) if poisson else None
             for w, values in rms_at.items():
