@@ -24,7 +24,11 @@ Steps:
    and run ``rapidpipe.science.difference.reformat.
    reformat_simdata_fits_file_and_compute_uncertainty_image_via_simple_model``
    with the effective gain and readout noise, as the difference stage does,
-   giving the uncertainty image in DN/s (padded to 4089 x 4089).
+   giving the uncertainty image in DN/s (padded to 4089 x 4089).  Both
+   reformatted images inherit the SCI header, so their GAIN is rewritten as
+   the effective gain times EXPTIME [e- per DN/s], the gain for their units;
+   left at [e-/DN], SExtractor (GAIN_KEY = GAIN) would read it as the gain of
+   a DN/s image and overstate the photon noise by sqrt(EXPTIME).
 4. Display the model uncertainty beside the ASDF ERR array (DN/s) and plot
    their differences.
 
@@ -69,6 +73,7 @@ if str(REPO_ROOT) not in sys.path:
 SHIPPED_SETTINGS = REPO_ROOT / "rapidpipe" / "settings" / "foundation-thin.toml"
 N_SIGMA = 3.0          # Clipping of the science-image statistics, as in the difference stage
 HDU_INDEX = 1          # SCI HDU of the converted FITS file
+GAIN_DN_PER_SEC_COMMENT = "[e- per DN/s] effective gain x EXPTIME"
 
 
 def effective_gain_and_readout_noise_from_arrays(data, err, var_poisson, dq, exptime,
@@ -234,7 +239,8 @@ def pipeline_parameters(body):
             seed if seed >= 0 else None, bool(intake["rederive_wcs"]))
 
 
-def add_gain_keywords(fits_file, gain, readout_noise, extnames=("PRIMARY", "SCI")):
+def add_gain_keywords(fits_file, gain, readout_noise, extnames=("PRIMARY", "SCI"),
+                      gain_comment="[e-/DN] effective gain from L2 var_poisson"):
     """Write the effective gain and readout noise as GAIN and RDNOISE into headers of a FITS file.
 
     Parameters
@@ -242,11 +248,14 @@ def add_gain_keywords(fits_file, gain, readout_noise, extnames=("PRIMARY", "SCI"
     fits_file : str
         FITS file, updated in place; each updated HDU's checksum is recomputed.
     gain : float
-        Effective gain [electrons/DN].
+        Gain in the units of the image: [electrons/DN] for a DN image, the
+        effective gain times EXPTIME [electrons per DN/s] for a DN/s image.
     readout_noise : float
         Effective readout noise [electrons].
     extnames : sequence of str, optional
         HDUs to update, by EXTNAME (PRIMARY for HDU 0).
+    gain_comment : str, optional
+        Comment of the GAIN card, stating its units.
 
     Returns
     -------
@@ -255,7 +264,7 @@ def add_gain_keywords(fits_file, gain, readout_noise, extnames=("PRIMARY", "SCI"
     with fits.open(fits_file, mode="update") as hdul:
         for extname in extnames:
             hdu = hdul[0] if extname == "PRIMARY" else hdul[extname]
-            hdu.header["GAIN"] = (float(gain), "[e-/DN] effective gain from L2 var_poisson")
+            hdu.header["GAIN"] = (float(gain), gain_comment)
             hdu.header["RDNOISE"] = (float(readout_noise), "[e-] effective readout noise from L2 err")
             hdu.add_checksum()
 
@@ -431,8 +440,14 @@ def main():
 
     reformat.reformat_simdata_fits_file_and_compute_uncertainty_image_via_simple_model(
         fits_file, eff["gain"], eff["readout_noise"], clipped_mean, reformatted_file, unc_file)
+    gain_dn_per_sec = eff["gain"] * eff["exptime"]
+    for path in (reformatted_file, unc_file):
+        add_gain_keywords(path, gain_dn_per_sec, eff["readout_noise"], extnames=("PRIMARY",),
+                          gain_comment=GAIN_DN_PER_SEC_COMMENT)
     print(f"Wrote {reformatted_file}")
     print(f"Wrote {unc_file}")
+    print(f"Set GAIN = {gain_dn_per_sec:.4f} e- per DN/s (effective gain x EXPTIME) and "
+          f"RDNOISE = {eff['readout_noise']:.4f} e- in both")
 
     # 4. Compare with the ASDF ERR array, dropping the padded row and column.
     ny, nx = eff["err"].shape
