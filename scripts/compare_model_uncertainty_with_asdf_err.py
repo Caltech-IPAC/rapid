@@ -14,13 +14,15 @@ Steps:
    are medians over pixels with dq == 0 (and data > 0 for the gain).  They are
    "effective" because they fold in the flat field and the ramp-fit weighting
    of the MA table, so they are not the detector gain and CDS read noise.
-2. Convert the ASDF file to multi-extension FITS with ``asdf_to_fits`` from
-   the dev branch's ``pipeline/ingestL2Files.py`` (SCI and ERR in DN).
-3. Compute the 3-sigma clipped mean of SCI as the dev science pipeline does,
-   and run the dev branch's
-   ``reformat_simdata_fits_file_and_compute_uncertainty_image_via_simple_model``
-   (``pipeline/differenceImageSubs.py``) with the effective gain and readout
-   noise, giving the uncertainty image in DN/s (padded to 4089 x 4089).
+2. Convert the ASDF file to multi-extension FITS (SCI and ERR in DN) with
+   main's ``rapidpipe.science.intake.asdf_to_fits``, as the intake stage
+   does, with the ``[intake]`` settings.
+3. Compute the 3-sigma clipped mean of SCI with
+   ``rapidpipe.science.difference.statistics.fits_data_statistics_with_clipping``
+   and run ``rapidpipe.science.difference.reformat.
+   reformat_simdata_fits_file_and_compute_uncertainty_image_via_simple_model``
+   with the effective gain and readout noise, as the difference stage does,
+   giving the uncertainty image in DN/s (padded to 4089 x 4089).
 4. Display the model uncertainty beside the ASDF ERR array (DN/s) and plot
    their differences.
 
@@ -30,28 +32,41 @@ giving MJy/sr, and the arrays carry no unit of their own, so a file whose
 meta.cal_step.flux is COMPLETE is refused unless ``--allow-flux-complete``
 says its data are DN/s regardless.
 
-The dev branch code is imported from a checkout of dev (``--dev-repo``).
-``ingestL2Files.py`` reads its S3 and data-source settings when it is
-imported; placeholders are set for any that are unset, since only the local
-conversion is used and nothing is uploaded or registered.
+The settings are resolved as ``rapidpipe run create`` resolves them: the
+shipped ``foundation-thin.toml`` (or ``--settings``), an optional dataset
+overlay (``--overlay``, e.g. ``rapidpipe/settings/datasets/flight.toml``) and
+``--set TABLE.key=value`` overrides.  The conversion uses ``[intake]``
+sip_degree, sip_max_pix_error, nominal_zptmag, dq_mask_bits and gw_ghost;
+``rederive_wcs`` is not applied (it needs the distortion reference from the
+CRDS store, and changes only the WCS, not the pixels compared here).  The
+statistics use ``[difference.sci_image] saturation_level`` and
+``[difference.statistics] clip_correction_seed``.  ``rapidpipe`` is imported
+from the checkout this script is in.
 
 Usage: python compare_model_uncertainty_with_asdf_err.py ASDF_FILE
-       [--dev-repo ~/git/rapid] [--outdir DIR] [--show] [--allow-flux-complete]
+       [--settings TOML] [--overlay TOML] [--set TABLE.key=value ...]
+       [--outdir DIR] [--show] [--allow-flux-complete]
 """
 
 import argparse
+import logging
 import os
-import subprocess
 import sys
 import warnings
+from datetime import datetime, timezone
+from pathlib import Path
 
 import numpy as np
 from astropy.io import fits
 from astropy.visualization import ZScaleInterval
 
-N_SIGMA = 3.0          # Clipping of the science-image statistics, as in the dev science pipeline
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+SHIPPED_SETTINGS = REPO_ROOT / "rapidpipe" / "settings" / "foundation-thin.toml"
+N_SIGMA = 3.0          # Clipping of the science-image statistics, as in the difference stage
 HDU_INDEX = 1          # SCI HDU of the converted FITS file
-SATURATION_LEVEL = 2500000.0   # [DN] dev cdf/awsBatchSubmitJobs_launchSingleSciencePipeline.ini [SCI_IMAGE]
 
 
 def effective_gain_and_readout_noise_from_arrays(data, err, var_poisson, dq, exptime,
@@ -184,48 +199,37 @@ def effective_gain_and_readout_noise(asdf_file, allow_flux_complete=False):
     return result
 
 
-def import_dev_modules(dev_repo):
-    """Import the dev branch's ingestL2Files, differenceImageSubs and rapid_pipeline_subs.
+def pipeline_parameters(body):
+    """Return the conversion and statistics parameters the intake and difference stages read.
 
     Parameters
     ----------
-    dev_repo : str
-        Root of a checkout of the rapid repository's dev branch.
+    body : dict
+        Resolved settings body (``rapidpipe.foundation.layers.resolve``).
 
     Returns
     -------
-    ingest, dfis, util : module
-        ``pipeline/ingestL2Files.py``, ``pipeline/differenceImageSubs.py`` and
-        ``modules/utils/rapid_pipeline_subs.py`` of that checkout.
+    conversion : dict
+        Keyword arguments of ``rapidpipe.science.intake.asdf_to_fits``
+        other than the software name, version and creation time.
+    saturation_level : float
+        ``[difference.sci_image] saturation_level`` [DN].
+    seed : int or None
+        ``[difference.statistics] clip_correction_seed``, None when negative.
+    rederive_wcs : bool
+        ``[intake] rederive_wcs``, reported but not applied.
     """
-    try:
-        branch = subprocess.run(["git", "-C", dev_repo, "rev-parse", "--abbrev-ref", "HEAD"],
-                                capture_output=True, text=True, check=True).stdout.strip()
-        commit = subprocess.run(["git", "-C", dev_repo, "rev-parse", "--short", "HEAD"],
-                                capture_output=True, text=True, check=True).stdout.strip()
-        print(f"dev code from {dev_repo} at {branch} {commit}")
-        if branch != "dev":
-            print(f"*** Warning: {dev_repo} is on {branch}, not dev")
-    except (OSError, subprocess.CalledProcessError):
-        print(f"*** Warning: could not read the git branch of {dev_repo}")
-
-    # Only the local conversion is used, so the S3 and data-source settings
-    # ingestL2Files.py insists on at import time are given placeholders.
-    os.environ.setdefault("RAPIDL2INPUTBUCKET", "unused-local-conversion")
-    os.environ.setdefault("RAPIDL2OUTPUTBUCKET", "unused-local-conversion")
-    os.environ.setdefault("RAPIDDATASOURCE", "OnOrbit")
-
-    for path in (os.path.join(dev_repo, "pipeline"), dev_repo):
-        if path not in sys.path:
-            sys.path.insert(0, path)
-
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        import ingestL2Files as ingest
-        import differenceImageSubs as dfis
-        import modules.utils.rapid_pipeline_subs as util
-
-    return ingest, dfis, util
+    intake = body["intake"]
+    difference = body["difference"]
+    conversion = {"sip_degree": int(intake["sip_degree"]),
+                  "sip_max_pix_error": float(intake["sip_max_pix_error"]),
+                  "nominal_zptmag": intake["nominal_zptmag"],
+                  "dq_mask_bits": int(intake["dq_mask_bits"])}
+    if intake["gw_ghost"]:
+        conversion["gw_ghost"] = list(intake["gw_ghost"])
+    seed = int(difference["statistics"]["clip_correction_seed"])
+    return (conversion, float(difference["sci_image"]["saturation_level"]),
+            seed if seed >= 0 else None, bool(intake["rederive_wcs"]))
 
 
 def plot_comparison(model_unc, err, data, dq, title, png_images, png_differences):
@@ -321,8 +325,11 @@ def main():
     """Run the comparison for one ASDF file and print the results."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("asdf_file", help="Roman L2 _cal.asdf file (DN/s)")
-    parser.add_argument("--dev-repo", default=os.path.expanduser("~/git/rapid"),
-                        help="checkout of the rapid dev branch (default ~/git/rapid)")
+    parser.add_argument("--settings", default=str(SHIPPED_SETTINGS),
+                        help="base settings body (default: the shipped foundation-thin.toml)")
+    parser.add_argument("--overlay", default=None, help="dataset overlay, e.g. datasets/flight.toml")
+    parser.add_argument("--set", dest="sets", action="append", default=[], metavar="TABLE.key=value",
+                        help="settings override, as rapidpipe run create --set; repeatable")
     parser.add_argument("--outdir", default=None,
                         help="output directory (default: the ASDF file's directory)")
     parser.add_argument("--show", action="store_true", help="also show the figures on screen")
@@ -359,17 +366,39 @@ def main():
     print(f"Effective readout noise = {eff['readout_noise']:.4f} electrons "
           f"(from {eff['var_rnoise_source']}, {eff['rnoise_npix']} pixels)")
 
-    # 2. ASDF -> FITS with the dev branch ingest code.
-    ingest, dfis, util = import_dev_modules(os.path.abspath(os.path.expanduser(args.dev_repo)))
-    if not ingest.asdf_to_fits(asdf_file, fits_file):
-        sys.exit(f"*** Error: dev ingestL2Files.asdf_to_fits could not convert {asdf_file}")
+    # 2. ASDF -> FITS with main's intake conversion.
+    from rapidpipe.foundation.layers import resolve
+    from rapidpipe.science.difference import reformat, statistics
+    from rapidpipe.science.intake import ConversionError, asdf_to_fits
 
-    # 3. Clipped mean and the simple-model uncertainty image, as the dev science pipeline does.
-    stats_sci = util.fits_data_statistics_with_clipping(fits_file, N_SIGMA, HDU_INDEX, SATURATION_LEVEL)
+    overlay = None if args.overlay is None else Path(os.path.expanduser(args.overlay))
+    body, record = resolve(Path(os.path.expanduser(args.settings)), overlay, args.sets)
+    conversion, saturation_level, seed, rederive_wcs = pipeline_parameters(body)
+    print("Settings layers: " + ", ".join(layer.get("name", "--set") for layer in record["layers"]))
+    print(f"Conversion settings: { {k: v for k, v in conversion.items() if k != 'nominal_zptmag'} }")
+    print(f"Saturation level = {saturation_level} DN, clip_correction_seed = {seed}")
+    if rederive_wcs:
+        print("[intake] rederive_wcs is set but not applied: the file's own gWCS is used")
+
+    logging.basicConfig(level=logging.INFO, format="%(name)s: %(message)s")
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            result = asdf_to_fits(asdf_file, fits_file, swname="compare_model_uncertainty_with_asdf_err.py",
+                                  swvers="1.0",
+                                  created=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                                  **conversion)
+    except ConversionError as e:
+        sys.exit(f"*** Error: rapidpipe.science.intake.asdf_to_fits could not convert {asdf_file}: {e}")
+    print(f"Wrote {fits_file} with {len(result['hdus'])} HDUs; DQ-masked pixels = {result['dq_masked']}")
+
+    # 3. Clipped mean and the simple-model uncertainty image, as the difference stage does.
+    stats_sci = statistics.fits_data_statistics_with_clipping(fits_file, N_SIGMA, HDU_INDEX,
+                                                              saturation_level, seed=seed)
     clipped_mean = float(stats_sci["clippedavg"])
     print(f"Clipped mean of SCI = {clipped_mean} DN")
 
-    dfis.reformat_simdata_fits_file_and_compute_uncertainty_image_via_simple_model(
+    reformat.reformat_simdata_fits_file_and_compute_uncertainty_image_via_simple_model(
         fits_file, eff["gain"], eff["readout_noise"], clipped_mean, reformatted_file, unc_file)
     print(f"Wrote {reformatted_file}")
     print(f"Wrote {unc_file}")

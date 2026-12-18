@@ -4,7 +4,9 @@ Contracts: arrays built from a known gain and readout noise give them back;
 with no var_rnoise array the read-noise variance is err**2 - var_poisson,
 less var_flat when that is given; pixels with dq != 0 are not used; a
 COMPLETE flux step (data possibly in MJy/sr) is refused unless allowed,
-and any other status is accepted.
+and any other status is accepted; the shipped settings give the
+intake stage's conversion parameters and the difference stage's
+saturation level and seed, and the flight overlay its DQ mask.
 """
 
 from __future__ import annotations
@@ -91,3 +93,21 @@ def test_complete_flux_step_is_refused_unless_allowed(status):
 @pytest.mark.parametrize("status", ["INCOMPLETE", "SKIPPED", "N/A", None])
 def test_other_flux_step_statuses_are_accepted(status):
     script.check_flux_step(status)
+
+
+def test_parameters_from_the_shipped_settings_and_flight_overlay():
+    from rapidpipe.foundation.layers import resolve
+
+    base, _ = resolve(script.SHIPPED_SETTINGS)
+    conversion, saturation_level, seed, rederive_wcs = script.pipeline_parameters(base)
+    assert conversion["sip_degree"] == base["intake"]["sip_degree"]
+    assert conversion["dq_mask_bits"] == 0
+    assert "gw_ghost" not in conversion
+    assert saturation_level == base["difference"]["sci_image"]["saturation_level"]
+    assert seed == base["difference"]["statistics"]["clip_correction_seed"]
+    assert rederive_wcs is False
+
+    flight, _ = resolve(script.SHIPPED_SETTINGS,
+                        script.REPO_ROOT / "rapidpipe" / "settings" / "datasets" / "flight.toml")
+    conversion, *_ = script.pipeline_parameters(flight)
+    assert conversion["dq_mask_bits"] == flight["intake"]["dq_mask_bits"] != 0
