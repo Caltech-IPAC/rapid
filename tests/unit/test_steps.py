@@ -52,3 +52,16 @@ def test_reset_forgets_every_step(clock):
         clock[0] += 1
     steps.reset()
     assert steps.metrics() == {}
+
+
+def test_a_timed_count_overlaps_the_steps_and_adds_from_any_thread(clock):
+    """``timed`` counts beside the steps: the enclosing step keeps its seconds, and a block timed in
+    another thread adds to the same count."""
+    import threading
+
+    with steps.step("forced"):
+        with steps.timed("forced_fit_s"):
+            clock[0] += 2
+        worker = threading.Thread(target=lambda: steps.add("forced_fit_s", 0.5))
+        worker.start(), worker.join()
+    assert steps.metrics() == {"step_forced_s": 2.0, "forced_fit_s": 2.5}

@@ -19,12 +19,14 @@ enter a step.
 
 from __future__ import annotations
 
+import threading
 import time
 from contextlib import contextmanager
 from typing import Iterator
 
 _totals: dict[str, float] = {}
 _stack: list[list] = []          # [name, the moment it last resumed]
+_lock = threading.Lock()         # add() is called from fetch threads too
 
 
 def reset() -> None:
@@ -58,12 +60,25 @@ def step(name: str) -> Iterator[None]:
 
 
 def add(name: str, value: float) -> None:
-    """Add ``value`` to the count ``name`` (``s3_read_bytes``, ``s3_write_bytes``)."""
-    _totals[name] = _totals.get(name, 0.0) + value
+    """Add ``value`` to the count ``name`` (``s3_read_bytes``, ``s3_write_bytes``), from any thread."""
+    with _lock:
+        _totals[name] = _totals.get(name, 0.0) + value
+
+
+@contextmanager
+def timed(name: str) -> Iterator[None]:
+    """Add the block's wall seconds to the count ``name``, from any thread: a count beside the
+    steps, so it overlaps them and is never subtracted from any."""
+    start = time.perf_counter()
+    try:
+        yield
+    finally:
+        add(name, time.perf_counter() - start)
 
 
 def metrics() -> dict[str, float]:
     """Every step's seconds (3 decimals) and every count so far, the open step charged to now."""
     if _stack:
         _charge(_stack[-1], time.perf_counter())
-    return {k: round(v, 3) if k.endswith("_s") else v for k, v in _totals.items()}
+    with _lock:
+        return {k: round(v, 3) if k.endswith("_s") else v for k, v in _totals.items()}

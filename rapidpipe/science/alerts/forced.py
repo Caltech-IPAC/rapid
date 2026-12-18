@@ -35,6 +35,7 @@ Constants and their reasons are `dev`'s, below.
 """
 
 import logging
+from contextlib import nullcontext
 from dataclasses import dataclass
 
 import numpy as np
@@ -49,6 +50,12 @@ logger = logging.getLogger(__name__)
 
 FIT_SHAPE = (7, 7)
 STAMP_MARGIN_PX = 12
+
+
+def untimed(name):
+    """The default ``timer`` of the functions below: counts nothing. The packet stage passes
+    :func:`rapidpipe.foundation.steps.timed`, which adds the block's seconds to the count ``name``."""
+    return nullcontext()
 
 
 #: Background-subtracted science image in a difference-image job directory,
@@ -206,17 +213,24 @@ class ChipImage:
         return self.data.shape
 
 
-def _first_image_hdu(path):
+def _first_image_hdu(path, label="image", timer=untimed):
     """(data, header) of the first HDU with 2-D pixel data. Primary for the
-    pipeline products; Roman L2 cal files keep pixels in a SCI extension."""
+    pipeline products; Roman L2 cal files keep pixels in a SCI extension.
+
+    ``timer`` counts the read (open and pixels) as ``forced_read_<label>_s``
+    and the conversion to float64 as ``forced_convert_<label>_s``."""
     with fits.open(path, memmap=False) as hdus:
         for hdu in hdus:
-            if hdu.data is not None and hdu.data.ndim == 2:
-                return np.asarray(hdu.data, dtype=np.float64), hdu.header.copy()
+            with timer(f"forced_read_{label}_s"):
+                pixels = hdu.data
+            if pixels is not None and pixels.ndim == 2:
+                with timer(f"forced_convert_{label}_s"):
+                    data = np.asarray(pixels, dtype=np.float64)
+                return data, hdu.header.copy()
     raise ValueError(f"no 2-D image HDU in {path}")
 
 
-def open_image(path, uncert_path=None):
+def open_image(path, uncert_path=None, label="image", timer=untimed):
     """Open a staged image for photometry.
 
     Parameters
@@ -229,21 +243,28 @@ def open_image(path, uncert_path=None):
         :func:`error_array`. This is the seam for the pipeline's own
         uncertainty products once they exist: pass the file, nothing else
         changes.
+    label, timer
+        ``timer`` counts the image's read and conversion under ``label``
+        (:func:`_first_image_hdu`), the uncertainty's under ``uncert``, the
+        mask as ``forced_mask_s`` and the WCS as ``forced_wcs_s``.
 
     Returns
     -------
     ChipImage
     """
-    data, header = _first_image_hdu(path)
-    mask = ~np.isfinite(data)
+    data, header = _first_image_hdu(path, label, timer)
+    with timer("forced_mask_s"):
+        mask = ~np.isfinite(data)
     error = None
     if uncert_path is not None:
-        error, _ = _first_image_hdu(uncert_path)
+        error, _ = _first_image_hdu(uncert_path, "uncert", timer)
         if error.shape != data.shape:
             raise ValueError(f"uncertainty {uncert_path} has shape {error.shape}, "
                              f"image {path} has {data.shape}")
-        mask |= ~np.isfinite(error) | (error <= 0.0)
-    wcs = WCS(header)
+        with timer("forced_mask_s"):
+            mask |= ~np.isfinite(error) | (error <= 0.0)
+    with timer("forced_wcs_s"):
+        wcs = WCS(header)
     logger.debug("open_image: %s %s, %d masked px, error %s",
                  path, data.shape, int(mask.sum()), "file" if error is not None else "none")
     return ChipImage(path=str(path), data=data, header=header, wcs=wcs, mask=mask, error=error)
@@ -439,7 +460,7 @@ def project_positions(wcs, shape, positions, margin=STAMP_MARGIN_PX):
     return x, y, on_chip
 
 
-def load_psf(path, oversampling=None):
+def load_psf(path, oversampling=None, timer=untimed):
     """The photutils PSF model for forced fitting: an ImagePSF built from
     a PSF image at unit flux, with its position fixed so only the flux is
     fit.
@@ -457,7 +478,7 @@ def load_psf(path, oversampling=None):
     """
     from photutils.psf import ImagePSF
 
-    psf_data, header = _first_image_hdu(path)
+    psf_data, header = _first_image_hdu(path, "psf", timer)
     if oversampling is None:
         oversampling = psfmodel.oversampling(header)
     try:
@@ -514,7 +535,7 @@ def psfphot(data, error, mask, psf, x, y, fit_shape=FIT_SHAPE):
 
 
 def forced_photometry(image_path, psf_path, positions, rid, product, uncert_path=None,
-                      gain=None, fit_shape=FIT_SHAPE, margin=STAMP_MARGIN_PX):
+                      gain=None, fit_shape=FIT_SHAPE, margin=STAMP_MARGIN_PX, timer=untimed):
     """Forced PSF photometry of one staged image at a set of sky positions.
 
     Parameters
@@ -534,6 +555,12 @@ def forced_photometry(image_path, psf_path, positions, rid, product, uncert_path
         Defaults to the header's ``GAIN`` when present.
     fit_shape, margin
         See :func:`psfphot` and :func:`project_positions`.
+    timer : callable
+        A context manager by count name (:func:`untimed`, the default, counts
+        nothing): the reads and conversions (:func:`open_image`), the
+        projection ``forced_project_s``, the error ``forced_error_<product>_s``,
+        the PSF load ``forced_psf_s`` (its own read inside it, as
+        ``forced_read_psf_s``) and the fit ``forced_fit_s``.
 
     Returns
     -------
@@ -543,8 +570,9 @@ def forced_photometry(image_path, psf_path, positions, rid, product, uncert_path
         fit fails has a row with NaN flux and non-zero flags.
     """
     positions = list(positions)
-    image = open_image(image_path, uncert_path=uncert_path)
-    x, y, on_chip = project_positions(image.wcs, image.shape, positions, margin=margin)
+    image = open_image(image_path, uncert_path=uncert_path, label=product, timer=timer)
+    with timer("forced_project_s"):
+        x, y, on_chip = project_positions(image.wcs, image.shape, positions, margin=margin)
     idx = np.flatnonzero(on_chip)
     if len(idx) == 0:
         logger.info("forced_photometry: rid=%s none of %d positions on %s", rid, len(positions), image_path)
@@ -553,9 +581,12 @@ def forced_photometry(image_path, psf_path, positions, rid, product, uncert_path
     if error is None:            # computed only about the positions, all a fit reads (error_array)
         if gain is None:
             gain = image.header.get("GAIN")
-        error = error_array(image.data, product, gain=gain, mask=image.mask, at=(x[idx], y[idx]))
-    psf = load_psf(psf_path)
-    flux, fluxerr, flags = psfphot(image.data, error, image.mask, psf, x[idx], y[idx], fit_shape=fit_shape)
+        with timer(f"forced_error_{product}_s"):
+            error = error_array(image.data, product, gain=gain, mask=image.mask, at=(x[idx], y[idx]))
+    with timer("forced_psf_s"):
+        psf = load_psf(psf_path, timer=timer)
+    with timer("forced_fit_s"):
+        flux, fluxerr, flags = psfphot(image.data, error, image.mask, psf, x[idx], y[idx], fit_shape=fit_shape)
     rows = [Measurement(pos_id=positions[i].pos_id, rid=int(rid), x=float(x[i]), y=float(y[i]),
                         flux=float(f), fluxerr=float(e), flags=int(g))
             for i, f, e, g in zip(idx, flux, fluxerr, flags)]

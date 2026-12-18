@@ -228,7 +228,7 @@ from psycopg2.extras import RealDictCursor
 from rapidpipe.foundation.local import JobContext
 from rapidpipe.foundation.prefix import cache_dir, get, is_staged, local_path
 from rapidpipe.foundation.steps import add as add_count
-from rapidpipe.foundation.steps import step
+from rapidpipe.foundation.steps import step, timed
 from rapidpipe.products import storage
 from rapidpipe.exitcodes import CommandExit, ExitCode
 from rapidpipe.science import psfmodel, references
@@ -1238,6 +1238,8 @@ def _stage(url: str, client) -> tuple[Path, int]:
     ``get`` without its step: this runs in a fetch thread, which must not enter a step
     (:mod:`rapidpipe.foundation.steps`); the measuring thread charges its wait to ``s3_read``.
     A file already staged, or already decompressed beside its download, is not fetched again.
+    The thread's seconds are counted as ``forced_fetch_download_s`` and ``forced_fetch_gunzip_s``
+    (the latter whether or not there was anything to decompress), summed over the threads.
     """
     path = _local(url)
     fetched = 0
@@ -1246,13 +1248,15 @@ def _stage(url: str, client) -> tuple[Path, int]:
             path.suffix == ".gz" and path.with_suffix("").is_file()):
         path.parent.mkdir(parents=True, exist_ok=True)
         try:
-            client.download_file(parsed.netloc, parsed.path.lstrip("/"), str(path))
+            with timed("forced_fetch_download_s"):
+                client.download_file(parsed.netloc, parsed.path.lstrip("/"), str(path))
         except Exception as exc:  # noqa: BLE001 - ClientError-shaped, as get
             if storage.is_not_found(exc):
                 raise FileNotFoundError(url) from exc
             raise
         fetched = path.stat().st_size
-    return _plain(path), fetched
+    with timed("forced_fetch_gunzip_s"):
+        return _plain(path), fetched
 
 
 def _plain(path: Path) -> Path:
@@ -1307,9 +1311,26 @@ def measure_forced(images: list[WindowImage], positions: list[fp.Position],
     removed after the last of them; the files in ``keep`` (the trigger's
     cutout images) and a ``file://`` product's own file are never removed.
     An image whose pairs are all reused is not fetched.
+
+    Its seconds are counted beside the steps (:func:`~rapidpipe.foundation.steps.timed`), so a
+    window image's cost can be divided: ``forced_elapsed_s``, this call's wall seconds;
+    ``forced_fetch_wait_s``, the measuring thread's wait on the fetch threads (inside
+    ``step_s3_read_s``); ``forced_remove_s``, removing staged files; ``forced_images``, the images
+    measured; the fetch threads' ``forced_fetch_*_s`` (:func:`_stage`) and the measuring's
+    ``forced_read_*``, ``forced_convert_*``, ``forced_mask_s``, ``forced_wcs_s``,
+    ``forced_project_s``, ``forced_error_*``, ``forced_psf_s`` and ``forced_fit_s``
+    (:func:`~rapidpipe.science.alerts.forced.forced_photometry`).
     """
     if not positions or not images:
         return [], 0
+    with timed("forced_elapsed_s"):
+        return _measure_window(images, positions, reuse, time_proc, keep, lookahead)
+
+
+def _measure_window(images: list[WindowImage], positions: list[fp.Position],
+                    reuse: dict[int, dict], time_proc: float, keep: frozenset[str],
+                    lookahead: int) -> tuple[list[dict], int]:
+    """:func:`measure_forced`'s work, timed by it."""
     holds = fp.contains_positions(np.array([i.corners for i in images]),
                                   [p.ra for p in positions], [p.dec for p in positions])
     plan = []                                    # (image, reused rows, positions to measure)
@@ -1345,7 +1366,7 @@ def measure_forced(images: list[WindowImage], positions: list[fp.Position],
                         staged[url] = pool.submit(_stage, url, client)
                 submitted += 1
             local = {}
-            with step("s3_read"):                # the wait for the fetch threads
+            with step("s3_read"), timed("forced_fetch_wait_s"):   # the wait for the fetch threads
                 for url in queue[done]:
                     local[url], fetched = staged[url].result()
                     if url not in counted:
@@ -1354,10 +1375,12 @@ def measure_forced(images: list[WindowImage], positions: list[fp.Position],
             new_rows = _measure_image(image, todo, local, time_proc)
             rows.extend(new_rows)
             measured += len(new_rows)
-            for url in queue[done]:
-                users[url] -= 1
-                if not users[url] and url not in keep and is_staged(local[url]):
-                    local[url].unlink(missing_ok=True)
+            with timed("forced_remove_s"):
+                for url in queue[done]:
+                    users[url] -= 1
+                    if not users[url] and url not in keep and is_staged(local[url]):
+                        local[url].unlink(missing_ok=True)
+            add_count("forced_images", 1)
             done += 1
     finally:
         pool.shutdown(wait=True, cancel_futures=True)
@@ -1373,7 +1396,7 @@ def _measure_image(image: WindowImage, todo: list[fp.Position], local: dict[str,
         if psf is None:                          # no science PSF: the difference alone, as dev
             continue
         for m in fp.forced_photometry(str(local[path]), str(local[psf]), todo, rid=image.rid,
-                                      product=product,
+                                      product=product, timer=timed,
                                       uncert_path=str(local[uncert]) if uncert else None):
             rec = merged.setdefault(m.pos_id, {
                 "aid": m.pos_id, "rid": image.rid, "pid": image.pid, "expid": image.expid,
