@@ -8,7 +8,8 @@ and any other status is accepted; the shipped settings give the
 intake stage's conversion parameters and the difference stage's
 saturation level and seed, and the flight overlay its DQ mask; GAIN and
 RDNOISE are written into the PRIMARY and SCI headers with valid checksums,
-the pixels and other HDUs untouched.
+the pixels and other HDUs untouched; a DN/s image's GAIN carries its
+e- per DN/s comment.
 """
 
 from __future__ import annotations
@@ -132,3 +133,20 @@ def test_gain_keywords_are_written_to_primary_and_sci(tmp_path):
             assert hdu.verify_checksum() == 1
         assert "GAIN" not in hdul["ERR"].header
         np.testing.assert_array_equal(hdul["SCI"].data, sci)
+
+
+def test_gain_comment_states_e_per_dn_per_sec(tmp_path):
+    from astropy.io import fits
+
+    path = tmp_path / "reformatted.fits"
+    fits.PrimaryHDU(np.ones((3, 3), dtype=np.float32)).writeto(path, checksum=True)
+
+    script.add_gain_keywords(str(path), GAIN * EXPTIME, READOUT_NOISE, extnames=("PRIMARY",),
+                             gain_comment=script.GAIN_DN_PER_SEC_COMMENT)
+
+    with fits.open(path, checksum=True) as hdul:
+        header = hdul[0].header
+        assert header["GAIN"] == pytest.approx(GAIN * EXPTIME)
+        assert header.comments["GAIN"] == "[e- per DN/s] effective gain x EXPTIME"
+        assert header["RDNOISE"] == pytest.approx(READOUT_NOISE)
+        assert hdul[0].verify_checksum() == 1
