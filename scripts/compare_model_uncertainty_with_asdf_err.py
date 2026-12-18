@@ -269,6 +269,23 @@ def add_gain_keywords(fits_file, gain, readout_noise, extnames=("PRIMARY", "SCI"
             hdu.add_checksum()
 
 
+def datascale(values):
+    """Compute the robust scale 0.5 * (p84 - p16) of an array, the 1-sigma width for Gaussian data.
+
+    Parameters
+    ----------
+    values : numpy.ndarray
+        Values, all finite.
+
+    Returns
+    -------
+    scale : float
+        Half the difference between the 84th and 16th percentiles.
+    """
+    p16, p84 = np.percentile(values, [16, 84])
+    return float(0.5 * (p84 - p16))
+
+
 def plot_comparison(model_unc, err, data, dq, title, png_images, png_differences):
     """Plot the model uncertainty beside the ASDF ERR array, and their differences.
 
@@ -292,8 +309,9 @@ def plot_comparison(model_unc, err, data, dq, title, png_images, png_differences
     Returns
     -------
     stats : dict
-        Median and 16th/84th percentiles of model - err [DN/s] and of
-        model / err over pixels with dq == 0 and finite values.
+        Median, 16th/84th percentiles and datascale = 0.5 * (p84 - p16) of
+        model - err [DN/s], and median and 16th/84th percentiles of
+        model / err, over pixels with dq == 0 and finite values.
     """
     import matplotlib.pyplot as plt
 
@@ -304,6 +322,7 @@ def plot_comparison(model_unc, err, data, dq, title, png_images, png_differences
     stats = {"diff_median": float(np.median(diff[good])),
              "diff_p16": float(np.percentile(diff[good], 16)),
              "diff_p84": float(np.percentile(diff[good], 84)),
+             "diff_datascale": datascale(diff[good]),
              "ratio_median": float(np.median(ratio)),
              "ratio_p16": float(np.percentile(ratio, 16)),
              "ratio_p84": float(np.percentile(ratio, 84)),
@@ -330,14 +349,18 @@ def plot_comparison(model_unc, err, data, dq, title, png_images, png_differences
 
     ax = axes[0]
     lo, hi = np.percentile(diff[good], [0.1, 99.9])
-    ax.hist(diff[good], bins=400, range=(lo, hi), color="#3a6ea5", histtype="stepfilled")
+    ax.axvspan(stats["diff_p16"], stats["diff_p84"], color="#d9d9d9", zorder=0,
+               label=f"datascale = 0.5 (p84 - p16) = {stats['diff_datascale']:.2e} DN/s")
+    ax.hist(diff[good], bins=400, range=(lo, hi), color="#3a6ea5", histtype="stepfilled", alpha=0.85)
     ax.axvline(0.0, color="#888888", lw=1)
     ax.axvline(stats["diff_median"], color="#222222", lw=1.5, ls="--",
-               label=f"median {stats['diff_median']:.2e}")
+               label=f"median = {stats['diff_median']:.2e} DN/s")
     ax.set_yscale("log")
     ax.set_xlabel("Model - ERR [DN/s]")
     ax.set_ylabel("Pixels (dq = 0)")
-    ax.legend(frameon=False)
+    bottom, top = ax.get_ylim()
+    ax.set_ylim(bottom, top * 30)   # headroom on the log scale, so the legend clears the peak
+    ax.legend(loc="upper right", fontsize=9, framealpha=1.0, edgecolor="#cccccc")
     ax.set_title("Distribution of the differences")
 
     ax = axes[1]
@@ -460,6 +483,7 @@ def main():
 
     print(f"Model - ERR [DN/s], dq = 0 ({stats['npix']} pixels): median {stats['diff_median']:.4e}, "
           f"16-84% {stats['diff_p16']:.4e} to {stats['diff_p84']:.4e}")
+    print(f"Model - ERR datascale = 0.5 * (p84 - p16) = {stats['diff_datascale']:.4e} DN/s")
     print(f"Model / ERR, dq = 0: median {stats['ratio_median']:.4f}, "
           f"16-84% {stats['ratio_p16']:.4f} to {stats['ratio_p84']:.4f}")
     print(f"Wrote {png_images}")
