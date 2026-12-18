@@ -1,0 +1,79 @@
+"""scripts/compare_model_uncertainty_with_asdf_err.py: effective gain and readout noise.
+
+Contracts: arrays built from a known gain and readout noise give them back;
+with no var_rnoise array the read-noise variance is err**2 - var_poisson,
+less var_flat when that is given; pixels with dq != 0 are not used.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+_SPEC = importlib.util.spec_from_file_location(
+    "compare_model_uncertainty_with_asdf_err",
+    Path(__file__).resolve().parents[2] / "scripts" / "compare_model_uncertainty_with_asdf_err.py")
+script = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(script)
+
+GAIN = 1.7          # [electrons/DN]
+READOUT_NOISE = 4.6  # [electrons]
+EXPTIME = 300.0     # [s]
+
+
+def _arrays(shape=(50, 60)):
+    """Return data, var_poisson and var_rnoise [DN/s] for GAIN, READOUT_NOISE and EXPTIME."""
+    rng = np.random.default_rng(7)
+    data = rng.uniform(0.1, 50.0, shape)
+    var_poisson = data / (GAIN * EXPTIME)
+    var_rnoise = np.full(shape, READOUT_NOISE ** 2 / (GAIN ** 2 * EXPTIME ** 2))
+    return data, var_poisson, var_rnoise
+
+
+def test_known_gain_and_readout_noise_are_recovered():
+    data, var_poisson, var_rnoise = _arrays()
+    err = np.sqrt(var_poisson + var_rnoise)
+    dq = np.zeros(data.shape, dtype=np.uint32)
+
+    given = script.effective_gain_and_readout_noise_from_arrays(
+        data, err, var_poisson, dq, EXPTIME, var_rnoise=var_rnoise)
+    derived = script.effective_gain_and_readout_noise_from_arrays(
+        data, err, var_poisson, dq, EXPTIME)
+
+    assert given["var_rnoise_source"] == "var_rnoise"
+    assert derived["var_rnoise_source"] == "err**2 - var_poisson"
+    for result in (given, derived):
+        assert result["gain"] == pytest.approx(GAIN, rel=1e-9)
+        assert result["readout_noise"] == pytest.approx(READOUT_NOISE, rel=1e-9)
+        assert result["gain_npix"] == data.size
+
+
+def test_var_flat_is_subtracted_when_var_rnoise_is_absent():
+    data, var_poisson, var_rnoise = _arrays()
+    var_flat = (0.01 * data) ** 2
+    err = np.sqrt(var_poisson + var_rnoise + var_flat)
+    dq = np.zeros(data.shape, dtype=np.uint32)
+
+    result = script.effective_gain_and_readout_noise_from_arrays(
+        data, err, var_poisson, dq, EXPTIME, var_flat=var_flat)
+
+    assert result["var_rnoise_source"] == "err**2 - var_poisson - var_flat"
+    assert result["readout_noise"] == pytest.approx(READOUT_NOISE, rel=1e-9)
+
+
+def test_flagged_pixels_are_not_used():
+    data, var_poisson, var_rnoise = _arrays()
+    err = np.sqrt(var_poisson + var_rnoise)
+    dq = np.zeros(data.shape, dtype=np.uint32)
+    dq[:10] = 1
+    var_poisson[:10] *= 100.0
+    err[:10] *= 100.0
+
+    result = script.effective_gain_and_readout_noise_from_arrays(data, err, var_poisson, dq, EXPTIME)
+
+    assert result["gain"] == pytest.approx(GAIN, rel=1e-9)
+    assert result["readout_noise"] == pytest.approx(READOUT_NOISE, rel=1e-9)
+    assert result["gain_npix"] == result["rnoise_npix"] == data.size - 10 * data.shape[1]
