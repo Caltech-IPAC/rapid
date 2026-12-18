@@ -236,8 +236,9 @@ def assemble_alert(source: Source, obj: ObjectRecord, prv: list[Source], *,
                    pipeline_version: str) -> dict[str, Any]:
     """`dev`'s ``assemble_alert_for_source``, with the provider's answers passed in.
 
-    ``ss_matches`` must come from :func:`~rapidpipe.science.alerts.crossmatch.associate_ss`
-    (it sets ``source.is_ss_candidate``, which the diaSource record reads).
+    ``ss_matches`` come from :func:`~rapidpipe.science.alerts.crossmatch.match_ss_predictions`,
+    and ``source.is_ss_candidate``, which the diaSource record reads, from
+    :func:`~rapidpipe.science.alerts.crossmatch.ss_candidate`.
     ``time_proc`` defaults to now, as `dev` stamps it. Each match list is
     None when that cross-match did not run, as in `dev`. ``reliability`` is
     the run's ``(rb_threshold, rb_version)``, stamped on the trigger when it

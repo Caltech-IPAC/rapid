@@ -310,6 +310,8 @@ class SSMatch:
     sep: float           # angular separation from the source position [arcsec]
     pa: float            # position angle source -> object, East of North [deg]
     predvmag: float | None = None  # predicted V mag; None if no catalogued H
+    norm_sep: float | None = None  # separation in units of the match ellipse (<=1 inside)
+    sigma_along: float | None = None  # 1-sigma orbit uncertainty along the motion [arcsec]; None if none
 
 
 @dataclass
