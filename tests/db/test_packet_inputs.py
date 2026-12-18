@@ -253,7 +253,8 @@ def test_a_run_body_without_a_catalog_switch_has_that_match_off(connect, tmp_pat
     the match did not run, and no binding is demanded, as the loop reads the same body."""
     conn = connect()
     job, *_ = packet_job(conn, tmp_path, without=("ss_match", "ss_radius_arcsec", "ss_max_matches",
-                                                  "ss_cone_radius_deg"))
+                                                  "ss_cone_radius_deg", "ss_floor_arcsec",
+                                                  "ss_along_nsigma", "ss_along_cap_arcsec"))
     result = run_job(lambda: contextlib.closing(connect()), job, tmp_path.as_uri(), packet.run)
     assert result["published"] and result["refusal"] is None
     (record,) = _records(conn, job).values()

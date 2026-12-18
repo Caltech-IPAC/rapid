@@ -98,7 +98,8 @@ CONE_RADIUS_DEG = 0.15
 #: its record.
 KERNEL_JD_RANGE = (2396758.5, 2506352.5)
 
-#: A day's files under ``ss/<yyyymmdd>/``: kete's propagated states, the H and G parameters by
+#: A day's files under ``ss/<yyyymmdd>/``: kete's propagated states, the H and G parameters and
+#: the along-track timing sigma ``sigma_t`` (days; absent from days written before 2026-12-16) by
 #: designation, and the record.
 STATES_NAME = "states.parquet"
 HG_NAME = "hg.parquet"
@@ -123,9 +124,13 @@ KERNEL_SUMS = "SHA256SUMS"
 
 #: The orbit table kete's ``horizons.fetch_known_orbit_data`` asks JPL for (kete 3.3.0
 #: ``horizons.py``), and the file under its cache directory it reads in place of asking.
+#: Beyond kete's fields: ``soln_date``, and ``sigma_ma`` (the mean anomaly's 1-sigma, deg) and
+#: ``n`` (the mean motion, deg/d), whose ratio is the orbit's along-track timing uncertainty
+#: (:func:`ingest_day`). kete builds its table from the fields the answer lists, so extra
+#: fields pass through as columns.
 ORBITS_URL = ("https://ssd-api.jpl.nasa.gov/sbdb_query.api?fields="
               "pdes,name,spkid,orbit_id,rms,H,G,diameter,spec_T,spec_B,epoch,"
-              "e,i,q,w,tp,om,A1,A2,A3,DT,M1,M2,K1,K2,PC,rot_per,H_sigma,soln_date"
+              "e,i,q,w,tp,om,A1,A2,A3,DT,M1,M2,K1,K2,PC,rot_per,H_sigma,soln_date,sigma_ma,n"
               "&full-prec=1&sb-xfrag=1")
 ORBITS_CACHE = "horizons_orbits.json.gz"
 
@@ -391,8 +396,23 @@ def fetch_orbit_table(contact: str, url: str = ORBITS_URL) -> tuple[bytes, dict]
                   "table_sha256": hashlib.sha256(body).hexdigest()}
 
 
+def sigma_t_days(sigma_ma: Any, n: Any) -> float:
+    """The orbit's 1-sigma along-track timing uncertainty, days: ``sigma_ma`` (deg) over ``n`` (deg/d).
+
+    NaN when either is missing or not finite, or ``n`` is not positive (an
+    open orbit): the match then falls back to its fixed circle.
+    """
+    try:
+        s, m = float(sigma_ma), float(n)
+    except (TypeError, ValueError):
+        return math.nan
+    if not (math.isfinite(s) and math.isfinite(m) and m > 0 and s >= 0):
+        return math.nan
+    return s / m
+
+
 def ingest_day(dest: str, day: str, kernels: str, contact: str, url: str = ORBITS_URL) -> dict:
-    """Write ``<dest>/<day>/``: JPL's orbits propagated to the day's noon, their H and G, the record.
+    """Write ``<dest>/<day>/``: JPL's orbits propagated to the day's noon, their H, G and ``sigma_t``, the record.
 
     `dev`'s ``kona(mpc_save=..., median_jd=...)``. ``dest`` is the ``ss``
     root (``s3://bucket/ss`` or a directory). A day already written is
@@ -434,7 +454,9 @@ def ingest_day(dest: str, day: str, kernels: str, contact: str, url: str = ORBIT
         store.put_bytes(f"{day}/{STATES_NAME}", local.read_bytes(), create_once=True)
         hg = pa.table({"desig": pa.array([str(d) for d in orbits.desig]),
                        "h": pa.array([float(h) for h in orbits.H], pa.float64()),
-                       "g": pa.array([float(g) for g in orbits.G], pa.float64())})
+                       "g": pa.array([float(g) for g in orbits.G], pa.float64()),
+                       "sigma_t": pa.array([sigma_t_days(s, n) for s, n in zip(orbits.sigma_ma, orbits.n)],
+                                           pa.float64())})
         pq.write_table(hg, Path(tmp) / HG_NAME)
         store.put_bytes(f"{day}/{HG_NAME}", (Path(tmp) / HG_NAME).read_bytes(), create_once=True)
     record = {"release": day, "epoch_jd": epoch, "n_objects": len(moved),
@@ -481,26 +503,65 @@ def day_to_read(days: list[str], mjd: float) -> str:
 # The per-exposure step
 # ---------------------------------------------------------------------------
 
-def predict(states: list, hg: dict[str, tuple[float, float]], eph: Ephemeris, ra: float, dec: float,
-            radius_deg: float = CONE_RADIUS_DEG) -> dict[str, tuple[float, float, float | None]]:
-    """`dev`'s per-image loop: ``{designation: (ra, dec, vmag)}`` of the objects in the cone.
+#: Radians to arcseconds.
+_RAD_TO_ARCSEC = 180.0 / math.pi * 3600.0
+
+
+def sky_motion(ra: float, dec: float, delta: float, v_obj: Any, v_rel: Any,
+               sigma_t: float) -> tuple[float | None, float | None]:
+    """An object's direction of motion on the sky and its along-track position sigma.
+
+    ``ra``, ``dec`` (deg) and ``delta`` (au) place the object as the
+    observer sees it; ``v_obj`` is its heliocentric velocity and ``v_rel``
+    its velocity relative to the observer, both equatorial (au/d, three
+    components). Returns the position angle of the motion, East of North
+    (deg, None when the object does not move across the line of sight), and
+    ``sigmaAlong`` (arcsec): the object's velocity across the line of sight
+    times ``sigma_t`` (days), over ``delta``. None when ``sigma_t`` is not
+    finite (:func:`sigma_t_days`) or ``delta`` is not positive.
+    """
+    a, d = math.radians(ra), math.radians(dec)
+    los = (math.cos(d) * math.cos(a), math.cos(d) * math.sin(a), math.sin(d))
+    east = (-math.sin(a), math.cos(a), 0.0)
+    north = (-math.sin(d) * math.cos(a), -math.sin(d) * math.sin(a), math.cos(d))
+
+    def dot(u: Any, v: Any) -> float:
+        return sum(float(x) * float(y) for x, y in zip(u, v))
+
+    me, mn = dot(v_rel, east), dot(v_rel, north)
+    motion_pa = math.degrees(math.atan2(me, mn)) % 360.0 if (me or mn) else None
+    if not (math.isfinite(sigma_t) and delta > 0):
+        return motion_pa, None
+    radial = dot(v_obj, los)
+    v_perp = math.sqrt(max(dot(v_obj, v_obj) - radial * radial, 0.0))
+    return motion_pa, v_perp * sigma_t / delta * _RAD_TO_ARCSEC
+
+
+def predict(states: list, hg: dict[str, tuple[float, float, float]], eph: Ephemeris, ra: float, dec: float,
+            radius_deg: float = CONE_RADIUS_DEG) -> dict[str, tuple]:
+    """`dev`'s per-image loop: ``{designation: (ra, dec, vmag, motion_pa, sigma_along)}`` in the cone.
 
     ``states`` are a day's propagated states, moved by n-body to the
     exposure mid-time; the cone of ``radius_deg`` about ``(ra, dec)`` is
     checked from the observer :func:`observer_state` places. ``vmag`` is
     the HG model's apparent V, None without an H or beyond the model's
-    phase range.
+    phase range. ``motion_pa`` and ``sigma_along`` are :func:`sky_motion`'s,
+    from the object's ``sigma_t`` in ``hg`` (not in `dev`, rapid_docs
+    decision-ss-match-uncertainty).
     """
     k = _kete()
     observer, image_time = observer_state(eph)
     fov = k.fov.ConeFOV(k.Vector.from_ra_dec(float(ra), float(dec)), float(radius_deg), observer)
     current = k.propagate_n_body(states, image_time.jd)
     visible = k.fov_state_check(current, [fov])
-    found: dict[str, tuple[float, float, float | None]] = {}
+    found: dict[str, tuple] = {}
     for seen in visible:
         for state in seen.states:
             vec = (state.pos - seen.fov.observer.pos).as_equatorial
-            h_mag, g_param = hg.get(str(state.desig), (math.nan, math.nan))
+            h_mag, g_param, sigma_t = hg.get(str(state.desig), (math.nan, math.nan, math.nan))
+            motion_pa, sigma_along = sky_motion(
+                float(vec.ra), float(vec.dec), float(vec.r), list(state.vel.as_equatorial),
+                list((state.vel - seen.fov.observer.vel).as_equatorial), float(sigma_t))
             if math.isnan(g_param):
                 g_param = DEFAULT_G_PARAM
             vmag = None
@@ -509,7 +570,7 @@ def predict(states: list, hg: dict[str, tuple[float, float]], eph: Ephemeris, ra
                                               h_mag=h_mag, g_param=g_param)
                 if not math.isfinite(vmag):
                     vmag = None
-            found[str(state.desig)] = (float(vec.ra), float(vec.dec), vmag)
+            found[str(state.desig)] = (float(vec.ra), float(vec.dec), vmag, motion_pa, sigma_along)
     return found
 
 
@@ -534,8 +595,11 @@ class SsReader:
         """The day to read for an observation at ``mjd`` (:func:`day_to_read`)."""
         return day_to_read(self.days, mjd)
 
-    def load(self, day: str) -> tuple[list, dict[str, tuple[float, float]], dict]:
-        """A day's states, its H and G by designation, and its record."""
+    def load(self, day: str) -> tuple[list, dict[str, tuple[float, float, float]], dict]:
+        """A day's states, its H, G and along-track timing sigma (days) by designation, and its record.
+
+        A day written before ``sigma_t`` was kept has it NaN for every object.
+        """
         k = _kete()
         record = json.loads(self.store.read_text(f"{day}/{SS_INFO}"))
         with tempfile.TemporaryDirectory(prefix="kona-") as tmp:
@@ -545,7 +609,8 @@ class SsReader:
             hg_local = Path(tmp) / HG_NAME
             hg_local.write_bytes(self._read_bytes(f"{day}/{HG_NAME}"))
             table = pq.read_table(hg_local).to_pydict()
-        hg = {d: (h, g) for d, h, g in zip(table["desig"], table["h"], table["g"])}
+        sigma_t = table.get("sigma_t") or [math.nan] * len(table["desig"])
+        hg = {d: (h, g, s) for d, h, g, s in zip(table["desig"], table["h"], table["g"], sigma_t)}
         self.n_reads += 1
         return states, hg, record
 
@@ -562,4 +627,4 @@ def read_days(location: str) -> list[str]:
 __all__ = ["CONE_RADIUS_DEG", "DEFAULT_G_PARAM", "Ephemeris", "HG_NAME", "KernelSetError", "ORBITS_URL",
            "SS_INFO", "SS_RELEASE", "STATES_NAME", "SsReader", "day_of", "day_to_read", "days_of",
            "ephemeris_from_header", "fetch_orbit_table", "ingest_day", "l2_primary_header", "noon_jd",
-           "observer_state", "predict", "read_days", "stage_kernels", "use_kernels"]
+           "observer_state", "predict", "read_days", "sigma_t_days", "sky_motion", "stage_kernels", "use_kernels"]
