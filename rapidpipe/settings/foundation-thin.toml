@@ -217,15 +217,20 @@ lvs_match = true
 # dev's was 7.04, the stamp's inscribed circle), at most ss_max_matches,
 # smallest normSep first. New, not dev's (rapid_docs
 # decision-ss-match-uncertainty): a match is judged against an ellipse along
-# the object's motion, 0.5 arcsec across and, along it,
-# min(hypot(0.5, ss_along_nsigma * sigmaAlong), ss_along_cap_arcsec), never
-# below 0.5; flight-1049's along-track misses set the multiplier and the cap.
+# the object's motion, ss_floor_arcsec across and, along it,
+# min(hypot(ss_floor_arcsec, ss_along_nsigma * sigmaAlong), ss_along_cap_arcsec),
+# never below the floor (dev's isSSCandidate was a 0.5 arcsec circle).
+# flight-1049's along-track misses set the multiplier; the floor (1) and the cap
+# (4) were raised on 2026-12-17 from 0.5 and 3 after a look at the cutouts of
+# the 14 sources they add, about 9 real and 0.4 to 0.7 arcsec across the track.
+# Starting values, to tune with more flight data.
 ss_match = true
 ss_cone_radius_deg = 0.15
 ss_radius_arcsec = 12.0
 ss_max_matches = 3
+ss_floor_arcsec = 1.0
 ss_along_nsigma = 3.0
-ss_along_cap_arcsec = 3.0
+ss_along_cap_arcsec = 4.0
 # New, not dev's: the kernel set kete is imported with, by name. kete 3.3.0
 # downloads at import every kernel its cache lacks, so the packet job first
 # copies the set to local disk and checks each file against the set's

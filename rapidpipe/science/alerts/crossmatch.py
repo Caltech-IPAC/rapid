@@ -58,15 +58,18 @@ SS_MATCH_RADIUS_ARCSEC = 12.0
 # Keep at most this many matches per alert, smallest normSep first.
 SS_MATCH_NMAX = 3
 
-# The match ellipse (rapid_docs decision-ss-match-uncertainty; `dev` used a fixed 0.5 arcsec
-# circle): half-width SS_CANDIDATE_SEP_ARCSEC across the object's motion, and along it
-# min(hypot(SS_CANDIDATE_SEP_ARCSEC, SS_ALONG_NSIGMA * sigmaAlong), SS_ALONG_CAP_ARCSEC),
-# never less than SS_CANDIDATE_SEP_ARCSEC. A source inside it (normSep <= 1), of either
-# sign, is a solar-system candidate (diaSource.isSSCandidate). The multiplier and the cap
-# are [packet] ss_along_nsigma and ss_along_cap_arcsec as shipped.
+# The match ellipse (rapid_docs decision-ss-match-uncertainty): half-width SS_FLOOR_ARCSEC
+# across the object's motion, and along it
+# min(hypot(SS_FLOOR_ARCSEC, SS_ALONG_NSIGMA * sigmaAlong), SS_ALONG_CAP_ARCSEC), never
+# less than SS_FLOOR_ARCSEC. A source inside it (normSep <= 1), of either sign, is a
+# solar-system candidate (diaSource.isSSCandidate). The floor, the multiplier and the cap
+# are [packet] ss_floor_arcsec, ss_along_nsigma and ss_along_cap_arcsec as shipped
+# (2026-12-17: floor 1, cap 4, starting values to tune). SS_CANDIDATE_SEP_ARCSEC is `dev`'s
+# fixed circle, which a run body predating the ellipse keeps.
 SS_CANDIDATE_SEP_ARCSEC = .5
+SS_FLOOR_ARCSEC = 1.0
 SS_ALONG_NSIGMA = 3.0
-SS_ALONG_CAP_ARCSEC = 3.0
+SS_ALONG_CAP_ARCSEC = 4.0
 
 
 def match_ss_predictions(ra: float, dec: float,
@@ -74,7 +77,8 @@ def match_ss_predictions(ra: float, dec: float,
                          radius_arcsec: float = SS_MATCH_RADIUS_ARCSEC,
                          n_max: int = SS_MATCH_NMAX,
                          along_nsigma: float = SS_ALONG_NSIGMA,
-                         along_cap_arcsec: float = SS_ALONG_CAP_ARCSEC) -> list[SSMatch]:
+                         along_cap_arcsec: float = SS_ALONG_CAP_ARCSEC,
+                         floor_arcsec: float = SS_FLOOR_ARCSEC) -> list[SSMatch]:
     """Associate KONA predictions with one detection position.
 
     Parameters
@@ -93,8 +97,11 @@ def match_ss_predictions(ra: float, dec: float,
         Keep at most this many matches, smallest normSep first.
     along_nsigma, along_cap_arcsec : float, optional
         The match ellipse's widening along the motion: its half-length is
-        ``min(hypot(SS_CANDIDATE_SEP_ARCSEC, along_nsigma * sigma_along),
-        along_cap_arcsec)``, never below ``SS_CANDIDATE_SEP_ARCSEC``.
+        ``min(hypot(floor_arcsec, along_nsigma * sigma_along),
+        along_cap_arcsec)``, never below ``floor_arcsec``.
+    floor_arcsec : float, optional
+        The ellipse's half-width across the motion and least half-length
+        along it.
 
     Returns
     -------
@@ -102,7 +109,7 @@ def match_ss_predictions(ra: float, dec: float,
         The predictions within `radius_arcsec`, sorted by ``norm_sep`` (the
         separation in units of the match ellipse, ties by separation);
         empty when none are close enough. A prediction with no motion
-        angle or no ``sigma_along`` has the SS_CANDIDATE_SEP_ARCSEC circle.
+        angle or no ``sigma_along`` has the ``floor_arcsec`` circle.
         Not in `dev`, which sorts by separation (rapid_docs
         decision-ss-match-uncertainty).
     """
@@ -130,7 +137,7 @@ def match_ss_predictions(ra: float, dec: float,
 
     # The match ellipse, aligned with each object's motion: along and across it, its
     # half-length along (widened by the orbit's uncertainty, capped, never below the floor)
-    floor = SS_CANDIDATE_SEP_ARCSEC
+    floor = floor_arcsec
     entries = [predictions[d] for d in desigs]
     motion = np.array([e[3] if len(e) > 3 and e[3] is not None else np.nan for e in entries], dtype=float)
     sigma = np.array([e[4] if len(e) > 4 and e[4] is not None else np.nan for e in entries], dtype=float)
