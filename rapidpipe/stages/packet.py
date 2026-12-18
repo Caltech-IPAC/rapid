@@ -145,11 +145,12 @@ template) are read under the difference image's own suffix
 (:func:`neighbour`): ``.fits.gz`` from a difference job that gzips its
 files, ``.fits`` from one before it (run 12's). A window image's files are
 fetched when forced photometry reaches it, :data:`LOOKAHEAD` images ahead
-of the one measured, and removed once the last image measured on them is
-done (:func:`measure_forced`); the trigger's three cutout images are
-fetched by the read and kept. A gzipped file is decompressed once when it
-is staged (:func:`_plain`), to a plain file beside its staged copy, or in
-the download cache for a ``file://`` product, which is never changed;
+of the one measured, into memory, decompressed there, and dropped once the
+last image measured on them is done (:func:`measure_forced`), so a window
+image writes nothing to the node's disk; the trigger's three cutout images
+are fetched to disk by the read and kept. A gzipped file on disk is
+decompressed once (:func:`_plain`), to a plain file beside its staged copy,
+or in the download cache for a ``file://`` product, which is never changed;
 forced photometry and the cutouts then read the plain file, so the
 trigger's difference and science images, read by both, and a science PSF
 shared by several window images, are not decompressed again.
@@ -207,6 +208,7 @@ from __future__ import annotations
 
 import dataclasses
 import gzip
+import io
 import logging
 import math
 import os
@@ -1232,31 +1234,37 @@ def _local(url: str) -> Path:
     return cache_dir() / parsed.netloc / parsed.path.lstrip("/")
 
 
-def _stage(url: str, client) -> tuple[Path, int]:
-    """``url``'s file staged and readable (:func:`_plain`), and the bytes downloaded for it.
+def _stage(url: str, client) -> tuple[Path | bytes, int]:
+    """``url``'s file readable, and the bytes downloaded for it: a file already on disk (a
+    ``file://`` product, or one the read fetched and keeps, the cutouts' images) as its plain
+    file (:func:`_plain`), any other fetched into memory and decompressed there, as bytes.
+
+    In memory, because a full packet node's staged files held its root disk at its write limit
+    and their removal cost 0.5 s an image (round 3's division, rapid PR 765); the bytes are the
+    file's, so what is read from them is the same.
 
     ``get`` without its step: this runs in a fetch thread, which must not enter a step
     (:mod:`rapidpipe.foundation.steps`); the measuring thread charges its wait to ``s3_read``.
-    A file already staged, or already decompressed beside its download, is not fetched again.
     The thread's seconds are counted as ``forced_fetch_download_s`` and ``forced_fetch_gunzip_s``
     (the latter whether or not there was anything to decompress), summed over the threads.
     """
     path = _local(url)
-    fetched = 0
     parsed = urlparse(url)
-    if parsed.scheme != "file" and not path.is_file() and not (
-            path.suffix == ".gz" and path.with_suffix("").is_file()):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            with timed("forced_fetch_download_s"):
-                client.download_file(parsed.netloc, parsed.path.lstrip("/"), str(path))
-        except Exception as exc:  # noqa: BLE001 - ClientError-shaped, as get
-            if storage.is_not_found(exc):
-                raise FileNotFoundError(url) from exc
-            raise
-        fetched = path.stat().st_size
-    with timed("forced_fetch_gunzip_s"):
-        return _plain(path), fetched
+    if parsed.scheme == "file" or path.is_file() or (path.suffix == ".gz" and path.with_suffix("").is_file()):
+        with timed("forced_fetch_gunzip_s"):
+            return _plain(path), 0
+    buffer = io.BytesIO()
+    try:
+        with timed("forced_fetch_download_s"):
+            client.download_fileobj(parsed.netloc, parsed.path.lstrip("/"), buffer)
+    except Exception as exc:  # noqa: BLE001 - ClientError-shaped, as get
+        if storage.is_not_found(exc):
+            raise FileNotFoundError(url) from exc
+        raise
+    fetched = buffer.getbuffer().nbytes
+    with timed("forced_fetch_gunzip_s"), buffer.getbuffer() as raw:
+        data = gzip.decompress(raw) if path.suffix == ".gz" else bytes(raw)
+    return data, fetched
 
 
 def _plain(path: Path) -> Path:
@@ -1303,19 +1311,20 @@ def measure_forced(images: list[WindowImage], positions: list[fp.Position],
     and how many were measured.
 
     An image with a pair to measure has its files fetched while the
-    ``lookahead`` images before it are measured, in fetch threads, and each
-    staged file is removed once the last image measured on it is done, so
-    the job holds about ``lookahead + 1`` images' files whatever its window
-    (run 277: 813 jobs filled the node's disk holding the whole window). A
+    ``lookahead`` images before it are measured, in fetch threads, into memory
+    (:func:`_stage`), and each is dropped once the last image measured on it is
+    done, so the job holds about ``lookahead + 1`` images' files whatever its
+    window (run 277: 813 jobs filled the node's disk holding the whole window). A
     file shared by several images (a science PSF) is fetched once and
-    removed after the last of them; the files in ``keep`` (the trigger's
-    cutout images) and a ``file://`` product's own file are never removed.
+    dropped after the last of them; a file already on disk is read there, and
+    the files in ``keep`` (the trigger's cutout images) and a ``file://``
+    product's own file are never removed.
     An image whose pairs are all reused is not fetched.
 
     Its seconds are counted beside the steps (:func:`~rapidpipe.foundation.steps.timed`), so a
     window image's cost can be divided: ``forced_elapsed_s``, this call's wall seconds;
     ``forced_fetch_wait_s``, the measuring thread's wait on the fetch threads (inside
-    ``step_s3_read_s``); ``forced_remove_s``, removing staged files; ``forced_images``, the images
+    ``step_s3_read_s``); ``forced_remove_s``, dropping or removing staged files; ``forced_images``, the images
     measured; the fetch threads' ``forced_fetch_*_s`` (:func:`_stage`) and the measuring's
     ``forced_read_*``, ``forced_convert_*``, ``forced_mask_s``, ``forced_wcs_s``,
     ``forced_project_s``, ``forced_error_*``, ``forced_psf_s`` and ``forced_fit_s``
@@ -1350,7 +1359,7 @@ def _measure_window(images: list[WindowImage], positions: list[fp.Position],
     users = Counter(url for urls in queue for url in urls)
     client = (storage.s3_client() if any(urlparse(u).scheme == "s3" for u in users) else None)
     pool = ThreadPoolExecutor(max_workers=max(1, lookahead), thread_name_prefix="packet-fetch")
-    staged = {}                                  # url -> the future of its (path, bytes fetched)
+    staged = {}                                  # url -> the future of its (file, bytes fetched)
     counted: set[str] = set()                    # urls whose bytes are in s3_read_bytes
     submitted = done = 0
     rows: list[dict] = []
@@ -1378,7 +1387,10 @@ def _measure_window(images: list[WindowImage], positions: list[fp.Position],
             with timed("forced_remove_s"):
                 for url in queue[done]:
                     users[url] -= 1
-                    if not users[url] and url not in keep and is_staged(local[url]):
+                    if users[url]:
+                        continue
+                    del staged[url]                  # its bytes, if in memory, are dropped
+                    if isinstance(local[url], Path) and url not in keep and is_staged(local[url]):
                         local[url].unlink(missing_ok=True)
             add_count("forced_images", 1)
             done += 1
@@ -1387,17 +1399,23 @@ def _measure_window(images: list[WindowImage], positions: list[fp.Position],
     return rows, measured
 
 
-def _measure_image(image: WindowImage, todo: list[fp.Position], local: dict[str, Path],
+def _readable(file: Path | bytes):
+    """What a FITS reader opens for a staged file (:func:`_stage`): its path, or its bytes as a file."""
+    return str(file) if isinstance(file, Path) else io.BytesIO(file)
+
+
+def _measure_image(image: WindowImage, todo: list[fp.Position], local: dict[str, Path | bytes],
                    time_proc: float) -> list[dict]:
-    """The rows of ``todo`` measured on ``image``, its files staged at ``local`` (URL to path)."""
+    """The rows of ``todo`` measured on ``image``, its files staged at ``local`` (URL to a path or
+    the file's bytes, :func:`_stage`)."""
     merged: dict[int, dict] = {}
     for product, path, psf, uncert in (("diff", image.diff, image.diff_psf, image.diff_uncert),
                                        ("science", image.sci, image.sci_psf, None)):
         if psf is None:                          # no science PSF: the difference alone, as dev
             continue
-        for m in fp.forced_photometry(str(local[path]), str(local[psf]), todo, rid=image.rid,
+        for m in fp.forced_photometry(_readable(local[path]), _readable(local[psf]), todo, rid=image.rid,
                                       product=product, timer=timed,
-                                      uncert_path=str(local[uncert]) if uncert else None):
+                                      uncert_path=_readable(local[uncert]) if uncert else None):
             rec = merged.setdefault(m.pos_id, {
                 "aid": m.pos_id, "rid": image.rid, "pid": image.pid, "expid": image.expid,
                 "sca": image.sca, "fid": image.fid, "band": image.band,
