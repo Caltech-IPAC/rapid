@@ -11,7 +11,8 @@ Steps:
    so per pixel g = data / (var_poisson * t), and the read-noise variance is
    err**2 - var_poisson when the file carries no var_rnoise array.  The
    effective readout noise in electrons is R = g * t * sqrt(var_rnoise).  Both
-   are medians over pixels with dq == 0 (and data > 0 for the gain).  They are
+   are medians over the pixels kept by the DQ selection (and data > 0 for the
+   gain).  They are
    "effective" because they fold in the flat field and the ramp-fit weighting
    of the MA table, so they are not the detector gain and CDS read noise.
 2. Convert the ASDF file to multi-extension FITS (SCI and ERR in DN) with
@@ -31,6 +32,16 @@ Steps:
    a DN/s image and overstate the photon noise by sqrt(EXPTIME).
 4. Display the model uncertainty beside the ASDF ERR array (DN/s) and plot
    their differences.
+
+Pixels whose DQ has any of the ``--dq-bits-to-exclude`` bits set are left out
+of the gain, the readout noise and every comparison statistic and plot (the
+image panels show all pixels).  The default, ``all``, excludes a pixel with
+any flag, i.e. keeps dq == 0.  The option takes an integer (decimal or 0x
+hex), roman_datamodels pixel-flag names, or both, comma separated, e.g.
+``--dq-bits-to-exclude DO_NOT_USE,SATURATED,JUMP_DET`` or ``34671619`` (the
+flight overlay's ``[intake] dq_mask_bits``).  The clipped mean and the
+uncertainty image are computed as the pipeline computes them, with no DQ
+selection beyond what the conversion's ``dq_mask_bits`` sets to NaN.
 
 The data must be in DN/s.  romancal's flux step multiplies data and err by
 meta.photometry.conversion_megajanskys (and the variances by its square),
@@ -52,6 +63,7 @@ from the checkout this script is in.
 Usage: python compare_model_uncertainty_with_asdf_err.py ASDF_FILE
        [--settings TOML] [--overlay TOML] [--set TABLE.key=value ...]
        [--outdir DIR] [--show] [--allow-flux-complete]
+       [--dq-bits-to-exclude all|INT|FLAG[,FLAG...]]
 """
 
 import argparse
@@ -74,10 +86,93 @@ SHIPPED_SETTINGS = REPO_ROOT / "rapidpipe" / "settings" / "foundation-thin.toml"
 N_SIGMA = 3.0          # Clipping of the science-image statistics, as in the difference stage
 HDU_INDEX = 1          # SCI HDU of the converted FITS file
 GAIN_DN_PER_SEC_COMMENT = "[e- per DN/s] effective gain x EXPTIME"
+ALL_DQ_BITS = 0xFFFFFFFF   # Every bit of the uint32 L2 DQ array: exclude a pixel with any flag
+
+
+def parse_dq_bits(text):
+    """Parse a DQ bit selection: ``all``, an integer, pixel-flag names, or a comma-separated mix.
+
+    Parameters
+    ----------
+    text : str
+        ``all`` (every bit), an integer in decimal or ``0x`` hex, or
+        ``roman_datamodels.dqflags.pixel`` names (case-insensitive), comma
+        separated; the result is the OR of every item.
+
+    Returns
+    -------
+    bits : int
+        The DQ bits, 0 to ``ALL_DQ_BITS``.
+
+    Raises
+    ------
+    ValueError
+        If an item is neither an integer nor a pixel-flag name, or the
+        result does not fit the 32-bit DQ array.
+    """
+    bits = 0
+    for item in (part.strip() for part in str(text).split(",")):
+        if not item:
+            continue
+        if item.lower() == "all":
+            bits |= ALL_DQ_BITS
+            continue
+        try:
+            bits |= int(item, 0)
+            continue
+        except ValueError:
+            pass
+        from roman_datamodels.dqflags import pixel
+        try:
+            bits |= int(pixel[item.upper()].value)
+        except KeyError:
+            raise ValueError(f"{item!r} is neither an integer nor a roman_datamodels pixel-flag name") from None
+    if not 0 <= bits <= ALL_DQ_BITS:
+        raise ValueError(f"DQ bits {bits} do not fit the 32-bit DQ array")
+    return bits
+
+
+def dq_selection_label(dq_bits):
+    """Describe a DQ selection for printed output and plot labels.
+
+    Parameters
+    ----------
+    dq_bits : int
+        DQ bits that exclude a pixel.
+
+    Returns
+    -------
+    label : str
+        ``dq = 0`` for ``ALL_DQ_BITS``, ``all pixels`` for 0, otherwise
+        ``dq & <bits> = 0``.
+    """
+    if dq_bits == ALL_DQ_BITS:
+        return "dq = 0"
+    if dq_bits == 0:
+        return "all pixels"
+    return f"dq & {dq_bits} = 0"
+
+
+def dq_keep(dq, dq_bits):
+    """Return the pixels whose DQ has none of the given bits set.
+
+    Parameters
+    ----------
+    dq : numpy.ndarray
+        Data-quality array (unsigned integers).
+    dq_bits : int
+        DQ bits that exclude a pixel.
+
+    Returns
+    -------
+    keep : numpy.ndarray of bool
+        True where ``dq & dq_bits == 0``.
+    """
+    return (np.asarray(dq).astype(np.uint64) & np.uint64(dq_bits)) == 0
 
 
 def effective_gain_and_readout_noise_from_arrays(data, err, var_poisson, dq, exptime,
-                                                 var_rnoise=None, var_flat=None):
+                                                 var_rnoise=None, var_flat=None, dq_bits=ALL_DQ_BITS):
     """Compute the effective gain and readout noise from the arrays of a Roman L2 image.
 
     Parameters
@@ -89,7 +184,7 @@ def effective_gain_and_readout_noise_from_arrays(data, err, var_poisson, dq, exp
     var_poisson : numpy.ndarray
         Poisson variance array [(DN/s)^2].
     dq : numpy.ndarray
-        Data-quality array; only pixels with dq == 0 are used.
+        Data-quality array; pixels with any of ``dq_bits`` set are not used.
     exptime : float
         Exposure time [s].
     var_rnoise : numpy.ndarray or None, optional
@@ -97,6 +192,8 @@ def effective_gain_and_readout_noise_from_arrays(data, err, var_poisson, dq, exp
         err**2 - var_poisson (- var_flat).
     var_flat : numpy.ndarray or None, optional
         Flat-field variance array [(DN/s)^2], subtracted when var_rnoise is None.
+    dq_bits : int, optional
+        DQ bits that exclude a pixel; the default, ``ALL_DQ_BITS``, keeps dq == 0.
 
     Returns
     -------
@@ -121,7 +218,7 @@ def effective_gain_and_readout_noise_from_arrays(data, err, var_poisson, dq, exp
         var_rnoise = err ** 2 - var_poisson
         var_rnoise_source = "err**2 - var_poisson"
 
-    good = (np.asarray(dq) == 0) & np.isfinite(data) & np.isfinite(err) & np.isfinite(var_poisson)
+    good = dq_keep(dq, dq_bits) & np.isfinite(data) & np.isfinite(err) & np.isfinite(var_poisson)
 
     use_gain = good & (data > 0.0) & (var_poisson > 0.0)
     gain_per_pixel = data[use_gain] / (var_poisson[use_gain] * exptime)
@@ -163,7 +260,7 @@ def check_flux_step(flux_status, allow_flux_complete=False):
                          "and this script needs DN/s; pass --allow-flux-complete if the data are DN/s")
 
 
-def effective_gain_and_readout_noise(asdf_file, allow_flux_complete=False):
+def effective_gain_and_readout_noise(asdf_file, allow_flux_complete=False, dq_bits=ALL_DQ_BITS):
     """Compute the effective gain and readout noise of a Roman L2 ASDF file from its own arrays.
 
     Parameters
@@ -172,6 +269,9 @@ def effective_gain_and_readout_noise(asdf_file, allow_flux_complete=False):
         Path of the L2 ``_cal.asdf`` file, with data in DN/s.
     allow_flux_complete : bool, optional
         Passed to ``check_flux_step``.
+    dq_bits : int, optional
+        DQ bits that exclude a pixel, passed to
+        ``effective_gain_and_readout_noise_from_arrays``.
 
     Returns
     -------
@@ -198,7 +298,7 @@ def effective_gain_and_readout_noise(asdf_file, allow_flux_complete=False):
         result = effective_gain_and_readout_noise_from_arrays(
             data, err, dm.var_poisson, dq, exptime,
             var_rnoise=None if var_rnoise is None else np.asarray(var_rnoise),
-            var_flat=None if var_flat is None else np.asarray(var_flat))
+            var_flat=None if var_flat is None else np.asarray(var_flat), dq_bits=dq_bits)
     finally:
         dm.close()
 
@@ -286,7 +386,7 @@ def datascale(values):
     return float(0.5 * (p84 - p16))
 
 
-def plot_comparison(model_unc, err, data, dq, title, png_images, png_differences):
+def plot_comparison(model_unc, err, data, dq, title, png_images, png_differences, dq_bits=ALL_DQ_BITS):
     """Plot the model uncertainty beside the ASDF ERR array, and their differences.
 
     Parameters
@@ -298,25 +398,27 @@ def plot_comparison(model_unc, err, data, dq, title, png_images, png_differences
     data : numpy.ndarray
         ASDF science array [DN/s], the x axis of the difference-vs-signal plot.
     dq : numpy.ndarray
-        ASDF data-quality array; statistics use dq == 0 only.
+        ASDF data-quality array; statistics leave out pixels with any of ``dq_bits`` set.
     title : str
         Figure title.
     png_images : str
         Output PNG of the two images and their difference image.
     png_differences : str
         Output PNG of the difference histogram and difference vs signal.
+    dq_bits : int, optional
+        DQ bits that exclude a pixel; the default, ``ALL_DQ_BITS``, keeps dq == 0.
 
     Returns
     -------
     stats : dict
         Median, 16th/84th percentiles and datascale = 0.5 * (p84 - p16) of
         model - err [DN/s], and median and 16th/84th percentiles of
-        model / err, over pixels with dq == 0 and finite values.
+        model / err, over the pixels the DQ selection keeps with finite values.
     """
     import matplotlib.pyplot as plt
 
     diff = model_unc - err
-    good = (dq == 0) & np.isfinite(diff) & (err > 0)
+    good = dq_keep(dq, dq_bits) & np.isfinite(diff) & (err > 0)
     ratio = model_unc[good] / err[good]
 
     stats = {"diff_median": float(np.median(diff[good])),
@@ -357,7 +459,7 @@ def plot_comparison(model_unc, err, data, dq, title, png_images, png_differences
                label=f"median = {stats['diff_median']:.2e} DN/s")
     ax.set_yscale("log")
     ax.set_xlabel("Model - ERR [DN/s]")
-    ax.set_ylabel("Pixels (dq = 0)")
+    ax.set_ylabel(f"Pixels ({dq_selection_label(dq_bits)})")
     bottom, top = ax.get_ylim()
     ax.set_ylim(bottom, top * 30)   # headroom on the log scale, so the legend clears the peak
     ax.legend(loc="upper right", fontsize=9, framealpha=1.0, edgecolor="#cccccc")
@@ -393,6 +495,9 @@ def main():
     parser.add_argument("--outdir", default=None,
                         help="output directory (default: the ASDF file's directory)")
     parser.add_argument("--show", action="store_true", help="also show the figures on screen")
+    parser.add_argument("--dq-bits-to-exclude", default="all", metavar="all|INT|FLAG[,FLAG...]",
+                        help="DQ bits that leave a pixel out of the gain, readout noise and comparison: "
+                             "'all' (default, keep dq == 0), an integer, or pixel-flag names")
     parser.add_argument("--allow-flux-complete", action="store_true",
                         help="accept a file whose meta.cal_step.flux is COMPLETE, as DN/s")
     args = parser.parse_args()
@@ -414,9 +519,16 @@ def main():
     png_images = os.path.join(outdir, stem + "_unc_vs_err.png")
     png_differences = os.path.join(outdir, stem + "_unc_minus_err.png")
 
+    try:
+        dq_bits = parse_dq_bits(args.dq_bits_to_exclude)
+    except ValueError as e:
+        sys.exit(f"*** Error: --dq-bits-to-exclude: {e}")
+    dq_label = dq_selection_label(dq_bits)
+    print(f"DQ bits to exclude = {dq_bits} (0x{dq_bits:08x}); statistics use {dq_label}")
+
     # 1. Effective gain and readout noise.
     try:
-        eff = effective_gain_and_readout_noise(asdf_file, args.allow_flux_complete)
+        eff = effective_gain_and_readout_noise(asdf_file, args.allow_flux_complete, dq_bits)
     except ValueError as e:
         sys.exit(f"*** Error: {asdf_file}: {e}")
     print(f"meta.cal_step.flux = {eff['flux_status']}")
@@ -479,12 +591,12 @@ def main():
     title = (f"{stem}: g_eff = {eff['gain']:.3f} e-/DN, "
              f"RN_eff = {eff['readout_noise']:.2f} e-, EXPTIME = {eff['exptime']:.2f} s")
     stats = plot_comparison(model_unc, eff["err"], eff["data"], eff["dq"], title,
-                            png_images, png_differences)
+                            png_images, png_differences, dq_bits)
 
-    print(f"Model - ERR [DN/s], dq = 0 ({stats['npix']} pixels): median {stats['diff_median']:.4e}, "
+    print(f"Model - ERR [DN/s], {dq_label} ({stats['npix']} pixels): median {stats['diff_median']:.4e}, "
           f"16-84% {stats['diff_p16']:.4e} to {stats['diff_p84']:.4e}")
     print(f"Model - ERR datascale = 0.5 * (p84 - p16) = {stats['diff_datascale']:.4e} DN/s")
-    print(f"Model / ERR, dq = 0: median {stats['ratio_median']:.4f}, "
+    print(f"Model / ERR, {dq_label}: median {stats['ratio_median']:.4f}, "
           f"16-84% {stats['ratio_p16']:.4f} to {stats['ratio_p84']:.4f}")
     print(f"Wrote {png_images}")
     print(f"Wrote {png_differences}")

@@ -10,7 +10,9 @@ saturation level and seed, and the flight overlay its DQ mask; GAIN and
 RDNOISE are written into the PRIMARY and SCI headers with valid checksums,
 the pixels and other HDUs untouched; a DN/s image's GAIN carries its
 e- per DN/s comment; datascale is half the 16th-to-84th percentile
-spread, about sigma for Gaussian values.
+spread, about sigma for Gaussian values; the DQ selection excludes only
+pixels with a chosen bit set (all bits by default, keeping dq == 0), and
+its option parses all, integers, flag names and mixes of them.
 """
 
 from __future__ import annotations
@@ -159,3 +161,48 @@ def test_datascale_is_half_the_16_to_84_percentile_spread():
 
     gaussian = np.random.default_rng(3).normal(5.0, 2.0, 200_000)
     assert script.datascale(gaussian) == pytest.approx(2.0, rel=0.01)
+
+
+def test_dq_bits_select_which_flags_exclude_a_pixel():
+    data, var_poisson, var_rnoise = _arrays()
+    err = np.sqrt(var_poisson + var_rnoise)
+    dq = np.zeros(data.shape, dtype=np.uint32)
+    dq[:10] = 4          # e.g. JUMP_DET
+    dq[10:15] = 1        # e.g. DO_NOT_USE
+    dq[15:16] = 0x80000000
+    var_poisson[:16] *= 100.0   # flagged pixels would pull the gain down if kept
+    n_cols = data.shape[1]
+
+    by_default = script.effective_gain_and_readout_noise_from_arrays(data, err, var_poisson, dq, EXPTIME)
+    only_bit_0 = script.effective_gain_and_readout_noise_from_arrays(data, err, var_poisson, dq, EXPTIME,
+                                                                     dq_bits=1)
+    nothing = script.effective_gain_and_readout_noise_from_arrays(data, err, var_poisson, dq, EXPTIME,
+                                                                  dq_bits=0)
+
+    assert by_default["gain_npix"] == data.size - 16 * n_cols
+    assert by_default["gain"] == pytest.approx(GAIN, rel=1e-9)
+    assert only_bit_0["gain_npix"] == data.size - 5 * n_cols
+    assert nothing["gain_npix"] == data.size
+    assert script.dq_keep(dq, 1).sum() == data.size - 5 * n_cols
+    assert script.dq_keep(dq, script.ALL_DQ_BITS).sum() == data.size - 16 * n_cols
+
+
+def test_parse_dq_bits_and_labels():
+    assert script.parse_dq_bits("all") == script.ALL_DQ_BITS == 0xFFFFFFFF
+    assert script.parse_dq_bits("34671619") == 34671619
+    assert script.parse_dq_bits("0x5") == 5
+    assert script.parse_dq_bits("1, 4") == 5
+    assert script.parse_dq_bits("0") == 0
+    with pytest.raises(ValueError, match="32-bit"):
+        script.parse_dq_bits(str(2 ** 32))
+    assert script.dq_selection_label(script.ALL_DQ_BITS) == "dq = 0"
+    assert script.dq_selection_label(0) == "all pixels"
+    assert script.dq_selection_label(5) == "dq & 5 = 0"
+
+
+def test_parse_dq_bits_flag_names():
+    pytest.importorskip("roman_datamodels")
+    assert script.parse_dq_bits("DO_NOT_USE,saturated,JUMP_DET") == 1 | 2 | 4
+    assert script.parse_dq_bits("do_not_use,0x10") == 1 | 16
+    with pytest.raises(ValueError, match="pixel-flag name"):
+        script.parse_dq_bits("NOT_A_FLAG")
