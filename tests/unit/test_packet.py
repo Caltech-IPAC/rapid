@@ -953,6 +953,50 @@ def test_a_window_image_s_files_leave_the_cache_once_it_is_measured(tmp_path, mo
     assert held(1) == set() and held(2) == cutouts and held(3) == set()   # before the job's cleanup
 
 
+def test_the_forced_step_records_its_division_per_image(tmp_path, monkeypatch):
+    """Every part of a window image's cost is counted beside the steps: the images measured, the
+    call's elapsed seconds, the fetch threads' download and gunzip, and each read, conversion and fit;
+    the parts of the measuring thread never exceed its elapsed seconds and the step keeps its own."""
+    from tests.unit.fakes3 import FakeS3
+    from rapidpipe.foundation import steps
+    from rapidpipe.products import storage
+    from rapidpipe.stages.packet import _beside_url
+
+    s3 = FakeS3()
+    for e in (1, 2):
+        write_epoch(tmp_path / f"e{e}", [(50, 50, 400.0)], gzipped=True)
+        for path in (tmp_path / f"e{e}").iterdir():
+            s3.seed("b", f"e{e}/{path.name}", path.read_bytes())
+    monkeypatch.setattr(storage, "s3_client", lambda unsigned=False: s3)
+    monkeypatch.setattr(prefix, "_cache", tmp_path / "cache")
+    diff = {e: f"s3://b/e{e}/zogy_diffimage_masked.fits.gz" for e in (1, 2)}
+    images = [WindowImage(pid=100 + e, rid=200 + e, expid=e, sca=8, fid=8, band="W146",
+                          mjdobs=MJD[1] + e, corners=corners(), diff=diff[e],
+                          diff_psf=_beside_url(diff[e], "diffpsf.fits"),
+                          diff_uncert=_beside_url(diff[e], "zogy_diffimage_uncert_masked.fits"),
+                          sci=_beside_url(diff[e], "bkg_subbed_science_image.fits"),
+                          sci_psf=_beside_url(diff[e], "diffpsf.fits")) for e in (1, 2)]
+    ra, dec = (float(v[0]) for v in wcs().all_pix2world([50.0], [50.0], 1))
+    steps.reset()
+    with steps.step("forced"):
+        rows, measured = measure_forced(images, [fp.Position(7, ra, dec)], {}, 61000.0)
+    got = steps.metrics()
+    steps.reset()
+    assert measured == 2 and got["forced_images"] == 2
+    parts = ("forced_read_diff_s", "forced_read_uncert_s", "forced_read_science_s", "forced_read_psf_s",
+             "forced_convert_diff_s", "forced_convert_uncert_s", "forced_convert_science_s", "forced_mask_s",
+             "forced_wcs_s", "forced_project_s", "forced_error_science_s", "forced_psf_s", "forced_fit_s",
+             "forced_remove_s", "forced_fetch_wait_s", "forced_fetch_download_s", "forced_fetch_gunzip_s",
+             "forced_elapsed_s", "step_forced_s", "step_s3_read_s")
+    assert all(got[name] >= 0 for name in parts), sorted(set(parts) - set(got))
+    own = ("forced_read_diff_s", "forced_read_uncert_s", "forced_read_science_s", "forced_convert_diff_s",
+           "forced_convert_uncert_s", "forced_convert_science_s", "forced_mask_s", "forced_wcs_s",
+           "forced_project_s", "forced_error_science_s", "forced_psf_s", "forced_fit_s", "forced_remove_s",
+           "forced_fetch_wait_s")
+    assert sum(got[name] for name in own) <= got["forced_elapsed_s"] + 0.01
+    assert got["step_forced_s"] + got["step_s3_read_s"] == pytest.approx(got["forced_elapsed_s"], abs=0.05)
+
+
 def test_an_image_whose_pairs_are_all_reused_is_never_fetched(tmp_path, monkeypatch):
     from tests.unit.fakes3 import FakeS3
     from rapidpipe.products import storage
