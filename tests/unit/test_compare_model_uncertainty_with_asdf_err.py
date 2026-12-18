@@ -2,7 +2,9 @@
 
 Contracts: arrays built from a known gain and readout noise give them back;
 with no var_rnoise array the read-noise variance is err**2 - var_poisson,
-less var_flat when that is given; pixels with dq != 0 are not used.
+less var_flat when that is given; pixels with dq != 0 are not used; a
+COMPLETE flux step (data possibly in MJy/sr) is refused unless allowed,
+and any other status is accepted.
 """
 
 from __future__ import annotations
@@ -77,3 +79,15 @@ def test_flagged_pixels_are_not_used():
     assert result["gain"] == pytest.approx(GAIN, rel=1e-9)
     assert result["readout_noise"] == pytest.approx(READOUT_NOISE, rel=1e-9)
     assert result["gain_npix"] == result["rnoise_npix"] == data.size - 10 * data.shape[1]
+
+
+@pytest.mark.parametrize("status", ["COMPLETE", "complete", " COMPLETE "])
+def test_complete_flux_step_is_refused_unless_allowed(status):
+    with pytest.raises(ValueError, match="MJy/sr"):
+        script.check_flux_step(status)
+    script.check_flux_step(status, allow_flux_complete=True)
+
+
+@pytest.mark.parametrize("status", ["INCOMPLETE", "SKIPPED", "N/A", None])
+def test_other_flux_step_statuses_are_accepted(status):
+    script.check_flux_step(status)

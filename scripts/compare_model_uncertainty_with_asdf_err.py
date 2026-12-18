@@ -24,13 +24,19 @@ Steps:
 4. Display the model uncertainty beside the ASDF ERR array (DN/s) and plot
    their differences.
 
+The data must be in DN/s.  romancal's flux step multiplies data and err by
+meta.photometry.conversion_megajanskys (and the variances by its square),
+giving MJy/sr, and the arrays carry no unit of their own, so a file whose
+meta.cal_step.flux is COMPLETE is refused unless ``--allow-flux-complete``
+says its data are DN/s regardless.
+
 The dev branch code is imported from a checkout of dev (``--dev-repo``).
 ``ingestL2Files.py`` reads its S3 and data-source settings when it is
 imported; placeholders are set for any that are unset, since only the local
 conversion is used and nothing is uploaded or registered.
 
 Usage: python compare_model_uncertainty_with_asdf_err.py ASDF_FILE
-       [--dev-repo ~/git/rapid] [--outdir DIR] [--show]
+       [--dev-repo ~/git/rapid] [--outdir DIR] [--show] [--allow-flux-complete]
 """
 
 import argparse
@@ -111,18 +117,44 @@ def effective_gain_and_readout_noise_from_arrays(data, err, var_poisson, dq, exp
             "var_rnoise_source": var_rnoise_source}
 
 
-def effective_gain_and_readout_noise(asdf_file):
+def check_flux_step(flux_status, allow_flux_complete=False):
+    """Refuse an L2 file whose flux step has run, since its data may be in MJy/sr rather than DN/s.
+
+    Parameters
+    ----------
+    flux_status : str or None
+        ``meta.cal_step.flux`` of the file (COMPLETE, INCOMPLETE, SKIPPED, ...).
+    allow_flux_complete : bool, optional
+        Accept a COMPLETE flux step, for a file known to be in DN/s regardless.
+
+    Returns
+    -------
+    None
+
+    Raises
+    ------
+    ValueError
+        If ``flux_status`` is COMPLETE and ``allow_flux_complete`` is False.
+    """
+    if str(flux_status).strip().upper() == "COMPLETE" and not allow_flux_complete:
+        raise ValueError("meta.cal_step.flux = COMPLETE: romancal's flux step converts DN/s to MJy/sr, "
+                         "and this script needs DN/s; pass --allow-flux-complete if the data are DN/s")
+
+
+def effective_gain_and_readout_noise(asdf_file, allow_flux_complete=False):
     """Compute the effective gain and readout noise of a Roman L2 ASDF file from its own arrays.
 
     Parameters
     ----------
     asdf_file : str
         Path of the L2 ``_cal.asdf`` file, with data in DN/s.
+    allow_flux_complete : bool, optional
+        Passed to ``check_flux_step``.
 
     Returns
     -------
     result : dict
-        The keys of ``effective_gain_and_readout_noise_from_arrays``, plus
+        ``flux_status`` (``meta.cal_step.flux``) and the keys of ``effective_gain_and_readout_noise_from_arrays``, plus
         ``exptime`` [s] and the ``data``, ``err`` (DN/s) and ``dq`` arrays.
     """
     import roman_datamodels as rdm
@@ -132,6 +164,9 @@ def effective_gain_and_readout_noise(asdf_file):
         dm = rdm.open(asdf_file)
 
     try:
+        flux_status = getattr(dm.meta.cal_step, "flux", None)
+        check_flux_step(flux_status, allow_flux_complete)
+
         exptime = float(dm.meta.exposure.exposure_time)
         data = np.asarray(dm.data, dtype=np.float64)
         err = np.asarray(dm.err, dtype=np.float64)
@@ -145,7 +180,7 @@ def effective_gain_and_readout_noise(asdf_file):
     finally:
         dm.close()
 
-    result.update({"exptime": exptime, "data": data, "err": err, "dq": dq})
+    result.update({"flux_status": flux_status, "exptime": exptime, "data": data, "err": err, "dq": dq})
     return result
 
 
@@ -291,6 +326,8 @@ def main():
     parser.add_argument("--outdir", default=None,
                         help="output directory (default: the ASDF file's directory)")
     parser.add_argument("--show", action="store_true", help="also show the figures on screen")
+    parser.add_argument("--allow-flux-complete", action="store_true",
+                        help="accept a file whose meta.cal_step.flux is COMPLETE, as DN/s")
     args = parser.parse_args()
 
     # matplotlib is imported here, not at module level, so the unit tests need not install it.
@@ -311,7 +348,11 @@ def main():
     png_differences = os.path.join(outdir, stem + "_unc_minus_err.png")
 
     # 1. Effective gain and readout noise.
-    eff = effective_gain_and_readout_noise(asdf_file)
+    try:
+        eff = effective_gain_and_readout_noise(asdf_file, args.allow_flux_complete)
+    except ValueError as e:
+        sys.exit(f"*** Error: {asdf_file}: {e}")
+    print(f"meta.cal_step.flux = {eff['flux_status']}")
     print(f"EXPTIME = {eff['exptime']} s")
     print(f"Effective gain = {eff['gain']:.4f} electrons/DN "
           f"(per-pixel 16-84%: {eff['gain_p16']:.4f}-{eff['gain_p84']:.4f}, {eff['gain_npix']} pixels)")
