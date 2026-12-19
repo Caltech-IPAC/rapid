@@ -515,3 +515,78 @@ def test_the_error_about_positions_is_the_whole_images_error_bit_for_bit(product
     for y0, y1, x0, x1 in forced._windows(data.shape, x, y, forced.STAMP_MARGIN_PX):
         assert near[y0:y1, x0:x1].tobytes() == whole[y0:y1, x0:x1].tobytes()
     assert np.isnan(near[20, 70]) and np.isfinite(whole[20, 70])   # outside every window: not computed
+
+
+def _flat(n=40, value=1.0):
+    data = np.full((n, n), value)
+    return data, np.ones((n, n)), np.zeros((n, n), dtype=bool)
+
+
+def test_an_aperture_on_a_flat_image_sums_its_exact_area():
+    from rapidpipe.science.alerts import forced
+
+    data, error, mask = _flat()
+    flux, fluxerr, flags = forced.apphot(data, error, mask, [20.5], [20.5], diameter=6.0)
+    assert flux[0] == pytest.approx(math.pi * 9.0, rel=1e-6)
+    assert fluxerr[0] == pytest.approx(math.sqrt(math.pi * 9.0), rel=1e-6)
+    assert flags[0] == 0
+
+
+def test_an_aperture_beyond_the_image_is_flagged_and_sums_what_is_on_it():
+    from rapidpipe.science.alerts import forced
+
+    data, error, mask = _flat()
+    flux, _, flags = forced.apphot(data, error, mask, [1.0, 3.6], [20.5, 20.5], diameter=6.0)
+    assert flags[0] == forced.FLAG_AP_EDGE and flux[0] < math.pi * 9.0     # its center on the first pixel
+    assert flags[1] == 0                                                   # 0.1 px inside the edge
+
+
+def test_a_masked_pixel_inside_an_aperture_is_flagged_and_left_out():
+    from rapidpipe.science.alerts import forced
+
+    data, error, mask = _flat()
+    data[19, 19] = np.nan                                  # the 1-based (20, 20) pixel, wholly inside
+    mask[19, 19] = True
+    flux, fluxerr, flags = forced.apphot(data, error, mask, [20.0], [20.0], diameter=6.0)
+    assert flags[0] == forced.FLAG_AP_MASKED
+    assert flux[0] == pytest.approx(math.pi * 9.0 - 1.0, rel=1e-6)
+    assert np.isfinite(fluxerr[0])
+
+
+def test_an_aperture_on_the_negated_image_is_exactly_the_negative():
+    """Why the packet measures a negative source's apFlux on the positive (sci - ref) image."""
+    from rapidpipe.science.alerts import forced
+
+    rng = np.random.default_rng(7)
+    data = rng.normal(0.0, 1.0, (40, 40))
+    error, mask = np.ones((40, 40)), np.zeros((40, 40), dtype=bool)
+    positive = forced.apphot(data, error, mask, [17.3], [22.8], diameter=6.0)
+    negative = forced.apphot(-data, error, mask, [17.3], [22.8], diameter=6.0)
+    assert negative[0][0] == pytest.approx(-positive[0][0], rel=1e-12)
+    assert (negative[1][0], negative[2][0]) == (positive[1][0], positive[2][0])
+
+
+def _gaussian_stamp(n, sigma):
+    c = (n - 1) / 2.0
+    yy, xx = np.mgrid[0:n, 0:n]
+    return np.exp(-((xx - c) ** 2 + (yy - c) ** 2) / (2.0 * sigma ** 2))
+
+
+@pytest.mark.parametrize("oversampling", [1, 4])
+def test_the_aperture_correction_of_a_gaussian_psf_is_its_encircled_fraction(oversampling):
+    """1 / (1 - exp(-r^2 / 2 s^2)), in detector pixels at any sampling. Each sample is read as its
+    pixel's light, so a point-sampled Gaussian acts as one convolved with a sample-wide box:
+    s^2 = sigma^2 + 1 / (12 oversampling^2) [detector pixel^2], as a pixel-integrated ePSF is."""
+    from rapidpipe.science.alerts import forced
+
+    sigma, diameter = 1.5, 4.0
+    stamp = _gaussian_stamp(41 * oversampling, sigma * oversampling)
+    s2 = sigma ** 2 + 1.0 / (12.0 * oversampling ** 2)
+    expected = 1.0 / (1.0 - math.exp(-(diameter / 2.0) ** 2 / (2.0 * s2)))
+    assert forced.aperture_correction(stamp, oversampling, diameter) == pytest.approx(expected, rel=0.01)
+
+
+def test_an_aperture_holding_the_whole_stamp_needs_no_correction():
+    from rapidpipe.science.alerts import forced
+
+    assert forced.aperture_correction(_gaussian_stamp(15, 1.0), 1, diameter=40.0) == pytest.approx(1.0)
