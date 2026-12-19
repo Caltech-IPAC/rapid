@@ -79,9 +79,14 @@ qualify() {
 }
 
 # A call that changes state (a start, a session) only with a live sign-in.
+# AWS's own message is shown: an expired sign-in and a role that does not
+# exist (a setup run with a mistyped login) fail here alike.
 rapid_guard_account() {
-  aws sts get-caller-identity --profile "$RAPID_PROFILE" --query Account --output text >/dev/null 2>&1 ||
-    { echo "rapidconnect: not signed in (the sign-in is missing or has expired): rapidconnect auth" >&2; return 1; }
+  local err
+  err=$(aws sts get-caller-identity --profile "$RAPID_PROFILE" --query Account --output text 2>&1 >/dev/null) ||
+    { echo "rapidconnect: AWS refused profile $RAPID_PROFILE: ${err:-no message}" >&2
+      echo "rapidconnect: if the sign-in has expired, run: rapidconnect auth; otherwise check the setup line you were sent" >&2
+      return 1; }
 }
 
 host_lookup() { # <name> -> "<instance-id>\t<state>" of the one instance of that Name tag and Group=rapid
@@ -228,6 +233,10 @@ EOF
     esac
   done
   { [ -n "$login" ] && [ -n "$account" ] && [ -n "$url" ]; } || die "usage: rapidconnect setup --login L --account A --start-url U [--env E] [--region R]"
+  # Logins on the hosts are lowercase; a capitalised surname would name a
+  # role and an OS user that do not exist.
+  login=$(printf '%s' "$login" | tr '[:upper:]' '[:lower:]')
+  case "$login" in *[!a-z0-9]*) die "setup: login '$login' must be lowercase letters and digits" ;; esac
   command -v aws >/dev/null || die "the aws CLI is not installed (README.md, Connecting from a laptop)"
   command -v session-manager-plugin >/dev/null || die "the AWS session-manager-plugin is not installed (README.md, Connecting from a laptop)"
   # 2.22 made PKCE browser sign-in the default for `aws sso login` (AWS CLI
