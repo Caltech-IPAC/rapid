@@ -600,8 +600,9 @@ def apphot(data, error, mask, x, y, diameter):
     Returns
     -------
     flux, fluxerr : numpy.ndarray of float
-        In the order of ``x``; the error is the quadrature sum of
-        ``error`` over the aperture, each pixel weighted by its overlap.
+        In the order of ``x``; the error is photutils' ``aperture_sum_err``,
+        ``sqrt(sum(w**2 * error**2))`` over the unmasked pixels from
+        photutils 3.1, ``w`` each pixel's overlap (3.0 weights by ``w``).
     flags : numpy.ndarray of int
         :data:`FLAG_AP_EDGE`, :data:`FLAG_AP_MASKED` and
         :data:`FLAG_NONFINITE`, ORed.

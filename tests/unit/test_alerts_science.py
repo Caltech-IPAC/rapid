@@ -536,9 +536,15 @@ def test_an_aperture_on_a_flat_image_sums_its_exact_area():
     from rapidpipe.science.alerts import forced
 
     data, error, mask = _flat()
+    from photutils.aperture import CircularAperture
+
     flux, fluxerr, flags = forced.apphot(data, error, mask, [20.5], [20.5], diameter=6.0)
     assert flux[0] == pytest.approx(math.pi * 9.0, rel=1e-6)
-    assert fluxerr[0] == pytest.approx(math.sqrt(math.pi * 9.0), rel=1e-6)
+    # photutils 3.1's aperture_sum_err weights each unit error by its overlap squared, below
+    # sqrt(area); 3.0's weighted by the overlap and gave sqrt(area), and fails here
+    overlap = CircularAperture((19.5, 19.5), r=3.0).to_mask(method="exact").data
+    assert fluxerr[0] == pytest.approx(math.sqrt(np.sum(overlap ** 2)), rel=1e-6)
+    assert fluxerr[0] < math.sqrt(math.pi * 9.0)
     assert flags[0] == 0
 
 

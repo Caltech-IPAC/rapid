@@ -49,10 +49,13 @@ from tests.support.catalogs import ra_offset, write_hp6_store, write_lvs_store, 
 from tests.unit.test_packet import MJD, SETTINGS, corners, wcs, write_epoch, write_l2, write_refcat
 
 SURVEY, DATASET, FIELD = "S", "D", 4658155
-#: The run's settings body: the packet table, and the real/bogus model whose version it stamps.
+#: The run's settings body: the packet table, the real/bogus model whose version it stamps, and
+#: the reference's background subtracted as the shipped settings do (bkgest, not SWarp).
 RUN_SETTINGS = {"packet": {**SETTINGS, "ned_match": False, "lvs_match": False, "ss_match": False,  # gaia alone
                            "rb_threshold": 0.5134, "rb_version": ""},
-                "difference": {"rubrat": {"model_prefix": "", "model_key": "rubrat/m-1"}}}
+                "difference": {"rubrat": {"model_prefix": "", "model_key": "rubrat/m-1"},
+                               "swarp": {"swarp_subtract_back": "N"},
+                               "bkgest": {"subtract_from_reference": True}}}
 IMAGE_KEY = {"dataset": DATASET, "expid": 1, "sca": 8, "fid": 8}
 OBJECT_KEY = {"dataset": DATASET, "field": FIELD}
 #: An exposures row's Roman observation identifiers, by column.
