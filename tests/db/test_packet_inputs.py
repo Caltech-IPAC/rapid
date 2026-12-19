@@ -467,7 +467,9 @@ def test_an_xsources_packet_set_is_made_from_the_xsources_their_xobjects_and_xme
     """rapid_docs decision-packets-from-xsources: the triggers are the set's xmember xsources with
     flags = [associate] xsource_flags, the index names their xobjects and xsids, never the sources'
     object 100; a fitted xsource carries its fit in psfFlux, an unfitted one psfFlux and
-    psfFitFlags null (rapid_docs decision-psfflux-never-aperture), both the aperture in apFlux;
+    psfFitFlags null (rapid_docs decision-psfflux-never-aperture), both the forced aperture on
+    the difference image in apFlux, never SExtractor's stored fluxap1
+    (decision-trigger-forced-photometry);
     x and y are zero-based; history counts official xmemberships
     only; the source sets read are recorded as sources reads, and the run's checks pass."""
     conn = connect()
@@ -491,7 +493,9 @@ def test_an_xsources_packet_set_is_made_from_the_xsources_their_xobjects_and_xme
     assert fitted["diaObject"]["nDiaSources"] == 1                 # the stray set's xmembership not counted
     source = fitted["diaSource"]
     assert (source["psfFlux"], source["psfFluxErr"], source["snr"]) == (400.0, 10.0, 40.0)
-    assert (source["apFlux"], source["apFluxErr"]) == (380.0, 12.0)
+    # the forced aperture on the 400 star (unit noise), not the stored fluxap1 of 380 +- 12
+    assert source["apFlux"] == pytest.approx(400.0, abs=5 * source["apFluxErr"])
+    assert source["apFluxErr"] != 12.0 and source["apFlags"] == 0
     # the zero point is the L2 row's, through the source's difference image; the row names no map
     assert source["zeroPoint"] == pytest.approx(31.4) and source["pixelAreaFactor"] is None
     assert (source["x"], source["y"], source["psfFitFlags"]) == (49.0, 49.0, 0)
@@ -499,8 +503,10 @@ def test_an_xsources_packet_set_is_made_from_the_xsources_their_xobjects_and_xme
     assert (source["psfQfit"], source["peak"], source["xErr"]) == (None, None, None)
     assert source["reliability"] == 0.875
     source = aperture["diaSource"]
-    assert (source["psfFlux"], source["psfFluxErr"], source["snr"], source["apFlux"]) == (
-        None, None, None, 60.0)                                     # no fit: never the aperture's
+    assert (source["psfFlux"], source["psfFluxErr"], source["snr"]) == (
+        None, None, None)                                           # no fit: never the aperture's
+    # the forced aperture on blank sky at (20, 80), not the stored fluxap1 of 60
+    assert source["apFlux"] == pytest.approx(0.0, abs=5 * source["apFluxErr"])
     assert (source["psfFitFlags"], source["psfRChi2"]) == (None, 1.0)
     # the diaObject's per-filter statistics over the detections read (fid 8 is W146, F146 on the
     # wire) and its mean position from the xobject's sums; an unfitted detection has no PSF flux
