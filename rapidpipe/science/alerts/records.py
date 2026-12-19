@@ -56,8 +56,10 @@ class Source:
     mjdobs: float
     ra: float
     dec: float
-    xfit: float
-    yfit: float
+    # the detection's position, zero-based pixels on the difference image: an xsource's SExtractor
+    # XWIN_IMAGE, YWIN_IMAGE less one, the position its ra, dec give (alert x, y)
+    x: float
+    y: float
     band: str
     aid: int | None = None        # associated object; set once known
     # the source set's job (an xsource row's ``job``, read as ``source_job``): with ``sid`` the
@@ -76,6 +78,10 @@ class Source:
     ixx: float | None = None
     iyy: float | None = None
     ixy: float | None = None
+    # the PSF fit's centroid, zero-based pixels (xsources.xfit, yfit); None when not fitted.
+    # TODO (todo item 7): the alert's position once the fits are bounded
+    xfit: float | None = None
+    yfit: float | None = None
     fluxfit: float | None = None
     fluxerr: float | None = None
     flags: int | None = 0     # the PSF fit's; None when no fit was made
@@ -104,7 +110,7 @@ class Source:
     mjdmid: float | None = None
     # the nJy calibration (new, not dev's; rapid_docs decision-fluxes-in-njy): the image's AB
     # zero point and its pixel area map's CRDS name, read from its l2files row, and the map's
-    # value at (xfit, yfit), set when the fluxes are calibrated; None where there is none
+    # value at (x, y), set when the fluxes are calibrated; None where there is none
     zptmag: float | None = None
     pixel_area_map: str | None = None
     pixel_area_factor: float | None = None

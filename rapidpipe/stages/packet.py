@@ -330,7 +330,7 @@ XSOURCE_COLUMNS = (
     " s.sharpness, s.roundness1, s.roundness2, s.awinimage, s.bwinimage, s.field, s.hp6, s.hp9,"
     " s.pid, s.isdiffpos, s.rb, s.rblabel,"
     " s.errx2win, s.erry2win, s.errawinworld, s.errbwinworld, s.errthetawinworld,"
-    " s.x2win, s.y2win, s.xywin" + EXPOSURE_COLUMNS)
+    " s.x2win, s.y2win, s.xywin, s.xfit, s.yfit" + EXPOSURE_COLUMNS)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -443,7 +443,11 @@ def xsource_fields(row: dict) -> dict:
     0) has all three null: psfFlux is never the aperture's (00.10; 00.09
     sent ``FLUX_APER_1`` and ``FLUXERR_APER_1`` with flags 0, Emily,
     2026-12-08). ``apflux``, ``apfluxerr`` are always the 3 px aperture;
-    ``xfit``, ``yfit`` are ``XWIN_IMAGE``, ``YWIN_IMAGE`` made zero-based.
+    ``x``, ``y`` are ``XWIN_IMAGE``, ``YWIN_IMAGE`` made zero-based, the
+    position ``ra``, ``dec`` give. ``xfit``, ``yfit`` are the PSF fit's
+    centroid as stored (zero-based), null when the source was not fitted
+    or either is not finite (todo item 7: the alert's position once the
+    fits are bounded).
     ``elongation`` is ``AWIN_IMAGE / BWIN_IMAGE`` (new, not `dev`'s), null
     without both widths. ``xerr``, ``yerr`` are the square roots of
     ``ERRX2WIN_IMAGE``, ``ERRY2WIN_IMAGE`` and ``raerr``, ``decerr`` are
@@ -469,13 +473,17 @@ def xsource_fields(row: dict) -> dict:
     flagsfit = out.pop("flagsfit")
     awin, bwin = _finite(out.pop("awinimage")), _finite(out.pop("bwinimage"))
     fitted = fluxfit is not None and snrfit                # snrfit neither null nor 0
+    xfit, yfit = _finite(out.pop("xfit")), _finite(out.pop("yfit"))
+    centered = fitted and xfit is not None and yfit is not None
     xerr, yerr = _root(out.pop("errx2win")), _root(out.pop("erry2win"))
     raerr, decerr = sky_errors(out.pop("errawinworld"), out.pop("errbwinworld"),
                                out.pop("errthetawinworld"))
     out.update(xerr=xerr, yerr=yerr, raerr=raerr, decerr=decerr)
     # TODO: evaluate arcsec^2 on the sky's axes (rapid_docs decision-second-moments)
     out.update(ixx=_finite(out.pop("x2win")), iyy=_finite(out.pop("y2win")), ixy=_finite(out.pop("xywin")))
-    out.update(xfit=float(x) - 1.0, yfit=float(y) - 1.0, apflux=fluxap, apfluxerr=fluxerrap,
+    out.update(x=float(x) - 1.0, y=float(y) - 1.0,
+               xfit=xfit if centered else None, yfit=yfit if centered else None,
+               apflux=fluxap, apfluxerr=fluxerrap,
                fluxfit=fluxfit if fitted else None,
                fluxerr=fluxfit / snrfit if fitted else None,
                flags=int(flagsfit or 0) if fitted else None,
@@ -1398,7 +1406,7 @@ def calibrate_fluxes(read: Read, forced_rows: list[dict],
     and pixel area map (rapid_docs ``decision-fluxes-in-njy``). The
     triggers and their objects' members, each once: ``fluxfit``,
     ``fluxerr``, ``apflux`` and ``apfluxerr`` become nJy and
-    ``pixel_area_factor`` the map's value at (``xfit``, ``yfit``), so the
+    ``pixel_area_factor`` the map's value at (``x``, ``y``), so the
     object statistics computed from them at assembly are calibrated too. A
     source whose image has no zero point gets null fluxes. Call it once
     per :class:`Read`.
@@ -1431,10 +1439,10 @@ def calibrate_fluxes(read: Read, forced_rows: list[dict],
     for members in read.members.values():
         for _, member in members:
             sources.setdefault(id(member), member)
-    positions = {("source", key): (s.pixel_area_map, s.xfit, s.yfit) for key, s in sources.items()}
+    positions = {("source", key): (s.pixel_area_map, s.x, s.y) for key, s in sources.items()}
     for row in forced_rows:
         image = image_of.get(row["rid"])
-        # a forced row's x and y are 1-based (FITS); a source's xfit and yfit are zero-based
+        # a forced row's x and y are 1-based (FITS); a source's x and y are zero-based
         positions["forced", row["forced_id"]] = (image.pixel_area_map if image else None,
                                                  row["x"] - 1.0, row["y"] - 1.0)
     had: dict[str, bool] = {}
@@ -1796,7 +1804,7 @@ def write_set(read: Read, settings: dict, path: Path, prefix: str, dataset: str,
                                    ncoverage=read.coverage.get(aid))
                 c0 = time.perf_counter()
                 with step("cutouts"):
-                    cutouts = Cutouts(**{kind: extract_stamp(pixels, source.xfit + 1.0, source.yfit + 1.0,
+                    cutouts = Cutouts(**{kind: extract_stamp(pixels, source.x + 1.0, source.y + 1.0,
                                                              header=header, half_width=half)
                                          for kind, (pixels, header) in stamps.items()})
                 cutout_s += time.perf_counter() - c0

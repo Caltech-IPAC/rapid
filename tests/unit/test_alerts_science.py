@@ -43,7 +43,7 @@ HALF_EXPOSURE_DAYS = 139.8 / 2.0 / 86400.0
 
 def _source(sid, **overrides):
     row = {"sid": sid, "source_job": 77, "expid": 1234, "sca": 7, "mjdobs": 61273.125, "ra": 269.45,
-           "dec": -28.77, "xfit": 10.0, "yfit": 12.0, "band": "F184", "xerr": 0.01,
+           "dec": -28.77, "x": 10.0, "y": 12.0, "xfit": 10.2, "yfit": 11.9, "band": "F184", "xerr": 0.01,
            "yerr": 0.02, "raerr": 3.0e-7, "decerr": 6.0e-7, "ixx": 0.6, "iyy": 0.5, "ixy": -0.05, "fluxfit": 100.0, "fluxerr": 2.0, "flags": 0, "field": 5321,
            "hp6": 1, "hp9": 2, "pid": 4242, "isdiffpos": True, "qfit": 0.1, "cfit": 0.1,
            "redchi": 1.0, "npixfit": 25, "sharpness": 0.5, "roundness1": 0.0,

@@ -257,13 +257,14 @@ DIA_SOURCE_PARAMS = (
 
     # --- Position (sky & pixel) -------------------------------------------
     Param("ra",            "double",           "Right ascension; ICRS [deg]",
-                    IMPLEMENTED, "sources.ra"),
+                    IMPLEMENTED, "xsources.ra (ALPHAWIN_J2000)"),
     Param("dec",           "double",           "Declination; ICRS [deg]",
-                    IMPLEMENTED, "sources.dec"),
+                    IMPLEMENTED, "xsources.dec (DELTAWIN_J2000)"),
+    # TODO (todo item 7): the PSF fit's position (xsources.xfit, yfit) once the fits are bounded
     Param("x",             "float",            "x-pixel position on detector [pixels]",
-                    IMPLEMENTED, "sources.xfit",   attr="xfit"),
+                    IMPLEMENTED, "xsources.x (XWIN_IMAGE) less 1",   attr="x"),
     Param("y",             "float",            "y-pixel position on detector [pixels]",
-                    IMPLEMENTED, "sources.yfit",   attr="yfit"),
+                    IMPLEMENTED, "xsources.y (YWIN_IMAGE) less 1",   attr="y"),
     # SExtractor's windowed position uncertainties on the difference image, converted by the
     # packet stage (rapid_docs decision-position-uncertainties); null for a detection stored
     # before xsources kept them
@@ -321,6 +322,7 @@ DIA_SOURCE_PARAMS = (
                     STUB, _FP),
     Param("diffimglimmag", ["null", "float"],  "Estimated 5-sigma limiting magnitude of difference image (stub) [mag]",
                     STUB, "difference-image depth estimate (not computed)"), #TODO: do we need this?
+    # Add aperture flux to these above fields!
 
     # --- PSF-fit quality (photutils) ---------------------------------------
     Param("psfQfit",          ["null", "float"],  "PSF-fit quality parameter (stub)",

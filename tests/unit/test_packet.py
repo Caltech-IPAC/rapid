@@ -143,7 +143,7 @@ def source(epoch: int, sid: int, x: float, y: float, aid: int, zptmag: float | N
            area_map: str | None = None, job: int | None = None) -> Source:
     ra, dec = wcs().all_pix2world([x], [y], 1)
     return Source(sid=sid, source_job=SOURCE_JOB[epoch] if job is None else job, aid=aid, expid=epoch, sca=8, mjdobs=MJD[epoch], ra=float(ra[0]),
-                  dec=float(dec[0]), xfit=x - 1, yfit=y - 1, band="W146", xerr=0.1, yerr=0.1,
+                  dec=float(dec[0]), x=x - 1, y=y - 1, band="W146", xerr=0.1, yerr=0.1,
                   fluxfit=500.0, fluxerr=10.0, flags=0, field=1, pid=100 + epoch, exptime=60.0,
                   zptmag=zptmag, pixel_area_map=area_map)
 
@@ -414,8 +414,8 @@ def test_the_cap_keeps_the_highest_absolute_snr_triggers_in_sid_order():
     """dev's _cut_to_max_sources by |S/N|: a strong negative source outranks a weak positive one,
     a missing S/N ranks last, order by sid is kept, -1 keeps everything and 0 keeps none."""
     def trigger(sid, fluxfit, fluxerr):
-        return Source(sid=sid, aid=sid, expid=2, sca=8, mjdobs=MJD[2], ra=RA0, dec=DEC0, xfit=1.0,
-                      yfit=1.0, band="W146", xerr=0.1, yerr=0.1, fluxfit=fluxfit, fluxerr=fluxerr,
+        return Source(sid=sid, aid=sid, expid=2, sca=8, mjdobs=MJD[2], ra=RA0, dec=DEC0, x=1.0,
+                      y=1.0, band="W146", xerr=0.1, yerr=0.1, fluxfit=fluxfit, fluxerr=fluxerr,
                       flags=0, field=1, pid=102, exptime=60.0)
     triggers = [trigger(1, 50.0, 10.0),      # S/N 5
                 trigger(2, -900.0, 10.0),    # S/N -90: a negative source, the strongest
@@ -648,7 +648,7 @@ def _xsource_row(**columns) -> dict:
             "fluxfit": 400.0, "snrfit": 40.0, "flagsfit": 4, "redchi": 1.25,
             "awinimage": 1.5, "bwinimage": 1.2, "errx2win": 4.0e-4, "erry2win": 9.0e-4,
             "errawinworld": 4.0e-7, "errbwinworld": 3.0e-7, "errthetawinworld": 0.0,
-            "x2win": 0.61, "y2win": 0.58, "xywin": -0.047, **columns}
+            "x2win": 0.61, "y2win": 0.58, "xywin": -0.047, "xfit": 49.3, "yfit": 38.8, **columns}
 
 
 def test_the_pixel_uncertainties_are_the_roots_of_sextractors_variances():
@@ -720,17 +720,29 @@ def test_elongation_is_null_without_both_widths(widths):
 @pytest.mark.parametrize("unfitted", [{"fluxfit": None}, {"snrfit": None}, {"snrfit": 0.0},
                                       {"fluxfit": float("nan")}, {"snrfit": float("inf")}])
 def test_an_unfitted_xsource_has_no_psf_flux_or_flags_and_keeps_its_aperture(unfitted):
-    """psfFlux is never the aperture's (00.10): no fit, so psfFlux, psfFluxErr and psfFitFlags are null."""
+    """psfFlux is never the aperture's (00.10): no fit, so psfFlux, psfFluxErr and psfFitFlags are null,
+    and so is the fit's position; SExtractor's stays."""
     fields = xsource_fields(_xsource_row(**unfitted))
     assert (fields["fluxfit"], fields["fluxerr"], fields["flags"]) == (None, None, None)
     assert (fields["apflux"], fields["apfluxerr"]) == (380.0, 12.0)
+    assert (fields["xfit"], fields["yfit"]) == (None, None)
+    assert (fields["x"], fields["y"]) == (49.0, 39.0)
+
+
+@pytest.mark.parametrize("position", [{"xfit": None}, {"yfit": None}, {"xfit": float("nan")},
+                                      {"yfit": float("inf")}])
+def test_a_fit_without_a_finite_position_has_no_fit_position(position):
+    """Both coordinates or neither: a fit whose centroid is missing or not finite gives no xfit, yfit."""
+    fields = xsource_fields(_xsource_row(**position))
+    assert (fields["xfit"], fields["yfit"]) == (None, None)
+    assert (fields["x"], fields["y"]) == (49.0, 39.0)
 
 
 def test_an_unfitted_trigger_ranks_by_its_aperture_snr_under_the_cap():
     """As it did when 00.09 sent the aperture as its psfFlux; a trigger with no S/N at all ranks last."""
     def trigger(sid, **flux):
-        return Source(sid=sid, aid=sid, expid=2, sca=8, mjdobs=MJD[2], ra=RA0, dec=DEC0, xfit=1.0,
-                      yfit=1.0, band="W146", xerr=0.1, yerr=0.1, flags=None, field=1, pid=102,
+        return Source(sid=sid, aid=sid, expid=2, sca=8, mjdobs=MJD[2], ra=RA0, dec=DEC0, x=1.0,
+                      y=1.0, band="W146", xerr=0.1, yerr=0.1, flags=None, field=1, pid=102,
                       exptime=60.0, **flux)
     fitted = trigger(1, fluxfit=100.0, fluxerr=10.0)                  # S/N 10
     aperture = trigger(2, apflux=300.0, apfluxerr=10.0)               # no fit, aperture S/N 30
@@ -743,7 +755,8 @@ def test_a_fitted_xsource_carries_its_fit_and_zero_based_pixels():
     fields = xsource_fields(_xsource_row())
     assert (fields["fluxfit"], fields["fluxerr"], fields["flags"]) == (400.0, 10.0, 4)
     assert (fields["apflux"], fields["apfluxerr"]) == (380.0, 12.0)
-    assert (fields["xfit"], fields["yfit"], fields["redchi"]) == (49.0, 39.0, 1.25)
+    assert (fields["x"], fields["y"], fields["redchi"]) == (49.0, 39.0, 1.25)   # XWIN_IMAGE less one
+    assert (fields["xfit"], fields["yfit"]) == (49.3, 38.8)                     # the fit's, as stored
     source = Source.from_row({**fields, "expid": 1, "sca": 8, "mjdobs": MJD[1], "ra": RA0,
                               "dec": DEC0, "band": "F184"})
     assert source.snr == 40.0                      # [packet] max_alerts ranks by the fit's S/N

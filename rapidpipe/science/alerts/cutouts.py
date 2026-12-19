@@ -6,9 +6,9 @@
 and writes FITS through astropy only). The geometry is `dev`'s, unchanged:
 
 - the stamp is ``2 * half_width + 1`` pixels square (`dev`: 64, so 129x129),
-  centred on the 1-based FITS position ``(xfit + 1, yfit + 1)`` -- the caller
-  adds the one, as `dev`'s ``get_cutouts`` does (L2866-2871), because
-  ``sources.xfit/yfit`` are 0-based photutils positions;
+  centered on the 1-based FITS position ``(x + 1, y + 1)`` -- the caller
+  adds the one, as `dev`'s ``get_cutouts`` does (L2866-2871), because the
+  alert record's ``x``, ``y`` are zero-based;
 - pixels beyond the chip edge are :data:`STAMP_FILL_VALUE` (0.0);
 - a stamp that would not overlap the chip at all is ``None``;
 - the stamp carries the parent's WCS cards (:data:`WCS_CARD_PREFIXES`) with
