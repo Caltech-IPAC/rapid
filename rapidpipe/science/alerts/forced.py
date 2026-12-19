@@ -62,6 +62,11 @@ def untimed(name):
 #: co-gridded with the difference image (the same product the cutouts use).
 SCI_BASENAME = "bkg_subbed_science_image.fits"
 
+#: The science image's error meshes (:func:`error_meshes`), beside :data:`SCI_BASENAME`: what
+#: :func:`error_array` needs of the whole image, made once, so a reader computes the error at its
+#: positions alone (:func:`error_at`).
+SCI_ERROR_BASENAME = "bkg_subbed_science_image_errmesh.fits"
+
 #: Difference-image basename -> PSF basename in the same job directory.
 #: (awsBatchSubmitJobs_runSingleSciencePipeline.py: sfft writes
 #: sfftdiffpsf[_dconv].fits beside sfftdiffimage[_dconv]_masked.fits;
@@ -218,7 +223,10 @@ def _first_image_hdu(path, label="image", timer=untimed):
     pipeline products; Roman L2 cal files keep pixels in a SCI extension.
 
     ``timer`` counts the read (open and pixels) as ``forced_read_<label>_s``
-    and the conversion to float64 as ``forced_convert_<label>_s``."""
+    and the conversion to float64 as ``forced_convert_<label>_s``. ``path`` may be pixels already
+    read and converted, ``(data, header)`` (a read in part), returned as they are."""
+    if isinstance(path, tuple):
+        return path
     with fits.open(path, memmap=False) as hdus:
         for hdu in hdus:
             with timer(f"forced_read_{label}_s"):
@@ -358,14 +366,46 @@ def error_array(data, product, gain=None, mask=None, box_size=ERROR_BOX_PX, at=N
     """
     if product not in ("diff", "science"):
         raise ValueError(f"product must be 'diff' or 'science', got {product!r}")
+    if at is not None:
+        return error_at(data, product, error_meshes(data, mask=mask, box_size=box_size),
+                        gain=gain, mask=mask, at=at)
+    data, bad = _bad_pixels(data, mask)
+    poisson = _poisson(product, gain)
+    background = _background(data, bad, box_size)
+    if isinstance(background, tuple):
+        level, rms = background
+        background = np.full(data.shape, level)
+        variance = np.full(data.shape, rms ** 2)
+    else:
+        bkg = background
+        background = bkg.background.astype(np.float64) if poisson else None
+        variance = bkg.background_rms.astype(np.float64) ** 2
+    if poisson:
+        variance += np.clip(data - background, 0.0, None) / float(gain)
+    error = np.sqrt(variance).astype(np.float32)
+    error[bad] = np.nan
+    return error
+
+
+def _bad_pixels(data, mask):
+    """``data`` as float64 and the pixels :func:`error_array` leaves out: non-finite, or in ``mask``."""
     data = np.asarray(data, dtype=np.float64)
     bad = ~np.isfinite(data)
     if mask is not None:
         bad |= np.asarray(mask, dtype=bool)
-    poisson = product == "science" and gain is not None    # the background is read only for it
+    return data, bad
+
+
+def _poisson(product, gain):
+    """Whether the science image's Poisson term is added (the background is read only for it)."""
     if product == "science" and gain is None:
         logger.warning("error_array: science image without gain; Poisson term skipped")
-    windows = None if at is None else _windows(data.shape, at[0], at[1], STAMP_MARGIN_PX)
+    return product == "science" and gain is not None
+
+
+def _background(data, bad, box_size):
+    """photutils ``Background2D`` of ``data`` with ``bad`` left out, or where it fails one global
+    robust ``(level, rms)``."""
     try:
         # No sigma clipping: photutils counts clipped pixels towards a box's
         # exclusion, and a difference image's heavy tails clip >10% of every
@@ -373,10 +413,10 @@ def error_array(data, product, gain=None, mask=None, box_size=ERROR_BOX_PX, at=N
         # default exclude_percentile rejects every box. The median/MAD
         # estimators are robust without the clip, and keeping the default
         # exclusion means a box is still dropped when it is mostly masked.
-        bkg = Background2D(data, box_size, mask=bad, filter_size=(3, 3),
-                           sigma_clip=None,
-                           bkg_estimator=MedianBackground(),
-                           bkg_rms_estimator=MADStdBackgroundRMS())
+        return Background2D(data, box_size, mask=bad, filter_size=(3, 3),
+                            sigma_clip=None,
+                            bkg_estimator=MedianBackground(),
+                            bkg_rms_estimator=MADStdBackgroundRMS())
     except ValueError as exc:
         # e.g. an image too small or too masked for any box: one global
         # robust level and rms, which still gives sane fit weights. With no
@@ -390,27 +430,72 @@ def error_array(data, product, gain=None, mask=None, box_size=ERROR_BOX_PX, at=N
         level, rms = float(np.median(good)), float(mad_std(good))
         logger.warning("error_array: Background2D failed (%s); using a global level %.3g, rms %.3g",
                        str(exc).split("(")[0].strip(), level, rms)
-        background = np.full(data.shape, level)
-        variance = np.full(data.shape, rms ** 2)
+        return level, rms
+
+
+def error_meshes(data, mask=None, box_size=ERROR_BOX_PX):
+    """What :func:`error_array` needs of the whole image ``data`` (``mask`` as its): Background2D's
+    background and rms meshes and their box, ``{"box", "bkg_mesh", "rms_mesh"}``, or where it fails
+    the global ``{"level", "rms"}``. Small (a 64 px box gives a 64 by 64 mesh on a 4089 px image)."""
+    data, bad = _bad_pixels(data, mask)
+    background = _background(data, bad, box_size)
+    if isinstance(background, tuple):
+        return {"level": background[0], "rms": background[1]}
+    return {"box": int(np.atleast_1d(background.box_size)[0]),
+            "bkg_mesh": np.asarray(background.background_mesh),
+            "rms_mesh": np.asarray(background.background_rms_mesh)}
+
+
+def error_at(data, product, meshes, gain=None, mask=None, at=None):
+    """:func:`error_array` with ``at``, from its :func:`error_meshes` ``meshes``: the same values,
+    bit for bit, within :data:`STAMP_MARGIN_PX` of each position and NaN elsewhere."""
+    data, bad = _bad_pixels(data, mask)
+    poisson = _poisson(product, gain)
+    windows = _windows(data.shape, at[0], at[1], STAMP_MARGIN_PX)
+    if "level" in meshes:
+        background = np.full(data.shape, meshes["level"])
+        variance = np.full(data.shape, meshes["rms"] ** 2)
     else:
-        if windows is None:
-            background = bkg.background.astype(np.float64) if poisson else None
-            variance = bkg.background_rms.astype(np.float64) ** 2
-        else:
-            box = int(np.atleast_1d(bkg.box_size)[0])
-            rms_at = _mesh_at(bkg.background_rms_mesh, box, windows, data.dtype)
-            bkg_at = _mesh_at(bkg.background_mesh, box, windows, data.dtype) if poisson else {}
-            variance = np.full(data.shape, np.nan)
-            background = np.full(data.shape, np.nan) if poisson else None
-            for w, values in rms_at.items():
-                variance[w[0]:w[1], w[2]:w[3]] = values.astype(np.float64) ** 2
-                if poisson:
-                    background[w[0]:w[1], w[2]:w[3]] = bkg_at[w].astype(np.float64)
+        box = meshes["box"]
+        rms_at = _mesh_at(meshes["rms_mesh"], box, windows, data.dtype)
+        bkg_at = _mesh_at(meshes["bkg_mesh"], box, windows, data.dtype) if poisson else {}
+        variance = np.full(data.shape, np.nan)
+        background = np.full(data.shape, np.nan) if poisson else None
+        for w, values in rms_at.items():
+            variance[w[0]:w[1], w[2]:w[3]] = values.astype(np.float64) ** 2
+            if poisson:
+                background[w[0]:w[1], w[2]:w[3]] = bkg_at[w].astype(np.float64)
     if poisson:
         variance += np.clip(data - background, 0.0, None) / float(gain)
     error = np.sqrt(variance).astype(np.float32)
     error[bad] = np.nan
     return error
+
+
+def write_error_meshes(path, meshes):
+    """Write :func:`error_meshes`' ``meshes`` to the FITS file ``path``: the box or the global level
+    and rms in the primary header, each mesh an extension in its own dtype (read back bit for bit)."""
+    header = fits.Header()
+    hdus = []
+    if "level" in meshes:
+        header["ERRLEVEL"] = (float(meshes["level"]), "global background level (Background2D failed)")
+        header["ERRRMS"] = (float(meshes["rms"]), "global background rms (Background2D failed)")
+    else:
+        header["ERRBOX"] = (int(meshes["box"]), "Background2D box size, px")
+        hdus += [fits.ImageHDU(np.asarray(meshes["bkg_mesh"]), name="BKGMESH"),
+                 fits.ImageHDU(np.asarray(meshes["rms_mesh"]), name="RMSMESH")]
+    fits.HDUList([fits.PrimaryHDU(header=header), *hdus]).writeto(path, overwrite=True)
+
+
+def read_error_meshes(path):
+    """:func:`write_error_meshes`' file as :func:`error_meshes` returned it."""
+    with fits.open(path, memmap=False) as hdus:
+        header = hdus[0].header
+        if "ERRLEVEL" in header:
+            return {"level": float(header["ERRLEVEL"]), "rms": float(header["ERRRMS"])}
+        native = {n: hdus[n].data.astype(hdus[n].data.dtype.newbyteorder("="))
+                  for n in ("BKGMESH", "RMSMESH")}
+        return {"box": int(header["ERRBOX"]), "bkg_mesh": native["BKGMESH"], "rms_mesh": native["RMSMESH"]}
 
 
 #: Measurement.flags bit set by this module: the fit returned a non-finite
@@ -535,7 +620,8 @@ def psfphot(data, error, mask, psf, x, y, fit_shape=FIT_SHAPE):
 
 
 def forced_photometry(image_path, psf_path, positions, rid, product, uncert_path=None,
-                      gain=None, fit_shape=FIT_SHAPE, margin=STAMP_MARGIN_PX, timer=untimed):
+                      gain=None, fit_shape=FIT_SHAPE, margin=STAMP_MARGIN_PX, timer=untimed,
+                      error_meshes_path=None):
     """Forced PSF photometry of one staged image at a set of sky positions.
 
     Parameters
@@ -555,6 +641,9 @@ def forced_photometry(image_path, psf_path, positions, rid, product, uncert_path
         Defaults to the header's ``GAIN`` when present.
     fit_shape, margin
         See :func:`psfphot` and :func:`project_positions`.
+    error_meshes_path : str, optional
+        With no uncertainty file, the image's :func:`write_error_meshes` file: the error is
+        computed from it at the positions (:func:`error_at`), not from the whole image.
     timer : callable
         A context manager by count name (:func:`untimed`, the default, counts
         nothing): the reads and conversions (:func:`open_image`), the
@@ -582,7 +671,12 @@ def forced_photometry(image_path, psf_path, positions, rid, product, uncert_path
         if gain is None:
             gain = image.header.get("GAIN")
         with timer(f"forced_error_{product}_s"):
-            error = error_array(image.data, product, gain=gain, mask=image.mask, at=(x[idx], y[idx]))
+            if error_meshes_path is not None:
+                with timer("forced_read_errmesh_s"):
+                    meshes = read_error_meshes(error_meshes_path)
+                error = error_at(image.data, product, meshes, gain=gain, mask=image.mask, at=(x[idx], y[idx]))
+            else:
+                error = error_array(image.data, product, gain=gain, mask=image.mask, at=(x[idx], y[idx]))
     with timer("forced_psf_s"):
         psf = load_psf(psf_path, timer=timer)
     with timer("forced_fit_s"):

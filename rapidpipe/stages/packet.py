@@ -647,6 +647,7 @@ class WindowImage:
         return midpoint_mjd(self.mjdobs, self.exptime, self.mjdmid)
     zptmag: float | None = None                   # the L2 row's AB zero point: its forced fluxes in nJy
     pixel_area_map: str | None = None             # the L2 row's pixel area map, by its CRDS name
+    sci_error: str | None = None                  # the science image's error meshes; None: Background2D here
 
 
 @dataclasses.dataclass
@@ -1267,6 +1268,76 @@ def _stage(url: str, client) -> tuple[Path | bytes, int]:
     return data, fetched
 
 
+#: Experiment (round 4, task 1): fetch a plain window image's rows about its positions alone.
+READ_IN_PART = False
+#: Rows read either side of a position's row: the fit's 7 px box and its 4 px aperture's bounding
+#: box reach 5; one more.
+PART_HALF_ROWS = 6
+#: Bands closer than this many rows are fetched as one request.
+PART_GAP_ROWS = 32
+#: The first request's bytes: a header of up to eight FITS blocks.
+PART_HEAD_BYTES = 8 * 2880
+#: Requests in flight for one file.
+PART_THREADS = 8
+
+
+def _get_range(client, bucket: str, key: str, start: int, stop: int) -> bytes:
+    """Bytes ``[start, stop)`` of ``s3://bucket/key``, one request."""
+    return client.get_object(Bucket=bucket, Key=key, Range=f"bytes={start}-{stop - 1}")["Body"].read()
+
+
+def _stage_part(url: str, todo: list[fp.Position], client) -> tuple[tuple, int]:
+    """``url``'s plain FITS image read in part: its header, then only the rows within
+    :data:`PART_HALF_ROWS` of a position of ``todo`` on the chip (by the file's own WCS), as
+    ``((data, header), bytes fetched)``; every other pixel NaN, so masked. ``data`` is float64 on the
+    whole image's grid, its read pixels the file's exactly, so the fit is the whole image's."""
+    from astropy.io import fits as _fits
+    from astropy.wcs import WCS
+
+    parsed = urlparse(url)
+    bucket, key = parsed.netloc, parsed.path.lstrip("/")
+    requests = 0
+    with timed("forced_fetch_download_s"):
+        head = _get_range(client, bucket, key, 0, PART_HEAD_BYTES)
+        requests += 1
+        while b"END" + b" " * 77 not in [head[i:i + 80] for i in range(0, len(head), 80)]:
+            more = _get_range(client, bucket, key, len(head), len(head) + PART_HEAD_BYTES)
+            requests += 1
+            head += more
+    with timed("forced_fetch_part_plan_s"):
+        cards = [head[i:i + 80] for i in range(0, len(head), 80)]
+        end = cards.index(b"END" + b" " * 77)
+        offset = -(-(end + 1) * 80 // 2880) * 2880
+        header = _fits.Header.fromstring(head[:offset].decode("ascii"))
+        if header.get("BITPIX") != -32 or header.get("NAXIS") != 2 or "BSCALE" in header or "BZERO" in header:
+            raise ValueError(f"{url}: not a plain float32 image for a read in part")
+        nx, ny = int(header["NAXIS1"]), int(header["NAXIS2"])
+        _, y, on_chip = fp.project_positions(WCS(header), (ny, nx), todo)
+        rows = np.unique(np.rint(y[on_chip] - 1.0).astype(int))
+        bands = []
+        for j in rows:
+            lo, hi = max(0, j - PART_HALF_ROWS), min(ny, j + PART_HALF_ROWS + 1)
+            if bands and lo <= bands[-1][1] + PART_GAP_ROWS:
+                bands[-1][1] = max(bands[-1][1], hi)
+            else:
+                bands.append([lo, hi])
+    row_bytes = nx * 4
+    with timed("forced_fetch_download_s"):
+        with ThreadPoolExecutor(max_workers=PART_THREADS) as pool:
+            parts = list(pool.map(lambda b: _get_range(client, bucket, key, offset + b[0] * row_bytes,
+                                                       offset + b[1] * row_bytes), bands))
+    requests += len(bands)
+    fetched = len(head) + sum(len(p) for p in parts)
+    with timed("forced_fetch_part_fill_s"):
+        data = np.full((ny, nx), np.nan)
+        for (lo, hi), raw in zip(bands, parts):
+            data[lo:hi] = np.frombuffer(raw, dtype=">f4").reshape(hi - lo, nx)
+    add_count("forced_fetch_requests", requests)
+    add_count("forced_fetch_part_rows", int(sum(hi - lo for lo, hi in bands)))
+    add_count("forced_fetch_part_files", 1)
+    return (data, header), fetched
+
+
 def _plain(path: Path) -> Path:
     """``path``, or for a ``.gz`` its plain file, decompressed on the first read: beside a staged
     download, which is then removed, or for a ``file://`` URL's own file, a published product
@@ -1294,7 +1365,7 @@ def _files(image: WindowImage) -> list[str]:
     """The URLs of the files ``image`` is measured on, each once."""
     urls = [image.diff, image.diff_psf, image.diff_uncert]
     if image.sci_psf is not None:
-        urls += [image.sci, image.sci_psf]
+        urls += [image.sci, image.sci_psf, image.sci_error]
     return list(dict.fromkeys(u for u in urls if u is not None))
 
 
@@ -1356,6 +1427,8 @@ def _measure_window(images: list[WindowImage], positions: list[fp.Position],
                 todo.append(p)
         plan.append((image, reused, todo))
     queue = [_files(image) for image, _, todo in plan if todo]
+    todos = [todo for _, _, todo in plan if todo]
+    parted = [{image.diff, image.diff_uncert, image.sci} for image, _, todo in plan if todo]
     users = Counter(url for urls in queue for url in urls)
     client = (storage.s3_client() if any(urlparse(u).scheme == "s3" for u in users) else None)
     pool = ThreadPoolExecutor(max_workers=max(1, lookahead), thread_name_prefix="packet-fetch")
@@ -1372,7 +1445,11 @@ def _measure_window(images: list[WindowImage], positions: list[fp.Position],
             while submitted < len(queue) and submitted <= done + lookahead:
                 for url in queue[submitted]:
                     if url not in staged:
-                        staged[url] = pool.submit(_stage, url, client)
+                        if (READ_IN_PART and url in parted[submitted] and url not in keep
+                                and urlparse(url).scheme == "s3" and not url.endswith(".gz")):
+                            staged[url] = pool.submit(_stage_part, url, todos[submitted], client)
+                        else:
+                            staged[url] = pool.submit(_stage, url, client)
                 submitted += 1
             local = {}
             with step("s3_read"), timed("forced_fetch_wait_s"):   # the wait for the fetch threads
@@ -1399,8 +1476,11 @@ def _measure_window(images: list[WindowImage], positions: list[fp.Position],
     return rows, measured
 
 
-def _readable(file: Path | bytes):
-    """What a FITS reader opens for a staged file (:func:`_stage`): its path, or its bytes as a file."""
+def _readable(file):
+    """What a FITS reader opens for a staged file (:func:`_stage`): its path, its bytes as a file, or
+    the pixels a read in part made (:func:`_stage_part`), as they are."""
+    if isinstance(file, tuple):
+        return file
     return str(file) if isinstance(file, Path) else io.BytesIO(file)
 
 
@@ -1413,9 +1493,11 @@ def _measure_image(image: WindowImage, todo: list[fp.Position], local: dict[str,
                                        ("science", image.sci, image.sci_psf, None)):
         if psf is None:                          # no science PSF: the difference alone, as dev
             continue
+        meshes = image.sci_error if product == "science" else None
         for m in fp.forced_photometry(_readable(local[path]), _readable(local[psf]), todo, rid=image.rid,
                                       product=product, timer=timed,
-                                      uncert_path=_readable(local[uncert]) if uncert else None):
+                                      uncert_path=_readable(local[uncert]) if uncert else None,
+                                      error_meshes_path=_readable(local[meshes]) if meshes else None):
             rec = merged.setdefault(m.pos_id, {
                 "aid": m.pos_id, "rid": image.rid, "pid": image.pid, "expid": image.expid,
                 "sca": image.sca, "fid": image.fid, "band": image.band,
