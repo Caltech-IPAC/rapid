@@ -107,11 +107,14 @@ def gaussian(size: int, x: float, y: float, sigma: float = 1.2) -> np.ndarray:
     return np.exp(-((xx - x) ** 2 + (yy - y) ** 2) / (2 * sigma ** 2))
 
 
-def write_epoch(directory, stars: list[tuple[float, float, float]], gzipped: bool = False) -> None:
+def write_epoch(directory, stars: list[tuple[float, float, float]], gzipped: bool = False,
+                l2_stem: str | None = None) -> None:
     """An epoch's job directory: difference, uncertainty, PSF, science and reference images, and the
     trigger photometry's science and reference uncertainties and reference PSF (the science
-    uncertainty named after the epoch's L2 file, ``<directory name>.fits``)."""
+    uncertainty named after the epoch's L2 file, ``<l2_stem>.fits``, the directory's name by
+    default)."""
     directory.mkdir()
+    l2_stem = l2_stem or directory.name
     header = wcs().to_header()
     image = sum((flux * gaussian(N, x - 1, y - 1) / (2 * np.pi * 1.2 ** 2) for x, y, flux in stars),
                 np.zeros((N, N)))  # each star's total is `flux`
@@ -119,7 +122,7 @@ def write_epoch(directory, stars: list[tuple[float, float, float]], gzipped: boo
     for name, data in (("zogy_diffimage_masked.fits", image + rng.normal(0, 1, (N, N))),
                        ("zogy_diffimage_uncert_masked.fits", np.ones((N, N))),
                        ("bkg_subbed_science_image.fits", image + 5 + rng.normal(0, 1, (N, N))),
-                       (f"{directory.name}_reformatted_unc.fits", np.ones((N, N))),
+                       (f"{l2_stem}_reformatted_unc.fits", np.ones((N, N))),
                        ("awaicgen_output_mosaic_image_resampled_gainmatched.fits",
                         np.full((N, N), 3.0)),
                        ("awaicgen_output_mosaic_uncert_image_resampled_gainmatched.fits",

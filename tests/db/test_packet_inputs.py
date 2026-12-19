@@ -143,7 +143,7 @@ def packet_job(conn, tmp_path, refcat_row: bool = True, program_id: int = -1,
     other = create_run(conn, "tester", "a recipe that is not live", "def456",
                        settings, SURVEY, DATASET)
     change(conn, [{"open": {"survey": SURVEY, "dataset": DATASET, "run": live}}], "tester", "live")
-    write_epoch(tmp_path / "e1", [(50, 50, 400.0)])
+    write_epoch(tmp_path / "e1", [(50, 50, 400.0)], l2_stem="l2")      # image_rows' l2.fits
     gaia = tmp_path / "gaia"  # an empty Gaia mirror: no matches, not the contract here
     gaia_from_table(str(gaia), pa.table({"source_id": pa.array([], pa.int64()),
                                          "ra": pa.array([], pa.float64()),
@@ -395,7 +395,7 @@ def earlier_epoch(conn, live, tmp_path, route: str) -> tuple[int, int | None]:
     science PSF reached by ``route``: ``"input"`` (its job named a psf job's row), ``"official"``
     (its job published and bound the row itself; it named none) or ``"none"`` (no row anywhere).
     Returns the image's job and the psf job."""
-    write_epoch(tmp_path / "e2", [(50, 50, 300.0)])
+    write_epoch(tmp_path / "e2", [(50, 50, 300.0)], l2_stem="l2")
     rows = image_rows(tmp_path / "e2")
     psf_key = {"dataset": DATASET, "fid": 8, "sca": 9, "kind": "science"}
     psf_row = {"psfid": 702, **psf_key, "checksum": "0" * 32,
