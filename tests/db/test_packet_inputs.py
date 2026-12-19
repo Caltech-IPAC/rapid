@@ -49,10 +49,13 @@ from tests.support.catalogs import ra_offset, write_hp6_store, write_lvs_store, 
 from tests.unit.test_packet import MJD, SETTINGS, corners, wcs, write_epoch, write_l2, write_refcat
 
 SURVEY, DATASET, FIELD = "S", "D", 4658155
-#: The run's settings body: the packet table, and the real/bogus model whose version it stamps.
+#: The run's settings body: the packet table, the real/bogus model whose version it stamps, and
+#: the reference's background subtracted as the shipped settings do (bkgest, not SWarp).
 RUN_SETTINGS = {"packet": {**SETTINGS, "ned_match": False, "lvs_match": False, "ss_match": False,  # gaia alone
                            "rb_threshold": 0.5134, "rb_version": ""},
-                "difference": {"rubrat": {"model_prefix": "", "model_key": "rubrat/m-1"}}}
+                "difference": {"rubrat": {"model_prefix": "", "model_key": "rubrat/m-1"},
+                               "swarp": {"swarp_subtract_back": "N"},
+                               "bkgest": {"subtract_from_reference": True}}}
 IMAGE_KEY = {"dataset": DATASET, "expid": 1, "sca": 8, "fid": 8}
 OBJECT_KEY = {"dataset": DATASET, "field": FIELD}
 #: An exposures row's Roman observation identifiers, by column.
@@ -140,7 +143,7 @@ def packet_job(conn, tmp_path, refcat_row: bool = True, program_id: int = -1,
     other = create_run(conn, "tester", "a recipe that is not live", "def456",
                        settings, SURVEY, DATASET)
     change(conn, [{"open": {"survey": SURVEY, "dataset": DATASET, "run": live}}], "tester", "live")
-    write_epoch(tmp_path / "e1", [(50, 50, 400.0)])
+    write_epoch(tmp_path / "e1", [(50, 50, 400.0)], l2_stem="l2")      # image_rows' l2.fits
     gaia = tmp_path / "gaia"  # an empty Gaia mirror: no matches, not the contract here
     gaia_from_table(str(gaia), pa.table({"source_id": pa.array([], pa.int64()),
                                          "ra": pa.array([], pa.float64()),
@@ -392,7 +395,7 @@ def earlier_epoch(conn, live, tmp_path, route: str) -> tuple[int, int | None]:
     science PSF reached by ``route``: ``"input"`` (its job named a psf job's row), ``"official"``
     (its job published and bound the row itself; it named none) or ``"none"`` (no row anywhere).
     Returns the image's job and the psf job."""
-    write_epoch(tmp_path / "e2", [(50, 50, 300.0)])
+    write_epoch(tmp_path / "e2", [(50, 50, 300.0)], l2_stem="l2")
     rows = image_rows(tmp_path / "e2")
     psf_key = {"dataset": DATASET, "fid": 8, "sca": 9, "kind": "science"}
     psf_row = {"psfid": 702, **psf_key, "checksum": "0" * 32,
@@ -464,7 +467,9 @@ def test_an_xsources_packet_set_is_made_from_the_xsources_their_xobjects_and_xme
     """rapid_docs decision-packets-from-xsources: the triggers are the set's xmember xsources with
     flags = [associate] xsource_flags, the index names their xobjects and xsids, never the sources'
     object 100; a fitted xsource carries its fit in psfFlux, an unfitted one psfFlux and
-    psfFitFlags null (rapid_docs decision-psfflux-never-aperture), both the aperture in apFlux;
+    psfFitFlags null (rapid_docs decision-psfflux-never-aperture), both the forced aperture on
+    the difference image in apFlux, never SExtractor's stored fluxap1
+    (decision-trigger-forced-photometry);
     x and y are zero-based; history counts official xmemberships
     only; the source sets read are recorded as sources reads, and the run's checks pass."""
     conn = connect()
@@ -488,7 +493,9 @@ def test_an_xsources_packet_set_is_made_from_the_xsources_their_xobjects_and_xme
     assert fitted["diaObject"]["nDiaSources"] == 1                 # the stray set's xmembership not counted
     source = fitted["diaSource"]
     assert (source["psfFlux"], source["psfFluxErr"], source["snr"]) == (400.0, 10.0, 40.0)
-    assert (source["apFlux"], source["apFluxErr"]) == (380.0, 12.0)
+    # the forced aperture on the 400 star (unit noise), not the stored fluxap1 of 380 +- 12
+    assert source["apFlux"] == pytest.approx(400.0, abs=5 * source["apFluxErr"])
+    assert source["apFluxErr"] != 12.0 and source["apFlags"] == 0
     # the zero point is the L2 row's, through the source's difference image; the row names no map
     assert source["zeroPoint"] == pytest.approx(31.4) and source["pixelAreaFactor"] is None
     assert (source["x"], source["y"], source["psfFitFlags"]) == (49.0, 49.0, 0)
@@ -496,8 +503,10 @@ def test_an_xsources_packet_set_is_made_from_the_xsources_their_xobjects_and_xme
     assert (source["psfQfit"], source["peak"], source["xErr"]) == (None, None, None)
     assert source["reliability"] == 0.875
     source = aperture["diaSource"]
-    assert (source["psfFlux"], source["psfFluxErr"], source["snr"], source["apFlux"]) == (
-        None, None, None, 60.0)                                     # no fit: never the aperture's
+    assert (source["psfFlux"], source["psfFluxErr"], source["snr"]) == (
+        None, None, None)                                           # no fit: never the aperture's
+    # the forced aperture on blank sky at (20, 80), not the stored fluxap1 of 60
+    assert source["apFlux"] == pytest.approx(0.0, abs=5 * source["apFluxErr"])
     assert (source["psfFitFlags"], source["psfRChi2"]) == (None, 1.0)
     # the diaObject's per-filter statistics over the detections read (fid 8 is W146, F146 on the
     # wire) and its mean position from the xobject's sums; an unfitted detection has no PSF flux

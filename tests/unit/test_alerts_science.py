@@ -43,11 +43,11 @@ HALF_EXPOSURE_DAYS = 139.8 / 2.0 / 86400.0
 
 def _source(sid, **overrides):
     row = {"sid": sid, "source_job": 77, "expid": 1234, "sca": 7, "mjdobs": 61273.125, "ra": 269.45,
-           "dec": -28.77, "xfit": 10.0, "yfit": 12.0, "band": "F184", "xerr": 0.01,
+           "dec": -28.77, "x": 10.0, "y": 12.0, "xfit": 10.2, "yfit": 11.9, "band": "F184", "xerr": 0.01,
            "yerr": 0.02, "raerr": 3.0e-7, "decerr": 6.0e-7, "ixx": 0.6, "iyy": 0.5, "ixy": -0.05, "fluxfit": 100.0, "fluxerr": 2.0, "flags": 0, "field": 5321,
            "hp6": 1, "hp9": 2, "pid": 4242, "isdiffpos": True, "qfit": 0.1, "cfit": 0.1,
            "redchi": 1.0, "npixfit": 25, "sharpness": 0.5, "roundness1": 0.0,
-           "roundness2": 0.0, "peak": 12.0, "apflux": None, "apfluxerr": None, "exptime": 139.8, "mjdmid": None, **IDENTIFIERS,
+           "roundness2": 0.0, "peak": 12.0, "xapflux": None, "xapfluxerr": None, "exptime": 139.8, "mjdmid": None, **IDENTIFIERS,
            "survey": "SOCSIMS", "program_category": "SIM", "rb": None, "rblabel": None,
            "zptmag": 25.801, "pixel_area_map": "roman_wfi_area_0085.asdf", "elongation": 1.1}
     row.update(overrides)
@@ -64,9 +64,9 @@ def _object_row(object_id, sid, **overrides):
 
 def test_packaged_schema_matches_the_registry():
     assert assemble.schema_problems() == []
-    assert assemble.SCHEMA_VERSION == VERSION == "00.11"
+    assert assemble.SCHEMA_VERSION == VERSION == "00.12"
     schema = assemble.load_schema()
-    assert schema["name"] == "rapid.v00_11.alert"
+    assert schema["name"] == "rapid.v00_12.alert"
 
 
 def test_schema_problems_names_a_drifted_file(tmp_path):
@@ -75,7 +75,7 @@ def test_schema_problems_names_a_drifted_file(tmp_path):
         target = root / path.relative_to(assemble.SCHEMA_ROOT)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(path.read_text())
-    alert = root / "00" / "11" / "rapid.v00_11.alert.avsc"
+    alert = root / "00" / "12" / "rapid.v00_12.alert.avsc"
     data = json.loads(alert.read_text())
     data["fields"] = data["fields"][:-1]
     alert.write_text(json.dumps(data))
@@ -92,7 +92,7 @@ def _copy_packaged_schema(root):
 
 
 def test_gen_schema_reproduces_the_packaged_files_byte_for_byte(tmp_path):
-    """The checked-in 00.11 files are exactly what the writer makes from the registry."""
+    """The checked-in 00.12 files are exactly what the writer makes from the registry."""
     assert gen_schema.generate(schema_root=tmp_path, out=io.StringIO()) is True
     for path in assemble.schema_paths():
         written = tmp_path / path.relative_to(assemble.SCHEMA_ROOT)
@@ -104,15 +104,15 @@ def test_gen_schema_check_flags_a_type_change(tmp_path):
     root = tmp_path / "schema"
     _copy_packaged_schema(root)
     assert gen_schema.main(["--check", "--schema-root", str(root)]) == 0
-    source = root / "00" / "11" / "rapid.v00_11.diaSource.avsc"
+    source = root / "00" / "12" / "rapid.v00_12.diaSource.avsc"
     data = json.loads(source.read_text())
     field = next(f for f in data["fields"] if f["name"] == "ra")
     field["type"] = "float"
     source.write_text(json.dumps(data))
-    assert assemble.schema_problems(root) == ["rapid.v00_11.diaSource.avsc differs from the registry"]
+    assert assemble.schema_problems(root) == ["rapid.v00_12.diaSource.avsc differs from the registry"]
     out = io.StringIO()
     assert gen_schema.generate(schema_root=root, check=True, out=out) is False
-    assert "DIFFERS  rapid.v00_11.diaSource.avsc" in out.getvalue()
+    assert "DIFFERS  rapid.v00_12.diaSource.avsc" in out.getvalue()
     assert '-      "type": "float"' in out.getvalue()
     assert gen_schema.main(["--check", "--schema-root", str(root)]) == 1
 
@@ -215,7 +215,7 @@ def test_assemble_alert_is_devs_packet():
     earlier = _source(2, mjdobs=61200.0, aid=900)
     alert = _alert(prv=[earlier], cutout=b"FITS")
     assert set(alert) == {p.name for p in ALERT_PARAMS if p.status is not NOT_USED}
-    assert alert["schemaVersion"] == "00.11"
+    assert alert["schemaVersion"] == "00.12"
     assert alert["diaObject"]["diaObjectId"] == 900 and "diaObjectId" not in alert["diaSource"]
     assert alert["diaSource"]["isNegative"] is False
     assert alert["diaSource"]["isSSCandidate"] is None
@@ -364,14 +364,24 @@ def test_the_alert_carries_the_time_it_was_assembled_as_its_diasource_does():
 
 
 def test_a_negative_source_carries_its_fluxes_and_snr_negative_on_the_wire():
-    """Measured on the negated difference image and stored positive, it is sent signed."""
-    negative = _source(1, isdiffpos=False, apflux=40.0, apfluxerr=4.0, aid=900)
+    """Fitted on the negated difference image and stored positive, its psfFlux and snr are sent
+    signed; its forced apFlux, measured on the positive image, is signed already and sent as is."""
+    negative = _source(1, isdiffpos=False, apflux=-40.0, apfluxerr=4.0, aid=900)
     wire = assemble.build_dia_source(negative)
     assert (wire["psfFlux"], wire["apFlux"], wire["snr"]) == (-100.0, -40.0, -50.0)
     assert (wire["psfFluxErr"], wire["apFluxErr"], wire["isNegative"]) == (2.0, 4.0, True)
-    assert (negative.fluxfit, negative.apflux) == (100.0, 40.0)   # the record keeps the stored sign
+    assert negative.fluxfit == 100.0                               # the record keeps the stored sign
     positive = assemble.build_dia_source(_source(2, apflux=40.0, apfluxerr=4.0, aid=900))
     assert (positive["psfFlux"], positive["apFlux"], positive["snr"]) == (100.0, 40.0, 50.0)
+
+
+def test_a_history_detection_sends_the_trigger_photometry_null():
+    """Measured on the trigger alone and stored nowhere (decision-trigger-forced-photometry)."""
+    wire = assemble.build_dia_source(_source(2, aid=900, xapflux=40.0, xapfluxerr=4.0))
+    names = ("apFlux", "apFluxErr", "apFlags", "scienceFlux", "scienceFluxErr", "sciencePsfFitFlags",
+             "scienceApFlux", "scienceApFluxErr", "scienceApFlags", "refFlux", "refFluxErr",
+             "refPsfFitFlags", "refApFlux", "refApFluxErr", "refApFlags")
+    assert {wire[name] for name in names} == {None}               # SExtractor's aperture is not sent
 
 
 def _reliability(record):
@@ -515,3 +525,84 @@ def test_the_error_about_positions_is_the_whole_images_error_bit_for_bit(product
     for y0, y1, x0, x1 in forced._windows(data.shape, x, y, forced.STAMP_MARGIN_PX):
         assert near[y0:y1, x0:x1].tobytes() == whole[y0:y1, x0:x1].tobytes()
     assert np.isnan(near[20, 70]) and np.isfinite(whole[20, 70])   # outside every window: not computed
+
+
+def _flat(n=40, value=1.0):
+    data = np.full((n, n), value)
+    return data, np.ones((n, n)), np.zeros((n, n), dtype=bool)
+
+
+def test_an_aperture_on_a_flat_image_sums_its_exact_area():
+    from rapidpipe.science.alerts import forced
+
+    data, error, mask = _flat()
+    from photutils.aperture import CircularAperture
+
+    flux, fluxerr, flags = forced.apphot(data, error, mask, [20.5], [20.5], diameter=6.0)
+    assert flux[0] == pytest.approx(math.pi * 9.0, rel=1e-6)
+    # photutils 3.1's aperture_sum_err weights each unit error by its overlap squared, below
+    # sqrt(area); 3.0's weighted by the overlap and gave sqrt(area), and fails here
+    overlap = CircularAperture((19.5, 19.5), r=3.0).to_mask(method="exact").data
+    assert fluxerr[0] == pytest.approx(math.sqrt(np.sum(overlap ** 2)), rel=1e-6)
+    assert fluxerr[0] < math.sqrt(math.pi * 9.0)
+    assert flags[0] == 0
+
+
+def test_an_aperture_beyond_the_image_is_flagged_and_sums_what_is_on_it():
+    from rapidpipe.science.alerts import forced
+
+    data, error, mask = _flat()
+    flux, _, flags = forced.apphot(data, error, mask, [1.0, 3.6], [20.5, 20.5], diameter=6.0)
+    assert flags[0] == forced.FLAG_AP_EDGE and flux[0] < math.pi * 9.0     # its center on the first pixel
+    assert flags[1] == 0                                                   # 0.1 px inside the edge
+
+
+def test_a_masked_pixel_inside_an_aperture_is_flagged_and_left_out():
+    from rapidpipe.science.alerts import forced
+
+    data, error, mask = _flat()
+    data[19, 19] = np.nan                                  # the 1-based (20, 20) pixel, wholly inside
+    mask[19, 19] = True
+    flux, fluxerr, flags = forced.apphot(data, error, mask, [20.0], [20.0], diameter=6.0)
+    assert flags[0] == forced.FLAG_AP_MASKED
+    assert flux[0] == pytest.approx(math.pi * 9.0 - 1.0, rel=1e-6)
+    assert np.isfinite(fluxerr[0])
+
+
+def test_an_aperture_on_the_negated_image_is_exactly_the_negative():
+    """Why the packet measures a negative source's apFlux on the positive (sci - ref) image."""
+    from rapidpipe.science.alerts import forced
+
+    rng = np.random.default_rng(7)
+    data = rng.normal(0.0, 1.0, (40, 40))
+    error, mask = np.ones((40, 40)), np.zeros((40, 40), dtype=bool)
+    positive = forced.apphot(data, error, mask, [17.3], [22.8], diameter=6.0)
+    negative = forced.apphot(-data, error, mask, [17.3], [22.8], diameter=6.0)
+    assert negative[0][0] == pytest.approx(-positive[0][0], rel=1e-12)
+    assert (negative[1][0], negative[2][0]) == (positive[1][0], positive[2][0])
+
+
+def _gaussian_stamp(n, sigma):
+    c = (n - 1) / 2.0
+    yy, xx = np.mgrid[0:n, 0:n]
+    return np.exp(-((xx - c) ** 2 + (yy - c) ** 2) / (2.0 * sigma ** 2))
+
+
+@pytest.mark.parametrize("oversampling", [1, 4])
+def test_the_aperture_correction_of_a_gaussian_psf_is_its_encircled_fraction(oversampling):
+    """1 / (1 - exp(-r^2 / 2 s^2)), in detector pixels at any sampling. Each sample is read as its
+    pixel's light, so a point-sampled Gaussian acts as one convolved with a sample-wide box:
+    s^2 = sigma^2 + 1 / (12 oversampling^2) [detector pixel^2], as a pixel-integrated ePSF is."""
+    from rapidpipe.science.alerts import forced
+
+    sigma, diameter = 1.5, 4.0
+    stamp = _gaussian_stamp(41 * oversampling, sigma * oversampling)
+    s2 = sigma ** 2 + 1.0 / (12.0 * oversampling ** 2)
+    expected = 1.0 / (1.0 - math.exp(-(diameter / 2.0) ** 2 / (2.0 * s2)))
+    assert forced.aperture_correction(stamp, oversampling, diameter) == pytest.approx(expected, rel=0.01)
+
+
+def test_an_aperture_holding_the_whole_stamp_needs_no_correction():
+    from rapidpipe.science.alerts import forced
+
+    assert forced.aperture_correction(_gaussian_stamp(15, 1.0), 1, diameter=40.0) == pytest.approx(1.0)
