@@ -1,7 +1,7 @@
 """A minimal in-memory stand-in for a boto3 S3 client, for tests that must
 run whether or not boto3 is installed.
 
-Only the operations ``rapidpipe.products.storage`` calls are implemented: ``put_object`` (test setup), ``get_object``,
+Only the operations ``rapidpipe.products.storage`` calls are implemented: ``put_object`` (test setup), ``get_object`` (with a ``Range``),
 ``list_objects_v2`` (with ``Prefix`` and ``ContinuationToken``/``IsTruncated``
 pagination), ``upload_file``, ``download_file``, ``head_object`` (a missing
 key raises a ``404`` client error) and ``copy_object``. ``calls`` records each operation's
@@ -72,12 +72,15 @@ class FakeS3:
         self._objects[(Bucket, Key)] = data
         return {}
 
-    def get_object(self, *, Bucket: str, Key: str, **_: Any) -> dict:
+    def get_object(self, *, Bucket: str, Key: str, Range: str | None = None, **_: Any) -> dict:
         self.calls.append(("get_object", Key))
         try:
             data = self._objects[(Bucket, Key)]
         except KeyError:
             raise FakeClientError("NoSuchKey") from None
+        if Range is not None:                    # "bytes=first-last", inclusive, as S3's
+            first, last = (int(v) for v in Range.removeprefix("bytes=").split("-"))
+            data = data[first:last + 1]
         return {"Body": _Body(data)}
 
     def list_objects_v2(

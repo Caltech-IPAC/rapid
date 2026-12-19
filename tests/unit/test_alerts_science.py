@@ -515,3 +515,28 @@ def test_the_error_about_positions_is_the_whole_images_error_bit_for_bit(product
     for y0, y1, x0, x1 in forced._windows(data.shape, x, y, forced.STAMP_MARGIN_PX):
         assert near[y0:y1, x0:x1].tobytes() == whole[y0:y1, x0:x1].tobytes()
     assert np.isnan(near[20, 70]) and np.isfinite(whole[20, 70])   # outside every window: not computed
+
+
+@pytest.mark.parametrize("kind", ["meshes", "global level"])
+def test_the_error_from_a_written_meshes_file_is_the_whole_images_error_bit_for_bit(tmp_path, kind):
+    """The science image's error computed from its meshes file (made once by the difference stage)
+    is the error computed from the whole image, byte for byte, and so is a Background2D failure's
+    global level."""
+    from rapidpipe.science.alerts import forced
+
+    rng = np.random.default_rng(5)
+    data = 7.0 + rng.normal(0.0, 1.5, (100, 90))
+    data[40, 40] = np.nan
+    box = 8
+    x, y = np.array([3.0, 41.2, 88.6]), np.array([2.0, 40.7, 99.4])
+    mask = ~np.isfinite(data)
+    if kind == "global level":                            # every box mostly masked: Background2D fails
+        mask |= np.ones(data.shape, dtype=bool)
+        mask[::4, ::4] = False
+    meshes = forced.error_meshes(data, mask=mask, box_size=box)
+    assert ("level" in meshes) == (kind == "global level")
+    forced.write_error_meshes(tmp_path / "e.fits", meshes)
+    read = forced.read_error_meshes(str(tmp_path / "e.fits"))
+    got = forced.error_at(data, "science", read, gain=2.0, mask=mask, at=(x, y))
+    want = forced.error_array(data, "science", gain=2.0, mask=mask, box_size=box, at=(x, y))
+    assert got.tobytes() == want.tobytes()
