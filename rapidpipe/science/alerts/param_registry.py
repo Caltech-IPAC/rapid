@@ -2,7 +2,7 @@
 """The alert schema's parameter registry, ported from `dev`.
 
 Source: `origin/dev`'s ``alerts/param_registry.py`` (Emily Everetts, 07/2026),
-schema 00.07, edited in the rebuild since (schema 00.11); the
+schema 00.07, edited in the rebuild since (schema 00.12); the
 three reliability params (``reliability``, ``reliabilityThreshold``,
 ``reliabilityVersion``) are `dev`'s since rb-port, their sources the
 rebuild's (``[packet]`` for `dev`'s ``[ALERTS]``, ``[difference.rubrat]``
@@ -55,7 +55,7 @@ from typing import Any, Callable, TypeAlias
 
 from rapidpipe.products.filters import RAPID_TO_ROMAN_FILTER_NAMES
 
-VERSION = "00.11"
+VERSION = "00.12"
 
 # Keep for type checking and function hints
 AvroType: TypeAlias = str | list["AvroType"] | dict[str, Any]
@@ -149,9 +149,6 @@ def is_nullable(avro_type: AvroType) -> bool:
 IMPLEMENTED = Status.IMPLEMENTED
 STUB = Status.STUB
 NOT_USED = Status.NOT_USED
-
-# Shared stub-source descriptions
-_FP = "forced photometry at the trigger's position (not measured for the trigger)"
 
 # PhotUtils PSFPhotometry bitwise fit-condition flags (sources.flags,
 # psfFitFlags), as defined in photutils/psf/flags.py for photutils 3.1
@@ -289,7 +286,7 @@ DIA_SOURCE_PARAMS = (
     # stored positive; psfFlux, apFlux and snr carry it negative, as the
     # forced psfFlux is. The records keep the stored sign (the object
     # statistics sign it themselves, lightcurve.signed_flux).
-    Param("psfFlux",       ["null", "float"],  "Flux from PSF-fit on difference image, signed sci-ref (negative when isNegative) [nJy]",
+    Param("psfFlux",       ["null", "float"],  "Flux from PSF-fit on difference image [nJy]",
                     IMPLEMENTED, "sources.fluxfit, in nJy by zeroPoint and pixelAreaFactor",
                     getter=lambda d: d.fluxfit if d.isdiffpos or d.fluxfit is None else -d.fluxfit),
     Param("psfFluxErr",    ["null", "float"],  "Uncertainty in psfFlux [nJy]",
@@ -300,29 +297,58 @@ DIA_SOURCE_PARAMS = (
     Param("isNegative",    "boolean",          "Source is from negative subtraction (ref-sci)",
                     IMPLEMENTED, "sources.isdiffpos (inverted; renamed per schema spreadsheet)",
                     getter=lambda d: not d.isdiffpos),
-    Param("apFlux",        ["null", "float"],  "Aperture flux on difference image, signed as psfFlux [nJy]",
-                    IMPLEMENTED, "xsources.fluxap1 (FLUX_APER_1, 3 px; null for a source), calibrated as "
-                                 "psfFlux; no aperture correction",
-                    getter=lambda d: d.apflux if d.isdiffpos or d.apflux is None else -d.apflux),
+    # The trigger's forced photometry (rapid_docs decision-trigger-forced-photometry): measured by
+    # the packet stage (packet.measure_triggers) at (x, y) on the trigger's own images, each
+    # aperture of [packet] aperture_diameter_px times its PSF's aperture correction, and stored
+    # nowhere, so null on every prvDiaSources entry; the reference's are null when the run
+    # subtracts no background from it. apFlux is measured on the positive difference image, so it
+    # is signed already: no getter.
+    # TODO (rapid_docs open question): store it, so the history carries it.
+    # TODO (todo item 7): at the PSF fit's (xfit, yfit) once the difference fits are bounded.
+    Param("apFlux",        ["null", "float"],  "Forced aperture flux on difference image, aperture-corrected [nJy]",
+                    IMPLEMENTED, "forced.apphot, calibrated as psfFlux", attr="apflux"),
     Param("apFluxErr",     ["null", "float"],  "Uncertainty in apFlux [nJy]",
-                    IMPLEMENTED, "xsources.fluxerrap1 (FLUXERR_APER_1), calibrated as psfFlux", attr="apfluxerr"),
+                    IMPLEMENTED, "forced.apphot, calibrated as psfFlux", attr="apfluxerr"),
+    Param("apFlags",       ["null", "long"],   "Bitmask of aperture flags (null=not measured, 0=none): "
+                                               "1=aperture off image edge, 2=masked pixel in aperture, 65536=non-finite flux",
+                    IMPLEMENTED, "forced.apphot", attr="ap_flags"),
     Param("zeroPoint",     ["null", "float"],  "AB zero point of the image the fluxes were measured on [mag]", # the magnitude of 1 DN/s
                     IMPLEMENTED, "l2files.zptmag of the difference image's L2 file", attr="zptmag"),
     Param("pixelAreaFactor", ["null", "float"], "Pixel area map value at the source position (null=no map)",
                     IMPLEMENTED, "the L2 file's CRDS area reference (l2files.pixel_area_map), interpolated "
-                                 "at (xfit, yfit)", attr="pixel_area_factor"),
-    # --- Forced Photometry ---------------------------------------------------- #TODO
-    Param("scienceFlux",   ["null", "float"],  "Forced PSF flux on science image (stub) [nJy]",
-                    STUB, _FP),
-    Param("scienceFluxErr", ["null", "float"], "Uncertainty in scienceFlux (stub) [nJy]",
-                    STUB, _FP),
-    Param("refFlux",  ["null", "float"],  "Forced PSF flux on reference image (stub) [nJy]",
-                    STUB, _FP),
-    Param("refFluxErr", ["null", "float"], "Uncertainty in refFlux (stub) [nJy]",
-                    STUB, _FP),
+                                 "at (x, y)", attr="pixel_area_factor"),
+    # --- Forced Photometry ----------------------------------------------------
+    # The trigger's, on its science and gain-matched reference images, as apFlux above (the same
+    # comment and TODOs): PSF fits by forced.psfphot (position fixed; the science PSF, and the
+    # reference PSF the differencers got), apertures by forced.apphot.
+    Param("scienceFlux",   ["null", "float"],  "Forced PSF flux on science image [nJy]",
+                    IMPLEMENTED, "forced.psfphot, calibrated as psfFlux", attr="science_flux"),
+    Param("scienceFluxErr", ["null", "float"], "Uncertainty in scienceFlux [nJy]",
+                    IMPLEMENTED, "forced.psfphot, calibrated as psfFlux", attr="science_fluxerr"),
+    Param("sciencePsfFitFlags", ["null", "long"], "Bitmask of PSF-fit flags for scienceFlux "
+                                                  "(bits as psfFitFlags; 65536=non-finite fit)",
+                    IMPLEMENTED, "forced.psfphot", attr="science_psf_flags"),
+    Param("refFlux",       ["null", "float"],  "Forced PSF flux on reference image [nJy]",
+                    IMPLEMENTED, "forced.psfphot, calibrated as psfFlux", attr="ref_flux"),
+    Param("refFluxErr",    ["null", "float"],  "Uncertainty in refFlux [nJy]",
+                    IMPLEMENTED, "forced.psfphot, calibrated as psfFlux", attr="ref_fluxerr"),
+    Param("refPsfFitFlags", ["null", "long"],  "Bitmask of PSF-fit flags for refFlux "
+                                               "(bits as psfFitFlags; 65536=non-finite fit)",
+                    IMPLEMENTED, "forced.psfphot", attr="ref_psf_flags"),
+    Param("scienceApFlux", ["null", "float"],  "Forced aperture flux on science image, aperture-corrected [nJy]",
+                    IMPLEMENTED, "forced.apphot, calibrated as psfFlux", attr="science_apflux"),
+    Param("scienceApFluxErr", ["null", "float"], "Uncertainty in scienceApFlux [nJy]",
+                    IMPLEMENTED, "forced.apphot, calibrated as psfFlux", attr="science_apfluxerr"),
+    Param("scienceApFlags", ["null", "long"],  "Bitmask of aperture flags for scienceApFlux (bits as apFlags)",
+                    IMPLEMENTED, "forced.apphot", attr="science_ap_flags"),
+    Param("refApFlux",     ["null", "float"],  "Forced aperture flux on reference image, aperture-corrected [nJy]",
+                    IMPLEMENTED, "forced.apphot, calibrated as psfFlux", attr="ref_apflux"),
+    Param("refApFluxErr",  ["null", "float"],  "Uncertainty in refApFlux [nJy]",
+                    IMPLEMENTED, "forced.apphot, calibrated as psfFlux", attr="ref_apfluxerr"),
+    Param("refApFlags",    ["null", "long"],   "Bitmask of aperture flags for refApFlux (bits as apFlags)",
+                    IMPLEMENTED, "forced.apphot", attr="ref_ap_flags"),
     Param("diffimglimmag", ["null", "float"],  "Estimated 5-sigma limiting magnitude of difference image (stub) [mag]",
                     STUB, "difference-image depth estimate (not computed)"), #TODO: do we need this?
-    # Add aperture flux to these above fields!
 
     # --- PSF-fit quality (photutils) ---------------------------------------
     Param("psfQfit",          ["null", "float"],  "PSF-fit quality parameter (stub)",

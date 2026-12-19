@@ -635,6 +635,13 @@ def apphot(data, error, mask, x, y, diameter):
     return flux, fluxerr, flags
 
 
+def psf_stamp(path):
+    """A PSF file's stamp and its oversampling (``OVERSAMP``, 1 when absent), for
+    :func:`aperture_correction`."""
+    data, header = _first_image_hdu(path)
+    return data, psfmodel.oversampling(header)
+
+
 def aperture_correction(psf_data, oversampling, diameter):
     """The factor an aperture flux is multiplied by to estimate the PSF stamp's total.
 
