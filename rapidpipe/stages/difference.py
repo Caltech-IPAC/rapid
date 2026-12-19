@@ -106,13 +106,25 @@ gain-match SExtractor catalogs, SFFT's solution and negative images (and
 cross-convolved pair), ZOGY's masked difference, uncertainty, PSF and
 S_corr with their negatives, the naive masked images and uncertainty, and
 every differencer's SExtractor text catalogs and Photutils text, finder and
-residual files. Every FITS file is gzipped (``.fits.gz``, level 1, as the
-intake's) and its original removed. The rest (input copies, SWarp weights,
+residual files, and the science image's error meshes
+(``bkg_subbed_science_image_errmesh.fits``,
+:func:`rapidpipe.science.alerts.forced.science_error_meshes`: its
+``Background2D`` background and rms meshes, made once from the published
+file, so the packet stage computes the science image's error at its
+positions without the whole image; round 4). The packet stage's forced
+inputs, the difference image, its uncertainty and the background-subtracted
+science image, and the error meshes are published plain (``.fits``), so
+forced photometry reads only the rows about its positions (round 4 task 1:
+the step 2.838 s an image read whole and gzipped, 1.452 read in part, the
+same measurements bit for bit); every other FITS file is gzipped
+(``.fits.gz``, level 1, as the intake's) and its original removed. The
+manifest's ``difference.published.files`` lists every kept name, which the
+packet stage reads the neighbours' names from. The rest (input copies, SWarp weights,
 bkgest scratch, unmasked differences, SFFT's segmentation maps, the science
 SExtractor catalog) is not, as `dev` uploads none of it. The SFFT
 SExtractor catalogs are as SExtractor wrote them: `dev`'s carry its extra
 columns, which here are only in ``xsources``. Declared tables: ``diffimages`` (one
-row, SFFT's positive difference image, ``filename`` the ``.fits.gz``; ``pid`` is drawn from the
+row, SFFT's positive difference image, ``filename`` the plain ``.fits`` (the ``.fits.gz`` before round 4); ``pid`` is drawn from the
 table's identity sequence so the sources can carry it; ``infobitssci`` is
 the difference's grade, the catalog-outcome bits and
 :func:`rapidpipe.foundation.gate.grade`'s bits 6 to 17 against the run's
@@ -202,7 +214,8 @@ per call ``<call>_rows``, the sources fed to the model, ``<call>_runs``,
 its session ``run`` calls (every batch ``rb_batch_size`` rows but the
 last), ``<call>_ort_s``, the seconds in them, and ``<call>_s``, the call's
 wall clock; ``rb_score_ms``, the four calls' wall clock per scored source,
-and ``rb_ort_ms``, the session's per row; ``gzip_s``, the trim, the published
+and ``rb_ort_ms``, the session's per row; ``sci_error_meshes_s``, the science
+image's error meshes made and written; ``gzip_s``, the trim, the published
 images gzipped and the rest removed (the SFFT solve and the catalogs are
 not timed); ``n_objects_read``,
 ``n_objects_founded``, ``n_memberships`` and ``n_sources_out_of_field``,
@@ -267,6 +280,7 @@ from rapidpipe.foundation.steps import step
 from rapidpipe.products.diffimage import (
     INFORMATIONAL_SOURCE_FLAGS, SOURCE_FLAG_BRIGHT_FOOTPRINT, catalog_outcome_bit, infobitssci_cards)
 from rapidpipe.science import limmag, psfmodel
+from rapidpipe.science.alerts import forced
 from rapidpipe.science.crossmatch.memory import associate_epoch
 from rapidpipe.science.crossmatch.xsources import accepted as accepted_xsources, xassociate_epoch
 from rapidpipe.science.difference import (
@@ -1226,16 +1240,21 @@ def run(job: JobContext) -> None:
                  filename_refgainmatchsexcat_catalog,
                  output_resampled_gainmatched_reference_uncert_image,
                  *zogy_catalogs.files, *sfft_catalogs.files, *naive_files]
+    # The science image's error meshes, from the file as it is published and the packet reads it.
     with step("trim"):
+        error_start = time.perf_counter()
+        forced.write_error_meshes(w(forced.SCI_ERROR_BASENAME),
+                                  forced.science_error_meshes(w(filename_bkg_subbed_science_image)))
+        metrics["sci_error_meshes_s"] = round(time.perf_counter() - error_start, 3)
         published = trim(work_dir, images=[
-            published_image, published_unc,
             output_resampled_reference_cov_map, published_psf,
-            filename_bkg_subbed_science_image,
             output_resampled_gainmatched_reference_image, REFERENCE_PSF_NAME,
             *[f for f in dev_files if f.endswith(".fits")]],
-            others=diagnostics + [f for f in dev_files if not f.endswith(".fits")])
+            others=diagnostics + [f for f in dev_files if not f.endswith(".fits")],
+            plain=[published_image, published_unc, filename_bkg_subbed_science_image,
+                   forced.SCI_ERROR_BASENAME])
     metrics["gzip_s"] = published["gzip_s"]
-    filename_diffimage_published = published_image + ".gz"
+    filename_diffimage_published = published_image
     diffimage = {
         "pid": inputs.pid, **key, "rid": inputs.rid, "rfid": inputs.rfid,
         "field": tessellation_field(centre["ra"], centre["dec"]),
@@ -1837,20 +1856,23 @@ def _quality_metrics(metrics: dict, found: np.ndarray, *, thresh: float,
     return [{"x": round(x, 2), "y": round(y, 2)} for x, y in stars]
 
 
-def trim(work_dir: Path, images: list[str], others: list[str]) -> dict[str, Any]:
-    """Keep only ``images``, gzipped, and ``others`` in ``work_dir``; remove every other file.
+def trim(work_dir: Path, images: list[str], others: list[str], plain: list[str] = ()) -> dict[str, Any]:
+    """Keep only ``images``, gzipped, and ``others`` and the FITS files ``plain`` as they are in
+    ``work_dir``; remove every other file.
 
-    Returns what the manifest records: the kept names and the bytes and
-    seconds of the gzip, beside the bytes removed.
+    Returns what the manifest records: the kept names (``files``, the list
+    the packet stage reads its neighbours' names from) and the bytes and
+    seconds of the gzip, the plain files' bytes, and the bytes removed.
     """
     start = time.perf_counter()
-    plain = gzipped = 0
+    unzipped = gzipped = 0
     for name in images:
-        plain += (work_dir / name).stat().st_size
+        unzipped += (work_dir / name).stat().st_size
         gzip_file(work_dir / name, work_dir / (name + ".gz"), GZIP_LEVEL)
         (work_dir / name).unlink()
         gzipped += (work_dir / (name + ".gz")).stat().st_size
-    keep = {name + ".gz" for name in images} | set(others)
+    plain_bytes = sum((work_dir / name).stat().st_size for name in plain)
+    keep = {name + ".gz" for name in images} | set(others) | set(plain)
     removed = nfiles = 0
     for path in sorted(work_dir.iterdir()):
         if path.name in keep:
@@ -1863,7 +1885,8 @@ def trim(work_dir: Path, images: list[str], others: list[str]) -> dict[str, Any]
             shutil.rmtree(path)
         else:
             path.unlink()
-    return {"files": sorted(keep), "fits_bytes": plain, "fits_gz_bytes": gzipped,
+    return {"files": sorted(keep), "fits_bytes": unzipped, "fits_gz_bytes": gzipped,
+            "plain_fits_bytes": plain_bytes,
             "gzip_s": round(time.perf_counter() - start, 3), "removed_files": nfiles,
             "removed_bytes": removed}
 

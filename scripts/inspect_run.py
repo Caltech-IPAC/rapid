@@ -43,8 +43,9 @@ GALLERY_STARS, CUTOUT_HALF, THUMB_BLOCK = 8, 15, 8
 #: fraction over the 2.5 px core's 20 pixels is 3e-4 per pixel; ±1e-3 saturated the cores,
 #: ±3e-3 shows the core and the spikes at once (PR 373's gallery).
 FLUX_STRETCH = 3e-3
-#: Files beside a difference image that the gallery reads.
-SCIENCE, REFERENCE = "bkg_subbed_science_image.fits.gz", "awaicgen_output_mosaic_image_resampled_gainmatched.fits.gz"
+#: Files beside a difference image that the gallery reads, by their plain names: each is read
+#: under the name its difference job published, plain or gzipped (the packet stage's ``neighbour``).
+SCIENCE, REFERENCE = "bkg_subbed_science_image.fits", "awaicgen_output_mosaic_image_resampled_gainmatched.fits"
 
 QUERY = ("SELECT m.job, m.stage, m.expid, m.sca, m.fid, m.field, m.file, m.metric, m.value, d.jd,"
          " d.filename AS image FROM job_metrics m"
@@ -171,6 +172,7 @@ def gallery(cur, run: int, job: int, out: Path) -> Path:
     from astropy.io import fits
 
     from rapidpipe.foundation.prefix import discard, get
+    from rapidpipe.stages.packet import neighbour
 
     def image(url):
         path = get(url)
@@ -178,15 +180,17 @@ def gallery(cur, run: int, job: int, out: Path) -> Path:
         discard(path)
         return data
 
-    cur.execute("SELECT d.filename, j.manifest -> 'difference' -> 'residual_stars', d.expid, x.name"
+    cur.execute("SELECT d.filename, j.manifest -> 'difference' -> 'residual_stars', d.expid, x.name,"
+                " j.manifest #> '{difference,published,files}'"
                 " FROM diffimages d JOIN jobs j ON j.id = d.job LEFT JOIN exposure_ids x"
                 " ON x.dataset = d.dataset AND x.expid = d.expid"
                 " WHERE d.job = %s", (job,))
-    url, stars, expid, name = cur.fetchone()
+    url, stars, expid, name, published = cur.fetchone()
+    published = None if published is None else frozenset(published)
     base = url.rsplit("/", 1)[0] + "/"
     diff = image(url)
-    sci = image(base + SCIENCE)
-    ref = image(base + REFERENCE)
+    sci = image(base + neighbour(SCIENCE, url, published))
+    ref = image(base + neighbour(REFERENCE, url, published))
     kept = []
     if not stars:
         cur.execute("SELECT s.xfit, s.yfit, s.fluxfit / s.fluxerr FROM sources s"

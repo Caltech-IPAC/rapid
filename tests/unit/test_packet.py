@@ -1087,3 +1087,99 @@ def test_the_forced_file_and_the_packets_history_do_not_depend_on_where_its_rows
         assert len(pq.read_table(out / "forced.parquet")) == summary["forced_rows"] == 4
         assert summary["forced_in_database"] is kept
         assert {sid: len(r["prvDiaForcedSources"]) for sid, r in records.items()} == {1: 2, 2: 2}
+
+
+def test_a_neighbour_is_read_under_the_name_its_difference_job_published():
+    """A difference job's manifest lists what it published: since round 4 the forced step's three
+    inputs and the science error meshes plain, every other image gzipped. Without that list (an
+    import) every neighbour follows the difference's own suffix."""
+    published = frozenset({"sfftdiffimage_masked.fits", "sfftdiffimage_uncert_masked.fits",
+                           "bkg_subbed_science_image.fits", fp.SCI_ERROR_BASENAME, "sfftdiffpsf.fits.gz",
+                           "awaicgen_output_mosaic_image_resampled_gainmatched.fits.gz"})
+    diff = "s3://b/p/diff/sfftdiffimage_masked.fits"
+    assert neighbour("bkg_subbed_science_image.fits", diff, published) == "bkg_subbed_science_image.fits"
+    assert neighbour(fp.SCI_ERROR_BASENAME, diff, published) == fp.SCI_ERROR_BASENAME
+    assert neighbour("sfftdiffpsf.fits", diff, published) == "sfftdiffpsf.fits.gz"
+    assert neighbour("awaicgen_output_mosaic_image_resampled_gainmatched.fits", diff, published).endswith(".gz")
+    assert neighbour("sfftdiffpsf.fits", diff) == "sfftdiffpsf.fits"              # an import's
+    assert neighbour("sfftdiffpsf.fits", diff + ".gz") == "sfftdiffpsf.fits.gz"   # before round 4, no list
+
+
+def _window_rows(tmp_path, monkeypatch, forms):
+    """``measure_forced`` on one image per form of the same pixels, two stars ten rows from its
+    edges: ``"gzipped"`` as published before round 4 (read whole, error from Background2D),
+    ``"plain"`` as since (read in part, error from its meshes file). Returns each form's measured
+    rows by form and the step's counts."""
+    from tests.unit.fakes3 import FakeS3
+    from rapidpipe.foundation import steps
+    from rapidpipe.products import storage
+    from rapidpipe.stages.packet import _beside_url
+
+    stars = [(30, 20, 400.0), (70, 85, 300.0)]   # bands 47 rows apart: two requests a file
+    tmp_path.mkdir()
+    s3 = FakeS3()
+    images = []
+    for e, form in enumerate(forms, 1):
+        folder = tmp_path / f"{form}{e}"
+        write_epoch(folder, stars, gzipped=form == "gzipped")
+        if form == "plain":
+            fp.write_error_meshes(folder / fp.SCI_ERROR_BASENAME,
+                                  fp.science_error_meshes(str(folder / fp.SCI_BASENAME)))
+        for path in folder.iterdir():
+            s3.seed("b", f"{folder.name}/{path.name}", path.read_bytes())
+        diff = f"s3://b/{folder.name}/zogy_diffimage_masked.fits" + (".gz" if form == "gzipped" else "")
+        images.append(WindowImage(
+            pid=100 + e, rid=200 + e, expid=e, sca=8, fid=8, band="W146", mjdobs=MJD[1] + e,
+            corners=corners(), diff=diff, diff_psf=_beside_url(diff, "diffpsf.fits"),
+            diff_uncert=_beside_url(diff, "zogy_diffimage_uncert_masked.fits"),
+            sci=_beside_url(diff, "bkg_subbed_science_image.fits"), sci_psf=_beside_url(diff, "diffpsf.fits"),
+            sci_error=_beside_url(diff, fp.SCI_ERROR_BASENAME) if form == "plain" else None))
+    monkeypatch.setattr(storage, "s3_client", lambda unsigned=False: s3)
+    monkeypatch.setattr(prefix, "_cache", tmp_path / "cache")
+    ra, dec = wcs().all_pix2world([x for x, _, _ in stars], [y for _, y, _ in stars], 1)
+    steps.reset()
+    with steps.step("forced"):
+        rows, measured = measure_forced(images, [fp.Position(7 + i, float(r), float(d))
+                                                 for i, (r, d) in enumerate(zip(ra, dec))], {}, 61000.0)
+    counts = steps.metrics()
+    steps.reset()
+    assert measured == 2 * len(forms)
+    by_form = {form: sorted((r for r in rows if r["rid"] == 200 + e), key=lambda r: r["aid"])
+               for e, form in enumerate(forms, 1)}
+    return by_form, counts
+
+
+MEASURED = ("aid", "x", "y", "psf_flux", "psf_fluxerr", "science_flux", "science_fluxerr", "flags")
+
+
+def test_a_plain_window_image_is_read_in_part_and_measures_what_the_gzipped_one_does(tmp_path, monkeypatch):
+    """Round 4: a window image published plain with its science error meshes is read in part (each
+    of its three inputs' header, then one request a band of rows about the positions) and its
+    science error comes from the meshes file, no whole-image Background2D; its measurements are the
+    gzipped image's, read whole, bit for bit; one window may mix both forms."""
+    alone, counts = _window_rows(tmp_path / "a", monkeypatch, ["plain"])
+    assert counts["forced_fetch_part_files"] == 3 and counts["forced_fetch_requests"] == 3 * (1 + 2)
+    assert counts["forced_fetch_part_rows"] < 3 * N
+    assert "forced_read_errmesh_s" in counts and "forced_error_background2d_s" not in counts
+    old, counts = _window_rows(tmp_path / "b", monkeypatch, ["gzipped"])
+    assert "forced_fetch_part_files" not in counts and "forced_error_background2d_s" in counts
+    mixed, _ = _window_rows(tmp_path / "c", monkeypatch, ["gzipped", "plain"])
+    pick = lambda rows: [tuple(r[k] for k in MEASURED) for r in rows]   # noqa: E731
+    assert pick(alone["plain"]) == pick(old["gzipped"]) == pick(mixed["plain"]) == pick(mixed["gzipped"])
+    assert all(np.isfinite(r["science_fluxerr"]) for r in alone["plain"])
+
+
+def test_a_file_that_is_not_a_plain_float32_image_is_read_whole(tmp_path, monkeypatch):
+    """A read in part takes the bytes of an unscaled float32 primary image; any other plain file
+    (here float64) is fetched whole, as before round 4."""
+    from tests.unit.fakes3 import FakeS3
+    from rapidpipe.stages.packet import _stage_part
+
+    s3 = FakeS3()
+    data = np.arange(N * N, dtype=np.float64).reshape(N, N)
+    path = tmp_path / "d.fits"
+    fits.PrimaryHDU(data, header=wcs().to_header()).writeto(path)
+    s3.seed("b", "d.fits", path.read_bytes())
+    ra, dec = wcs().all_pix2world([50.0], [50.0], 1)
+    got, fetched = _stage_part("s3://b/d.fits", [fp.Position(1, float(ra[0]), float(dec[0]))], s3)
+    assert isinstance(got, bytes) and got == path.read_bytes()

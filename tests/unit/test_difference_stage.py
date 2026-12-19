@@ -62,6 +62,7 @@ from rapidpipe.exitcodes import CommandExit
 from rapidpipe.products.diffimage import catalog_outcome_bit
 from rapidpipe.science.alerts import forced
 from rapidpipe.science.alerts.cutouts import CUTOUT_FILES
+from rapidpipe.stages.packet import neighbour
 from rapidpipe.science.difference.tools import ToolFailed
 from rapidpipe.science.load.catalogs import source_set, sources_prefilter
 from rapidpipe.science.spatial import field_center, healpix_indexes, tessellation_field
@@ -242,7 +243,7 @@ def test_a_job_writes_its_difference_image_row_and_source_set(tmp_path, files, f
     assert {k: row[k] for k in ("pid", "dataset", "expid", "sca", "fid", "rid", "rfid")} == {
         "pid": PID, **KEY, "rid": RID, "rfid": RFID}
     assert row["jd"] == pytest.approx(MJDOBS + 2400000.5)
-    assert row["filename"] == prefix.as_uri() + "/diff/sfftdiffimage_masked.fits.gz"
+    assert row["filename"] == prefix.as_uri() + "/diff/sfftdiffimage_masked.fits"
     sources = read(prefix, "sources")
     assert sources and {s["pid"] for s in sources} == {PID}
     assert {(s["dataset"], s["expid"], s["sca"], s["fid"]) for s in sources} == {
@@ -331,7 +332,7 @@ def test_a_catalog_read_is_recorded_as_one_input_per_founding_job_keyed_by_the_d
                      for product in ("objects", "xobjects") for owner in (4, 6)]
 
 
-def test_the_job_publishes_the_kept_set_gzipped_and_nothing_else(tmp_path, files, fakes):
+def test_the_job_publishes_the_kept_set_the_forced_inputs_plain_the_rest_gzipped_and_nothing_else(tmp_path, files, fakes):
     work = run_difference(tmp_path, files) / "diff"
     images = {"sfftdiffimage_masked.fits",                   # the difference
               "sfftdiffimage_uncert_masked.fits",            # its uncertainty
@@ -364,9 +365,13 @@ def test_the_job_publishes_the_kept_set_gzipped_and_nothing_else(tmp_path, files
               for sign in ("", "_negative")}
     texts |= {f"{d}_masked_psfcat{kind}{sign}.txt" for d in ("sfftdiffimage", "zogy_diffimage")
               for kind in ("", "_finder") for sign in ("", "_negative")}
-    assert {p.name for p in work.iterdir()} == {name + ".gz" for name in images} | catalogs | texts
+    plain = {"sfftdiffimage_masked.fits", "sfftdiffimage_uncert_masked.fits",   # the forced step's
+             "bkg_subbed_science_image.fits"}                                  # inputs, read in part
+    errmesh = {forced.SCI_ERROR_BASENAME}
+    assert {p.name for p in work.iterdir()} == (
+        {name + ".gz" for name in images - plain} | plain | errmesh | catalogs | texts)
     for name in images:
-        assert fits.getdata(work / (name + ".gz")) is not None, name
+        assert fits.getdata(work / (name if name in plain else name + ".gz")) is not None, name
 
 
 def test_the_published_source_set_is_sffts_positive_catalog(tmp_path, files, fakes, monkeypatch):
@@ -389,7 +394,7 @@ def test_the_published_source_set_is_sffts_positive_catalog(tmp_path, files, fak
     sfft_catalog = pq.read_table(work / "sfftdiffimage_masked_psfcat.parquet")
     zogy_catalog = pq.read_table(work / "zogy_diffimage_masked_psfcat.parquet")
     (row,) = read(prefix, "diffimages")
-    header = fits.getheader(work / "sfftdiffimage_masked.fits.gz")
+    header = fits.getheader(work / "sfftdiffimage_masked.fits")
     expected, _ = source_set(
         sfft_catalog, KEY, PID, MJDOBS, header["NAXIS1"], header["NAXIS2"],
         max_sources=THIN["difference"]["max_sources"],
@@ -410,10 +415,12 @@ def test_the_packet_stage_reads_resolve_to_sffts_files_beside_the_published_imag
     plain = row["filename"].rsplit("/", 1)[-1].removesuffix(".gz")
     assert plain == "sfftdiffimage_masked.fits"
     beside = {forced.DIFF_PSF_BASENAMES[plain], forced.DIFF_UNCERT_BASENAMES[plain],
-              *CUTOUT_FILES.values()}
+              forced.SCI_ERROR_BASENAME, *CUTOUT_FILES.values()}
     assert beside >= {"sfftdiffpsf.fits", "sfftdiffimage_uncert_masked.fits"}
+    published = frozenset(manifest(prefix)["difference"]["published"]["files"])
+    assert forced.SCI_ERROR_BASENAME in published
     for name in beside:
-        assert (prefix / "diff" / (name + ".gz")).is_file(), name
+        assert (prefix / "diff" / neighbour(name, row["filename"], published)).is_file(), name
 
 
 def test_the_shipped_default_publishes_sffts_cross_convolved_block(tmp_path, files, fakes):
@@ -423,7 +430,7 @@ def test_the_shipped_default_publishes_sffts_cross_convolved_block(tmp_path, fil
     prefix = run_difference(tmp_path, files, body=body)
     assert manifest(prefix)["difference"]["differencer"] == "sfft"
     (row,) = read(prefix, "diffimages")
-    assert row["filename"].endswith("/diff/sfftdiffimage_dconv_masked.fits.gz")
+    assert row["filename"].endswith("/diff/sfftdiffimage_dconv_masked.fits")
     for name in ("sfftsoln_cconv", "sfftdiffimage_dconv_masked_negative", "sfftdiffimage_cconv_masked",
                  "sfftdiffimage_cconv_masked_negative"):  # dev uploads the cross-convolved pair too
         assert (prefix / "diff" / f"{name}.fits.gz").is_file(), name
@@ -479,7 +486,7 @@ def test_a_run_body_from_before_diff_flavor_retired_publishes_sfft(tmp_path, fil
     body = settings(); body["difference"]["diff_flavor"] = "sfft"
     prefix = run_difference(tmp_path, files, body=body)
     (row,) = read(prefix, "diffimages")
-    assert row["filename"].endswith("/diff/sfftdiffimage_masked.fits.gz")
+    assert row["filename"].endswith("/diff/sfftdiffimage_masked.fits")
 
 
 def test_the_kernel_fit_masking_keys_reach_sfft_and_a_body_without_them_runs_it_unmasked(
@@ -529,7 +536,7 @@ def test_run_zogy_false_skips_zogy_and_publishes_the_same_sfft_rows(tmp_path, fi
     (with_row,) = read(with_zogy, "diffimages")
     assert with_row["infobitssci"] & zogy_bits == zogy_bits and row["infobitssci"] & zogy_bits == 0
     assert with_row["infobitssci"] & ~zogy_bits == row["infobitssci"]
-    assert row["filename"].endswith("/diff/sfftdiffimage_masked.fits.gz")
+    assert row["filename"].endswith("/diff/sfftdiffimage_masked.fits")
     for table in ("sources", "xsources", "objects", "memberships", "xobjects", "xmemberships"):
         assert read(prefix, table) == read(with_zogy, table), table
     assert read(prefix, "sources")
@@ -920,7 +927,7 @@ def test_infobitssci_is_the_grade_of_the_jobs_numbers_and_is_written_in_the_publ
     assert row["infobitssci"] == recorded["metrics"]["infobitssci"] == gate.grade(_grade_inputs(recorded))
     # The fake's epoch: a bright sky, a shallow image and a sparse catalog, nothing fatal.
     assert row["infobitssci"] == (1 << 6) | (1 << 10) | (1 << 11)
-    published = prefix / "diff" / "sfftdiffimage_masked.fits.gz"
+    published = prefix / "diff" / "sfftdiffimage_masked.fits"
     header = fits.getheader(published)
     assert (header["INFOBITS"], header["DBPID"], header["JOBID"]) == (row["infobitssci"], PID, 9)
     assert [header[f"BIT{b:02d}VAL"] for b in range(18)] == [1 << b for b in range(18)]
@@ -936,7 +943,7 @@ def test_the_runs_gate_thresholds_move_the_bits_and_the_header_comments(tmp_path
     prefix = run_difference(tmp_path, files, body=body)
     (row,) = read(prefix, "diffimages")
     assert row["infobitssci"] == 0
-    header = fits.getheader(prefix / "diff" / "sfftdiffimage_masked.fits.gz")
+    header = fits.getheader(prefix / "diff" / "sfftdiffimage_masked.fits")
     assert header.comments["BIT06VAL"] == "SCIIMG GMEDIAN > 1e+06 DN/S"
     assert header.comments["BIT10VAL"] == "SCIIMG MAGLIM is < 5 mag"
 

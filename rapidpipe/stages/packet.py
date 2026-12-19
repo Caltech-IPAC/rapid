@@ -141,13 +141,28 @@ Per trigger, the packet (`dev`'s ``assemble_alert_for_source``):
   resampled gain-matched reference beside it, off-chip pixels zero.
 
 A difference image's neighbours (its PSF, uncertainty, science image and
-template) are read under the difference image's own suffix
-(:func:`neighbour`): ``.fits.gz`` from a difference job that gzips its
-files, ``.fits`` from one before it (run 12's). A window image's files are
+template) are read under the names its difference job published
+(:func:`neighbour`, the job's manifest's ``difference.published.files``):
+since round 4 the forced step's three inputs (the difference, its
+uncertainty and the science image) plain and every other image gzipped,
+before it every image gzipped; an imported difference, whose job records
+no such list, has every neighbour under the difference's own suffix
+(``.fits``, run 12's). The science image's error meshes
+(:data:`~rapidpipe.science.alerts.forced.SCI_ERROR_BASENAME`) are read where
+that list names them, so its error is computed at the positions alone,
+and computed from the whole image (``Background2D``) where it does not: a
+window may mix both, and the measurements are the same bit for bit. A
+window image's files are
 fetched when forced photometry reaches it, :data:`LOOKAHEAD` images ahead
 of the one measured, into memory, decompressed there, and dropped once the
 last image measured on them is done (:func:`measure_forced`), so a window
-image writes nothing to the node's disk; the trigger's three cutout images
+image writes nothing to the node's disk. A plain three-input file on S3 is
+read in part (:func:`_stage_part`): its header, then only the rows within
+:data:`PART_HALF_ROWS` of a position's row, the rest of the whole image's
+grid NaN and so masked, which leaves every value the fit and the error
+read the file's own (round 4 task 1: 1.452 s an image against 2.838 read
+whole and gzipped, every ``forced.parquet`` equal byte for byte). The
+trigger's three cutout images
 are fetched to disk by the read and kept. A gzipped file on disk is
 decompressed once (:func:`_plain`), to a plain file beside its staged copy,
 or in the download cache for a ``file://`` product, which is never changed;
@@ -523,8 +538,10 @@ def xsource_fields(row: dict) -> dict:
 WINDOW_SQL = (
     "SELECT d.job, d.pid, d.rid, d.dataset, d.expid, d.sca, d.fid, d.filename,"
     " d.ra1, d.dec1, d.ra2, d.dec2, d.ra3, d.dec3, d.ra4, d.dec4, f.filter,"
-    " l.mjdobs, l.exptime, l.mjdmid, l.job AS l2_job, l.filename AS l2file, l.zptmag, l.pixel_area_map"
+    " l.mjdobs, l.exptime, l.mjdmid, l.job AS l2_job, l.filename AS l2file, l.zptmag, l.pixel_area_map,"
+    " j.manifest #> '{difference,published,files}' AS published"
     " FROM diffimages d JOIN filters f ON f.fid = d.fid JOIN l2files l ON l.rid = d.rid"
+    " JOIN jobs j ON j.id = d.job"
     " WHERE d.dataset = %(dataset)s"
     " AND 2 * asin(sqrt(power(sin(radians(d.dec0 - %(dec0)s) / 2), 2) + cos(radians(d.dec0))"
     " * cos(radians(%(dec0)s)) * power(sin(radians(d.ra0 - %(ra0)s) / 2), 2))) <= radians(%(reach)s)"
@@ -647,6 +664,8 @@ class WindowImage:
         return midpoint_mjd(self.mjdobs, self.exptime, self.mjdmid)
     zptmag: float | None = None                   # the L2 row's AB zero point: its forced fluxes in nJy
     pixel_area_map: str | None = None             # the L2 row's pixel area map, by its CRDS name
+    sci_error: str | None = None                  # the science image's error meshes; None: Background2D here
+    published: frozenset[str] | None = None       # the names its difference job published (neighbour)
 
 
 @dataclasses.dataclass
@@ -926,8 +945,9 @@ def _read(job: JobContext) -> Read:
             diff = d["filename"]
             plain = diff.rsplit("/", 1)[-1].removesuffix(".gz")
             uncert = fp.DIFF_UNCERT_BASENAMES.get(plain)
+            published = None if d.get("published") is None else frozenset(d["published"])
             if (d["expid"], d["sca"], d["fid"]) == (key["expid"], key["sca"], key["fid"]):
-                for url in cutout_files(diff):   # the cutouts' three images, fetched now and kept
+                for url in cutout_files(diff, published):   # the cutouts' three images, fetched now and kept
                     get(url)
             images.append(WindowImage(
                 pid=d["pid"], rid=d["rid"], expid=d["expid"], sca=d["sca"], fid=d["fid"],
@@ -938,9 +958,12 @@ def _read(job: JobContext) -> Read:
                 # PSF's oversampled stamp too: without cross-convolution, which the setting
                 # requires, SFFT's difference PSF is the science PSF.
                 diff=diff, diff_psf=(sci_psf if oversampled and sci_psf is not None
-                                     else _beside_url(diff, fp.DIFF_PSF_BASENAMES[plain])),
-                diff_uncert=_beside_url(diff, uncert) if uncert else None,
-                sci=_beside_url(diff, fp.SCI_BASENAME), sci_psf=sci_psf, l2=d["l2file"],
+                                     else _beside_url(diff, fp.DIFF_PSF_BASENAMES[plain], published)),
+                diff_uncert=_beside_url(diff, uncert, published) if uncert else None,
+                sci=_beside_url(diff, fp.SCI_BASENAME, published), sci_psf=sci_psf, l2=d["l2file"],
+                sci_error=(_beside_url(diff, fp.SCI_ERROR_BASENAME, published)
+                           if published is not None and fp.SCI_ERROR_BASENAME in published else None),
+                published=published,
                 exptime=d["exptime"], mjdmid=d["mjdmid"], zptmag=d["zptmag"],
                 pixel_area_map=d["pixel_area_map"]))
 
@@ -1199,8 +1222,12 @@ def _separation(ra1: float, dec1: float, ra2: float, dec2: float) -> float:
     return math.degrees(2 * math.asin(math.sqrt(min(1.0, h))))
 
 
-def neighbour(name: str, diff: str) -> str:
-    """The published name of the difference image ``diff``'s neighbour ``name``: gzipped beside a gzipped image."""
+def neighbour(name: str, diff: str, published: frozenset[str] | None = None) -> str:
+    """The published name of the difference image ``diff``'s neighbour ``name`` (its plain name):
+    as its difference job ``published`` it, plain or gzipped, where the job records that list;
+    otherwise gzipped beside a gzipped image (an import publishes every file plain)."""
+    if published is not None:
+        return name if name in published else name + ".gz"
     return name + ".gz" if diff.endswith(".fits.gz") else name
 
 
@@ -1216,9 +1243,9 @@ def _fit_psf(job: JobContext, science_psf_url: str) -> Path:
                           f"science PSF {science_psf_url}") from None
 
 
-def _beside_url(url: str, name: str) -> str:
+def _beside_url(url: str, name: str, published: frozenset[str] | None = None) -> str:
     """The URL of the neighbour ``name`` of the difference image ``url``, in its directory."""
-    return url.rsplit("/", 1)[0] + "/" + neighbour(name, url)
+    return url.rsplit("/", 1)[0] + "/" + neighbour(name, url, published)
 
 
 def _beside(url: str, name: str) -> Path:
@@ -1267,6 +1294,107 @@ def _stage(url: str, client) -> tuple[Path | bytes, int]:
     return data, fetched
 
 
+#: Rows read either side of a position's row in a read in part (:func:`_stage_part`): the fit's
+#: 7 px box and its 4 px aperture's bounding box reach 5; one more.
+PART_HALF_ROWS = 6
+#: Bands closer than this many rows are fetched as one request.
+PART_GAP_ROWS = 32
+#: The first request's bytes: a header of up to eight FITS blocks.
+PART_HEAD_BYTES = 8 * 2880
+#: Requests in flight for one file.
+PART_THREADS = 8
+#: A header card that ends a FITS header.
+_END_CARD = b"END" + b" " * 77
+
+
+def _get_range(client, bucket: str, key: str, start: int, stop: int) -> bytes:
+    """Bytes ``[start, stop)`` of ``s3://bucket/key``, one request."""
+    return client.get_object(Bucket=bucket, Key=key, Range=f"bytes={start}-{stop - 1}")["Body"].read()
+
+
+def _header_end(head: bytes) -> int | None:
+    """The index of the ``END`` card among ``head``'s 80-byte cards, or None before it."""
+    for i in range(0, len(head) - 79, 80):
+        if head[i:i + 80] == _END_CARD:
+            return i // 80
+    return None
+
+
+def _stage_part(url: str, todo: list[fp.Position], client) -> tuple[tuple | Path | bytes, int]:
+    """``url``'s plain FITS image on S3 read in part, and the bytes downloaded for it: its header,
+    then only the rows within :data:`PART_HALF_ROWS` of a position of ``todo`` on the chip (by the
+    file's own WCS), as ``(data, header)``; every other pixel NaN, so masked. ``data`` is float64 on
+    the whole image's grid and its read pixels are the file's exactly, so the fit and the error are
+    the whole image's, bit for bit (round 4 task 1). A file whose primary HDU is not an unscaled
+    float32 image is read whole (:func:`_stage`).
+
+    Runs in a fetch thread, as :func:`_stage`; the thread's seconds are counted as
+    ``forced_fetch_download_s``, ``forced_fetch_part_plan_s`` (the header, the WCS and the bands)
+    and ``forced_fetch_part_fill_s``, and the requests, rows and files as ``forced_fetch_requests``,
+    ``forced_fetch_part_rows`` and ``forced_fetch_part_files``.
+    """
+    from astropy.io import fits as _fits
+    from astropy.wcs import WCS
+
+    parsed = urlparse(url)
+    bucket, key = parsed.netloc, parsed.path.lstrip("/")
+    requests = 0
+    try:
+        with timed("forced_fetch_download_s"):
+            head = _get_range(client, bucket, key, 0, PART_HEAD_BYTES)
+            requests += 1
+            while (end := _header_end(head)) is None:
+                more = _get_range(client, bucket, key, len(head), len(head) + PART_HEAD_BYTES)
+                requests += 1
+                if not more:
+                    raise ValueError(f"{url}: no END card in its header")
+                head += more
+    except Exception as exc:  # noqa: BLE001 - ClientError-shaped, as _stage
+        if storage.is_not_found(exc):
+            raise FileNotFoundError(url) from exc
+        raise
+    with timed("forced_fetch_part_plan_s"):
+        offset = -(-(end + 1) * 80 // 2880) * 2880
+        header = _fits.Header.fromstring(head[:offset].decode("ascii"))
+        plain = (header.get("BITPIX") == -32 and header.get("NAXIS") == 2
+                 and "BSCALE" not in header and "BZERO" not in header)
+        if plain:
+            nx, ny = int(header["NAXIS1"]), int(header["NAXIS2"])
+            _, y, on_chip = fp.project_positions(WCS(header), (ny, nx), todo)
+            bands = []
+            for j in np.unique(np.rint(y[on_chip] - 1.0).astype(int)):
+                lo, hi = max(0, j - PART_HALF_ROWS), min(ny, j + PART_HALF_ROWS + 1)
+                if bands and lo <= bands[-1][1] + PART_GAP_ROWS:
+                    bands[-1][1] = max(bands[-1][1], hi)
+                else:
+                    bands.append([lo, hi])
+    add_count("forced_fetch_requests", requests)
+    if not plain:
+        data, fetched = _stage(url, client)
+        add_count("forced_fetch_requests", 1)
+        return data, fetched + len(head)
+    row_bytes = nx * 4
+    with timed("forced_fetch_download_s"):
+        with ThreadPoolExecutor(max_workers=PART_THREADS) as pool:
+            parts = list(pool.map(lambda b: _get_range(client, bucket, key, offset + b[0] * row_bytes,
+                                                       offset + b[1] * row_bytes), bands))
+    with timed("forced_fetch_part_fill_s"):
+        data = np.full((ny, nx), np.nan)
+        for (lo, hi), raw in zip(bands, parts):
+            data[lo:hi] = np.frombuffer(raw, dtype=">f4").reshape(hi - lo, nx)
+    add_count("forced_fetch_requests", len(bands))
+    add_count("forced_fetch_part_rows", int(sum(hi - lo for lo, hi in bands)))
+    add_count("forced_fetch_part_files", 1)
+    return (data, header), len(head) + sum(len(p) for p in parts)
+
+
+def _read_in_part(url: str, image: WindowImage, keep: frozenset[str]) -> bool:
+    """Whether ``image``'s file ``url`` is read in part (:func:`_stage_part`): one of the forced
+    step's three inputs, plain, on S3, and not a cutout image the read keeps whole."""
+    return (url in (image.diff, image.diff_uncert, image.sci) and url not in keep
+            and urlparse(url).scheme == "s3" and not url.endswith(".gz"))
+
+
 def _plain(path: Path) -> Path:
     """``path``, or for a ``.gz`` its plain file, decompressed on the first read: beside a staged
     download, which is then removed, or for a ``file://`` URL's own file, a published product
@@ -1284,17 +1412,18 @@ def _plain(path: Path) -> Path:
     return plain
 
 
-def cutout_files(diff: str) -> list[str]:
+def cutout_files(diff: str, published: frozenset[str] | None = None) -> list[str]:
     """The URLs of the cutouts' difference, science and reference images beside the trigger's
-    difference image ``diff``: fetched by :func:`_read` and kept for the cutouts."""
-    return [diff, *(_beside_url(diff, CUTOUT_FILES[k]) for k in ("sci", "ref"))]
+    difference image ``diff`` (its job's ``published`` names, :func:`neighbour`): fetched by
+    :func:`_read` and kept for the cutouts."""
+    return [diff, *(_beside_url(diff, CUTOUT_FILES[k], published) for k in ("sci", "ref"))]
 
 
 def _files(image: WindowImage) -> list[str]:
     """The URLs of the files ``image`` is measured on, each once."""
     urls = [image.diff, image.diff_psf, image.diff_uncert]
     if image.sci_psf is not None:
-        urls += [image.sci, image.sci_psf]
+        urls += [image.sci, image.sci_psf, image.sci_error]
     return list(dict.fromkeys(u for u in urls if u is not None))
 
 
@@ -1312,7 +1441,9 @@ def measure_forced(images: list[WindowImage], positions: list[fp.Position],
 
     An image with a pair to measure has its files fetched while the
     ``lookahead`` images before it are measured, in fetch threads, into memory
-    (:func:`_stage`), and each is dropped once the last image measured on it is
+    (:func:`_stage`; the three inputs of a plain image on S3 in part, :func:`_stage_part`, and
+    its science error from its meshes file where it has one), and each is dropped once the last
+    image measured on it is
     done, so the job holds about ``lookahead + 1`` images' files whatever its
     window (run 277: 813 jobs filled the node's disk holding the whole window). A
     file shared by several images (a science PSF) is fetched once and
@@ -1325,7 +1456,7 @@ def measure_forced(images: list[WindowImage], positions: list[fp.Position],
     window image's cost can be divided: ``forced_elapsed_s``, this call's wall seconds;
     ``forced_fetch_wait_s``, the measuring thread's wait on the fetch threads (inside
     ``step_s3_read_s``); ``forced_remove_s``, dropping or removing staged files; ``forced_images``, the images
-    measured; the fetch threads' ``forced_fetch_*_s`` (:func:`_stage`) and the measuring's
+    measured; the fetch threads' ``forced_fetch_*`` (:func:`_stage`, :func:`_stage_part`) and the measuring's
     ``forced_read_*``, ``forced_convert_*``, ``forced_mask_s``, ``forced_wcs_s``,
     ``forced_project_s``, ``forced_error_*``, ``forced_psf_s`` and ``forced_fit_s``
     (:func:`~rapidpipe.science.alerts.forced.forced_photometry`).
@@ -1356,6 +1487,7 @@ def _measure_window(images: list[WindowImage], positions: list[fp.Position],
                 todo.append(p)
         plan.append((image, reused, todo))
     queue = [_files(image) for image, _, todo in plan if todo]
+    measured_plan = [(image, todo) for image, _, todo in plan if todo]
     users = Counter(url for urls in queue for url in urls)
     client = (storage.s3_client() if any(urlparse(u).scheme == "s3" for u in users) else None)
     pool = ThreadPoolExecutor(max_workers=max(1, lookahead), thread_name_prefix="packet-fetch")
@@ -1372,7 +1504,11 @@ def _measure_window(images: list[WindowImage], positions: list[fp.Position],
             while submitted < len(queue) and submitted <= done + lookahead:
                 for url in queue[submitted]:
                     if url not in staged:
-                        staged[url] = pool.submit(_stage, url, client)
+                        ahead, ahead_todo = measured_plan[submitted]
+                        if _read_in_part(url, ahead, keep):
+                            staged[url] = pool.submit(_stage_part, url, ahead_todo, client)
+                        else:
+                            staged[url] = pool.submit(_stage, url, client)
                 submitted += 1
             local = {}
             with step("s3_read"), timed("forced_fetch_wait_s"):   # the wait for the fetch threads
@@ -1399,23 +1535,29 @@ def _measure_window(images: list[WindowImage], positions: list[fp.Position],
     return rows, measured
 
 
-def _readable(file: Path | bytes):
-    """What a FITS reader opens for a staged file (:func:`_stage`): its path, or its bytes as a file."""
+def _readable(file):
+    """What :func:`~rapidpipe.science.alerts.forced.forced_photometry` opens for a staged file: its
+    path or its bytes as a file (:func:`_stage`), or a read in part's ``(data, header)``
+    (:func:`_stage_part`) as it is."""
+    if isinstance(file, tuple):
+        return file
     return str(file) if isinstance(file, Path) else io.BytesIO(file)
 
 
 def _measure_image(image: WindowImage, todo: list[fp.Position], local: dict[str, Path | bytes],
                    time_proc: float) -> list[dict]:
-    """The rows of ``todo`` measured on ``image``, its files staged at ``local`` (URL to a path or
-    the file's bytes, :func:`_stage`)."""
+    """The rows of ``todo`` measured on ``image``, its files staged at ``local`` (URL to a path,
+    the file's bytes, :func:`_stage`, or its pixels and header read in part, :func:`_stage_part`)."""
     merged: dict[int, dict] = {}
     for product, path, psf, uncert in (("diff", image.diff, image.diff_psf, image.diff_uncert),
                                        ("science", image.sci, image.sci_psf, None)):
         if psf is None:                          # no science PSF: the difference alone, as dev
             continue
+        meshes = image.sci_error if product == "science" else None
         for m in fp.forced_photometry(_readable(local[path]), _readable(local[psf]), todo, rid=image.rid,
                                       product=product, timer=timed,
-                                      uncert_path=_readable(local[uncert]) if uncert else None):
+                                      uncert_path=_readable(local[uncert]) if uncert else None,
+                                      error_meshes_path=_readable(local[meshes]) if meshes else None):
             rec = merged.setdefault(m.pos_id, {
                 "aid": m.pos_id, "rid": image.rid, "pid": image.pid, "expid": image.expid,
                 "sca": image.sca, "fid": image.fid, "band": image.band,
@@ -1793,7 +1935,7 @@ def write_set(read: Read, settings: dict, path: Path, prefix: str, dataset: str,
         aids = sorted({read.aid_of[s.sid] for s in read.triggers})
         positions = [fp.Position(aid, *read.objects[aid][:2]) for aid in aids]
         forced_rows, measured = measure_forced(window, positions, read.reuse, time_proc,
-                                               keep=frozenset(cutout_files(read.trigger_image.diff)))
+                                               keep=frozenset(cutout_files(read.trigger_image.diff, read.trigger_image.published)))
         for row in forced_rows:                      # filed under its object's field, as reused rows are
             row["field"] = read.field_of[row["aid"]]
         forced_rows.sort(key=lambda r: (r["aid"], r["mjdobs"], r["rid"]))
@@ -1823,7 +1965,7 @@ def write_set(read: Read, settings: dict, path: Path, prefix: str, dataset: str,
         half = int(settings["stamp_half_width"])
         stamps = {}
         for kind, stamp_url in zip(("difference", "science", "template"),
-                                   cutout_files(read.trigger_image.diff)):
+                                   cutout_files(read.trigger_image.diff, read.trigger_image.published)):
             stamp_path = _local(stamp_url)
             stamps[kind] = load_fits_image(_plain(stamp_path))
             if stamps[kind][0] is None:  # the trigger's own images are required, not optional
