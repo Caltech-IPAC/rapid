@@ -163,6 +163,9 @@ The foundation verbs (foundation plan v5, milestone 0, and those added since) wr
   (a name not registered exits 64, naming the registered ones; a name
   registered twice exits 1); ``dataset list`` prints the registered
   datasets as JSON;
+- ``vpo status``, ``vpo show DUTY``, ``vpo run DUTY [--dry]``, ``vpo pause DUTY --why TEXT`` and
+  ``vpo resume DUTY`` are the duties of regular operations (``rapidpipe.vpo``): small
+  same-shaped passes, each of which keeps one thing up to date and can be paused alone.
 - ``vpo run --hold [--once] [--interval S] [--patience S]`` is the resident
   planner with its work off (``rapidpipe.cli.vpo``): passes that reach the
   database, admit and submit nothing and print one summary line each, until
