@@ -207,3 +207,12 @@ def test_a_baseline_row_ages_from_the_catalogues_first_poll(world):
     _catalogue(store, [_row("a", "2026-12-15T05:51:57.558")])
     store.put_new("poll/20261220T040000Z.json", json.dumps({}).encode())
     assert _pass(world)["oldest_hours"] == 8.0
+
+
+def test_a_file_is_known_by_the_name_and_date_it_records_not_its_local_name(tmp_path):
+    import asdf
+    from astropy.time import Time
+
+    path = tmp_path / "local-name.asdf"
+    asdf.AsdfFile({"roman": {"meta": {"filename": "r0001_cal.asdf", "file_date": Time("2026-12-15T05:51:56.091")}}}).write_to(path)
+    assert fetch.identify(path) == ("r0001_cal.asdf", "2026-12-15T05:51:56.091")

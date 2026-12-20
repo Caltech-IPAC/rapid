@@ -473,14 +473,14 @@ def download(name: str, path: Path) -> dict:
 
 
 def identify(path: Path) -> tuple[str, str]:
-    """What the L2 file says of itself: its ``meta.filename`` and ``meta.file_date`` (ISO, UTC)."""
-    import roman_datamodels as rdm
+    """What the L2 file says of itself: its ``meta.filename`` and ``meta.file_date`` (ISO, UTC), read
+    from the raw tree, since roman_datamodels sets ``meta.filename`` to the local file's name on open."""
+    import asdf
+    from astropy.time import Time
 
-    dm = rdm.open(str(path), memmap=True)
-    try:
-        return str(dm.meta.filename), str(dm.meta.file_date.isot)
-    finally:
-        dm.close()
+    with asdf.open(str(path), lazy_load=True, memmap=True) as af:
+        meta = af["roman"]["meta"]
+        return str(meta["filename"]), str(Time(meta["file_date"]).isot)
 
 
 def convert(source: Path, fits: Path) -> None:
@@ -506,13 +506,13 @@ def keep_version(task: dict) -> dict:
     result: dict[str, Any] = {"fetched_at": _stamp()}
     try:
         began = time.monotonic()
-        source = download(task["name"], work_dir / "source.asdf")
+        source = download(task["name"], work_dir / f"{task['name']}_cal.asdf")
         result["download_s"] = round(time.monotonic() - began, 2)
         md5_ok = source.pop("md5_ok")
         result.update(source)
         if not md5_ok:
             return {**result, "state": "failed", "reason": "the download's MD5 differs from the object's content-md5"}
-        filename, own = identify(work_dir / "source.asdf")
+        filename, own = identify(work_dir / f"{task['name']}_cal.asdf")
         result["source_file_date"] = own
         if filename != f"{task['name']}_cal.asdf":
             return {**result, "state": "failed", "reason": f"the file calls itself {filename}"}
@@ -548,7 +548,7 @@ def _keep(task: dict, work_dir: Path, source: dict, confirmed: bool) -> dict:
     there = kept.head(key)
     if there is None:
         began = time.monotonic()
-        convert(work_dir / "source.asdf", work_dir / "kept.fits")
+        convert(work_dir / f"{task['name']}_cal.asdf", work_dir / "kept.fits")  # its own name, which the conversion's cards carry
         with open(work_dir / "kept.fits", "rb") as fits, gzip.GzipFile(work_dir / "kept.fits.gz", "wb", compresslevel=1, mtime=0) as out:
             shutil.copyfileobj(fits, out, 16 << 20)
         body = (work_dir / "kept.fits.gz").read_bytes()
