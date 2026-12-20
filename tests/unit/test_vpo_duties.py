@@ -28,9 +28,12 @@ def test_a_pass_runs_the_work_and_records_its_line(tmp_path):
 def test_a_paused_duty_does_no_work_and_says_who_paused_it_and_why(tmp_path):
     store, calls = Store(str(tmp_path)), []
     duty = _duty(lambda store, dry: calls.append(1) or {})
+    worked = vpo.run_pass(store, duty)
+    calls.clear()
     vpo.pause(store, "thing", "ben", "the SOC is reprocessing")
     line = vpo.run_pass(store, duty)
     assert line["state"] == "paused" and not calls
+    assert vpo.state(store, "thing")["last"] == worked  # the last work done stays on show
     assert (line["paused"]["who"], line["paused"]["why"]) == ("ben", "the SOC is reprocessing")
     vpo.resume(store, "thing")
     assert vpo.run_pass(store, duty)["state"] == "ok" and calls

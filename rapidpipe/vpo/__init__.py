@@ -75,7 +75,8 @@ def resume(store: Store, name: str) -> None:
 
 
 def run_pass(store: Store, duty: Duty, dry: bool = False) -> dict:
-    """One pass of ``duty``: its line, which is also recorded as the duty's last unless the pass was dry."""
+    """One pass of ``duty``: its line. A pass that worked or failed is recorded as the duty's last; a
+    dry or paused pass is not, so the last work done stays on show while a duty is paused."""
     started, line = time.monotonic(), {"duty": duty.name, "at": _now()}
     paused = state(store, duty.name)["pause"]
     if paused and not dry:
@@ -86,6 +87,6 @@ def run_pass(store: Store, duty: Duty, dry: bool = False) -> dict:
         except Exception as exc:  # a pass reports its failure; the command's exit status tells the deployment
             line.update(state="failed", error=(str(exc).strip() or type(exc).__name__).splitlines()[0])
     line["seconds"] = round(time.monotonic() - started, 1)
-    if not dry:
+    if line["state"] in ("ok", "failed"):
         _record(store, duty.name, last=line)
     return line
