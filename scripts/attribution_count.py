@@ -20,19 +20,28 @@ difference and on its negation, uncapped and unfiltered: ``<catalog-stem>.txt`` 
   persistence candidate (seconds since an exposure of the same detector that ended at most an hour
   before this one started saturated a core pixel), the nearest Gaia star (proper motion carried to
   the exposure's epoch) and the nearest one brighter than G 17, the nearest known object, and the
-  distance to the nearest source of the science and resampled-reference gain-match catalogues.
+  distance to the nearest source of the science and resampled-reference gain-match catalogues;
+- three labels taken from outside the pipeline, each only when its input is given: the single-exposure
+  hit (``--hits``: an event of the detection's own sign within 1.5 px of it in the same exposure, as
+  found by rap's rule, a pixel beyond 5 err in exactly one exposure of the detector's stack with no
+  recurrence at its sky position), the bright star's footprint (``--footprints``: the halo, spike and
+  ghost maps of the stars predicted to saturate, each kept as its own label) and L2's ``chisq`` above
+  10 in the core (the largest value over the core's pixels).
 
 Each image also gets 20,000 positions drawn uniformly from the pixels where the published difference
 is finite and nonzero, labelled the same way: the chance level of every class.
 
-The primary cause follows the first count's precedence (:func:`primary`): an L2 flag in the core,
-then the persistence candidate, then a Gaia star (G < 17 within 3", any within 1"), then a known
-object (within 1"), else unexplained.
+The primary cause follows the first count's precedence with the two classes placed in it
+(:func:`primary`): an L2 flag in the core, then the single-exposure hit, then the persistence
+candidate, then a Gaia star (G < 17 within 3", any within 1"), then a known object (within 1"), then
+the bright star's footprint, else unexplained. Without ``--hits`` and ``--footprints`` the two new
+causes are empty and the table is the first count's. ``chisq`` above 10 is a label, never a cause.
 
 Usage (the database login as ``rt sql`` takes it: ``RAPID_PARAMETER_PATH`` and the host's role)::
 
     python3 scripts/attribution_count.py --run N --images stems.txt \\
-        --gaia gaia_sources.csv --known ned_typed.csv --out OUTDIR [--workers 12]
+        --gaia gaia_sources.csv --known ned_typed.csv [--hits HITDIR] [--footprints MAPDIR] \\
+        --out OUTDIR [--workers 12]
 
 ``--gaia`` is a Gaia DR3 extract (``ra``, ``dec``, ``phot_g_mean_mag``, ``pmra``, ``pmdec``,
 ``phot_variable_flag``) covering the images; ``--known`` a list of known objects (``ra``, ``dec``,
@@ -41,6 +50,13 @@ and where present NED's ``prefphytype``, of which SN, V* and QSO are kept). Writ
 ``images.json`` (per image: counts, predecessors, mapping check, valid fraction) and ``table.md``
 (the cause table by visit, at both core radii). ``--tables-only`` rebuilds ``table.md`` from the
 Parquet files already in ``--out``.
+
+``--hits`` is a directory of one Parquet file per detector, ``WFI<nn>.parquet``, with one row per
+single-exposure event (``exposure`` the L2 stem, ``sign`` +1 for a hit and -1 for a dip, ``x`` and
+``y`` its peak's 0-based column and row); ``--footprints`` a directory of one ``<stem>.npz`` per
+image holding ``halo``, ``spike`` and ``ghost``, each a 4088 x 4088 boolean map indexed [row, column]
+and packed by ``numpy.packbits``. Both are made outside this tool, by rap's rules as the
+artifact-count card ran them on RAPID's intake files.
 """
 from __future__ import annotations
 
@@ -70,6 +86,9 @@ KNOWN_R = 1.0
 SOURCE_R_PX = 1.5             # on a science or reference catalogue source
 N_RANDOM = 20000
 KNOWN_TYPES = ("SN", "V*", "QSO")
+HIT_R_PX = 1.5                # rap's matching radius from a detection to a single-exposure event
+CHISQ_LIMIT = 10.0            # L2 chisq above this in the core
+FOOTPRINT_KINDS = ("halo", "spike", "ghost")
 
 # romancal dq bits used by the table
 SATURATED, JUMP_DET, GW_AFFECTED_DATA, PERSISTENCE = 2, 4, 16, 32
@@ -84,9 +103,10 @@ DQ_BITS = dict(DO_NOT_USE=1, SATURATED=2, JUMP_DET=4, DROPOUT=8, GW_AFFECTED_DAT
 STATIC = sum(v for k, v in DQ_BITS.items()
              if k not in ("DO_NOT_USE", "SATURATED", "JUMP_DET", "GW_AFFECTED_DATA", "PERSISTENCE", "OUTLIER"))
 
-CAUSES = ("l2", "persist", "star", "known", "unexplained")
-CAUSE_NAMES = {"l2": "1. L2 flag in core", "persist": "2. persistence candidate", "star": "3. Gaia star",
-               "known": "4. known variable or transient", "unexplained": "5. unexplained"}
+CAUSES = ("l2", "hit", "persist", "star", "known", "footprint", "unexplained")
+CAUSE_NAMES = {"l2": "1. L2 flag in core", "hit": "2. single-exposure hit", "persist": "3. persistence candidate",
+               "star": "4. Gaia star", "known": "5. known variable or transient",
+               "footprint": "6. bright star's footprint", "unexplained": "7. unexplained"}
 
 # the SExtractor columns read from a raw catalogue: (name, element of a vector column)
 CAT_COLUMNS = {"num": ("NUMBER", 0), "sexflags": ("FLAGS", 0), "xwin": ("XWIN_IMAGE", 0), "ywin": ("YWIN_IMAGE", 0),
@@ -102,19 +122,35 @@ def labels(d: dict, r: int) -> dict:
 
     ``dq<r>`` the OR of L2 dq in the core; ``ps<r>`` seconds since a predecessor saturated a core pixel
     (NaN when none did); ``gaia_sep``, ``bright_sep``, ``known_sep`` arcsec to the nearest Gaia star,
-    G < 17 Gaia star and known object (NaN when none)."""
+    G < 17 Gaia star and known object (NaN when none). Where present, ``hit`` (a single-exposure event
+    of the detection's sign within :data:`HIT_R_PX`), ``halo``, ``spike`` and ``ghost`` (the footprint
+    maps at the detection's pixel) and ``chi<r>`` (the largest L2 chisq in the core) add the labels
+    ``hit``, ``footprint`` (any of the three kinds), each kind, and ``chisq`` (above
+    :data:`CHISQ_LIMIT`); absent, they are False."""
     dq = np.asarray(d[f"dq{r}"], dtype=np.int64)
     gsep = np.asarray(d["gaia_sep"], float)
     bsep = np.asarray(d["bright_sep"], float)
     ksep = np.asarray(d["known_sep"], float)
     bright = bsep <= BRIGHT_R
-    return dict(l2=dq != 0, persist=np.isfinite(np.asarray(d[f"ps{r}"], float)),
-                star=(gsep <= STAR_R) | bright, bright=bright, known=ksep <= KNOWN_R)
+    no = np.zeros(len(dq), bool)
+
+    def flag(k):
+        return np.asarray(d[k], bool) if k in d else no
+
+    out = dict(l2=dq != 0, persist=np.isfinite(np.asarray(d[f"ps{r}"], float)),
+               star=(gsep <= STAR_R) | bright, bright=bright, known=ksep <= KNOWN_R, hit=flag("hit"))
+    for k in FOOTPRINT_KINDS:
+        out[k] = flag(k)
+    out["footprint"] = out["halo"] | out["spike"] | out["ghost"]
+    with np.errstate(invalid="ignore"):
+        out["chisq"] = np.asarray(d[f"chi{r}"], float) > CHISQ_LIMIT if f"chi{r}" in d else no
+    return out
 
 
 def primary(lab: dict) -> dict:
-    """One primary cause per detection, by the first count's precedence:
-    L2 flag in core > persistence candidate > Gaia star > known object > unexplained."""
+    """One primary cause per detection, by the first count's precedence with the two classes placed in it:
+    L2 flag in core > single-exposure hit > persistence candidate > Gaia star > known object >
+    bright star's footprint > unexplained."""
     out, taken = {}, np.zeros(len(lab["l2"]), bool)
     for c in CAUSES[:-1]:
         out[c] = lab[c] & ~taken
@@ -135,9 +171,10 @@ def l2_kinds(dq) -> dict:
             "GW_AFFECTED_DATA only": gw, "PERSISTENCE flag": (dq & PERSISTENCE) != 0}
 
 
-def core_values(dq, since, x, y, radii=RADII) -> dict:
-    """For positions (x, y) (0-based column, row): the OR of ``dq`` and the minimum of ``since`` over the
-    pixels whose centres lie within each radius. Pixels off the array contribute nothing."""
+def core_values(dq, since, x, y, radii=RADII, chisq=None) -> dict:
+    """For positions (x, y) (0-based column, row): the OR of ``dq``, the minimum of ``since`` and, when
+    given, the largest finite ``chisq`` over the pixels whose centres lie within each radius. Pixels off
+    the array contribute nothing."""
     x = np.asarray(x, float)
     y = np.asarray(y, float)
     h = int(np.ceil(max(radii)))
@@ -151,12 +188,49 @@ def core_values(dq, since, x, y, radii=RADII) -> dict:
     pxc, pyc = np.clip(px, 0, nx - 1), np.clip(py, 0, ny - 1)
     dqv = np.where(inside, dq[pyc, pxc], 0)
     sv = np.where(inside, since[pyc, pxc], np.inf)
+    if chisq is not None:
+        cv = np.where(inside, chisq[pyc, pxc], np.nan)
+        cv = np.where(np.isfinite(cv), cv, -np.inf)
     out = {}
     for r in radii:
         c = d2 <= r * r
         out[f"dq{r}"] = np.bitwise_or.reduce(np.where(c, dqv, 0), axis=1)
         s = np.min(np.where(c, sv, np.inf), axis=1)
         out[f"ps{r}"] = np.where(np.isinf(s), np.nan, s)
+        if chisq is not None:
+            m = np.max(np.where(c, cv, -np.inf), axis=1)
+            out[f"chi{r}"] = np.where(np.isinf(m), np.nan, m).astype(np.float32)
+    return out
+
+
+def hit_labels(events, x, y, sign) -> dict:
+    """Whether a single-exposure event of the given sign lies within :data:`HIT_R_PX` of each position, and
+    the distance in pixels to the nearest one (NaN beyond). ``events`` holds ``sign``, ``x``, ``y`` arrays
+    of one exposure; ``sign`` is +1 or -1 per position."""
+    from scipy.spatial import cKDTree
+    x, y, sign = np.asarray(x, float), np.asarray(y, float), np.asarray(sign)
+    sep = np.full(len(x), np.nan)
+    es, ex, ey = (np.asarray(events[k]) for k in ("sign", "x", "y"))
+    for sg in (1, -1):
+        m, e = sign == sg, es == sg
+        if m.any() and e.any():
+            dist, _ = cKDTree(np.c_[ex[e], ey[e]].astype(float)).query(np.c_[x[m], y[m]],
+                                                                       distance_upper_bound=HIT_R_PX)
+            sep[m] = np.where(np.isfinite(dist), dist, np.nan)
+    return dict(hit=np.isfinite(sep), hit_sep_px=sep)
+
+
+def footprint_labels(maps: dict, x, y) -> dict:
+    """Each footprint kind's map at the pixel holding each position (False off the array)."""
+    xi = np.floor(np.asarray(x, float) + 0.5).astype(int)
+    yi = np.floor(np.asarray(y, float) + 0.5).astype(int)
+    ny, nx = maps[FOOTPRINT_KINDS[0]].shape
+    on = (xi >= 0) & (xi < nx) & (yi >= 0) & (yi < ny)
+    out = {}
+    for k in FOOTPRINT_KINDS:
+        v = np.zeros(len(xi), bool)
+        v[on] = maps[k][yi[on], xi[on]]
+        out[k] = v
     return out
 
 
@@ -358,8 +432,16 @@ def attribute_image(im: dict, ctx: dict):
     s3 = boto3.client("s3", region_name=os.environ.get("AWS_DEFAULT_REGION", "us-east-1"))
     work = ctx["workdir"]
     src_root = ctx["source_root"]
-    z = fetch_asdf(s3, f"{src_root}{im['stem']}_cal.asdf", ["dq"], work)
-    dq, wcs = z["dq"], z["wcs"]
+    z = fetch_asdf(s3, f"{src_root}{im['stem']}_cal.asdf", ["dq", "chisq"], work)
+    dq, chisq, wcs = z["dq"], z["chisq"], z["wcs"]
+    events = maps = None
+    if ctx.get("hits"):
+        import pyarrow.parquet as pq
+        events = pq.read_table(os.path.join(ctx["hits"], f"WFI{im['sca']:02d}.parquet"), columns=["sign", "x", "y"],
+                               filters=[("exposure", "=", im["stem"])]).to_pydict()
+    if ctx.get("footprints"):
+        with np.load(os.path.join(ctx["footprints"], f"{im['stem']}.npz")) as fz:
+            maps = {k: np.unpackbits(fz[k], count=N * N).reshape(N, N).astype(bool) for k in FOOTPRINT_KINDS}
     t0 = im["dateobs"].timestamp()
     since = np.full(N * N, np.inf, dtype=np.float32)
     preds = []
@@ -398,9 +480,19 @@ def attribute_image(im: dict, ctx: dict):
         trees[tag] = cKDTree(b - 1)
         info[f"n_{tag}_sources"] = len(b)
 
-    def label_positions(x, y):
+    def label_positions(x, y, sign=None):
+        """Labels at (x, y); ``sign`` +1 or -1 per position, or None for the control, which gets the hit
+        label for both signs (``hit_pos``, ``hit_neg``)."""
         xy = np.c_[x, y]
-        out = core_values(dq, since, x, y)
+        out = core_values(dq, since, x, y, chisq=chisq)
+        if events is not None:
+            if sign is None:
+                for tag, sg in (("pos", 1), ("neg", -1)):
+                    out[f"hit_{tag}"] = hit_labels(events, x, y, np.full(len(x), sg))["hit"]
+            else:
+                out.update(hit_labels(events, x, y, sign))
+        if maps is not None:
+            out.update(footprint_labels(maps, x, y))
         dg, jg = nearest(tree_g, xy, len(gi))
         db, _ = nearest(tree_b, xy, len(gb))
         dk, _ = nearest(tree_k, xy, len(kf))
@@ -419,7 +511,7 @@ def attribute_image(im: dict, ctx: dict):
         x0, y0 = cat["xwin"] - 1, cat["ywin"] - 1
         sx, sy = wcs.world_to_pixel_values(cat["ra"], cat["dec"])
         info[f"sky_pix_p95_{sign}"] = float(np.nanpercentile(np.hypot(sx - x0, sy - y0), 95)) if n else None
-        lab = label_positions(x0, y0)
+        lab = label_positions(x0, y0, np.full(n, 1 if sign else -1))
         num = cat["num"].astype(int)
         xsid = np.array([ctx["xs"].get((im["job"], k, sign), -1) for k in num])
         npk = np.array([ctx["pk"].get((im["job"], s), 0) if s >= 0 else 0 for s in xsid])
@@ -432,6 +524,11 @@ def attribute_image(im: dict, ctx: dict):
             fwhm=cat["fwhm"], cls=cat["cls"], in_xs=xsid >= 0, xsid=xsid, n_packets=npk,
             set_passes=bool(info["passes"]), **lab)))
     det = pd.concat(frames, ignore_index=True)
+    if events is not None:
+        info["n_hits"] = int((np.asarray(events["sign"]) == 1).sum())
+        info["n_dips"] = int((np.asarray(events["sign"]) == -1).sum())
+    if maps is not None:
+        info.update({f"{k}_fraction": float(maps[k].mean()) for k in FOOTPRINT_KINDS})
     info["n_xsources"] = int(det["in_xs"].sum())
     info["n_alerts"] = int(det["n_packets"].sum())
 
@@ -463,28 +560,40 @@ def _worker(args):
 
 # ---------------------------------------------------------------- tables
 
-def cause_table(det, r: int, chance=None) -> str:
-    """The cause table at core radius ``r``: rows of primary causes and their splits, columns by visit."""
-    visits = list(dict.fromkeys(det.sort_values("expid")["visit"]))
+ALERT_NOTE = ("Alerts are censored by the packet cap of 2,000 a set, so a share of alerts is a share of the "
+              "alerts the cap let through, not of what would have been sent.")
+
+
+def _arrays(det):
+    return dict(n=len(det), inxs=det["in_xs"].to_numpy(), alert=det["n_packets"].to_numpy() > 0,
+                passed=det["set_passes"].to_numpy(), vis=det["visit"].to_numpy(), g=det["gaia_g"].to_numpy(),
+                pos=det["pos"].to_numpy() == 1)
+
+
+def _visits(det):
+    return list(dict.fromkeys(det.sort_values("expid")["visit"]))
+
+
+def cause_table(det, r: int) -> str:
+    """The cause table at core radius ``r``: rows of primary causes and their splits, then the labels
+    whatever their precedence; columns by visit, with shares of raw detections and of alerts."""
+    visits = _visits(det)
+    a = _arrays(det)
     lab = labels(det, r)
     p = primary(lab)
-    n = len(det)
-    inxs = det["in_xs"].to_numpy()
-    alert = det["n_packets"].to_numpy() > 0
-    passed = det["set_passes"].to_numpy()
-    vis = det["visit"].to_numpy()
-    g = det["gaia_g"].to_numpy()
+    n_alert = int(a["alert"].sum())
 
     def row(name, m):
-        c = [int((m & (vis == v)).sum()) for v in visits]
-        t = int(m.sum())
-        return (f"| {name} | " + " | ".join(f"{v:,}" for v in c) + f" | {t:,} | {100 * t / n:.1f} % | "
-                f"{int((m & inxs).sum()):,} | {int((m & alert).sum()):,} | {int((m & alert & passed).sum()):,} |")
+        c = [int((m & (a["vis"] == v)).sum()) for v in visits]
+        t, al = int(m.sum()), int((m & a["alert"]).sum())
+        return (f"| {name} | " + " | ".join(f"{v:,}" for v in c) + f" | {t:,} | {100 * t / max(a['n'], 1):.1f} % | "
+                f"{int((m & a['inxs']).sum()):,} | {al:,} | {100 * al / max(n_alert, 1):.1f} % | "
+                f"{int((m & a['alert'] & a['passed']).sum()):,} |")
 
-    out = [f"| cause | {' | '.join(visits)} | total | share | in xsources | alerts | alerts in passed sets |",
-           "|" + "---|" * (len(visits) + 6),
-           row("all raw detections", np.ones(n, bool)),
-           row("positive", det["pos"].to_numpy() == 1), row("negative", det["pos"].to_numpy() == 0)]
+    out = [f"| cause | {' | '.join(visits)} | total | share of raw | in xsources | alerts | share of alerts "
+           "| alerts in passed sets |",
+           "|" + "---|" * (len(visits) + 7),
+           row("all raw detections", np.ones(a["n"], bool)), row("positive", a["pos"]), row("negative", ~a["pos"])]
     for c in CAUSES:
         out.append(row(CAUSE_NAMES[c], p[c]))
         if c == "l2":
@@ -492,25 +601,117 @@ def cause_table(det, r: int, chance=None) -> str:
                 out.append(row(f"  of which {k}", p["l2"] & m))
         if c == "star":
             out.append(row('  of which bright (G < 17 within 3")', p["star"] & lab["bright"]))
-            out.append(row('  of which other (any within 1")', p["star"] & ~lab["bright"] & (g >= BRIGHT_G)))
+            out.append(row('  of which other (any within 1")', p["star"] & ~lab["bright"] & (a["g"] >= BRIGHT_G)))
+        if c == "footprint":
+            for k in FOOTPRINT_KINDS:
+                out.append(row(f"  carrying {k} (not exclusive)", p["footprint"] & lab[k]))
+    out.append(row("label: single-exposure hit, any precedence", lab["hit"]))
+    out.append(row("label: L2 chisq > 10 in core", lab["chisq"]))
+    out.append(row("label: bright star's footprint, any precedence", lab["footprint"]))
+    for k in FOOTPRINT_KINDS:
+        out.append(row(f"  label: {k}", lab[k]))
+    out.append(row("hit and chisq > 10", lab["hit"] & lab["chisq"]))
+    out.append(row("hit, not chisq > 10", lab["hit"] & ~lab["chisq"]))
+    out.append(row("chisq > 10, not hit", ~lab["hit"] & lab["chisq"]))
+    out.append(row("neither hit nor chisq > 10", ~lab["hit"] & ~lab["chisq"]))
     return "\n".join(out)
 
 
+def _control_labels(rnd, r: int, sign: int) -> dict:
+    """The control's labels read as if every position were a detection of ``sign``."""
+    d = {k: rnd[k].to_numpy() for k in rnd.columns}
+    key = "hit_pos" if sign == 1 else "hit_neg"
+    if key in d:
+        d["hit"] = d[key]
+    lab = labels(d, r)
+    lab.update({f"primary {c}": v for c, v in primary(lab).items()})
+    return lab
+
+
+CHANCE_ROWS = ([f"primary {c}" for c in CAUSES] + ["hit", "chisq", "footprint"] + list(FOOTPRINT_KINDS)
+               + ["l2", "star", "bright", "persist"])
+CHANCE_NAMES = dict({f"primary {c}": CAUSE_NAMES[c] for c in CAUSES}, hit="label: single-exposure hit",
+                    chisq="label: L2 chisq > 10 in core", footprint="label: bright star's footprint",
+                    halo="label: halo", spike="label: spike", ghost="label: ghost", l2="label: L2 flag in core",
+                    star="label: Gaia star", bright='label: G < 17 within 3"', persist="label: persistence candidate")
+
+
 def chance_table(det, rnd, r: int) -> str:
-    """Observed primary causes against the count expected on the uniform control, image by image."""
-    po, pr = primary(labels(det, r)), primary(labels(rnd, r))
+    """Each class observed against the uniform control, image by image and sign by sign: the share of raw
+    detections (by visit and in all) and of alerts, each beside the share expected by chance."""
+    visits = _visits(det)
+    a = _arrays(det)
+    lab = labels(det, r)
+    lab.update({f"primary {c}": v for c, v in primary(lab).items()})
     key_o = det["expid"].to_numpy() * 100 + det["sca"].to_numpy()
     key_r = rnd["expid"].to_numpy() * 100 + rnd["sca"].to_numpy()
-    imgs, n_o = np.unique(key_o, return_counts=True)
-    _, n_r = np.unique(key_r, return_counts=True)
-    out = ["| cause | observed | expected by chance | ratio |", "|---|---|---|---|"]
-    _, inv = np.unique(key_r, return_inverse=True)
-    for c in CAUSES:
-        frac = np.bincount(inv, weights=pr[c], minlength=len(imgs)) / n_r
-        e = float((frac * n_o).sum())
-        o = int(po[c].sum())
+    imgs, inv_r = np.unique(key_r, return_inverse=True)
+    n_r = np.bincount(inv_r, minlength=len(imgs))
+    inv_o = np.searchsorted(imgs, key_o)
+    ctl = {s: _control_labels(rnd, r, s) for s in (1, -1)}
+    sgn = np.where(a["pos"], 1, -1)
+
+    def expected(cls, m):
+        """Expected count of ``cls`` among the detections ``m``: each detection weighted by the share of its
+        own image's control positions in the class, read with its sign."""
+        e = 0.0
+        for s in (1, -1):
+            frac = np.bincount(inv_r, weights=ctl[s][cls], minlength=len(imgs)) / n_r
+            sel = m & (sgn == s)
+            e += float(frac[inv_o[sel]].sum())
+        return e
+
+    head = ("| class | " + " | ".join(f"{v}: share of raw (chance)" for v in visits)
+            + " | all: observed | share of raw (chance) | ratio | alerts | share of alerts (chance) |")
+    out = [head, "|" + "---|" * (len(visits) + 6)]
+    n_alert = max(int(a["alert"].sum()), 1)
+    for cls in CHANCE_ROWS:
+        v = np.asarray(lab[cls], bool)
+        cells = []
+        for vi in visits:
+            mv = a["vis"] == vi
+            nv = max(int(mv.sum()), 1)
+            cells.append(f"{100 * (v & mv).sum() / nv:.1f} % ({100 * expected(cls, mv) / nv:.1f} %)")
+        o, e = int(v.sum()), expected(cls, np.ones(a["n"], bool))
+        oa, ea = int((v & a["alert"]).sum()), expected(cls, a["alert"])
         ratio = f"{o / e:.2f}" if e else "n/a"
-        out.append(f"| {CAUSE_NAMES[c]} | {o:,} | {e:,.0f} | {ratio} |")
+        out.append(f"| {CHANCE_NAMES[cls]} | " + " | ".join(cells)
+                   + f" | {o:,} | {100 * o / max(a['n'], 1):.1f} % ({100 * e / max(a['n'], 1):.1f} %) | {ratio} | "
+                   f"{oa:,} | {100 * oa / n_alert:.1f} % ({100 * ea / n_alert:.1f} %) |")
+    return "\n".join(out)
+
+
+FIRST_CAUSES = ("l2", "persist", "star", "known", "unexplained")
+
+
+def first_primary(lab: dict) -> dict:
+    """The first count's primary cause (no hit, no footprint), for the cross table."""
+    return primary(dict(lab, hit=np.zeros_like(lab["l2"]), footprint=np.zeros_like(lab["l2"])))
+
+
+def cross_table(det, r: int) -> str:
+    """The first count's primary cause against the new labels: how much of each old row the hit, the
+    footprint and chisq > 10 account for, of raw detections and of alerts."""
+    a = _arrays(det)
+    lab = labels(det, r)
+    old = first_primary(lab)
+    kinds = l2_kinds(det[f"dq{r}"])
+    rows = [(CAUSE_NAMES[c].split(". ", 1)[1], old[c]) for c in FIRST_CAUSES]
+    rows.insert(1, ("  of which JUMP_DET (not saturated)", old["l2"] & kinds["JUMP_DET (not saturated)"]))
+    rows.insert(4, ('  of which bright (G < 17 within 3")', old["star"] & lab["bright"]))
+    rows.insert(5, ('  of which other (any within 1")', old["star"] & ~lab["bright"] & (a["g"] >= BRIGHT_G)))
+    rows.append(("all", np.ones(a["n"], bool)))
+    cols = [("hit", lab["hit"]), ("footprint", lab["footprint"]), ("hit or footprint", lab["hit"] | lab["footprint"]),
+            ("chisq > 10", lab["chisq"])]
+    out = ["| first count's primary cause | raw | " + " | ".join(f"with {c}" for c, _ in cols)
+           + " | alerts | " + " | ".join(f"alerts with {c}" for c, _ in cols) + " |",
+           "|" + "---|" * (3 + 2 * len(cols))]
+    for name, m in rows:
+        n, na = int(m.sum()), int((m & a["alert"]).sum())
+        cr = [f"{int((m & v).sum()):,} ({100 * (m & v).sum() / max(n, 1):.1f} %)" for _, v in cols]
+        ca = [f"{int((m & v & a['alert']).sum()):,} ({100 * (m & v & a['alert']).sum() / max(na, 1):.1f} %)"
+              for _, v in cols]
+        out.append(f"| {name} | {n:,} | " + " | ".join(cr) + f" | {na:,} | " + " | ".join(ca) + " |")
     return "\n".join(out)
 
 
@@ -518,10 +719,13 @@ def write_tables(outdir: Path):
     import pandas as pd
     det = pd.read_parquet(outdir / "detections.parquet")
     rnd = pd.read_parquet(outdir / "random.parquet")
-    parts = [f"Images: {det.groupby(['expid', 'sca']).ngroups}; raw detections: {len(det):,}\n"]
+    parts = [f"Images: {det.groupby(['expid', 'sca']).ngroups}; raw detections: {len(det):,}\n", ALERT_NOTE, ""]
     for r in RADII:
         parts += [f"## Primary cause, core radius {r} px\n", cause_table(det, r), "",
-                  f"Against chance (uniform control), core radius {r} px:\n", chance_table(det, rnd, r), ""]
+                  f"Against chance (uniform control, read with each detection's sign), core radius {r} px. "
+                  + ALERT_NOTE + "\n", chance_table(det, rnd, r), "",
+                  f"The first count's primary cause against the new labels, core radius {r} px. "
+                  + ALERT_NOTE + "\n", cross_table(det, r), ""]
     (outdir / "table.md").write_text("\n".join(parts) + "\n")
 
 
@@ -536,6 +740,8 @@ def main(argv=None):
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--catalog-stem", default="sfftdiffimage_masked",
                     help="the raw difference catalogues' name in diff/ (default: SFFT's)")
+    ap.add_argument("--hits", help="directory of single-exposure events, WFI<nn>.parquet (adds the hit label)")
+    ap.add_argument("--footprints", help="directory of footprint maps, <stem>.npz (adds the footprint labels)")
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--tables-only", action="store_true")
     a = ap.parse_args(argv)
@@ -557,7 +763,7 @@ def main(argv=None):
     (work / "sat").mkdir(parents=True, exist_ok=True)
     ctx = dict(workdir=str(work), satcache=str(work / "sat"), source_root=db["settings"]["intake"]["source_root"],
                gate_mask=int(db["settings"]["gate"]["fatal_infobitssci_bit_mask"]), near=near, xs=db["xs"],
-               pk=db["pk"], gaia=read_gaia(a.gaia), known=read_known(a.known), catalog_stem=a.catalog_stem,
+               pk=db["pk"], gaia=read_gaia(a.gaia), hits=a.hits, footprints=a.footprints, known=read_known(a.known), catalog_stem=a.catalog_stem,
                source_catalogs={"sci": "bkg_subbed_science_image_scigainmatchsexcat.txt",
                                 "ref": "awaicgen_output_mosaic_image_resampled_refgainmatchsexcat.txt"})
     images = sorted(db["images"], key=lambda im: (im["sca"], im["dateobs"]))

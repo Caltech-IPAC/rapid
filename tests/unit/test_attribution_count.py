@@ -39,12 +39,54 @@ def test_labels_apply_the_first_counts_radii():
 
 
 def test_primary_is_the_highest_label_in_precedence_and_exactly_one():
-    t, f = True, False
-    lab = dict(l2=np.array([t, f, f, f, f]), persist=np.array([t, t, f, f, f]), star=np.array([t, t, t, f, f]),
-               known=np.array([t, t, t, t, f]))
+    n = len(ac.CAUSES)
+    # position i carries every cause from precedence i down, so its primary is cause i
+    lab = {c: np.array([j <= i for j in range(n)]) for i, c in enumerate(ac.CAUSES[:-1])}
     p = ac.primary(lab)
-    assert [k for i in range(5) for k in ac.CAUSES if p[k][i]] == ["l2", "persist", "star", "known", "unexplained"]
+    assert [k for i in range(n) for k in ac.CAUSES if p[k][i]] == list(ac.CAUSES)
+    assert list(ac.CAUSES) == ["l2", "hit", "persist", "star", "known", "footprint", "unexplained"]
     assert (sum(p[k].astype(int) for k in ac.CAUSES) == 1).all()
+
+
+def test_without_the_new_inputs_the_new_labels_are_empty_and_the_primary_is_the_first_counts():
+    d = dict(dq1=[0, 4], ps1=[np.nan, np.nan], gaia_sep=[np.nan, np.nan], bright_sep=[np.nan, np.nan],
+             known_sep=[np.nan, np.nan])
+    lab = ac.labels(d, 1)
+    assert not lab["hit"].any() and not lab["footprint"].any() and not lab["chisq"].any()
+    p = ac.primary(lab)
+    assert p["unexplained"].tolist() == [True, False] and p["l2"].tolist() == [False, True]
+
+
+def test_hit_label_needs_an_event_of_the_detections_own_sign_within_1p5_px():
+    ev = dict(sign=np.array([1, -1, 1]), x=np.array([10, 30, 50]), y=np.array([10, 30, 50]))
+    x = np.array([11.0, 30.0, 30.0, 51.2, 51.0])
+    y = np.array([11.0, 30.0, 30.0, 50.0, 51.2])
+    sign = np.array([1, -1, 1, 1, 1])
+    h = ac.hit_labels(ev, x, y, sign)
+    # 1.41 px: hit; dip under a negative: hit; dip under a positive: none; 1.2 px: hit; 1.56 px: none
+    assert h["hit"].tolist() == [True, True, False, True, False]
+
+
+def test_footprint_labels_read_each_map_at_the_pixel_holding_the_position():
+    maps = {k: np.zeros((8, 8), bool) for k in ac.FOOTPRINT_KINDS}
+    maps["halo"][2, 5] = True            # row 2, column 5
+    maps["ghost"][2, 5] = True
+    f = ac.footprint_labels(maps, np.array([5.4, 4.4, 5.0, 9.0]), np.array([1.6, 2.0, 2.0, 2.0]))
+    assert f["halo"].tolist() == [True, False, True, False] and f["ghost"].tolist() == [True, False, True, False]
+    assert not f["spike"].any()
+
+
+def test_chisq_label_is_the_largest_finite_chisq_in_the_core_above_10():
+    dq = np.zeros((20, 20), np.uint32)
+    since = np.full((20, 20), np.inf, np.float32)
+    chisq = np.ones((20, 20), np.float32)
+    chisq[10, 12] = 50.0                # 2 px away: in the 3 px core only
+    chisq[10, 10] = np.nan              # the centre unmeasured
+    v = ac.core_values(dq, since, np.array([10.0]), np.array([10.0]), chisq=chisq)
+    assert v["chi1"].tolist() == [1.0] and v["chi3"].tolist() == [50.0]
+    d = dict(dq1=[0], ps1=[np.nan], gaia_sep=[np.nan], bright_sep=[np.nan], known_sep=[np.nan], chi1=v["chi1"],
+             dq3=[0], ps3=[np.nan], chi3=v["chi3"])
+    assert ac.labels(d, 1)["chisq"].tolist() == [False] and ac.labels(d, 3)["chisq"].tolist() == [True]
 
 
 def test_l2_kinds_are_exclusive_in_the_first_counts_order():
