@@ -1,0 +1,214 @@
+"""The duties of ``rapidpipe.vpo``: one shape for every duty, a pause that is recorded, and the catalogue."""
+
+from __future__ import annotations
+
+import datetime
+import json
+
+import pytest
+
+from rapidpipe import vpo
+from rapidpipe.cli import main as cli
+from rapidpipe.exitcodes import ExitCode
+from rapidpipe.vpo import catalogue
+from rapidpipe.vpo.store import Store
+
+
+def _duty(work):
+    return vpo.Duty("thing", "supply", "a thing", 3600, work)
+
+
+def test_a_pass_runs_the_work_and_records_its_line(tmp_path):
+    store = Store(str(tmp_path))
+    line = vpo.run_pass(store, _duty(lambda store, dry: {"made": 3}))
+    assert line["state"] == "ok" and line["did"] == {"made": 3}
+    assert vpo.state(store, "thing")["last"] == line
+
+
+def test_a_paused_duty_does_no_work_and_says_who_paused_it_and_why(tmp_path):
+    store, calls = Store(str(tmp_path)), []
+    duty = _duty(lambda store, dry: calls.append(1) or {})
+    worked = vpo.run_pass(store, duty)
+    calls.clear()
+    vpo.pause(store, "thing", "ben", "the SOC is reprocessing")
+    line = vpo.run_pass(store, duty)
+    assert line["state"] == "paused" and not calls
+    assert vpo.state(store, "thing")["last"] == worked  # the last work done stays on show
+    assert (line["paused"]["who"], line["paused"]["why"]) == ("ben", "the SOC is reprocessing")
+    vpo.resume(store, "thing")
+    assert vpo.run_pass(store, duty)["state"] == "ok" and calls
+
+
+def test_a_failed_pass_reports_its_error_and_keeps_the_pause_record(tmp_path):
+    store = Store(str(tmp_path))
+
+    def work(store, dry):
+        raise RuntimeError("the search ended early")
+
+    line = vpo.run_pass(store, _duty(work))
+    assert line["state"] == "failed" and line["error"] == "the search ended early"
+    assert vpo.state(store, "thing")["pause"] is None
+
+
+def test_a_dry_pass_is_not_recorded(tmp_path):
+    store = Store(str(tmp_path))
+    line = vpo.run_pass(store, _duty(lambda store, dry: {"would": dry}), dry=True)
+    assert line["state"] == "dry" and line["did"] == {"would": True}
+    assert vpo.state(store, "thing")["last"] is None
+
+
+@pytest.fixture
+def one_duty(monkeypatch):
+    """The duties replaced by one, ``thing``, whose work the test sets through ``result``."""
+    result = {"error": None}
+
+    def work(store, dry):
+        if result["error"]:
+            raise RuntimeError(result["error"])
+        return {}
+
+    monkeypatch.setattr(vpo, "DUTIES", {"thing": _duty(work)})
+    return result
+
+
+def test_a_duty_is_due_when_new_and_again_an_interval_after_its_last_pass(tmp_path, one_duty, monkeypatch):
+    store = Store(str(tmp_path))
+    assert vpo.due(store, ["supply"], "2026-12-20T00:00:00Z")["due"] == ["thing"]
+    monkeypatch.setattr(vpo, "_now", lambda: "2026-12-20T00:00:30Z")
+    vpo.run_pass(store, vpo.DUTIES["thing"])
+    assert vpo.due(store, ["supply"], "2026-12-20T00:59:00Z")["due"] == []
+    assert vpo.due(store, ["supply"], "2026-12-20T01:00:30Z")["due"] == ["thing"]
+
+
+def test_a_duty_outside_the_environments_groups_is_never_due(tmp_path, one_duty):
+    line = vpo.due(Store(str(tmp_path)), ["plan"], "2026-12-20T00:00:00Z")
+    assert line["due"] == [] and not list(tmp_path.iterdir())
+
+
+def test_a_duty_that_keeps_failing_needs_attention_after_three_intervals_and_not_before(tmp_path, one_duty, monkeypatch):
+    store, duty = Store(str(tmp_path)), None
+    one_duty["error"] = "the site is down"
+    for hour in range(4):
+        monkeypatch.setattr(vpo, "_now", lambda hour=hour: f"2026-12-20T0{hour}:00:00Z")
+        vpo.run_pass(store, vpo.DUTIES["thing"])
+        line = vpo.due(store, ["supply"], f"2026-12-20T0{hour}:01:00Z")
+        assert line["attention"] == (["thing"] if hour == 3 else [])
+    one_duty["error"] = None
+    vpo.run_pass(store, vpo.DUTIES["thing"])
+    assert vpo.due(store, ["supply"], "2026-12-20T03:02:00Z")["attention"] == []
+
+
+def test_a_duty_with_no_working_pass_in_three_intervals_needs_attention_even_if_it_never_ran(tmp_path, one_duty):
+    store = Store(str(tmp_path))
+    assert vpo.due(store, ["supply"], "2026-12-20T00:00:00Z")["attention"] == []
+    assert vpo.due(store, ["supply"], "2026-12-20T02:59:00Z")["attention"] == []
+    assert vpo.due(store, ["supply"], "2026-12-20T03:01:00Z")["attention"] == ["thing"]
+
+
+def test_a_paused_duty_is_neither_due_nor_in_need_of_attention(tmp_path, one_duty):
+    store = Store(str(tmp_path))
+    vpo.due(store, ["supply"], "2026-12-20T00:00:00Z")
+    vpo.pause(store, "thing", "ben", "holiday")
+    line = vpo.due(store, ["supply"], "2026-12-21T00:00:00Z")
+    assert (line["due"], line["attention"], line["paused"]) == ([], [], ["thing"])
+
+
+def test_every_duty_names_a_known_group():
+    assert all(d.group in vpo.GROUPS for d in vpo.DUTIES.values())
+
+
+def test_the_command_pauses_a_group_and_a_paused_run_exits_0(tmp_path, capsys):
+    root = ["--root", str(tmp_path)]
+    assert cli.main(["vpo", "pause", "supply", "--why", "testing", *root]) == ExitCode.SUCCESS
+    assert cli.main(["vpo", "run", "catalogue", *root]) == ExitCode.SUCCESS
+    assert json.loads(capsys.readouterr().out.splitlines()[-1])["state"] == "paused"
+    assert cli.main(["vpo", "status", *root]) == ExitCode.SUCCESS
+    assert "paused" in capsys.readouterr().out
+    assert cli.main(["vpo", "due", "--groups", "supply", *root]) == ExitCode.SUCCESS
+    assert json.loads(capsys.readouterr().out)["paused"] == ["catalogue"]
+    assert cli.main(["vpo", "due", "--groups", "intake", *root]) == ExitCode.USAGE
+
+
+class _Soc:
+    """A stand-in for the site and the search: one program, and the search rows it is given."""
+
+    def __init__(self, rows):
+        self.rows, self.stamp = rows, 0
+
+    def fetch(self, url, data=None, timeout=0):
+        if url.startswith(catalogue.SEARCH):
+            body = json.loads(data)
+            detector = [c["detector"] for c in body["conditions"] if "detector" in c][0]
+            rows = [r for r in self.rows if r["detector"] == detector]
+            return 200, json.dumps({"results": rows[body["offset"]:], "totalResults": len(rows)}).encode()
+        if "program=1400" not in url and "/apt/1400/" not in url:
+            return 200, catalogue.ABSENT
+        if "/download/" in url:
+            return 200, b"<RomanProgram/>"
+        self.stamp += 1  # the site stamps each page with the time it made it
+        return 200, (f"<h5>Sat Dec 19 23:00:{self.stamp:02d} EST 2026</h5><h1>CCS/HLWA 1400</h1>"
+                     '<table id="visits1"><tr><td>1400.1.142.22</td><td>1</td><td>142</td><td>22</td><td>Executed</td>'
+                     "<td>T</td><td>WFI_IMAGING</td><td>2.42</td><td>Dec 17, 2026 00:51:09</td><td>Dec 17, 2026 03:12:44</td></tr></table>").encode()
+
+
+def _row(name, levels, filedate):
+    return {"fileSetName": name, "detector": "WFI01", "productLevel": levels, "filedate": filedate, "program": 1400,
+            "execution_plan": 1, "pass": 142, "segment": 22, "exposure_start_time": "2026-12-17T00:51:12.8960000",
+            "exposure_end_time": "2026-12-17T00:53:03.5820000", "visit_start_time": "2026-12-17T00:24:12.6380000"}
+
+
+@pytest.fixture
+def soc(monkeypatch):
+    soc = _Soc([_row("r1_0001_wfi01_f158", "1", "2026-12-17T01:00:00.0000000")])
+    monkeypatch.setattr(catalogue, "fetch", soc.fetch)
+    monkeypatch.setattr(catalogue, "FIRST_RANGE", range(1399, 1402))
+    clock = iter(datetime.datetime(2026, 12, 20, hour, tzinfo=datetime.timezone.utc) for hour in range(24))
+    monkeypatch.setattr(catalogue, "_now", lambda: next(clock))  # each pass an hour after the last
+    return soc
+
+
+def test_a_second_pass_with_nothing_changed_stores_no_new_page_or_version(tmp_path, soc):
+    store = Store(str(tmp_path))
+    first = catalogue.work(store, dry=False)
+    assert (first["programs"], first["pages_new"], first["file_sets"]) == (1, 4, 1)
+    pages = [k for k in store.keys("") if k.startswith(("site/", "apt/"))]
+    second = catalogue.work(store, dry=False)
+    assert (second["pages_new"], second["new_versions"]) == (0, 0)
+    assert [k for k in store.keys("") if k.startswith(("site/", "apt/"))] == pages
+
+
+def test_a_file_set_that_gains_l2_is_a_new_version_stamped_with_the_poll_that_saw_it(tmp_path, soc):
+    import pandas as pd
+
+    store = Store(str(tmp_path))
+    catalogue.work(store, dry=False)
+    soc.rows = [_row("r1_0001_wfi01_f158", "1, 2", "2026-12-17T10:49:30.5280000")]
+    did = catalogue.work(store, dry=False)
+    assert (did["new_versions"], did["file_sets"], did["with_l2"]) == (1, 1, 1)
+    table = pd.read_parquet(tmp_path / "tables" / "exposures.parquet")
+    old, new = table[~table.current].iloc[0], table[table.current].iloc[0]
+    assert pd.isna(old.first_seen) and not pd.isna(new.first_seen)
+    assert new.l2_hours == pytest.approx(9.94, abs=0.01) and pd.isna(old.l2_hours)
+
+
+def test_a_dry_pass_fetches_nothing(tmp_path, monkeypatch):
+    monkeypatch.setattr(catalogue, "fetch", lambda *a, **k: pytest.fail("a dry pass fetched"))
+    did = catalogue.work(Store(str(tmp_path)), dry=True)
+    assert did["first"] is True and not list(tmp_path.iterdir())
+
+
+def test_a_search_that_ends_early_fails_the_pass_and_records_no_poll(tmp_path, soc, monkeypatch):
+    real = soc.fetch
+
+    def short(url, data=None, timeout=0):
+        status, body = real(url, data, timeout)
+        if url.startswith(catalogue.SEARCH) and b"WFI01" in data:
+            reply = json.loads(body)
+            reply["totalResults"] += 5
+            body = json.dumps(reply).encode()
+        return status, body
+
+    monkeypatch.setattr(catalogue, "fetch", short)
+    line = vpo.run_pass(Store(str(tmp_path)), vpo.DUTIES["catalogue"])
+    assert line["state"] == "failed" and "ended early" in line["error"]
+    assert not (tmp_path / "poll").exists()

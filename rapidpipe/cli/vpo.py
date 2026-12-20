@@ -1,4 +1,15 @@
-"""``rapidpipe vpo run``: the resident planner, of which the held pass is built.
+"""``rapidpipe vpo``: the duties of regular operations (``rapidpipe.vpo``), and the older resident command.
+
+``vpo due`` is the deployment's question, asked every minute: one line of JSON naming the duties of
+the environment's groups (``--groups`` or ``RAPIDPIPE_VPO_GROUPS``, a comma list; none by default)
+to start now, those needing attention (three intervals without a pass that worked) and those paused. ``vpo status`` lists every duty with its
+condition and last pass; ``vpo show DUTY`` says what one keeps
+up to date and prints its recorded state; ``vpo run DUTY [--dry]`` makes one pass and prints its
+line; ``vpo pause DUTY --why TEXT`` and ``vpo resume DUTY`` record or lift a pause (a group's name
+stands for its duties). Their store is ``--root`` or ``RAPIDPIPE_VPO_ROOT``, a directory or an
+S3 prefix. ``run`` exits 0 for a pass that is ok, paused or dry and 1 for one that failed.
+
+``vpo run --hold`` with no duty is the resident planner, of which the held pass is built.
 
 The VPO is to admit arriving L2 files and carry the live run forward with no
 person in the path; its design is the ``rapid_docs`` operations page's. What
@@ -12,7 +23,9 @@ submits nothing and prints one line. Without ``--hold`` the command exits 69
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
+import os
 import signal
 import threading
 import time
@@ -22,15 +35,19 @@ import psycopg2
 
 from rapidpipe.db.connection import ConnectionUnavailable, connect
 from rapidpipe.exitcodes import CommandExit, ExitCode
+from rapidpipe.vpo import DUTIES, GROUPS, due, health, pause, resume, run_pass, state
+from rapidpipe.vpo.store import Store
 
 
 def add_parser(subparsers: Any) -> None:
     """Declare ``vpo`` and its one verb, ``run``, on ``rapidpipe``'s parser."""
     vpo = subparsers.add_parser(
-        "vpo", help="The resident planner; its held pass is built.",
-        description="The VPO is the resident planner of the live run. One verb, 'run': the deployment's "
-                    "service starts and stops it, and this command holds no start, stop or status of its "
-                    "own.")
+        "vpo", help="Regular operations: the duties, and the resident planner's held pass.",
+        description="The VPO is RAPID's regular operations: a group of small duties, each of which keeps "
+                    "one thing up to date. 'status' lists them, 'show' describes one, 'run DUTY' makes one "
+                    "pass, and 'pause' and 'resume' stop and restart one without touching the others. "
+                    "'run --hold' with no duty is the older resident planner, which the deployment's "
+                    "service starts and stops.")
     vpo.set_defaults(group_parser=vpo)
     verbs = vpo.add_subparsers(dest="verb")
     run = verbs.add_parser(
@@ -45,6 +62,24 @@ def add_parser(subparsers: Any) -> None:
                     "next interval; when none has reached it for --patience seconds the command exits "
                     "75, so the service that runs it restarts it and its failure is told. Without "
                     "--hold the command exits 69 before its first pass: admission is not built.")
+    run.add_argument("duty", nargs="?", choices=sorted(DUTIES), help="Make one pass of this duty and print its line.")
+    run.add_argument("--dry", action="store_true", help="With a duty: say what the pass would do and change nothing.")
+    run.add_argument("--root", help="With a duty: the duties' store (default RAPIDPIPE_VPO_ROOT).")
+    for verb, text in (("status", "List every duty: group, state, its last pass and what that pass did."),
+                       ("show", "Say what a duty keeps up to date and print its recorded state as JSON."),
+                       ("pause", "Record a pause: the duty's passes do no work until it is resumed."),
+                       ("resume", "Lift a pause."),
+                       ("due", "Name the duties to start now and those needing attention, as one line of JSON.")):
+        sub = verbs.add_parser(verb, help=text, description=text)
+        sub.add_argument("--root", help="The duties' store (default RAPIDPIPE_VPO_ROOT).")
+        if verb == "due":
+            sub.add_argument("--groups", help="The groups this environment runs, a comma list (default RAPIDPIPE_VPO_GROUPS).")
+        if verb == "show":
+            sub.add_argument("duty", choices=sorted(DUTIES))
+        elif verb in ("pause", "resume"):
+            sub.add_argument("duty", choices=sorted(DUTIES) + list(GROUPS), help="A duty, or a group for all of its duties.")
+        if verb == "pause":
+            sub.add_argument("--why", required=True, help="The reason, recorded with who paused it and when.")
     run.add_argument("--hold", action="store_true",
                      help="Admit and submit nothing: the command resident, reporting and reaching the "
                           "database, with its work off.")
@@ -54,8 +89,57 @@ def add_parser(subparsers: Any) -> None:
                      help="Seconds without a pass that reached the database before exit 75 (default 900).")
 
 
+def _store(args: argparse.Namespace) -> Store:
+    root = args.root or os.environ.get("RAPIDPIPE_VPO_ROOT")
+    if not root:
+        raise CommandExit(int(ExitCode.USAGE), "no store: give --root or set RAPIDPIPE_VPO_ROOT")
+    return Store(root)
+
+
+def _named(name: str) -> list[str]:
+    return [name] if name in DUTIES else [d.name for d in DUTIES.values() if d.group == name]
+
+
+def duties(args: argparse.Namespace) -> int:
+    """The duty verbs: status, show, pause, resume, and one pass of ``run DUTY``."""
+    store = _store(args)
+    if args.verb == "due":
+        groups = [g for g in (args.groups if args.groups is not None else os.environ.get("RAPIDPIPE_VPO_GROUPS", "")).split(",") if g]
+        unknown = sorted(set(groups) - set(GROUPS))
+        if unknown:
+            raise CommandExit(int(ExitCode.USAGE), f"no such group: {' '.join(unknown)} (the groups are {', '.join(GROUPS)})")
+        print(json.dumps(due(store, groups), sort_keys=True), flush=True)
+        return int(ExitCode.SUCCESS)
+    if args.verb == "status":
+        for duty in DUTIES.values():
+            recorded = state(store, duty.name)
+            last = recorded["last"] or {}
+            now = health(store, duty)[0]
+            did = " ".join(f"{k}={v}" for k, v in (last.get("did") or {}).items()) or last.get("error", "")
+            print(f"{duty.name:<12} {duty.group:<8} {now:<10} {last.get('at', '-'):<21} {did}")
+            if recorded["pause"]:
+                print(f"{'':<12} paused by {recorded['pause']['who']} at {recorded['pause']['at']}: {recorded['pause']['why']}")
+        return int(ExitCode.SUCCESS)
+    if args.verb == "show":
+        duty = DUTIES[args.duty]
+        print(json.dumps({"duty": duty.name, "group": duty.group, "keeps": duty.keeps, "every": duty.every,
+                          "store": store.root, **state(store, duty.name)}, indent=1))
+        return int(ExitCode.SUCCESS)
+    if args.verb in ("pause", "resume"):
+        for name in _named(args.duty):
+            pause(store, name, getpass.getuser(), args.why) if args.verb == "pause" else resume(store, name)
+            print(f"{name}: {'paused' if args.verb == 'pause' else 'resumed'}")
+        return int(ExitCode.SUCCESS)
+    line = run_pass(store, DUTIES[args.duty], dry=args.dry)
+    print(json.dumps(line, sort_keys=True), flush=True)
+    return int(ExitCode.FAILURE if line["state"] == "failed" else ExitCode.SUCCESS)
+
+
 def command(args: argparse.Namespace) -> int:
-    if getattr(args, "verb", None) != "run":
+    verb = getattr(args, "verb", None)
+    if verb in ("status", "show", "pause", "resume", "due") or (verb == "run" and args.duty):
+        return duties(args)
+    if verb != "run":
         args.group_parser.print_help()
         return int(ExitCode.USAGE)
     if not args.hold:
