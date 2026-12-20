@@ -6,7 +6,7 @@ sit in layers, and a unit may import only units strictly below its own
 (``rapidpipe/__init__.py``):
 
     leaves (exitcodes, log: no rapidpipe import)
-    < products < {db, science, foundation} < stages < launch < cli
+    < products < {db, science, foundation} < stages < launch < vpo < cli
 
 ``db``, ``science`` and ``foundation`` share a layer and may not import
 one another. :data:`ALLOWED` is that rule as one table. ``rapidpipe/__init__.py`` belongs to no unit but is scanned too,
@@ -44,7 +44,8 @@ ALLOWED: dict[str, frozenset[str]] = {
     "foundation": LEAVES | {"products"},
     "stages": LEAVES | {"products", "db", "science", "foundation"},
     "launch": LEAVES | {"products", "db", "science", "foundation", "stages"},
-    "cli": LEAVES | {"products", "db", "science", "foundation", "stages", "launch"},
+    "vpo": LEAVES | {"products", "db", "science", "foundation", "stages", "launch"},
+    "cli": LEAVES | {"products", "db", "science", "foundation", "stages", "launch", "vpo"},
 }
 
 #: The source name edges from ``rapidpipe/__init__.py`` carry, and what it

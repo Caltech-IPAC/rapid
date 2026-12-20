@@ -6,6 +6,10 @@ It reads two public sources with no login and stores what they returned, unparse
   which alone carries every segment's status, and XML) and the program's APT file;
 - MAST's Roman search, one row for each exposure and detector (``dataset_category`` detector).
 
+This module is the pipeline's only caller of ``www.stsci.edu/roman-program-info`` and of
+``mast.stsci.edu``'s search. It runs where the deployment runs duties (the admin host), never in
+a Batch job, and only when the duty's pass is made: importing it contacts nothing.
+
 Then it rebuilds three tables from them. Layout under the store::
 
     site/program/<program>/<sha>.html      a program page
