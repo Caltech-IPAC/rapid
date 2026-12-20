@@ -63,10 +63,19 @@ packet records are decoded from their files by their index locators, as
 ``check_run.sh``'s consumer check (every stamped set's messages read
 back), so this script does not read the topic.
 
+A cut on the alert's own score, ``rb`` (RuBR-AT, which the packet carries
+as its reliability), is made in the analysis only, never in the pipeline:
+``--rate-target R`` prints, for each ``R``, the loosest cut ``t`` at which the
+run's alerts with ``rb > t`` number at most ``R`` an official difference image
+(:func:`loosest_cut`; run on an uninjected twin, this is the cut at a false
+rate), and ``--rb-cut t`` prints the alerted completeness and the run's alerts
+an image at each ``t``. An alert with a null ``rb`` fails every finite cut.
+Without either option nothing printed or written changes.
+
 Usage::
 
     python scripts/completeness.py --run N [--truth F.parquet ...] [--radius 0.3] [--out DIR]
-        [--expids E,E,...]
+        [--expids E,E,...] [--rate-target R ...] [--rb-cut T ...]
 
 ``--expids``, the run's own ids, restricts every count to those epochs
 (truth, sources, packets and the per-epoch metrics), so a sample is compared
@@ -533,7 +542,27 @@ def measure(data: dict, files: list[str], radius: float = 0.3, expids: set[int] 
     return {"truth": truth, "rows": rows, "table": bins(rows, mag="mag_diff"),
             "per_sca": bins(rows, ["sca"], mag="mag_diff"),
             "pur": purity_bins(classed), "ep": ep, "packets": packets, "held_sets": held_sets,
-            "hist": hist, "processed": processed, "unprocessed": unprocessed}
+            "hist": hist, "processed": processed, "unprocessed": unprocessed, "diffs": diffs}
+
+
+def loosest_cut(scores, n_images: int, target: float) -> tuple[float, float]:
+    """The lowest cut ``t`` (``-inf`` for none, else one of the finite ``scores``) at which the alerts with
+    a score above ``t`` number at most ``target`` an image, and that rate; when no cut reaches the target,
+    the cut of the lowest rate any reaches. A null score fails every finite cut."""
+    s = np.asarray(scores, dtype=float)
+    finite = np.sort(s[np.isfinite(s)])
+    cands = np.concatenate([[-np.inf], np.unique(finite)])
+    kept = np.concatenate([[len(s)], len(finite) - np.searchsorted(finite, cands[1:], side="right")])
+    rates = kept / n_images
+    ok = np.flatnonzero(rates <= target)
+    i = ok[0] if len(ok) else int(np.argmin(rates))
+    return float(cands[i]), float(rates[i])
+
+
+def above(scores, cut: float) -> np.ndarray:
+    """True where a score passes the cut ``t`` (``score > t``; every score, null included, when ``t`` is ``-inf``)."""
+    s = np.asarray(scores, dtype=float)
+    return np.ones(len(s), dtype=bool) if np.isneginf(cut) else np.isfinite(s) & (s > cut)
 
 
 def false_positives(ep: pd.DataFrame) -> pd.Series:
@@ -549,6 +578,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out", type=Path)
     p.add_argument("--no-history", action="store_true", help="skip decoding the packets")
     p.add_argument("--expids", help="comma-separated expids: count only these epochs")
+    p.add_argument("--rate-target", type=float, nargs="*", default=[],
+                   help="alerts an image: print the loosest rb cut holding the run's alerts to it")
+    p.add_argument("--rb-cut", type=float, nargs="*", default=[],
+                   help="rb cuts: print completeness and alerts an image with rb above each")
     a = p.parse_args(argv)
     out_dir = a.out or Path(tempfile.gettempdir()) / f"completeness-{a.run}"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -610,6 +643,19 @@ def main(argv: list[str] | None = None) -> int:
               f" absent) {h['missing']}, late (published after the packet's read) {h['late']};"
               f" earlier injected epochs never detected {h['undetected']};"
               f" sources split over more than one object {int((hist['objects'] > 1).sum())} packets")
+    if a.rate_target or a.rb_cut:
+        n_images = len(m["diffs"])
+        rb = packets.merge(data["sources"][["job", "sid", "rb"]].rename(columns={"job": "source_job"}),
+                           on=["source_job", "sid"], how="left")["rb"]
+        print(f"\ncuts on rb (rb > t), over {n_images} official difference images, {len(packets)} alerts,"
+              f" {int(rb.isna().sum())} with null rb")
+        for target in a.rate_target:
+            cut, rate = loosest_cut(rb, n_images, target)
+            print(f"  rate target {target:g}: loosest cut {cut:.6f}, alerts an image {rate:.2f}")
+        for cut in a.rb_cut:
+            hit = rows["alerted"].to_numpy() & above(rows["rb"], cut)
+            print(f"  cut {cut:.6f}: alerted {int(hit.sum())} of {len(rows)} ({hit.mean():.3f}),"
+                  f" alerts an image {above(rb, cut).sum() / n_images:.2f}")
     print(f"\nwritten to {out_dir} in {time.perf_counter() - t0:.0f} s")
     return 0
 

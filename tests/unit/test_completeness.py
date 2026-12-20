@@ -12,7 +12,10 @@ truth written with exposure names is matched to the run's ids through the
 dataset's exposure_ids, and one written with packed ids through the legacy
 mapping, with the same counts; a file of each kind read together each keeps
 its ids; a packed id that names two of the dataset's
-exposures is refused, naming both, and nothing is mapped by guess.
+exposures is refused, naming both, and nothing is mapped by guess; the
+loosest rb cut is the lowest at which the alerts an image are at or under
+the target, or, when none is, the cut of the lowest rate reached, and a
+null score passes no finite cut.
 """
 
 from __future__ import annotations
@@ -166,3 +169,21 @@ def test_a_packed_id_two_names_pack_to_names_the_exposure_stored_under_that_very
     """An exposure stored before the serial kept its packed id; a later name packing alike got a new one."""
     plans = {"r0104301001001001001_0001": 1010101, "r0104302001001001001_0001": 7000003}
     assert completeness.legacy_ids(plans, {1010101}) == {1010101: 1010101}
+
+
+def test_the_loosest_cut_is_the_lowest_holding_the_alerts_an_image_at_or_under_the_target():
+    scores = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, np.nan, 0.6]       # 8 alerts on 2 images
+    assert completeness.loosest_cut(scores, 2, 4.0) == (-np.inf, 4.0)
+    assert completeness.loosest_cut(scores, 2, 2.0) == (0.3, 2.0)   # 0.4, 0.5, 0.6, 0.6 pass
+    assert completeness.loosest_cut(scores, 2, 1.5) == (0.4, 1.5)
+
+
+def test_a_target_no_cut_reaches_gives_the_lowest_rate_reached():
+    assert completeness.loosest_cut([0.5, 0.5, np.nan], 1, 0.0) == (0.5, 0.0)
+    assert completeness.loosest_cut([np.nan, np.nan], 1, 1.0) == (-np.inf, 2.0)
+
+
+def test_a_null_score_passes_only_no_cut():
+    s = [0.2, np.nan, 0.9]
+    assert completeness.above(s, -np.inf).tolist() == [True, True, True]
+    assert completeness.above(s, 0.2).tolist() == [False, False, True]
