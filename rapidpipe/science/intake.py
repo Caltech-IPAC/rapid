@@ -33,6 +33,11 @@ distortion reference, the gWCS is re-derived from the file's own
 replacing the one tweakreg left. Without one the file's gWCS is used, as
 `dev` does.
 
+A kept copy, the ``fetch`` duty's conversion with nothing masked, is
+read back by :func:`kept_to_fits` as this conversion would have written
+its ASDF under a run's settings: the masks go through
+:func:`apply_masks`, the one place either source is masked.
+
 `dev`'s hard-coded tuning is the caller's: the SIP degree and its maximum
 pixel error, the gzip level and the nominal zeropoints (used only when the
 file carries no photometric calibration). `dev`'s ``print`` lines are log
@@ -512,12 +517,6 @@ def build_image_hdu(node_name, array, primary_hdr, wcs_header, science_shape, ex
     else:
         data = np.array(array, dtype=np.float32)
         data *= np.float32(float(exptime) ** exponent)
-    masked = dq_masked is not None and node_name in DQ_MASKED_NODE_NAMES
-    if masked:
-        data[dq_masked] = np.nan
-    ghosted = gw_ghost is not None and node_name in DQ_MASKED_NODE_NAMES
-    if ghosted:
-        data[gw_ghost] = np.nan
     if array.shape == science_shape:
         hdr = build_science_header(primary_hdr, wcs_header, array.shape, extname, sip_degree)
     else:
@@ -533,12 +532,47 @@ def build_image_hdu(node_name, array, primary_hdr, wcs_header, science_shape, ex
     else:
         hdr["BUNIT"] = ("DN**2", "units of this array")
     hdr["EXPTSCAL"] = (float(exptime) ** exponent, "factor applied to convert from the ASDF units")
-    if masked:
+    apply_masks(node_name, data, hdr, dq_masked, dq_mask_bits, gw_ghost)
+    return fits.ImageHDU(data=data, header=hdr, name=extname)
+
+
+def apply_masks(node_name: str, data: np.ndarray, hdr: fits.Header, dq_masked: np.ndarray | None,
+                dq_mask_bits: int, gw_ghost: np.ndarray | None) -> None:
+    """Set the DQ mask's and the ghost box's pixels NaN in one image, in place, and record them.
+
+    The one place either source's mask is applied: the ASDF conversion's
+    (:func:`build_image_hdu`) and a kept copy's (:func:`kept_to_fits`). Only
+    a node of :data:`DQ_MASKED_NODE_NAMES` is touched; its header gains
+    ``DQMASK`` and ``NDQMASK`` with ``dq_masked``, ``NGWGHOST`` with ``gw_ghost``.
+    """
+    if node_name not in DQ_MASKED_NODE_NAMES:
+        return
+    if dq_masked is not None:
+        data[dq_masked] = np.nan
         hdr["DQMASK"] = (dq_mask_bits, "DQ bits set to NaN here")
         hdr["NDQMASK"] = (int(np.count_nonzero(dq_masked)), "number of pixels set to NaN by DQMASK")
-    if ghosted:
+    if gw_ghost is not None:
+        data[gw_ghost] = np.nan
         hdr["NGWGHOST"] = (int(np.count_nonzero(gw_ghost)), "pixels NaN on the guide-window ghost")
-    return fits.ImageHDU(data=data, header=hdr, name=extname)
+
+
+def masks(dq, shape: tuple[int, int], sca: int, window_ystart, window_ystop, dq_mask_bits: int,
+          gw_ghost: Sequence[Mapping[str, Any]]) -> tuple[np.ndarray | None, np.ndarray | None]:
+    """The DQ mask's pixels (None when ``dq_mask_bits`` is 0) and the ghost box's (None when
+    ``gw_ghost`` names no box for ``sca``), for :func:`apply_masks`."""
+    dq_masked = None
+    if dq_mask_bits:
+        # #238 converts a file without a usable DQ array unmasked, with a
+        # warning; here a run that asked for the mask gets it or a failed job.
+        dq_masked = find_dq_masked_pixels(dq, dq_mask_bits)
+        log.info("DQ mask %d (%s): %d pixels (%.3f%%) set to NaN", dq_mask_bits,
+                 dq_flag_names(dq_mask_bits), np.count_nonzero(dq_masked), 100.0 * np.mean(dq_masked))
+    ghost = None
+    if gw_ghost:
+        ghost = gw_ghost_pixels(shape, sca, window_ystart, window_ystop, gw_ghost)
+        if ghost is not None:
+            log.info("guide-window ghost: %d pixels set to NaN", np.count_nonzero(ghost))
+    return dq_masked, ghost
 
 
 def build_table_hdu(node_name, table):
@@ -581,21 +615,11 @@ def build_fits_file(dm, asdf_path, fits_path, *, sip_degree: int, sip_max_pix_er
     science_shape = image_nodes[0][1].shape
     wcs_header = gwcs_to_fits_sip_header(dm.meta.wcs, science_shape, sip_degree, sip_max_pix_error)
     sci_nan_input = int(np.count_nonzero(np.isnan(image_nodes[0][1])))
-    dq_masked = None
-    if dq_mask_bits:
-        # #238 converts a file without a usable DQ array unmasked, with a
-        # warning; here a run that asked for the mask gets it or a failed job.
-        dq_masked = find_dq_masked_pixels(dict(image_nodes)[DQ_NODE_NAME], dq_mask_bits)
-        log.info("DQ mask %d (%s): %d pixels (%.3f%%) set to NaN", dq_mask_bits,
-                 dq_flag_names(dq_mask_bits), np.count_nonzero(dq_masked), 100.0 * np.mean(dq_masked))
-    ghost = None
-    if gw_ghost:
-        window = dm.meta.guide_star
-        sca = int(str(dm.meta.instrument.detector).upper().removeprefix("WFI"))
-        ghost = gw_ghost_pixels(science_shape, sca, getattr(window, "window_ystart", None),
-                                getattr(window, "window_ystop", None), gw_ghost)
-        if ghost is not None:
-            log.info("guide-window ghost: %d pixels set to NaN", np.count_nonzero(ghost))
+    window = getattr(dm.meta, "guide_star", None)
+    dq_masked, ghost = masks(dict(image_nodes)[DQ_NODE_NAME] if dq_mask_bits else None, science_shape,
+                             int(str(dm.meta.instrument.detector).upper().removeprefix("WFI")) if gw_ghost else 0,
+                             getattr(window, "window_ystart", None), getattr(window, "window_ystop", None),
+                             dq_mask_bits, gw_ghost)
 
     partial = Path(str(fits_path) + ".partial")
     partial.unlink(missing_ok=True)
@@ -663,6 +687,94 @@ def asdf_to_fits(asdf_path, fits_path, *, distortion=None, **conversion) -> dict
         return result if shift is None else {**result, "wcs_shift_px": shift}
     finally:
         dm.close()
+
+
+#: The cards a conversion stamps with its maker and time, in the primary and every science-shaped HDU.
+MAKER_KEYWORDS = ("SWNAME", "SWVERS", "CREATED")
+
+
+def kept_to_fits(kept_path, fits_path, *, distortion=None, sip_degree: int, sip_max_pix_error: float,
+                 nominal_zptmag: Mapping[str, float], swname: str, swvers: str, created: str,
+                 dq_mask_bits: int = 0, gw_ghost: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
+    """A kept copy (the ``fetch`` duty's unmasked conversion) as :func:`asdf_to_fits` would write its ASDF.
+
+    The kept copy is :func:`build_fits_file`'s output with nothing masked,
+    so only what a run sets differently is redone: the maker's cards
+    (:data:`MAKER_KEYWORDS`) are the caller's, ``ZPTMAG`` is the run's
+    ``nominal_zptmag`` for a file without photometry (as
+    :func:`compute_zptmag` chooses), and the DQ mask and the ghost box
+    are applied by :func:`apply_masks`, the ASDF conversion's own, from the
+    copy's ``DQ`` and its primary's guide window cards. The SIP fit is the
+    copy's: a run whose ``sip_degree`` is not the copy's ``A_ORDER`` is
+    refused, and so is a ``distortion`` (the gWCS it re-derives is not kept)
+    and a copy already masked. ``sip_max_pix_error`` is a bound the copy's
+    fit was held to at conversion, not read here. Returns what
+    :func:`build_fits_file` returns.
+    """
+    if distortion is not None:
+        raise ConversionError("a kept copy carries the SIP fit, not the gWCS: [intake] rederive_wcs"
+                              " needs the ASDF")
+    partial = Path(str(fits_path) + ".partial")
+    partial.unlink(missing_ok=True)
+    plain = Path(str(fits_path) + ".kept")
+    read = kept_path
+    if str(kept_path).endswith(".gz"):  # one pass: astropy rereads a gzip stream for each HDU it loads
+        with gzip.open(kept_path, "rb") as source, open(plain, "wb") as out:
+            shutil.copyfileobj(source, out, 8 << 20)
+        read = plain
+    try:
+        result = _kept_to_fits(read, fits_path, partial, sip_degree, nominal_zptmag,
+                               {"SWNAME": swname, "SWVERS": swvers, "CREATED": created}, dq_mask_bits, gw_ghost)
+    finally:
+        plain.unlink(missing_ok=True)
+    log.info("wrote %s from the kept copy %s", fits_path, kept_path)
+    return result
+
+
+def _kept_to_fits(kept_path, fits_path, partial: Path, sip_degree: int, nominal_zptmag: Mapping[str, float],
+                  stamp: dict[str, str], dq_mask_bits: int, gw_ghost: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    with fits.open(kept_path, memmap=False) as hdul:
+        primary = hdul[0].header
+        sci = hdul["SCI"]
+        if any(k in h.header for h in hdul for k in ("DQMASK", "NGWGHOST")):
+            raise ConversionError(f"{kept_path} is masked already; a kept copy is the unmasked conversion")
+        if int(sci.header["A_ORDER"]) != sip_degree:
+            raise ConversionError(f"{kept_path}'s SIP fit is of degree {sci.header['A_ORDER']}, the run's"
+                                  f" [intake] sip_degree {sip_degree}")
+        optical_element = str(primary["HIERARCH meta instrument optical_element"]).strip()
+        # compute_zptmag's choice: the copy's own ZPTMAG came from the file's photometry, exactly (the
+        # cards round it), unless the file had none, when the run's nominal table is the zero point.
+        calibrated = all(isinstance(v := primary.get(f"HIERARCH meta photometry {k}"), (int, float)) and v > 0
+                         for k in ("conversion_megajanskys", "pixel_area"))
+        zptmag = primary["ZPTMAG"] if calibrated else nominal_zptmag.get(optical_element)
+        if zptmag is None:
+            raise ConversionError(f"no zeropoint for optical element {optical_element}")
+        sci_nan_input = int(np.count_nonzero(np.isnan(sci.data)))
+        dq_masked, ghost = masks(hdul["DQ"].data if dq_mask_bits else None, sci.data.shape,
+                                 int(primary["SCA_NUM"]),
+                                 primary.get("HIERARCH meta guide_star window_ystart"),
+                                 primary.get("HIERARCH meta guide_star window_ystop"), dq_mask_bits, gw_ghost)
+        for hdu in hdul:
+            for keyword in ("CHECKSUM", "DATASUM"):  # rewritten last, as a conversion writes them
+                hdu.header.remove(keyword, ignore_missing=True)
+            for keyword, value in stamp.items():
+                if keyword in hdu.header:
+                    hdu.header[keyword] = value
+            if "ZPTMAG" in hdu.header and hdu.header["ZPTMAG"] != zptmag:
+                hdu.header["ZPTMAG"] = zptmag
+            if hdu.header.get("ASDFNODE") is not None:
+                apply_masks(hdu.header["ASDFNODE"], hdu.data, hdu.header, dq_masked, dq_mask_bits, ghost)
+        try:
+            hdul.writeto(partial, checksum=True)
+        except BaseException:
+            partial.unlink(missing_ok=True)
+            raise
+        extnames = [hdu.name for hdu in hdul]
+    os.replace(partial, fits_path)
+    return {"hdus": extnames,
+            "dq_masked": None if dq_masked is None else int(np.count_nonzero(dq_masked)),
+            "gw_ghost": None if ghost is None else int(np.count_nonzero(ghost)),
+            "sci_nan_input": sci_nan_input}
 
 
 def gzip_file(input_filename, output_filename, compresslevel: int) -> None:
