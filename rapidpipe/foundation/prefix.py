@@ -93,6 +93,31 @@ def get(url: str, *, client: Any = None, unsigned: bool = False) -> Path:
     return path
 
 
+def newest(prefix: str, *, client: Any = None, unsigned: bool = False) -> str:
+    """The URL of the last file under ``prefix`` in key order; ``FileNotFoundError`` when it holds none.
+
+    The ``fetch`` duty keys each kept version of a file set by its own file
+    date, digits only, so the last key is the newest delivery.
+    """
+    if urlparse(prefix).scheme == "file":
+        files = sorted(p for p in local_path(prefix).glob("*") if p.is_file())
+        if not files:
+            raise FileNotFoundError(prefix)
+        return files[-1].as_uri()
+    bucket, key = _bucket_key(prefix)
+    s3 = client or (storage.s3_client(unsigned=True) if unsigned else storage.s3_client())
+    keys, token = [], None
+    while True:
+        page = s3.list_objects_v2(Bucket=bucket, Prefix=key, **({"ContinuationToken": token} if token else {}))
+        keys += [obj["Key"] for obj in page.get("Contents", [])]
+        if not page.get("IsTruncated"):
+            break
+        token = page["NextContinuationToken"]
+    if not keys:
+        raise FileNotFoundError(prefix)
+    return f"s3://{bucket}/{max(keys)}"
+
+
 def put(directory: Path, prefix: str, *, client: Any = None, before_last: Any = None) -> None:
     """Upload every file under ``directory`` to the ``s3://`` ``prefix``, ``manifest.json`` last.
 

@@ -68,6 +68,15 @@ files, the SOC simulation as `dev`'s converter wrote it (fake sources and
 `dev`'s TAN-SIP WCS), ``<source_root><stem>_cal_lite.fits.gz`` with the SOC
 stem, by the same module: the key and the name are the SOC reader's, the
 observation identifiers the stem's.
+``kept-fits`` reads the ``fetch`` duty's kept copy of a SOC L2 file
+(:mod:`rapidpipe.vpo.fetch`), the newest under ``<source_root><stem>/``
+(each kept version is keyed by the file's own date, so the last key is the
+newest delivery), with the SOC stem and checks: it is the ASDF's own
+conversion with nothing masked, so
+:func:`rapidpipe.science.intake.kept_to_fits` sets the run's maker cards
+and applies the DQ mask and the ghost box as the ASDF conversion does, and
+the products are the ASDF's (vpo-fetch task 4: six flight frames, every
+byte equal). It cannot re-derive the WCS: ``rederive_wcs`` needs the ASDF.
 
 ``[intake] dq_mask_bits`` is commissioning #238's DQ mask (0, the base,
 masks nothing; flight's overlay sets 34671619, SATURATED included): the conversion sets ``SCI``, ``ERR`` and
@@ -85,7 +94,7 @@ columns over the rows of the exposure's own guide window
 the box NaN in ``SCI``, ``ERR`` and ``VAR_*`` as the DQ mask does, leaves
 ``DQ`` as it was and writes ``NGWGHOST``; the manifest's ``dq.gw_ghost``
 counts the box's pixels (0 for an SCA with no box). Only ``soc-l2`` files
-carry a guide window; another reader with a box is refused, and a file of
+and their kept copies carry a guide window; another reader with a box is refused, and a file of
 a boxed SCA without window rows passes unmasked, with a warning. Flight's
 overlay boxes WFI12's known ghost until the L2 DQ flags it.
 
@@ -135,14 +144,14 @@ from astropy.wcs import WCS
 from rapidpipe.exitcodes import CommandExit, ExitCode
 from rapidpipe.foundation.local import JobContext
 from rapidpipe.foundation.loop import stem_ids
-from rapidpipe.foundation.prefix import get
+from rapidpipe.foundation.prefix import get, newest
 from rapidpipe.foundation.steps import step
 from rapidpipe.science import intake_openuniverse, intake_rimtimsim, references
 from rapidpipe.science.alerts.crossmatch import (
     GAIA_DEFAULT_REF_EPOCH, GAIA_PM_MAX_ARCSEC_PER_YEAR, epoch_offset_years, propagate_positions)
 from rapidpipe.science.catalogs.readers import cone_of_corners, gaia_reader
 from rapidpipe.science.astrometry import gaia_offset
-from rapidpipe.science.intake import asdf_to_fits, exposure_identifiers, gzip_file
+from rapidpipe.science.intake import asdf_to_fits, exposure_identifiers, gzip_file, kept_to_fits
 from rapidpipe.science.limmag import limiting_magnitude
 from rapidpipe.science.spatial import (
     healpix_indexes, image_centre_and_corners, overlapping_fields, tessellation_field)
@@ -182,15 +191,15 @@ def run(job: JobContext) -> None:
     if reader not in READERS:
         raise ValueError(f"[intake] reader {reader!r} is not one of {sorted(READERS)}")
     gw_ghost = list(settings["gw_ghost"])
-    if gw_ghost and reader != "soc-l2":
-        raise ValueError(f"[intake] gw_ghost needs a guide window, which only soc-l2 files carry, "
-                         f"not {reader!r}'s")
+    if gw_ghost and reader not in SOC_READERS:
+        raise ValueError(f"[intake] gw_ghost needs a guide window, which only soc-l2 files and their"
+                         f" kept copies carry, not {reader!r}'s")
     ghost_setting = {"gw_ghost": gw_ghost} if gw_ghost else {}
     # A run made before the [pixel_area_map] table has none in its settings: no lookup, as before.
     area_settings = job.settings.get("pixel_area_map", {"lookup": False})
-    if area_settings["lookup"] and reader != "soc-l2":
+    if area_settings["lookup"] and reader not in SOC_READERS:
         raise ValueError(f"[pixel_area_map] lookup chooses a map by a file's detector and start time, "
-                         f"which only soc-l2 files carry, not {reader!r}'s")
+                         f"which only soc-l2 files and their kept copies carry, not {reader!r}'s")
     ids = READERS[reader]["parse_stem"](stem)
     expid = _check_expid(job, stem)
     timings: dict[str, float] = {}
@@ -203,6 +212,8 @@ def run(job: JobContext) -> None:
         mark = now
 
     source = settings["source_root"].rstrip("/") + "/" + READERS[reader]["source_key"](stem)
+    if reader == "kept-fits":
+        source = newest(source, unsigned=bool(settings["unsigned"]))
     asdf_path = get(source, unsigned=bool(settings["unsigned"]))
     lap("fetch")
     area_map = area_source = None
@@ -242,7 +253,7 @@ def run(job: JobContext) -> None:
                 n_pixels = int(hdul[1].data.size)
                 nan_output = int(np.count_nonzero(np.isnan(hdul[1].data)))
                 gaia = _gaia_metrics(job, hdul[1].data, WCS(header), header)
-        if reader == "soc-l2":
+        if reader in SOC_READERS:
             _check_key(stem, ids, header)  # the openuniverse reader checks its file's own in the conversion
         fid = FIDS[header["FILTER"]]
         psf = _science_psf(job, fid, ids["sca"])
@@ -310,7 +321,12 @@ READERS = {
                   "convert": intake_rimtimsim.lite_to_fits},
     "socsims-lite": {"parse_stem": parse_stem, "source_key": intake_rimtimsim.source_key,
                      "convert": intake_rimtimsim.lite_to_fits},
+    "kept-fits": {"parse_stem": parse_stem, "source_key": lambda stem: stem + "/", "convert": kept_to_fits},
 }
+
+#: The readers of a SOC L2 file, the ASDF or its kept copy: the file's own identifiers, guide window and
+#: detector and start time are in either.
+SOC_READERS = ("soc-l2", "kept-fits")
 
 
 def ref_file(path: Path, reftype: str) -> str:
@@ -337,7 +353,7 @@ def pixel_area_map(asdf_path: Path, settings: dict) -> tuple[str | None, dict]:
     Parameters
     ----------
     asdf_path : pathlib.Path
-        The L2 ASDF file.
+        The L2 ASDF file, or its kept copy (``.fits.gz``), whose primary carries the same leaves.
     settings : dict
         The run's settings.
 
@@ -349,11 +365,17 @@ def pixel_area_map(asdf_path: Path, settings: dict) -> tuple[str | None, dict]:
         when unresolved), with ``index`` the index's URL when one was
         read and ``unresolved`` the reason when no name was found.
     """
-    with asdf.open(asdf_path, lazy_load=True, memmap=False) as af:
-        meta = af["roman"]["meta"]
-        named = PurePosixPath(str(meta["ref_file"].get("area", ""))).name
-        detector = str(meta["instrument"]["detector"])
-        start = meta["exposure"]["start_time"]
+    if asdf_path.name.endswith((".fits", ".fits.gz")):     # a kept copy: the same leaves, as cards
+        primary = fits.getheader(asdf_path, 0)
+        named = PurePosixPath(str(primary.get("HIERARCH meta ref_file area", ""))).name
+        detector = str(primary["HIERARCH meta instrument detector"])
+        start = primary["HIERARCH meta exposure start_time"]
+    else:
+        with asdf.open(asdf_path, lazy_load=True, memmap=False) as af:
+            meta = af["roman"]["meta"]
+            named = PurePosixPath(str(meta["ref_file"].get("area", ""))).name
+            detector = str(meta["instrument"]["detector"])
+            start = meta["exposure"]["start_time"]
     if named.endswith(".asdf"):
         return named, {"source": "file"}
     start = str(getattr(start, "isot", start))[:19]
