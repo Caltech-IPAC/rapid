@@ -29,7 +29,7 @@ neither due nor in need of attention.
 (``rapidpipe vpo run --hold`` with no duty is the older resident command, which the deployment's
 service still starts; it is to be replaced by scheduled duties.)
 
-One duty is built: ``catalogue``.
+Two duties are built: ``catalogue`` and ``fetch``, which works off what the catalogue records.
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from rapidpipe.vpo import catalogue
+from rapidpipe.vpo import catalogue, fetch
 from rapidpipe.vpo.store import Store
 
 GROUPS = ("supply", "plan", "deliver", "watch")
@@ -58,6 +58,8 @@ class Duty:
 DUTIES = {d.name: d for d in (
     Duty("catalogue", "supply", "what the SOC says exists: every program, segment and APT file of its site, and MAST's row "
          "for each exposure and detector, every version seen", 3600, catalogue.work),
+    Duty("fetch", "supply", "RAPID's own copy of delivered L2: one unmasked FITS for each version the catalogue lists "
+         "and a selection takes, kept put-once beside the catalogue's store and recorded", 3600, fetch.work),
 )}
 
 
