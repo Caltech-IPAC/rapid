@@ -2,7 +2,7 @@
 
 ``vpo due`` is the deployment's question, asked every minute: one line of JSON naming the duties of
 the environment's groups (``--groups`` or ``RAPIDPIPE_VPO_GROUPS``, a comma list; none by default)
-to start now, those needing attention and those paused. ``vpo status`` lists every duty with its
+to start now, those needing attention (three intervals without a pass that worked) and those paused. ``vpo status`` lists every duty with its
 condition and last pass; ``vpo show DUTY`` says what one keeps
 up to date and prints its recorded state; ``vpo run DUTY [--dry]`` makes one pass and prints its
 line; ``vpo pause DUTY --why TEXT`` and ``vpo resume DUTY`` record or lift a pause (a group's name

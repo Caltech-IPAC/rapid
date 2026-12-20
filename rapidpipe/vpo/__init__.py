@@ -21,9 +21,10 @@ keeps, how often it runs and its work. The deployment knows no duty by name. It 
 ``rapidpipe vpo due`` every minute and starts each duty named as its own unit, so duties cannot
 overlap themselves or hold each other up; which groups an environment runs is the one fact it
 supplies (``--groups`` or ``RAPIDPIPE_VPO_GROUPS``). The same call says which duties need
-attention: one whose last pass failed, or that has gone three of its intervals without a pass
-that worked. That count is the one number the deployment's alarm reads. A paused duty is neither
-due nor in need of attention.
+attention: one that has gone three of its intervals without a pass that worked. A pass that
+fails is tried again an interval later and tells nobody until then, since most failures are a
+source that is briefly down. That list is all the deployment's alarm reads. A paused duty is
+neither due nor in need of attention.
 
 (``rapidpipe vpo run --hold`` with no duty is the older resident command, which the deployment's
 service still starts; it is to be replaced by scheduled duties.)
@@ -79,18 +80,18 @@ def state(store: Store, name: str) -> dict:
 
 def health(store: Store, duty: Duty, now: str | None = None) -> tuple[str, bool]:
     """A duty's condition and whether a pass is due: ``paused``, ``new`` (no pass yet), ``ok``,
-    ``failed`` or ``overdue`` (three intervals since a pass that worked, or since it was first seen)."""
+    ``failed`` (its last pass, to be tried again an interval later) or ``overdue`` (three intervals
+    since a pass that worked, or since the duty was first seen)."""
     now, recorded = now or _now(), state(store, duty.name)
     if recorded["pause"]:
         return "paused", False
     last = recorded["last"]
-    if last is None:
-        since = recorded.get("seen")
-        return ("overdue" if since and _age(since, now) > 3 * duty.every else "new"), True
-    if last["state"] == "failed":
-        return "failed", _age(last["at"], now) >= duty.every
-    worked = recorded.get("worked") or last["at"]
-    return ("overdue" if _age(worked, now) > 3 * duty.every else "ok"), _age(last["at"], now) >= duty.every
+    worked = recorded.get("worked") or recorded.get("seen")
+    if worked and _age(worked, now) > 3 * duty.every:
+        condition = "overdue"
+    else:
+        condition = "new" if last is None else last["state"]
+    return condition, last is None or _age(last["at"], now) >= duty.every
 
 
 def due(store: Store, groups: list[str], now: str | None = None) -> dict:
@@ -106,7 +107,7 @@ def due(store: Store, groups: list[str], now: str | None = None) -> dict:
         condition, is_due = health(store, duty, now)
         if is_due:
             line["due"].append(duty.name)
-        if condition in ("failed", "overdue"):
+        if condition == "overdue":
             line["attention"].append(duty.name)
         if condition == "paused":
             line["paused"].append(duty.name)
@@ -141,5 +142,6 @@ def run_pass(store: Store, duty: Duty, dry: bool = False) -> dict:
     if line["state"] == "ok":
         _record(store, duty.name, last=line, worked=line["at"])
     elif line["state"] == "failed":
-        _record(store, duty.name, last=line)
+        recorded = state(store, duty.name)  # a duty first run by hand is first seen now
+        _record(store, duty.name, last=line, seen=recorded.get("seen") or line["at"])
     return line

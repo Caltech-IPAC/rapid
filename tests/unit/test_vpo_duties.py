@@ -85,15 +85,17 @@ def test_a_duty_outside_the_environments_groups_is_never_due(tmp_path, one_duty)
     assert line["due"] == [] and not list(tmp_path.iterdir())
 
 
-def test_a_failed_duty_needs_attention_and_one_that_works_again_does_not(tmp_path, one_duty, monkeypatch):
-    store = Store(str(tmp_path))
-    monkeypatch.setattr(vpo, "_now", lambda: "2026-12-20T00:00:00Z")
+def test_a_duty_that_keeps_failing_needs_attention_after_three_intervals_and_not_before(tmp_path, one_duty, monkeypatch):
+    store, duty = Store(str(tmp_path)), None
     one_duty["error"] = "the site is down"
-    vpo.run_pass(store, vpo.DUTIES["thing"])
-    assert vpo.due(store, ["supply"], "2026-12-20T00:01:00Z")["attention"] == ["thing"]
+    for hour in range(4):
+        monkeypatch.setattr(vpo, "_now", lambda hour=hour: f"2026-12-20T0{hour}:00:00Z")
+        vpo.run_pass(store, vpo.DUTIES["thing"])
+        line = vpo.due(store, ["supply"], f"2026-12-20T0{hour}:01:00Z")
+        assert line["attention"] == (["thing"] if hour == 3 else [])
     one_duty["error"] = None
     vpo.run_pass(store, vpo.DUTIES["thing"])
-    assert vpo.due(store, ["supply"], "2026-12-20T00:02:00Z")["attention"] == []
+    assert vpo.due(store, ["supply"], "2026-12-20T03:02:00Z")["attention"] == []
 
 
 def test_a_duty_with_no_working_pass_in_three_intervals_needs_attention_even_if_it_never_ran(tmp_path, one_duty):
