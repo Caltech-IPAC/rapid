@@ -1,0 +1,25 @@
+# What the VPO's fetch duty keeps (rapidpipe/vpo/fetch.py): named selections of
+# the catalogue's L2 versions. A version is kept when any selection that is on
+# matches it, and once. A condition is a catalogue column with a list of
+# accepted values, or exposure_start_after / exposure_start_before (UTC,
+# exclusive). A selection with no conditions takes every L2 version.
+
+[selections.science]
+# The ice characterization pointing at NGC 6811 in F158, since the pause that
+# ended 2026-11-28 18:55 UTC: 360 versions, 69.3 GiB of ASDF (vpo-fetch task 1).
+on = true
+program = [1043]
+optical_element = ["F158"]
+exposure_start_after = "2026-11-28T18:55:00"
+
+[selections.live]
+# The survey's first deep-tier passes on XMM-LSS in F087 and F146: site
+# segments 1400.1.61.1 (2026-12-23 16:47:37 to 12-24 11:21:18) and 1400.1.62.1
+# (12-24 11:48:18 to 12-25 06:21:59), APT version of 2026-12-20. Pass numbers
+# change between APT versions, so the time bounds stay too.
+on = true
+program = [1400]
+pass = [61, 62]
+optical_element = ["F087", "F146"]
+exposure_start_after = "2026-12-23T16:47:00"
+exposure_start_before = "2026-12-25T06:22:00"

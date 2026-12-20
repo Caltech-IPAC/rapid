@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from rapidpipe.products import storage
@@ -29,11 +30,13 @@ class Store:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(body)
 
-    def put_new(self, key: str, body: bytes) -> bool:
-        """Write ``body`` at ``key`` unless something is there; True when written."""
+    def put_new(self, key: str, body: bytes, metadata: dict[str, str] | None = None) -> bool:
+        """Write ``body`` at ``key`` unless something is there; True when written. ``metadata``
+        (short ASCII strings) is the object's own on S3, a ``.meta/<key>.json`` beside a directory's."""
         if self.s3:
             try:
-                self.client.put_object(Bucket=self.bucket, Key=self.prefix + key, Body=body, IfNoneMatch="*")
+                self.client.put_object(Bucket=self.bucket, Key=self.prefix + key, Body=body, IfNoneMatch="*",
+                                       Metadata=metadata or {})
             except Exception as e:  # botocore's ClientError, by shape
                 if storage.client_error_code(e) in ("PreconditionFailed", "412"):
                     return False
@@ -41,8 +44,26 @@ class Store:
             return True
         if (self.dir / key).exists():
             return False
+        if metadata:
+            self.put(f".meta/{key}.json", json.dumps(metadata).encode())
         self.put(key, body)
         return True
+
+    def head(self, key: str) -> dict | None:
+        """``bytes`` and ``metadata`` of the object at ``key``, or None when nothing is there."""
+        if self.s3:
+            try:
+                reply = self.client.head_object(Bucket=self.bucket, Key=self.prefix + key)
+            except Exception as e:
+                if storage.is_not_found(e):
+                    return None
+                raise
+            return {"bytes": reply["ContentLength"], "metadata": reply.get("Metadata") or {}}
+        path = self.dir / key
+        if not path.is_file():
+            return None
+        meta = self.dir / ".meta" / f"{key}.json"
+        return {"bytes": path.stat().st_size, "metadata": json.loads(meta.read_text()) if meta.is_file() else {}}
 
     def get(self, key: str) -> bytes | None:
         """The bytes at ``key``, or None when nothing is there."""
