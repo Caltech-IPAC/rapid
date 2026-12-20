@@ -3,7 +3,7 @@
 ``vpo due`` is the deployment's question, asked every minute: one line of JSON naming the duties of
 the environment's groups (``--groups`` or ``RAPIDPIPE_VPO_GROUPS``, a comma list; none by default)
 to start now, those needing attention (three intervals without a pass that worked) and those paused. ``vpo status`` lists every duty with its
-condition and last pass; ``vpo show DUTY`` says what one keeps
+condition, last pass, next due time, backlog (``n/a`` for a duty that keeps none) and freshness; ``vpo show DUTY`` says what one keeps
 up to date and prints its recorded state; ``vpo run DUTY [--dry]`` makes one pass and prints its
 line; ``vpo pause DUTY --why TEXT`` and ``vpo resume DUTY`` record or lift a pause (a group's name
 stands for its duties). Their store is ``--root`` or ``RAPIDPIPE_VPO_ROOT``, a directory or an
@@ -23,6 +23,7 @@ submits nothing and prints one line. Without ``--hold`` the command exits 69
 from __future__ import annotations
 
 import argparse
+import datetime
 import getpass
 import json
 import os
@@ -35,7 +36,7 @@ import psycopg2
 
 from rapidpipe.db.connection import ConnectionUnavailable, connect
 from rapidpipe.exitcodes import CommandExit, ExitCode
-from rapidpipe.vpo import DUTIES, GROUPS, due, health, pause, resume, run_pass, state
+from rapidpipe.vpo import DUTIES, GROUPS, STAMP, _now, due, health, next_due, pause, resume, run_pass, state
 from rapidpipe.vpo.store import Store
 
 
@@ -65,7 +66,7 @@ def add_parser(subparsers: Any) -> None:
     run.add_argument("duty", nargs="?", choices=sorted(DUTIES), help="Make one pass of this duty and print its line.")
     run.add_argument("--dry", action="store_true", help="With a duty: say what the pass would do and change nothing.")
     run.add_argument("--root", help="With a duty: the duties' store (default RAPIDPIPE_VPO_ROOT).")
-    for verb, text in (("status", "List every duty: group, state, its last pass and what that pass did."),
+    for verb, text in (("status", "List every duty: group, state, last pass, next due time, backlog, freshness and what its last pass did."),
                        ("show", "Say what a duty keeps up to date and print its recorded state as JSON."),
                        ("pause", "Record a pause: the duty's passes do no work until it is resumed."),
                        ("resume", "Lift a pause."),
@@ -96,6 +97,20 @@ def _store(args: argparse.Namespace) -> Store:
     return Store(root)
 
 
+def _backlog(did: dict) -> str:
+    """The last pass's backlog figure: the count and the oldest's age, ``n/a`` for a duty that keeps none."""
+    if "backlog" not in did:
+        return "n/a" if did else "-"
+    return f"{did['backlog']}" + (f" ({did['oldest_hours']}h)" if did.get("oldest_hours") is not None else "")
+
+
+def _fresh(worked: str | None, now: str) -> str:
+    """Freshness: hours since the last pass that worked."""
+    if not worked:
+        return "-"
+    return f"{(datetime.datetime.strptime(now, STAMP) - datetime.datetime.strptime(worked, STAMP)).total_seconds() / 3600:.1f}h"
+
+
 def _named(name: str) -> list[str]:
     return [name] if name in DUTIES else [d.name for d in DUTIES.values() if d.group == name]
 
@@ -111,18 +126,24 @@ def duties(args: argparse.Namespace) -> int:
         print(json.dumps(due(store, groups), sort_keys=True), flush=True)
         return int(ExitCode.SUCCESS)
     if args.verb == "status":
+        now = _now()
+        print(f"{'duty':<13} {'group':<7} {'state':<8} {'last pass':<20} {'next due':<20} {'backlog':<12} {'fresh':<7} did")
         for duty in DUTIES.values():
             recorded = state(store, duty.name)
             last = recorded["last"] or {}
-            now = health(store, duty)[0]
-            did = " ".join(f"{k}={v}" for k, v in (last.get("did") or {}).items()) or last.get("error", "")
-            print(f"{duty.name:<12} {duty.group:<8} {now:<10} {last.get('at', '-'):<21} {did}")
+            condition = health(store, duty, now)[0]
+            did = last.get("did") or {}
+            print(f"{duty.name:<13} {duty.group:<7} {condition:<8} {last.get('at', '-'):<20} "
+                  f"{'-' if recorded['pause'] else next_due(store, duty, now):<20} {_backlog(did):<12} "
+                  f"{_fresh(recorded.get('worked'), now):<7} "
+                  + (" ".join(f"{k}={v}" for k, v in did.items() if k not in ('backlog', 'oldest_hours')) or last.get("error", "")))
             if recorded["pause"]:
-                print(f"{'':<12} paused by {recorded['pause']['who']} at {recorded['pause']['at']}: {recorded['pause']['why']}")
+                print(f"{'':<13} paused by {recorded['pause']['who']} at {recorded['pause']['at']}: {recorded['pause']['why']}")
         return int(ExitCode.SUCCESS)
     if args.verb == "show":
         duty = DUTIES[args.duty]
-        print(json.dumps({"duty": duty.name, "group": duty.group, "keeps": duty.keeps, "every": duty.every,
+        print(json.dumps({"duty": duty.name, "group": duty.group, "keeps": duty.keeps, "backlog": duty.backlog,
+                          "every": duty.every, "at": duty.at, "next_due": next_due(store, duty),
                           "store": store.root, **state(store, duty.name)}, indent=1))
         return int(ExitCode.SUCCESS)
     if args.verb in ("pause", "resume"):

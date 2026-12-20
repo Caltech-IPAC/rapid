@@ -125,7 +125,7 @@ def test_the_command_pauses_a_group_and_a_paused_run_exits_0(tmp_path, capsys):
     assert cli.main(["vpo", "status", *root]) == ExitCode.SUCCESS
     assert "paused" in capsys.readouterr().out
     assert cli.main(["vpo", "due", "--groups", "supply", *root]) == ExitCode.SUCCESS
-    assert json.loads(capsys.readouterr().out)["paused"] == ["catalogue", "fetch"]
+    assert json.loads(capsys.readouterr().out)["paused"] == [d.name for d in vpo.DUTIES.values() if d.group == "supply"]
     assert cli.main(["vpo", "due", "--groups", "intake", *root]) == ExitCode.USAGE
 
 

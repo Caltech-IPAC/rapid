@@ -180,7 +180,8 @@ def download(server: str, name: str, directory: Path, size: int, sha1sum: str) -
     return target
 
 
-def sync(dest: str, server: str = SERVER, context: str = "", max_bytes: int = 100 * 10 ** 9) -> dict:
+def sync(dest: str, server: str = SERVER, context: str = "", max_bytes: int = 100 * 10 ** 9,
+         dry: bool = False) -> dict:
     """Copy into the store every ePSF, area and distortion reference a context names and the store lacks.
 
     One request to the server at a time. A name already in the store is
@@ -203,6 +204,9 @@ def sync(dest: str, server: str = SERVER, context: str = "", max_bytes: int = 10
     max_bytes : int
         The run copies nothing and raises when what it would download is
         larger than this.
+    dry : bool
+        Ask the server what the context names and compare it with the store,
+        then return the record with nothing copied or written.
 
     Returns
     -------
@@ -233,6 +237,9 @@ def sync(dest: str, server: str = SERVER, context: str = "", max_bytes: int = 10
             "to_copy_bytes": sum(int(info[n]["size"]) for n in missing[kind])}
         log.info("sync-crds %s: %s", kind, record["kinds"][kind])
     to_copy = sum(k["to_copy_bytes"] for k in record["kinds"].values())
+    if dry:
+        record["seconds"] = round(time.monotonic() - started, 1)
+        return record
     if to_copy > max_bytes:
         raise CRDSError(f"{named['context']} names {to_copy} bytes the store lacks, over the limit of "
                         f"{max_bytes}; nothing copied: {json.dumps(record['kinds'])}")
