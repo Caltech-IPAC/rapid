@@ -177,7 +177,7 @@ def corrected_positions(truth: pd.DataFrame, shift: tuple[float, float]) -> pd.D
         return truth
     ra_c = np.empty(len(truth))
     dec_c = np.empty(len(truth))
-    for _, idx in truth.groupby(["expid", "sca"]).indices.items():
+    for idx in truth.groupby(["expid", "sca"]).indices.values():
         t = truth.iloc[idx]
         x, y = t["x"].to_numpy(), t["y"].to_numpy()
         terms = 6 if len(t) >= 12 else 3          # quadratic where the rows determine it, else affine
