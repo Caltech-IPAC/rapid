@@ -15,7 +15,7 @@ from rapidpipe.vpo.store import Store
 
 
 def _duty(work):
-    return vpo.Duty("thing", "supply", "a thing", "hourly", work)
+    return vpo.Duty("thing", "supply", "a thing", 3600, work)
 
 
 def test_a_pass_runs_the_work_and_records_its_line(tmp_path):
@@ -57,6 +57,60 @@ def test_a_dry_pass_is_not_recorded(tmp_path):
     assert vpo.state(store, "thing")["last"] is None
 
 
+@pytest.fixture
+def one_duty(monkeypatch):
+    """The duties replaced by one, ``thing``, whose work the test sets through ``result``."""
+    result = {"error": None}
+
+    def work(store, dry):
+        if result["error"]:
+            raise RuntimeError(result["error"])
+        return {}
+
+    monkeypatch.setattr(vpo, "DUTIES", {"thing": _duty(work)})
+    return result
+
+
+def test_a_duty_is_due_when_new_and_again_an_interval_after_its_last_pass(tmp_path, one_duty, monkeypatch):
+    store = Store(str(tmp_path))
+    assert vpo.due(store, ["supply"], "2026-12-20T00:00:00Z")["due"] == ["thing"]
+    monkeypatch.setattr(vpo, "_now", lambda: "2026-12-20T00:00:30Z")
+    vpo.run_pass(store, vpo.DUTIES["thing"])
+    assert vpo.due(store, ["supply"], "2026-12-20T00:59:00Z")["due"] == []
+    assert vpo.due(store, ["supply"], "2026-12-20T01:00:30Z")["due"] == ["thing"]
+
+
+def test_a_duty_outside_the_environments_groups_is_never_due(tmp_path, one_duty):
+    line = vpo.due(Store(str(tmp_path)), ["plan"], "2026-12-20T00:00:00Z")
+    assert line["due"] == [] and not list(tmp_path.iterdir())
+
+
+def test_a_failed_duty_needs_attention_and_one_that_works_again_does_not(tmp_path, one_duty, monkeypatch):
+    store = Store(str(tmp_path))
+    monkeypatch.setattr(vpo, "_now", lambda: "2026-12-20T00:00:00Z")
+    one_duty["error"] = "the site is down"
+    vpo.run_pass(store, vpo.DUTIES["thing"])
+    assert vpo.due(store, ["supply"], "2026-12-20T00:01:00Z")["attention"] == ["thing"]
+    one_duty["error"] = None
+    vpo.run_pass(store, vpo.DUTIES["thing"])
+    assert vpo.due(store, ["supply"], "2026-12-20T00:02:00Z")["attention"] == []
+
+
+def test_a_duty_with_no_working_pass_in_three_intervals_needs_attention_even_if_it_never_ran(tmp_path, one_duty):
+    store = Store(str(tmp_path))
+    assert vpo.due(store, ["supply"], "2026-12-20T00:00:00Z")["attention"] == []
+    assert vpo.due(store, ["supply"], "2026-12-20T02:59:00Z")["attention"] == []
+    assert vpo.due(store, ["supply"], "2026-12-20T03:01:00Z")["attention"] == ["thing"]
+
+
+def test_a_paused_duty_is_neither_due_nor_in_need_of_attention(tmp_path, one_duty):
+    store = Store(str(tmp_path))
+    vpo.due(store, ["supply"], "2026-12-20T00:00:00Z")
+    vpo.pause(store, "thing", "ben", "holiday")
+    line = vpo.due(store, ["supply"], "2026-12-21T00:00:00Z")
+    assert (line["due"], line["attention"], line["paused"]) == ([], [], ["thing"])
+
+
 def test_every_duty_names_a_known_group():
     assert all(d.group in vpo.GROUPS for d in vpo.DUTIES.values())
 
@@ -68,6 +122,9 @@ def test_the_command_pauses_a_group_and_a_paused_run_exits_0(tmp_path, capsys):
     assert json.loads(capsys.readouterr().out.splitlines()[-1])["state"] == "paused"
     assert cli.main(["vpo", "status", *root]) == ExitCode.SUCCESS
     assert "paused" in capsys.readouterr().out
+    assert cli.main(["vpo", "due", "--groups", "supply", *root]) == ExitCode.SUCCESS
+    assert json.loads(capsys.readouterr().out)["paused"] == ["catalogue"]
+    assert cli.main(["vpo", "due", "--groups", "intake", *root]) == ExitCode.USAGE
 
 
 class _Soc:

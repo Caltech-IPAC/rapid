@@ -1,6 +1,9 @@
 """``rapidpipe vpo``: the duties of regular operations (``rapidpipe.vpo``), and the older resident command.
 
-``vpo status`` lists every duty with its state and last pass; ``vpo show DUTY`` says what one keeps
+``vpo due`` is the deployment's question, asked every minute: one line of JSON naming the duties of
+the environment's groups (``--groups`` or ``RAPIDPIPE_VPO_GROUPS``, a comma list; none by default)
+to start now, those needing attention and those paused. ``vpo status`` lists every duty with its
+condition and last pass; ``vpo show DUTY`` says what one keeps
 up to date and prints its recorded state; ``vpo run DUTY [--dry]`` makes one pass and prints its
 line; ``vpo pause DUTY --why TEXT`` and ``vpo resume DUTY`` record or lift a pause (a group's name
 stands for its duties). Their store is ``--root`` or ``RAPIDPIPE_VPO_ROOT``, a directory or an
@@ -32,7 +35,7 @@ import psycopg2
 
 from rapidpipe.db.connection import ConnectionUnavailable, connect
 from rapidpipe.exitcodes import CommandExit, ExitCode
-from rapidpipe.vpo import DUTIES, GROUPS, pause, resume, run_pass, state
+from rapidpipe.vpo import DUTIES, GROUPS, due, health, pause, resume, run_pass, state
 from rapidpipe.vpo.store import Store
 
 
@@ -65,12 +68,15 @@ def add_parser(subparsers: Any) -> None:
     for verb, text in (("status", "List every duty: group, state, its last pass and what that pass did."),
                        ("show", "Say what a duty keeps up to date and print its recorded state as JSON."),
                        ("pause", "Record a pause: the duty's passes do no work until it is resumed."),
-                       ("resume", "Lift a pause.")):
+                       ("resume", "Lift a pause."),
+                       ("due", "Name the duties to start now and those needing attention, as one line of JSON.")):
         sub = verbs.add_parser(verb, help=text, description=text)
         sub.add_argument("--root", help="The duties' store (default RAPIDPIPE_VPO_ROOT).")
+        if verb == "due":
+            sub.add_argument("--groups", help="The groups this environment runs, a comma list (default RAPIDPIPE_VPO_GROUPS).")
         if verb == "show":
             sub.add_argument("duty", choices=sorted(DUTIES))
-        elif verb != "status":
+        elif verb in ("pause", "resume"):
             sub.add_argument("duty", choices=sorted(DUTIES) + list(GROUPS), help="A duty, or a group for all of its duties.")
         if verb == "pause":
             sub.add_argument("--why", required=True, help="The reason, recorded with who paused it and when.")
@@ -97,11 +103,18 @@ def _named(name: str) -> list[str]:
 def duties(args: argparse.Namespace) -> int:
     """The duty verbs: status, show, pause, resume, and one pass of ``run DUTY``."""
     store = _store(args)
+    if args.verb == "due":
+        groups = [g for g in (args.groups if args.groups is not None else os.environ.get("RAPIDPIPE_VPO_GROUPS", "")).split(",") if g]
+        unknown = sorted(set(groups) - set(GROUPS))
+        if unknown:
+            raise CommandExit(int(ExitCode.USAGE), f"no such group: {' '.join(unknown)} (the groups are {', '.join(GROUPS)})")
+        print(json.dumps(due(store, groups), sort_keys=True), flush=True)
+        return int(ExitCode.SUCCESS)
     if args.verb == "status":
         for duty in DUTIES.values():
             recorded = state(store, duty.name)
             last = recorded["last"] or {}
-            now = "paused" if recorded["pause"] else last.get("state", "never run")
+            now = health(store, duty)[0]
             did = " ".join(f"{k}={v}" for k, v in (last.get("did") or {}).items()) or last.get("error", "")
             print(f"{duty.name:<12} {duty.group:<8} {now:<10} {last.get('at', '-'):<21} {did}")
             if recorded["pause"]:
@@ -124,7 +137,7 @@ def duties(args: argparse.Namespace) -> int:
 
 def command(args: argparse.Namespace) -> int:
     verb = getattr(args, "verb", None)
-    if verb in ("status", "show", "pause", "resume") or (verb == "run" and args.duty):
+    if verb in ("status", "show", "pause", "resume", "due") or (verb == "run" and args.duty):
         return duties(args)
     if verb != "run":
         args.group_parser.print_help()
