@@ -198,7 +198,7 @@ def test_the_backlog_counts_selected_versions_not_kept_and_its_age_moves_to_the_
     assert (did["backlog"], did["oldest_hours"]) == (1, 3.0)
     assert cli.main(["vpo", "status", "--root", store.root]) == ExitCode.SUCCESS
     status = next(line for line in capsys.readouterr().out.splitlines() if line.startswith("fetch"))
-    assert "backlog=1" in status and "oldest_hours=3.0" in status
+    assert "1 (3.0h)" in status  # the backlog column: the count and the oldest's age
 
 
 def test_a_baseline_row_ages_from_the_catalogues_first_poll(world):
