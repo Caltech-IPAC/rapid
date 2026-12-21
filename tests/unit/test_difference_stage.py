@@ -63,6 +63,7 @@ from rapidpipe.products.diffimage import catalog_outcome_bit
 from rapidpipe.science.alerts import forced
 from rapidpipe.science.alerts.cutouts import CUTOUT_FILES
 from rapidpipe.science.difference.tools import ToolFailed
+from rapidpipe.science.difference import xsources
 from rapidpipe.science.load.catalogs import source_set, sources_prefilter
 from rapidpipe.science.spatial import field_center, healpix_indexes, tessellation_field
 from rapidpipe.foundation.local import JobContext
@@ -352,6 +353,7 @@ def test_the_job_publishes_the_kept_set_gzipped_and_nothing_else(tmp_path, files
                for d in ("sfftdiffimage", "zogy_diffimage") for sign in ("", "_negative")}
     catalogs = {f"{d}_masked_psfcat{sign}.parquet"         # the published one and diagnostics
                 for d in ("sfftdiffimage", "zogy_diffimage") for sign in ("", "_negative")}
+    catalogs |= {"sfftdiffimage_masked.parquet", "sfftdiffimage_masked_negative.parquet"}  # SExtractor's, extras
     texts = {"bkg_subbed_science_image_scigainmatchsexcat.txt",
              "awaicgen_output_mosaic_image_resampled_refgainmatchsexcat.txt"}
     texts |= {f"{d}_masked{sign}.txt" for d in ("sfftdiffimage", "zogy_diffimage", "naive_diffimage")
@@ -769,7 +771,7 @@ def test_the_pixel_columns_add_three_columns_and_change_nothing_else(tmp_path, f
         twin = after / "diff" / path.name
         if path.suffix == ".parquet":
             old, now = pq.read_table(path), pq.read_table(twin)
-            gained = new if path.name.startswith("sfft") else []
+            gained = new if path.name.startswith("sfft") and "psfcat" in path.name else []
             assert sorted(now.column_names) == sorted(old.column_names + gained), path.name
             assert now.select(old.column_names).equals(old), path.name
         elif path.suffix == ".txt":
@@ -833,6 +835,26 @@ def test_the_manifest_records_the_xsources_counts_the_gate_reads(tmp_path, files
     assert metrics["n_xsources_snr_gt20"] == sum(
         1 for x in xsources if x["isdiffpos"] and x["snrfit"] is not None and x["snrfit"] > 20)
 
+
+
+def test_the_published_sfft_sextractor_catalogs_carry_the_extra_columns_on_every_source(tmp_path, files, fakes):
+    """Both SFFT SExtractor catalogs gain dev's extra columns on every row, before the prefilter,
+    and each has a Parquet copy of the same rows (decision-sfft-catalog-extra-columns)."""
+    prefix = run_difference(tmp_path, files)
+    recorded, kept = manifest(prefix), read(prefix, "xsources")
+    names = [name for _, name, _, _ in xsources.CATALOG_COLUMNS]
+    for sign, suffix in (("positive", ""), ("negative", "_negative")):
+        catalog = xsources.read_catalog(prefix / "diff" / f"sfftdiffimage_masked{suffix}.txt")
+        table = pq.read_table(prefix / "diff" / f"sfftdiffimage_masked{suffix}.parquet")
+        written = names if "RB_SCORE" in catalog.colnames else names[:-2]   # rb only when scored
+        assert catalog.colnames[-len(written):] == written and table.column_names[-len(written):] == written
+        assert len(catalog) == table.num_rows == recorded["difference"]["xsources"]["read"][sign]
+        assert len(catalog) >= sum(1 for x in kept if x["isdiffpos"] == (sign == "positive"))
+        # The xsources' sumrat is the catalog's, by source number.
+        sumrat = dict(zip(table.column("NUMBER").to_pylist(), table.column("SUMRAT").to_pylist()))
+        for x in kept:
+            if x["isdiffpos"] == (sign == "positive") and x["sumrat"] is not None:
+                assert x["sumrat"] == pytest.approx(sumrat[x["num"]], rel=1e-6)
 
 def test_a_job_writes_dev_s_diffimmeta_row_with_the_gates_numbers(tmp_path, files, fakes):
     """diffimmeta carries dev's DiffImMeta columns from the job's gain match and both signs' SExtractor rows,
