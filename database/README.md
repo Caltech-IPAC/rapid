@@ -116,7 +116,11 @@ the pipeline imports.
   release whose publisher calls the functions needs it applied first), then `2026-12-09-forced-aid-pid-index.sql` (`forced`'s
   `(aid)` index replaced by `(aid, pid)` on the parent and every child, for
   the packet stage's reuse read; applied after flight-kepler-9 is deleted,
-  while the children are nearly empty, with no packet job running).
+  while the children are nearly empty, with no packet job running),
+  then `2026-12-21-arrivals.sql` (the tables `arrivals`, the VPO's record of
+  every delivered L2 version with its mark, which the duty `arrivals`
+  fills, and `processing_versions`, the version labels and the current
+  marker, empty; it only adds, and is applied to `dev` alone so far).
   No dated file brings an existing database to the reduced tables above
   (`xsources`, `packets`, `job_inputs`, no `external`) or to the tables divided
   by sky: round 2 of the data
