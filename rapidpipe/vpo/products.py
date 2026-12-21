@@ -89,7 +89,26 @@ own work, each because the load case is one delivered batch:
   those stems, so no reference or difference is planned from part of the batch while a ceiling
   cuts its intakes across passes;
 - a stop scoped to it: with its run stopped (``rapidpipe run stop --run N``), the pass does nothing
-  for it and says so, and the label's own work goes on.
+  for it and says so, and the label's own work goes on;
+- its bounds replace its run's own per-pass limit (``[batch] max_submissions_per_pass``) instead of
+  only lowering it, so a pass submits up to the room under ``max_outstanding``
+  (keep-current-load-finish, 2026-12-21: the first pass at ``keep-current-1`` submitted 500 jobs
+  a pass, about 80 a minute, its outstanding jobs never above 1,565 of the 2,000).
+
+The candidate
+-------------
+(keep-current-load-finish, 2026-12-21.) The candidate is the ``processing_versions`` row with
+``current_since`` and ``retired_at`` both null. ``rapidpipe vpo candidate LABEL --why TEXT`` makes
+it beside the current one (:func:`candidate`): the current label's image (``job_definition``,
+``image_digest``), calibration inputs and run (its revision, settings body and layers, copied to a
+run of its own, the live run of dataset ``LABEL``) under the new name. Each pass, after the
+current label's work, works the candidate's load case as it works the current one's (its run the
+live run of dataset ``<name>-<candidate>``, its admissions under ``<candidate>/<name>``), within
+the same ceiling: the current one's outstanding load-case jobs are counted against it. So a
+reprocess of the load case is that one command, and the current label's admission goes on
+beside it. The candidate's own lane (the arrivals a person approves for it, ``approved_for``) is
+a later card; until then nothing is admitted at its own run. ``did["candidate"]`` holds its
+``label``, ``run`` and ``load_case``.
 
 ``did["load_case"]`` holds its ``admissions`` key, ``run``, ``supply`` (``settled`` or why not),
 ``stopped`` when it is, and the same figures as the label's.
@@ -282,11 +301,19 @@ def run(record: Any, planner: Any, settings: dict, dry: bool, now: datetime.date
                            **_lane(record, planner, version, label, (name, False), settings, dry, now)}
     if load:
         did["load_case"] = load_case(record, planner, version, load, dry, now)
+    candidate = record.candidate()
+    if candidate is not None:
+        did["candidate"] = {"label": candidate["label"], "run": candidate["run"]}
+        if load:
+            busy = int(did["load_case"].get("outstanding") or 0)
+            did["candidate"]["load_case"] = load_case(record, planner, candidate, load, dry, now, busy)
     return did
 
 
-def load_case(record: Any, planner: Any, version: dict, load: dict, dry: bool, now: datetime.datetime) -> dict:
-    """The load case's work in a pass: see the module's text, "The load case"."""
+def load_case(record: Any, planner: Any, version: dict, load: dict, dry: bool, now: datetime.datetime,
+              busy: int = 0) -> dict:
+    """The load case's work in a pass at ``version``'s label, ``busy`` of its ceiling taken by
+    another label's load case: see the module's text, "The load case" and "The candidate"."""
     key = f"{version['label']}/{load['name']}"
     rows = record.eligible(key, (load["name"], True))
     out: dict[str, Any] = {"admissions": key, "run": None}
@@ -301,15 +328,16 @@ def load_case(record: Any, planner: Any, version: dict, load: dict, dry: bool, n
     waiting = any(not r.get("admitted_at") for r in rows)
     out["supply"] = (planner.unsettled(load) if waiting else None) or "settled"
     return {**out, **_lane(record, planner, lane, key, (load["name"], True), load, dry, now,
-                           admit=out["supply"] == "settled", whole=True)}
+                           admit=out["supply"] == "settled", whole=True, busy=busy)}
 
 
 def _lane(record: Any, planner: Any, version: dict, key: str, rules: tuple, bounds: dict, dry: bool,
-          now: datetime.datetime, admit: bool = True, whole: bool = False) -> dict:
+          now: datetime.datetime, admit: bool = True, whole: bool = False, busy: int = 0) -> dict:
     """Admit, submit and record one lane of a pass: the arrivals ``record.eligible(key, rules)``
     gives, admitted under ``key`` at ``version``'s run within ``bounds`` (``admit_per_pass``,
-    ``max_outstanding``); nothing admitted unless ``admit``; with ``whole``, the planner is given only
-    the admitted stems that await their intake while any does."""
+    ``max_outstanding``, ``busy`` of it taken elsewhere); nothing admitted unless ``admit``; with
+    ``whole`` (the load case), the planner is given only the admitted stems that await their intake
+    while any does, and the room under ``max_outstanding`` replaces the run's per-pass limit."""
     rows = record.eligible(key, rules)
     did: dict[str, Any] = {}
     wanted = sorted({r["filter"] for r in rows if r.get("filter")})
@@ -324,8 +352,9 @@ def _lane(record: Any, planner: Any, version: dict, key: str, rules: tuple, boun
     stems = sorted({r["file_set"] for r in rows if r.get("admitted_at")} | {r["file_set"] for r in new})
     asked = (planner.awaiting_intake(version, stems) or stems) if whole and stems else stems
     outstanding = planner.outstanding(version)
-    room = max(0, int(bounds["max_outstanding"]) - outstanding)
-    counts = planner.submit(version, asked, room, int(bounds["admit_per_pass"]), dry) if asked and not did["setup"] else {}
+    room = max(0, int(bounds["max_outstanding"]) - outstanding - busy)
+    counts = (planner.submit(version, asked, room, int(bounds["admit_per_pass"]), dry, whole)
+              if asked and not did["setup"] else {})
     did["submitted"] = counts.get("submitted", {})
     did["outstanding"] = outstanding + sum(did["submitted"].values())
     did["room"] = room
@@ -360,21 +389,37 @@ class Record:
         conn.commit()                    # a read leaves no transaction open across the pass's Batch calls
         return found
 
-    def current(self) -> dict | None:
+    def _version(self, current: bool) -> dict | None:
         found = self._rows("SELECT v.label, v.run, v.job_definition, v.image_digest, v.calibration, r.dataset,"
                            " r.survey, r.settings FROM processing_versions v JOIN runs r ON r.id = v.run"
-                           " WHERE v.current_since IS NOT NULL AND v.retired_at IS NULL")
+                           f" WHERE v.current_since IS {'NOT ' if current else ''}NULL AND v.retired_at IS NULL")
         return found[0] if found else None
 
-    def make_current(self, version: dict) -> dict:
+    def current(self) -> dict | None:
+        return self._version(True)
+
+    def candidate(self) -> dict | None:
+        return self._version(False)
+
+    def labels(self) -> set[str]:
+        return {r["label"] for r in self._rows("SELECT label FROM processing_versions")}
+
+    def _insert(self, version: dict, current: bool, who: str) -> None:
         from psycopg2.extras import Json
         with self.conn.cursor() as cur:
             cur.execute("INSERT INTO processing_versions (label, run, made_by, why, current_since, job_definition,"
-                        " image_digest, calibration) VALUES (%s, %s, %s, %s, now(), %s, %s, %s)",
-                        (version["label"], version["run"], WHO, version["why"], version["job_definition"],
+                        f" image_digest, calibration) VALUES (%s, %s, %s, %s, {'now()' if current else 'NULL'}, %s, %s, %s)",
+                        (version["label"], version["run"], who, version["why"], version["job_definition"],
                          version["image_digest"], Json(version["calibration"])))
         self.conn.commit()
+
+    def make_current(self, version: dict) -> dict:
+        self._insert(version, True, WHO)
         return self.current()
+
+    def make_candidate(self, version: dict, who: str) -> dict:
+        self._insert(version, False, who)
+        return self.candidate()
 
     def eligible(self, label: str, rules: tuple = (None, False)) -> list[dict]:
         """The arrivals eligible under ``label`` and those admitted under it, each with its admission,
@@ -482,30 +527,50 @@ class Pipeline:
         conn.commit()
         return dict(zip(("run", "settings", "stopped"), row)) if row else None
 
+    def _copy(self, conn: Any, run: int, name: str, why: str, who: str = WHO) -> None:
+        """A run with ``run``'s revision, settings body and layers, the live run of dataset (and survey)
+        ``name``, made with the dataset when it is missing."""
+        from rapidpipe.foundation import bookkeeping, official
+        with conn.cursor() as cur:
+            cur.execute("SELECT revision, settings, layers FROM runs WHERE id = %s", (run,))
+            revision, body, layers = cur.fetchone()
+        conn.commit()
+        if name not in {d["name"] for d in bookkeeping.list_datasets(conn)}:
+            bookkeeping.create_dataset(conn, name, why)
+        made = bookkeeping.create_run(conn, who, why, revision, body, name, name, layers=layers)
+        official.change(conn, [{"open": {"survey": name, "dataset": name, "run": made}}], who, f"run {made} live: {why}")
+
     def lane(self, version: dict, load: dict, dry: bool) -> dict | None:
         """The load case's run for ``version``'s label, as a version: the live run of dataset
-        ``<name>-<label>``, made unless ``dry`` (dataset, run with the label run's revision, settings
-        and layers, its live binding); None when ``dry`` and not made."""
-        from rapidpipe.foundation import bookkeeping, official
+        ``<name>-<label>``, made unless ``dry`` (:meth:`_copy` of the label's run); None when ``dry``
+        and not made."""
         name = f"{load['name']}-{version['label']}"
         with self.connect() as conn:
             found = self._live(conn, name)
             if found is None and dry:
                 return None
             if found is None:
-                with conn.cursor() as cur:
-                    cur.execute("SELECT revision, settings, layers FROM runs WHERE id = %s", (version["run"],))
-                    revision, body, layers = cur.fetchone()
-                conn.commit()
-                why = (f"{name}: the load case at {version['label']} (run {version['run']}'s revision and settings),"
-                       " throughput and cost only")
-                if name not in {d["name"] for d in bookkeeping.list_datasets(conn)}:
-                    bookkeeping.create_dataset(conn, name, why)
-                run = bookkeeping.create_run(conn, WHO, why, revision, body, name, name, layers=layers)
-                official.change(conn, [{"open": {"survey": name, "dataset": name, "run": run}}], WHO, f"run {run} live: {why}")
+                self._copy(conn, version["run"], name, f"{name}: the load case at {version['label']} (run"
+                           f" {version['run']}'s revision and settings), throughput and cost only")
                 found = self._live(conn, name)
         return {**version, "run": found["run"], "dataset": name, "survey": name, "settings": found["settings"],
                 "stopped": found["stopped"], "outputs_prefix": load["outputs_prefix"]}
+
+    def copy_version(self, version: dict, label: str, why: str, who: str, dry: bool) -> dict:
+        """``version``'s image, calibration inputs and run (:meth:`_copy`, the live run of dataset
+        ``label``) under ``label``, as the fields of a ``processing_versions`` row; with ``dry`` the
+        run is not made and ``run`` is None."""
+        run = None
+        if not dry:
+            with self.connect() as conn:
+                found = self._live(conn, label)
+                if found is None:
+                    self._copy(conn, version["run"], label, f"{label}: {why} (a copy of {version['label']},"
+                               f" run {version['run']})", who)
+                    found = self._live(conn, label)
+                run = found["run"]
+        return {"label": label, "run": run, "why": why, "job_definition": version["job_definition"],
+                "image_digest": version["image_digest"], "calibration": version["calibration"]}
 
     def unsettled(self, load: dict) -> str | None:
         """Why the load case's supply is still moving, or None: versions its fetch selections (those
@@ -694,19 +759,21 @@ class Pipeline:
         return loop.Selection.parse(reader="kept-fits", stems=stems)
 
     def submit(self, version: dict, stems: list[str], room: int, max_intake: int, dry: bool,
-               settings: dict | None = None) -> dict:
-        """The planner's pass over ``stems``, at most ``room`` submissions, nothing rerun; its counts."""
+               own_bound: bool = False, settings: dict | None = None) -> dict:
+        """The planner's pass over ``stems``, at most ``room`` submissions (in place of the run's
+        per-pass limit with ``own_bound``, else under it), nothing rerun; its counts."""
         from rapidpipe.foundation import loop
         settings = settings or load_settings()
         selection = self._selection(stems)
         if dry:
-            plan = loop.dry_run(self.connect, version["run"], selection, stems, max_intake)
+            plan = loop.dry_run(self.connect, version["run"], selection, stems, max_intake,
+                                max_submissions=room, own_bound=own_bound)
             plan["submitted"] = dict(zip(plan["submitted"], _cut(list(plan["submitted"].values()), room)))
             return plan
         root = self.outputs_root(settings, version)
         return loop.run_pass(self.connect, version["run"], selection, stems,
                              lambda item: self._submit(version, settings, root, item), max_intake, self.batch,
-                             rerun=None, max_submissions=room)
+                             rerun=None, max_submissions=room, own_bound=own_bound)
 
     def states(self, version: dict, stems: list[str], held: list[dict]) -> dict:
         snap = self._snapshot(version)
@@ -733,8 +800,26 @@ def _cut(counts: list[int], room: int) -> list[int]:
     return out
 
 
-def work(store: Store, dry: bool) -> dict:
-    """One pass of the duty (the VPO's ``work``): see the module's text."""
+def make_candidate(record: Any, planner: Any, label: str, why: str, who: str, dry: bool) -> dict:
+    """The candidate ``label`` made beside the current label, a copy of it under a new name (see the
+    module's text, "The candidate"); refused while there is no current label, a candidate exists, or
+    ``label`` is taken."""
+    current, existing = record.current(), record.candidate()
+    if current is None:
+        raise ValueError("no current label to copy: the products duty makes the first")
+    if existing is not None:
+        raise ValueError(f"{existing['label']} is the candidate already: only one candidate exists at a time")
+    if label in record.labels():
+        raise ValueError(f"{label} is a label already")
+    version = planner.copy_version(current, label, why, who, dry)
+    made = version if dry else record.make_candidate(version, who)
+    return {"candidate": label, "copy_of": current["label"], "run": made["run"], "dry": dry,
+            "job_definition": made["job_definition"], "image_digest": made["image_digest"]}
+
+
+def _connections(store: Store) -> tuple[dict, Callable, Callable, "Pipeline", str | None]:
+    """The settings, the two connection factories (the duties' database, the pipeline's) and the
+    planner on them."""
     from rapidpipe.db.connection import Endpoint, connect, parameter_tree_environment
 
     settings, env = load_settings(), environment()
@@ -752,11 +837,25 @@ def work(store: Store, dry: bool) -> dict:
     planner = Pipeline(pipeline, store, env, database=database)
     planner.setup = _with(planner.setup, settings)          # the pass's settings, read once
     planner.submit = _with(planner.submit, settings)
+    return settings, duties, pipeline, planner, name
+
+
+def work(store: Store, dry: bool) -> dict:
+    """One pass of the duty (the VPO's ``work``): see the module's text."""
+    settings, duties, pipeline, planner, name = _connections(store)
     with duties() as conn, pipeline() as own:
         did = run(Record(conn, own), planner, settings, dry)
         for c in (conn, own):
             c.rollback() if dry else c.commit()
     return json.loads(json.dumps({"database": name or "the duties'", **did}, default=str))
+
+
+def candidate(store: Store, label: str, why: str, who: str, dry: bool) -> dict:
+    """``rapidpipe vpo candidate``: :func:`make_candidate` on the environment's record."""
+    _, duties, pipeline, planner, name = _connections(store)
+    with duties() as conn, pipeline() as own:
+        made = make_candidate(Record(conn, own), planner, label, why, who, dry)
+    return json.loads(json.dumps({"database": name or "the duties'", **made}, default=str))
 
 
 def _with(method: Callable, settings: dict) -> Callable:

@@ -1864,3 +1864,9 @@ def test_the_loops_help_describes_the_drain_and_no_send():
     text = cli._build_parser()._subparsers._group_actions[0].choices["loop"].description
     assert "SIGUSR1" in text and "--kill-whom=main" in text and "exits 2" in text
     assert "producing" not in text and "newly official packet sets" not in loop.__doc__
+
+
+def test_a_pass_cap_lowers_the_runs_per_pass_limit_and_replaces_it_only_for_an_own_bound():
+    runs = {"batch": {"max_submissions_per_pass": 500}}
+    assert loop.pass_cap(runs) == 500 and loop.pass_cap(runs, 2000) == 500 and loop.pass_cap(runs, 100) == 100
+    assert loop.pass_cap(runs, 2000, own_bound=True) == 2000 and loop.pass_cap({}, 7) == 7

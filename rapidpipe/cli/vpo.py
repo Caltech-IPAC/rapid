@@ -8,6 +8,9 @@ up to date and prints its recorded state; ``vpo run DUTY [--dry]`` makes one pas
 line; ``vpo pause DUTY --why TEXT`` and ``vpo resume DUTY`` record or lift a pause (a group's name
 stands for its duties). Their store is ``--root`` or ``RAPIDPIPE_VPO_ROOT``, a directory or an
 S3 prefix. ``run`` exits 0 for a pass that is ok, paused or dry and 1 for one that failed.
+``vpo candidate LABEL --why TEXT [--dry]`` makes the candidate version beside the current one, a
+copy of it under a new name, which the ``products`` duty then works (``rapidpipe.vpo.products``,
+"The candidate"); it prints one line of JSON and exits 65 when refused.
 
 ``vpo run --hold`` with no duty is the resident planner, of which the held pass is built.
 
@@ -81,6 +84,16 @@ def add_parser(subparsers: Any) -> None:
             sub.add_argument("duty", choices=sorted(DUTIES) + list(GROUPS), help="A duty, or a group for all of its duties.")
         if verb == "pause":
             sub.add_argument("--why", required=True, help="The reason, recorded with who paused it and when.")
+    made = verbs.add_parser(
+        "candidate", help="Make the candidate version beside the current one: its image, settings and calibration under a new label.",
+        description="Make the candidate processing version: the current label's image, calibration inputs and run "
+                    "(revision, settings body and layers, copied to the live run of dataset LABEL) under LABEL, "
+                    "recorded in processing_versions with no current_since. The products duty's next pass works "
+                    "the candidate's load case beside the current label's work. Refused while a candidate exists.")
+    made.add_argument("label", help="The new label, a person's name for the version.")
+    made.add_argument("--why", required=True, help="Why the candidate is made, recorded on its label and run.")
+    made.add_argument("--dry", action="store_true", help="Say what would be made and change nothing.")
+    made.add_argument("--root", help="The duties' store (default RAPIDPIPE_VPO_ROOT).")
     run.add_argument("--hold", action="store_true",
                      help="Admit and submit nothing: the command resident, reporting and reaching the "
                           "database, with its work off.")
@@ -156,8 +169,21 @@ def duties(args: argparse.Namespace) -> int:
     return int(ExitCode.FAILURE if line["state"] == "failed" else ExitCode.SUCCESS)
 
 
+def make_candidate(args: argparse.Namespace) -> int:
+    """``vpo candidate``: one line of JSON, what was made (or would be, with ``--dry``)."""
+    from rapidpipe.vpo import products
+    try:
+        made = products.candidate(_store(args), args.label, args.why, getpass.getuser(), args.dry)
+    except ValueError as refused:
+        raise CommandExit(int(ExitCode.INPUT_REJECTED), str(refused)) from refused
+    print(json.dumps(made, sort_keys=True), flush=True)
+    return int(ExitCode.SUCCESS)
+
+
 def command(args: argparse.Namespace) -> int:
     verb = getattr(args, "verb", None)
+    if verb == "candidate":
+        return make_candidate(args)
     if verb in ("status", "show", "pause", "resume", "due") or (verb == "run" and args.duty):
         return duties(args)
     if verb != "run":

@@ -1328,8 +1328,19 @@ def cut_to_stage(submissions: list[dict], counts: dict, stage: str | None) -> li
     return kept
 
 
+def pass_cap(settings: dict, max_submissions: int | None = None, own_bound: bool = False) -> int | None:
+    """A pass's limit on submissions: the run's ``[batch] max_submissions_per_pass``, lowered to
+    ``max_submissions`` when that is smaller; with ``own_bound``, ``max_submissions`` in its place
+    (the products duty's load case, whose bounds are its own: ``rapidpipe.vpo.products``)."""
+    cap = settings.get("batch", {}).get("max_submissions_per_pass")
+    if max_submissions is None:
+        return cap
+    return max_submissions if cap is None or own_bound else min(cap, max_submissions)
+
+
 def dry_run(conn_factory: Callable[[], Any], run: int, selection: Selection, stems: list[str],
-            max_intake: int = 100, stage: str | None = None) -> dict:
+            max_intake: int = 100, stage: str | None = None, max_submissions: int | None = None,
+            own_bound: bool = False) -> dict:
     """One pass's plan without the pass: the submissions it would make, as ``job submit``
     takes them, under ``submissions``, with the pass's counts; nothing is recorded or
     submitted and Batch is not asked. ``stage`` keeps one stage's (:func:`cut_to_stage`).
@@ -1338,11 +1349,12 @@ def dry_run(conn_factory: Callable[[], Any], run: int, selection: Selection, ste
     ``exposure_ids`` does not hold yet is planned with ``expid`` null in its scope and its
     expected keys, and the exposure's name is listed under ``unassigned``. The pass itself
     assigns each such name its id before it plans, so its submissions differ from these only in
-    those ids; ``rapidpipe exposure id --dataset D --name N`` assigns one by hand."""
+    those ids; ``rapidpipe exposure id --dataset D --name N`` assigns one by hand.
+    ``max_submissions`` and ``own_bound`` are :func:`run_pass`'s."""
     with conn_factory() as conn:
         snap = snapshot(conn, run)
         ids = known_exposure_ids(conn, snap.dataset, _new_names(snap, stems, selection))
-    cap = snap.settings.get("batch", {}).get("max_submissions_per_pass")
+    cap = pass_cap(snap.settings, max_submissions, own_bound)
     submissions, counts = plan(snap, stems, selection, max_intake, cap, ids)
     submissions = cut_to_stage(submissions, counts, stage)
     return {"run": run, "selection": selection.summary(), "submissions": submissions, **counts}
@@ -1354,7 +1366,8 @@ def run_pass(conn_factory: Callable[[], Any], run: int, selection: Selection, st
              rerun: Callable[[int, str], Any] | None = None,
              unsent_sets: Callable[[], list[dict]] | None = None, spot: dict | None = None,
              stage: str | None = None, queue: str = "prompt",
-             draining: Callable[[], bool] = lambda: False, max_submissions: int | None = None) -> dict:
+             draining: Callable[[], bool] = lambda: False, max_submissions: int | None = None,
+             own_bound: bool = False) -> dict:
     """One pass: reconcile with ``batch`` (a Batch client) when given, rerun once through ``rerun``
     (``(job, stage)``, on the prompt queue) each job whose container died for a reason not the
     code's, or whose Spot submission ended unpublished or was hedged (``spot``, the run's
@@ -1373,7 +1386,8 @@ def run_pass(conn_factory: Callable[[], Any], run: int, selection: Selection, st
     drain paragraph says, and its summary carries ``draining`` and ``left``, and ``drained`` the
     drain's end; a pass it never answers true for returns what it would without it.
     ``max_submissions`` lowers the run's ``[batch] max_submissions_per_pass`` for this pass, never
-    raises it (the products duty's remainder under its ceiling on outstanding jobs, ``rapidpipe.vpo.products``)."""
+    raises it (the products duty's remainder under its ceiling on outstanding jobs, ``rapidpipe.vpo.products``),
+    except with ``own_bound``, when it replaces it (:func:`pass_cap`)."""
     with conn_factory() as conn:
         if batch is not None:
             medians = median_seconds(conn, run) if spot and spot.get("hedge_factor") else None
@@ -1392,9 +1406,7 @@ def run_pass(conn_factory: Callable[[], Any], run: int, selection: Selection, st
     for job in snap.jobs:
         if checked and job["id"] in checked["retrying"] or job["id"] in rerunning:
             job["state"] = "running"            # Batch's retry or the rerun in flight: pending, not failed
-    cap = snap.settings.get("batch", {}).get("max_submissions_per_pass")
-    if max_submissions is not None:
-        cap = max_submissions if cap is None else min(cap, max_submissions)
+    cap = pass_cap(snap.settings, max_submissions, own_bound)
     asked = draining()
     submissions, counts = plan(snap, stems, selection, max_intake, None if asked else cap, ids)
     submissions = cut_to_stage(submissions, counts, stage)
