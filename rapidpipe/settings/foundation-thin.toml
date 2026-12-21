@@ -186,6 +186,12 @@ stamp_half_width = 64
 # Days before the trigger (dev PRV_WINDOW_DAYS, FORCED_WINDOW_DAYS).
 prv_window_days = 365.25
 forced_window_days = 30.0
+# The trigger's forced apertures on its difference, science and reference
+# images (new, not dev's; rapid_docs decision-trigger-forced-photometry):
+# their diameter [pixels], 0.66 arcsec. One of SExtractor's PHOT_APERTURES
+# (6 px, the one gain matching uses), wide enough for the reference's broader
+# PSF; each flux is aperture-corrected from its image's PSF stamp.
+aperture_diameter_px = 6.0
 # dev's MAX_SOURCES_PER_CHIP (providers._cut_to_max_sources): the triggers
 # kept per source set, the highest |snr| first (fluxfit / fluxerr, the 3 px
 # aperture's for an unfitted xsource), so everything after it (history,
