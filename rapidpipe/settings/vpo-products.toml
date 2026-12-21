@@ -1,0 +1,50 @@
+# The products duty's settings (rapidpipe.vpo.products): the version of the processing it makes
+# current when the record has none, and the bounds of one pass. No location is written here: a
+# bucket comes from the environment's parameter named below, a Batch name from the environment's
+# name ("{env}", the first component of RAPID_PARAMETER_PATH), and the kept copies' root from the
+# duties' store.
+
+# The version the duty makes current on an empty record (keep-current-admit, 2026-12-21). A label
+# is a person's name for one version; another version is a candidate made beside it (a later card).
+label = "keep-current-1"
+why = "the first version of keep-current: every arrival marked process, at rally-kepler's settings read from the kept FITS"
+dataset = "keep-current"
+survey = "keep-current"
+# rapidpipe/settings/recipes/<recipe>.toml over the shipped base, then these overrides. The
+# intake's reader and source root are the duty's own (the kept FITS) and are added by it.
+# max_submissions_per_pass = max_outstanding, so one pass takes in everything it admits and the
+# reference, planned once no intake is pending, sees every frame of the batch (rapidpipe.foundation.loop).
+recipe = "rally-kepler"
+sets = ["batch.max_submissions_per_pass=500"]
+
+# The Batch job definition whose image is the version's: the newest ACTIVE revision of this name
+# whose image digest is the production definition's, recorded on the label and used for every job
+# it makes. This is the scratch definition, since its job role writes the bucket below; the
+# production definition's writes a bucket no parameter names. Digest and revision never change
+# for a label.
+job_definition = "{env}-pipeline"
+production_definition = "{env}-pipeline-production"
+queue = "{env}-queue-prompt"
+outputs_parameter = "scratch/s3/products-bucket"
+outputs_prefix = "rapidpipe/keep-current"
+
+# One pass admits at most admit_per_pass arrivals, and the run never has more than
+# max_outstanding Batch jobs launched or running: a pass submits at most the difference, every
+# stage counted (keep-current-admit's card: a mistake cannot submit the catalogue).
+admit_per_pass = 400
+max_outstanding = 500
+
+# What the run's dataset needs before anything is admitted, found or made by the pass. PSFs are
+# imported for each filter an eligible arrival has, from the set under the inputs bucket
+# (pipeline/s3/inputs-bucket); the reference set's name is the recipe's [difference] reference_psf_set.
+[imports]
+psf_prefix = "psf-set/1043_20260928/"
+psf_set = "1043_20260928"
+reference_set = "1043_20260928_phavg"
+
+# Under the catalogs bucket (pipeline/s3/catalogs-bucket); one import job, on Batch.
+[imports.catalogs]
+gaia = {version = "DR3", prefix = "gaia/DR3/"}
+ned = {version = "36.1_20260527_v2", prefix = "ned/36.1_20260527_v2/"}
+lvs = {version = "20260424", prefix = "ned/36.1_20260527_v2/"}
+ss = {version = "rolling", prefix = "ss/"}

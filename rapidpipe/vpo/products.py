@@ -1,0 +1,576 @@
+"""The products duty: every arrival marked process taken to finished products at the current
+version of the processing, with nobody asking, and the time it took recorded.
+
+(keep-current-admit task 1, 2026-12-21: the first command the VPO takes over, plan default 6.)
+
+The duty
+--------
+``products``, group ``plan``, hourly: ``rapidpipe vpo run products``, the command a person runs and
+the one the timer runs. It reads the arrivals record (``arrivals``, the ``arrivals`` duty's table),
+the version labels (``processing_versions``) and the current version's run, and works off the
+difference with the pipeline's own planner, :func:`rapidpipe.foundation.loop.run_pass`: no second
+planner. It writes the table ``admissions`` and, through the planner, the run's jobs. It calls no
+other duty.
+
+The current version
+-------------------
+The current marker is the ``processing_versions`` row with ``current_since`` set and
+``retired_at`` null. A label binds three things: the image (``image_digest``, and
+``job_definition``, the Batch revision every job of the label runs on), the settings body (its
+run's ``settings`` and ``revision``) and the calibration inputs (``calibration``: the CRDS context
+the ``calibration`` duty last read, the area index the pixel-area lookup reads, and the PSF sets
+imported). A pass that finds no current label makes one from ``vpo-products.toml``: the dataset,
+the run (the recipe over the shipped base, the intake reading the fetch duty's kept FITS), its
+live binding and the label, made current. The revision chosen is the newest ACTIVE revision of
+the settings' ``job_definition`` whose image is the production definition's, so the version's
+image is production's when it is made, and stays the label's after any later build or promotion.
+Each pass then finds or makes what the run's dataset needs before anything is admitted: the
+catalogs (one import job on Batch) and, for each filter an eligible arrival has, the science
+PSFs and the reference PSF set (imported in this process). Nothing is set up by hand, so a fresh
+start of the stores is a pass that makes them again.
+
+One pass
+--------
+1. Find or make the current label; find or make the dataset's imports. While an import is in
+   work, nothing is admitted (``setup`` says what is awaited).
+2. Admit: the arrivals eligible at the label, those marked ``process`` and those whose
+   ``approved_for`` names it, not yet admitted, in order of first sight then delivery, at most
+   ``admit_per_pass``. A later delivery of a file set already admitted is admitted only when a
+   person has approved it for the label (requirement 5; the approved reprocess that writes
+   ``approved_for`` is a later card). Each admitted arrival is a row of ``admissions`` with its
+   ``admitted_at``.
+3. Submit: the planner's pass over every admitted file set, its stems the record's ``file_set``,
+   on the label's job definition, with nothing rerun: a failed job holds only what depends on it,
+   and is not resubmitted (retrying is a later handover, plan default 6). At most
+   ``max_outstanding`` jobs of the run are launched or running after the pass: the planner's own
+   per-pass limit (``[batch] max_submissions_per_pass``, ``plan``'s ``max_submissions``) is
+   lowered to the remainder, every stage counted, the next stages of earlier admissions included.
+   The planner's ``max_intake`` is ``admit_per_pass``, so one pass takes in all it admits.
+4. Record each admitted image's state (:func:`states`): ``admitted`` (no job yet), ``working``
+   (a job of its chain in work, or its next job not yet submitted), ``waiting`` (no reference for
+   its field and filter, with the reason: not yet planned, in work, held by the planner, or
+   failed), ``finished`` (its packet set made: published, sent or held, since ``dev`` sends
+   nothing) with ``finished_at``, the packet job's end, or ``failed`` with the job's refusal. A
+   row is written only when its state, reason or end changed.
+
+The pipeline's rule for a reference (``rapidpipe.foundation.loop``, read 2026-12-21): with no
+``[reference.selection] before_mjd``, as here, a reference is planned for a (field, filter) that
+a selected official L2 row has, once no intake of the run is pending, from every selected row
+under it (``coverage`` selection, the recipe's), and every row, those it was built from included,
+is differenced against it. A field whose estimated coverage is short is held by the planner and
+planned again each pass, so it is built when enough frames have arrived; a frame with no
+reference waits and is not failed. A reference once official is never rebuilt by the pass.
+
+``--dry`` says what the pass would make, admit and submit, and changes nothing.
+
+``did``: ``label``, ``run``, ``setup`` (what is awaited, empty when ready), ``admitted`` (this
+pass), ``submitted`` (by stage), ``outstanding`` (jobs launched or running after it) and
+``room``, ``states`` (images by state), ``references`` (official, held), ``hours`` (first sight to
+finished products, admission to finished products and first sight to admission, each as
+``n``, ``p50``, ``p90`` and ``max`` over finished images), ``backlog`` and ``oldest_hours``.
+
+The backlog figure
+------------------
+``backlog`` is the number of arrivals eligible at the current label and not finished: admitted
+or not, waiting, working and failed alike. ``oldest_hours`` is the oldest one's age from its
+first sight. With no current label, every arrival marked process.
+"""
+
+from __future__ import annotations
+
+import datetime
+import json
+import os
+import tempfile
+import tomllib
+from pathlib import Path
+from typing import Any, Callable
+
+from rapidpipe.vpo.store import Store
+
+SETTINGS = Path(__file__).resolve().parents[1] / "settings" / "vpo-products.toml"
+STATES = ("admitted", "waiting", "working", "finished", "failed")
+WHO = "rapidpipe-vpo-products"
+PENDING = ("launched", "running")
+
+
+def load_settings(path: Path = SETTINGS) -> dict:
+    """The duty's settings, refused when a bound is missing or under 1."""
+    body = tomllib.loads(Path(path).read_text())
+    for key in ("admit_per_pass", "max_outstanding"):
+        if int(body.get(key, 0)) < 1:
+            raise ValueError(f"{path}: {key} must be 1 or more")
+    return body
+
+
+def environment() -> str:
+    """The environment's name: the first component of ``RAPID_PARAMETER_PATH``, production's without it."""
+    from rapidpipe.products import parameters
+    return os.environ.get("RAPID_PARAMETER_PATH", "").strip("/").split("/")[0] or parameters.DEFAULT_ENVIRONMENT
+
+
+# --- what a pass decides, from its arguments alone -------------------------------------------------
+
+def choose(rows: list[dict], admitted: set[tuple], label: str, bound: int) -> list[dict]:
+    """The arrivals to admit: of ``rows`` (``file_set``, ``delivered``, ``first_seen``, ``mark``,
+    ``approved_for``), those marked ``process`` or approved for ``label`` and not in ``admitted``
+    (``(file_set, delivered)``), in order of first sight, delivery and name, at most ``bound``. A
+    delivery of a file set that already has one admitted, or met earlier in this pass, is
+    admitted only when approved for ``label``."""
+    taken = {f for f, _ in admitted}
+    out = []
+    for row in sorted(rows, key=lambda r: (r["first_seen"], r["delivered"], r["file_set"])):
+        approved = label in (row.get("approved_for") or [])
+        if (row["file_set"], row["delivered"]) in admitted or not (row["mark"] == "process" or approved):
+            continue
+        if row["file_set"] in taken and not approved:
+            continue
+        if len(out) == bound:
+            break
+        out.append(row)
+        taken.add(row["file_set"])
+    return out
+
+
+def states(admitted: list[str], jobs: list[dict], l2: dict, refs: dict, held: dict) -> dict[str, tuple]:
+    """Each admitted file set's ``(state, reason, finished_at)``.
+
+    ``jobs`` are the run's (``id``, ``stage``, ``state``, ``scope``, ``refusal``, ``ended``);
+    ``l2`` the dataset's official L2 rows by the stem their intake read, each ``(key, field)``
+    with ``key`` ``(expid, sca, fid)``; ``refs`` the official references by ``(field, fid)``;
+    ``held`` the planner's reasons for references it holds, by ``(field, fid)``."""
+    latest: dict[tuple, dict] = {}
+    for job in sorted(jobs, key=lambda j: j["id"]):
+        scope = job["scope"]
+        if job["stage"] == "intake":
+            latest["intake", scope["file"]] = job
+        elif job["stage"] in ("difference", "packet"):
+            latest[job["stage"], (int(scope["expid"]), int(scope["sca"]), int(scope["fid"]))] = job
+        elif job["stage"] == "reference":
+            latest["reference", (int(scope["field"]), int(scope["fid"]))] = job
+
+    def bad(job: dict) -> bool:
+        return job["state"] == "failed" or (job["state"] == "published" and bool(job.get("refusal")))
+
+    def failed(job: dict) -> tuple:
+        return "failed", f"{job['stage']} job {job['id']}: {job.get('refusal') or 'failed'}", None
+
+    out = {}
+    for stem in admitted:
+        intake = latest.get(("intake", stem))
+        if intake is None:
+            out[stem] = ("admitted", "not yet taken in", None)
+            continue
+        if bad(intake):
+            out[stem] = failed(intake)
+            continue
+        if intake["state"] != "published" or stem not in l2:
+            out[stem] = ("working", f"intake job {intake['id']} {intake['state']}", None)
+            continue
+        key, field = l2[stem]
+        packet, difference = latest.get(("packet", key)), latest.get(("difference", key))
+        if packet is not None and packet["state"] == "published" and not packet.get("refusal"):
+            out[stem] = ("finished", None, packet["ended"])
+        elif packet is not None and bad(packet):
+            out[stem] = failed(packet)
+        elif packet is not None:
+            out[stem] = ("working", f"packet job {packet['id']} {packet['state']}", None)
+        elif difference is not None and bad(difference):
+            out[stem] = failed(difference)
+        elif difference is not None:
+            out[stem] = ("working", f"difference job {difference['id']} {difference['state']}"
+                         + ("; its packet job next" if difference["state"] == "published" else ""), None)
+        elif (field, key[2]) in refs:
+            out[stem] = ("working", f"reference of field {field} official; its difference job next", None)
+        else:
+            reference = latest.get(("reference", (field, key[2])))
+            if (field, key[2]) in held:
+                why = f"held by the planner: {held[field, key[2]]}"
+            elif reference is not None and bad(reference):
+                why = f"reference job {reference['id']} failed: {reference.get('refusal') or 'failed'}"
+            elif reference is not None:
+                why = f"reference job {reference['id']} {reference['state']}"
+            else:
+                why = "no reference yet: planned once no intake of the run is pending"
+            out[stem] = ("waiting", f"field {field} filter {key[2]}: {why}", None)
+    return out
+
+
+def _spread(values: list[float]) -> dict:
+    if not values:
+        return {"n": 0}
+    v = sorted(values)
+
+    def at(q: float) -> float:
+        return round(v[min(len(v) - 1, int(q * (len(v) - 1) + 0.5))], 2)
+    return {"n": len(v), "p50": at(0.5), "p90": at(0.9), "max": round(v[-1], 2)}
+
+
+def figures(rows: list[dict], now: datetime.datetime) -> dict:
+    """``states``, ``hours``, ``backlog`` and ``oldest_hours`` from the eligible arrivals, each with
+    ``first_seen`` and, once admitted, ``admitted_at``, ``state`` and ``finished_at``."""
+    def h(a, b):
+        return (a - b).total_seconds() / 3600
+    done = [r for r in rows if r.get("state") == "finished" and r.get("finished_at")]
+    left = [r for r in rows if r.get("state") != "finished"]
+    counts = {s: sum(1 for r in rows if r.get("state") == s) for s in STATES}
+    counts["not admitted"] = sum(1 for r in rows if r.get("state") is None)
+    return {"states": counts,
+            "hours": {"sight_to_products": _spread([h(r["finished_at"], r["first_seen"]) for r in done]),
+                      "admission_to_products": _spread([h(r["finished_at"], r["admitted_at"]) for r in done]),
+                      "sight_to_admission": _spread([h(r["admitted_at"], r["first_seen"]) for r in rows
+                                                     if r.get("admitted_at")])},
+            "backlog": len(left),
+            "oldest_hours": round(max(h(now, r["first_seen"]) for r in left), 1) if left else None}
+
+
+def run(record: Any, planner: Any, settings: dict, dry: bool, now: datetime.datetime | None = None) -> dict:
+    """One pass against ``record`` (the record's tables: :class:`Record`, or a test's stand-in) and
+    ``planner`` (the pipeline: :class:`Pipeline`, or a test's): see the module's text."""
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    version = record.current()
+    if version is None:
+        if dry:
+            rows = record.eligible(settings["label"])
+            return {"label": None, "would_make": settings["label"], **figures(rows, now)}
+        version = record.make_current(planner.make(settings))
+    label = version["label"]
+    rows = record.eligible(label)
+    did: dict[str, Any] = {"label": label, "run": version["run"]}
+    wanted = sorted({r["filter"] for r in rows if r.get("filter")})
+    did["setup"] = planner.setup(version, wanted, dry)
+    new = []
+    if not did["setup"]:
+        admitted = {(r["file_set"], r["delivered"]) for r in rows if r.get("admitted_at")}
+        new = choose(rows, admitted, label, int(settings["admit_per_pass"]))
+        if not dry and new:
+            record.admit(label, new, now)
+    did["admitted"] = len(new)
+    stems = sorted({r["file_set"] for r in rows if r.get("admitted_at")} | {r["file_set"] for r in new})
+    outstanding = planner.outstanding(version)
+    room = max(0, int(settings["max_outstanding"]) - outstanding)
+    counts = planner.submit(version, stems, room, int(settings["admit_per_pass"]), dry) if stems and not did["setup"] else {}
+    did["submitted"] = counts.get("submitted", {})
+    did["outstanding"] = outstanding + sum(did["submitted"].values())
+    did["room"] = room
+    if not dry:
+        found = planner.states(version, stems, counts.get("held", []))
+        record.update(label, found, now)
+        rows = record.eligible(label)
+        did["references"] = planner.references(version, counts.get("held", []))
+        did["failed"] = sorted({v[1] for v in found.values() if v[0] == "failed"})[:5]
+    else:
+        for r in new:
+            r["admitted_at"], r["state"] = now, "admitted"
+    return {**did, **figures(rows, now)}
+
+
+# --- the record's tables ------------------------------------------------------------------------
+
+class Record:
+    """``processing_versions``, ``arrivals`` and ``admissions`` on one connection. The caller commits."""
+
+    def __init__(self, conn: Any):
+        self.conn = conn
+
+    def _rows(self, sql: str, params: tuple = ()) -> list[dict]:
+        with self.conn.cursor() as cur:
+            cur.execute(sql, params)
+            names = [d[0] for d in cur.description]
+            return [dict(zip(names, r)) for r in cur.fetchall()]
+
+    def current(self) -> dict | None:
+        found = self._rows("SELECT v.label, v.run, v.job_definition, v.image_digest, v.calibration, r.dataset,"
+                           " r.survey, r.settings FROM processing_versions v JOIN runs r ON r.id = v.run"
+                           " WHERE v.current_since IS NOT NULL AND v.retired_at IS NULL")
+        return found[0] if found else None
+
+    def make_current(self, version: dict) -> dict:
+        from psycopg2.extras import Json
+        with self.conn.cursor() as cur:
+            cur.execute("INSERT INTO processing_versions (label, run, made_by, why, current_since, job_definition,"
+                        " image_digest, calibration) VALUES (%s, %s, %s, %s, now(), %s, %s, %s)",
+                        (version["label"], version["run"], WHO, version["why"], version["job_definition"],
+                         version["image_digest"], Json(version["calibration"])))
+        self.conn.commit()
+        return self.current()
+
+    def eligible(self, label: str) -> list[dict]:
+        """The arrivals eligible at ``label`` with their admission, if any."""
+        return self._rows(
+            "SELECT a.file_set, a.delivered, a.first_seen, a.mark, a.approved_for, a.filter,"
+            " m.admitted_at, m.state, m.reason, m.finished_at FROM arrivals a"
+            " LEFT JOIN admissions m ON m.label = %s AND m.file_set = a.file_set AND m.delivered = a.delivered"
+            " WHERE a.mark = 'process' OR %s = ANY (a.approved_for) OR m.label IS NOT NULL", (label, label))
+
+    def admit(self, label: str, rows: list[dict], now: datetime.datetime) -> None:
+        from psycopg2.extras import execute_values
+        with self.conn.cursor() as cur:
+            execute_values(cur, "INSERT INTO admissions (label, file_set, delivered, admitted_at, state, reason,"
+                                " changed_at) VALUES %s",
+                           [(label, r["file_set"], r["delivered"], now, "admitted", "not yet taken in", now) for r in rows])
+        self.conn.commit()
+
+    def update(self, label: str, found: dict[str, tuple], now: datetime.datetime) -> int:
+        """Write the states that changed; how many."""
+        from psycopg2.extras import execute_values
+        held = {r["file_set"]: (r["state"], r["reason"], r["finished_at"]) for r in self._rows(
+            "SELECT file_set, state, reason, finished_at FROM admissions WHERE label = %s", (label,))}
+        changed = [(label, f, *v, now) for f, v in found.items() if f in held and held[f] != v]
+        if changed:
+            with self.conn.cursor() as cur:
+                execute_values(cur, "UPDATE admissions m SET state = v.state, reason = v.reason, finished_at = v.finished_at,"
+                                    " changed_at = v.changed_at FROM (VALUES %s) AS v (label, file_set, state, reason,"
+                                    " finished_at, changed_at) WHERE m.label = v.label AND m.file_set = v.file_set",
+                               changed, template="(%s, %s, %s, %s, %s::timestamptz, %s::timestamptz)")
+        self.conn.commit()
+        return len(changed)
+
+
+# --- the pipeline: the planner, Batch and the imports ---------------------------------------------
+
+class Pipeline:
+    """The pipeline as the pass uses it: :func:`rapidpipe.foundation.loop.run_pass` on Batch, the
+    run's jobs and products as the planner's snapshot reads them, and the dataset's imports."""
+
+    def __init__(self, connect: Callable[[], Any], store: Store, env: str, batch: Any = None):
+        self.connect, self.store, self.env = connect, store, env
+        self._batch = batch
+
+    @property
+    def batch(self) -> Any:
+        if self._batch is None:
+            from rapidpipe import launch
+            self._batch = launch.batch_client()
+        return self._batch
+
+    def _name(self, template: str) -> str:
+        return template.format(env=self.env)
+
+    def _bucket(self, parameter: str) -> str:
+        import boto3
+
+        from rapidpipe.products import parameters
+        return boto3.client("ssm").get_parameter(Name=parameters.full_name(parameter))["Parameter"]["Value"]
+
+    def outputs_root(self, settings: dict) -> str:
+        return f"s3://{self._bucket(settings['outputs_parameter'])}/{settings['outputs_prefix'].strip('/')}"
+
+    def _definition(self, settings: dict) -> tuple[str, str, str]:
+        """``(name:revision, digest, source revision)``: the newest ACTIVE revision of the settings'
+        definition whose image is the production definition's newest."""
+        def described(name):
+            pages = self.batch.get_paginator("describe_job_definitions").paginate(jobDefinitionName=name, status="ACTIVE")
+            return sorted((d for p in pages for d in p["jobDefinitions"]), key=lambda d: d["revision"])
+        production = described(self._name(settings["production_definition"]))
+        if not production:
+            raise LookupError(f"no ACTIVE {self._name(settings['production_definition'])}: no production image to bind")
+        digest = production[-1]["containerProperties"]["image"].rpartition("@")[2]
+        for d in reversed(described(self._name(settings["job_definition"]))):
+            if d["containerProperties"]["image"].rpartition("@")[2] == digest:
+                env = {e["name"]: e["value"] for e in d["containerProperties"].get("environment", [])}
+                return f"{d['jobDefinitionName']}:{d['revision']}", digest, env.get("RAPID_RELEASE_IDENTITY", "")
+        raise LookupError(f"no ACTIVE revision of {self._name(settings['job_definition'])} runs production's image {digest}")
+
+    def _calibration(self, settings: dict, run_settings: dict) -> dict:
+        import boto3
+
+        from rapidpipe.science import references
+        from rapidpipe.vpo import state
+        did = (state(self.store, "calibration").get("last") or {}).get("did") or {}
+        area = references.location(run_settings, "area")
+        bucket, _, prefix = area[5:].partition("/")
+        names = [o["Key"].rsplit("/", 1)[-1] for p in boto3.client("s3").get_paginator("list_objects_v2").paginate(
+            Bucket=bucket, Prefix=prefix + "/") for o in p.get("Contents", [])]
+        return {"crds_context": did.get("context"), "area_index": references.newest_index(names),
+                "psf_set": settings["imports"]["psf_set"], "reference_psf_set": settings["imports"]["reference_set"]}
+
+    def make(self, settings: dict) -> dict:
+        """The dataset, the run and its live binding for the settings' label; the label's fields."""
+        from rapidpipe.foundation import bookkeeping, layers, official
+        from rapidpipe.vpo import fetch
+        definition, digest, revision = self._definition(settings)
+        base = SETTINGS.parent / "foundation-thin.toml"
+        source = fetch._parent(self.store.root).rstrip("/") + "/l2/"
+        sets = [*settings.get("sets", []), 'intake.reader="kept-fits"', f'intake.source_root="{source}"']
+        body, record = layers.resolve(base, SETTINGS.parent / "recipes" / f"{settings['recipe']}.toml", sets)
+        why = f"{settings['label']}: {settings['why']} ({definition}, {digest[:19]})"
+        with self.connect() as conn:
+            if settings["dataset"] not in {d["name"] for d in bookkeeping.list_datasets(conn)}:
+                bookkeeping.create_dataset(conn, settings["dataset"], why)
+            run = bookkeeping.create_run(conn, WHO, why, revision, body, settings["survey"], settings["dataset"], layers=record)
+            official.change(conn, [{"open": {"survey": settings["survey"], "dataset": settings["dataset"], "run": run}}],
+                            WHO, f"run {run} live: {why}")
+        return {"label": settings["label"], "run": run, "why": settings["why"], "job_definition": definition,
+                "image_digest": digest, "calibration": self._calibration(settings, body)}
+
+    def _snapshot(self, version: dict) -> Any:
+        from rapidpipe.foundation import loop
+        with self.connect() as conn:
+            return loop.snapshot(conn, version["run"])
+
+    def setup(self, version: dict, filters: list[str], dry: bool, settings: dict | None = None) -> list[str]:
+        """What the dataset still awaits before anything is admitted; makes what is missing unless ``dry``."""
+        from rapidpipe.foundation import loop
+        settings = settings or load_settings()
+        snap = self._snapshot(version)
+        waits = []
+        with self.connect() as conn, conn.cursor() as cur:   # the snapshot holds the planner's stages, not imports
+            cur.execute("SELECT id, state, scope, refusal FROM jobs WHERE run = %s AND stage = 'import' ORDER BY id",
+                        (version["run"],))
+            imports = [dict(zip(("id", "state", "scope", "refusal"), r)) for r in cur.fetchall()]
+            conn.commit()
+        wanted = [n for n in settings["imports"]["catalogs"] if snap.settings["packet"].get(f"{n}_match", False)]
+        missing = [n for n in wanted if n not in snap.catalogs]
+        if missing:
+            catalog_jobs = [j for j in imports if set(j["scope"]) & set(missing)]
+            if any(j["state"] == "failed" for j in catalog_jobs) and not any(j["state"] in PENDING for j in catalog_jobs):
+                raise RuntimeError(f"the catalogs import of run {version['run']} failed: "
+                                   f"{[j.get('refusal') for j in catalog_jobs if j['state'] == 'failed'][-1]}")
+            if not any(j["state"] in PENDING for j in catalog_jobs) and not dry:
+                self._import_catalogs(version, settings, missing)
+            waits.append(f"catalogs {', '.join(missing)}")
+        for band in filters:
+            fid = loop._fid(band, snap.fids)
+            lacking = [sca for sca in range(1, 19) if (fid, sca, "science", None) not in snap.psfs]
+            reference = settings["imports"]["reference_set"]
+            lacking_ref = [sca for sca in range(1, 19) if (fid, sca, "reference", reference) not in snap.psfs]
+            if (lacking or lacking_ref) and not dry:
+                self._import_psfs(version, settings, band, fid, lacking, lacking_ref)
+                snap = self._snapshot(version)
+                lacking = [s for s in lacking if (fid, s, "science", None) not in snap.psfs]
+                lacking_ref = [s for s in lacking_ref if (fid, s, "reference", reference) not in snap.psfs]
+            if lacking or lacking_ref:
+                waits.append(f"{band} psfs: science {len(lacking)} and reference {len(lacking_ref)} of 18 SCAs not official")
+        return waits
+
+    def _submit(self, version: dict, settings: dict, root: str, item: dict) -> int:
+        from rapidpipe import foundation, launch
+        with self.connect() as conn:
+            job = foundation.create_job(conn, version["run"], item["stage"], item["scope"], item["inputs"], item["expects"])
+            launch.submit(job, item["stage"], job_definition=version["job_definition"], conn=conn,
+                          memory_mib=launch.memory_mib(version["settings"], item["stage"]),
+                          vcpus=launch.vcpus(version["settings"], item["stage"]),
+                          environment_extra=launch.job_environment(version["settings"]),
+                          queue=item.get("queue") or self._name(settings["queue"]), one_attempt="queue" in item,
+                          client=self.batch, outputs_root=root)
+        return job
+
+    def _import_catalogs(self, version: dict, settings: dict, names: list[str]) -> int:
+        bucket = self._bucket("pipeline/s3/catalogs-bucket")
+        scope = {n: {"version": c["version"], "prefix": f"s3://{bucket}/{c['prefix']}"}
+                 for n, c in settings["imports"]["catalogs"].items() if n in names}
+        expects = [{"product": "catalogs", "key": {"dataset": version["dataset"], "name": n, "version": s["version"]},
+                    "binding": None} for n, s in scope.items()]
+        return self._submit(version, settings, self.outputs_root(settings),
+                            {"stage": "import", "scope": scope, "inputs": [], "expects": expects})
+
+    def _import_psfs(self, version: dict, settings: dict, band: str, fid: int, science: list[int],
+                     reference: list[int]) -> None:
+        """The filter's science PSFs and reference set from the inputs bucket, imported here, as
+        ``job local`` runs a job."""
+        import boto3
+
+        from rapidpipe import foundation
+        from rapidpipe.foundation.local import run_job
+        from rapidpipe.stages import import_products
+        s3, bucket = boto3.client("s3"), self._bucket("pipeline/s3/inputs-bucket")
+        prefix, root = settings["imports"]["psf_prefix"].strip("/") + "/", self.outputs_root(settings)
+        with tempfile.TemporaryDirectory(prefix="rapidpipe-vpo-products-") as scratch:
+            for sub, names in ((f"phavg/{band}/", [f"sciimage_psf_phavg_fid{fid}_sca{s:02d}.fits" for s in science]),
+                               (f"oversampled/{band}/", [f"epsf_os3_{band.lower()}_sca{s:02d}.fits" for s in science]),
+                               (f"phavg_ref/{band}/", [f"refimage_psf_fid{fid}_sca{s:02d}.fits" for s in reference])):
+                (Path(scratch) / sub).mkdir(parents=True, exist_ok=True)
+                for name in names:
+                    s3.download_file(bucket, prefix + sub + name, str(Path(scratch) / sub / name))
+            jobs = []
+            for sca in science:
+                scope = {"source_dir": scratch, "psf": {"kind": "science", "psf_set": settings["imports"]["psf_set"],
+                                                        "path": f"phavg/{band}/sciimage_psf_phavg_fid{fid}_sca{sca:02d}.fits",
+                                                        "oversampled": f"oversampled/{band}/epsf_os3_{band.lower()}_sca{sca:02d}.fits"}}
+                jobs.append((scope, [{"product": "psfs", "key": {"dataset": version["dataset"], "fid": fid, "sca": sca,
+                                                                  "kind": "science"}, "binding": None}]))
+            if reference:
+                name = settings["imports"]["reference_set"]
+                scope = {"source_dir": str(Path(scratch) / f"phavg_ref/{band}"),
+                         "psf": {"kind": "reference", "psf_set": name, "dir": ".",
+                                 "files": [f"refimage_psf_fid{fid}_sca{s:02d}.fits" for s in reference]}}
+                jobs.append((scope, [{"product": "psfs", "key": {"dataset": version["dataset"], "psf_set": name, "fid": fid,
+                                                                  "sca": s, "kind": "reference"}, "binding": None}
+                                     for s in reference]))
+            for scope, expects in jobs:
+                with self.connect() as conn:
+                    job = foundation.create_job(conn, version["run"], "import", scope, [], expects)
+                run_job(self.connect, job, root, import_products.run)
+
+    def outstanding(self, version: dict) -> int:
+        with self.connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT count(*) FROM jobs WHERE run = %s AND state IN ('launched', 'running')", (version["run"],))
+            n = int(cur.fetchone()[0])
+            conn.commit()
+        return n
+
+    def _selection(self, stems: list[str]) -> Any:
+        from rapidpipe.foundation import loop
+        return loop.Selection.parse(reader="kept-fits", stems=stems)
+
+    def submit(self, version: dict, stems: list[str], room: int, max_intake: int, dry: bool,
+               settings: dict | None = None) -> dict:
+        """The planner's pass over ``stems``, at most ``room`` submissions, nothing rerun; its counts."""
+        from rapidpipe.foundation import loop
+        settings = settings or load_settings()
+        selection = self._selection(stems)
+        if dry:
+            plan = loop.dry_run(self.connect, version["run"], selection, stems, max_intake)
+            plan["submitted"] = dict(zip(plan["submitted"], _cut(list(plan["submitted"].values()), room)))
+            return plan
+        root = self.outputs_root(settings)
+        return loop.run_pass(self.connect, version["run"], selection, stems,
+                             lambda item: self._submit(version, settings, root, item), max_intake, self.batch,
+                             rerun=None, max_submissions=room)
+
+    def states(self, version: dict, stems: list[str], held: list[dict]) -> dict:
+        snap = self._snapshot(version)
+        with self.connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT id, ended FROM jobs WHERE run = %s AND stage = 'packet'", (version["run"],))
+            ended = dict(cur.fetchall())
+            conn.commit()
+        jobs = [{**j, "ended": ended.get(j["id"])} for j in snap.jobs]
+        l2 = {v["stem"]: (k, v["field"]) for k, v in snap.l2.items() if v.get("stem")}
+        return states(stems, jobs, l2, snap.refs, {(h["field"], h["fid"]): h["reason"] for h in held})
+
+    def references(self, version: dict, held: list[dict]) -> dict:
+        snap = self._snapshot(version)
+        made = [j for j in snap.jobs if j["stage"] == "reference"]
+        return {"official": len(snap.refs), "held": len(held), "failed": sum(1 for j in made if j["state"] == "failed")}
+
+
+def _cut(counts: list[int], room: int) -> list[int]:
+    """Stage counts in order, cut to ``room`` in all."""
+    out = []
+    for n in counts:
+        out.append(min(n, room))
+        room -= out[-1]
+    return out
+
+
+def work(store: Store, dry: bool) -> dict:
+    """One pass of the duty (the VPO's ``work``): see the module's text."""
+    from rapidpipe.db.connection import connect
+
+    def connection():
+        return connect(application_name="rapidpipe-vpo-products")
+    settings = load_settings()
+    pipeline = Pipeline(connection, store, environment())
+    pipeline.setup = _with(pipeline.setup, settings)          # the pass's settings, read once
+    pipeline.submit = _with(pipeline.submit, settings)
+    with connection() as conn:
+        did = run(Record(conn), pipeline, settings, dry)
+        conn.rollback() if dry else conn.commit()
+    return json.loads(json.dumps(did, default=str))
+
+
+def _with(method: Callable, settings: dict) -> Callable:
+    def call(*args):
+        return method(*args, settings=settings)
+    return call
