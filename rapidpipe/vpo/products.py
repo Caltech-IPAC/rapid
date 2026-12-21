@@ -301,7 +301,7 @@ class Record:
             "SELECT a.file_set, a.delivered, a.first_seen, a.mark, a.approved_for, a.filter,"
             " m.admitted_at, m.state, m.reason, m.finished_at FROM arrivals a"
             " LEFT JOIN admissions m ON m.label = %s AND m.file_set = a.file_set AND m.delivered = a.delivered"
-            " WHERE a.mark = 'process' OR %s = ANY (a.approved_for) OR m.label IS NOT NULL", (label, label, label))
+            " WHERE a.mark = 'process' OR %s = ANY (a.approved_for) OR m.label IS NOT NULL", (label, label))
 
     def admit(self, label: str, rows: list[dict], now: datetime.datetime) -> None:
         from psycopg2.extras import execute_values
@@ -415,7 +415,11 @@ class Pipeline:
         settings = settings or load_settings()
         snap = self._snapshot(version)
         waits = []
-        imports = [j for j in snap.jobs if j["stage"] == "import"]
+        with self.connect() as conn, conn.cursor() as cur:   # the snapshot holds the planner's stages, not imports
+            cur.execute("SELECT id, state, scope, refusal FROM jobs WHERE run = %s AND stage = 'import' ORDER BY id",
+                        (version["run"],))
+            imports = [dict(zip(("id", "state", "scope", "refusal"), r)) for r in cur.fetchall()]
+            conn.commit()
         wanted = [n for n in settings["imports"]["catalogs"] if snap.settings["packet"].get(f"{n}_match", False)]
         missing = [n for n in wanted if n not in snap.catalogs]
         if missing:
