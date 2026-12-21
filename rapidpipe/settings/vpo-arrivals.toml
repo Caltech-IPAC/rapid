@@ -1,0 +1,55 @@
+# The arrivals duty's rules (rapidpipe/vpo/arrivals.py): every delivered L2
+# version is marked process or hold by the first rule below whose conditions
+# all hold, and the mark carries the rule's name and its date. The last rule has
+# no conditions, so it holds for every row the rules above it leave. A changed
+# rule (its conditions, its mark or its date) changes the marks of the rows it
+# now governs, and only those, each with a new marked_at.
+#
+# A condition is a record column with a list of accepted values (program,
+# filter, detector, exposure_type), the same with _not for refused values,
+# exposure_start_at_or_before or exposure_start_after (UTC), later_version =
+# true (not the file set's first delivery) or not_kept = true (no kept copy).
+
+# Catalogue rows of one file set this many seconds apart or closer are one
+# delivery: the fetch duty's TIE_SECONDS. In 28 file sets one delivery has two
+# L2 rows 0.075 to 0.11 s apart (keep-current-record task 1).
+tie_seconds = 10
+
+[[rules]]
+# Only sky images are differenced: flats, darks, spectra and wavefront frames
+# are held. 134,928 of the 406,639 L2 deliveries of 2026-12-20.
+name = "not-sky-imaging"
+date = "2026-12-20"
+mark = "hold"
+exposure_type_not = ["WFI_IMAGE"]
+
+[[rules]]
+# Hold everything taken before the end of the November dry-out pause, the
+# plan's default 10. No sky image starts inside the pause (2026-11-18 21:37 to
+# 11-28 18:55; only flats and darks of programs 1039 and 1063 do).
+name = "november-cut"
+date = "2026-12-19"
+mark = "hold"
+exposure_start_at_or_before = "2026-11-28T18:55:00"
+
+[[rules]]
+# Only a file set's first delivery is processed unasked: a later one waits for
+# a reprocess a person approves (the plan's default 11, requirement 5).
+name = "first-version"
+date = "2026-12-19"
+mark = "hold"
+later_version = true
+
+[[rules]]
+# An arrival RAPID has not kept cannot be processed; what is kept is the fetch
+# duty's selections (vpo-fetch.toml).
+name = "kept"
+date = "2026-12-20"
+mark = "hold"
+not_kept = true
+
+[[rules]]
+# What no rule above holds.
+name = "process"
+date = "2026-12-20"
+mark = "process"

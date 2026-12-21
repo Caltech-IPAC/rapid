@@ -40,11 +40,13 @@ neither due nor in need of attention.
 (``rapidpipe vpo run --hold`` with no duty is the older resident command, which the deployment's
 service still starts; it is to be replaced by scheduled duties.)
 
-Four duties are built, all in ``supply``: ``catalogue``; ``fetch``, which works off what the
+Five duties are built. Four are in ``supply``: ``catalogue``; ``fetch``, which works off what the
 catalogue records; and the two daily duties that took over the jobs ``ingest-ss`` and
-``sync-crds``, ``solar-system`` and ``calibration``. A daily duty is due at its hour, and a duty
-first seen is due at its next hour, not at once, so the first pass after a changeover is the
-scheduled one.
+``sync-crds``, ``solar-system`` and ``calibration``. One is in ``plan``: ``arrivals``, the record
+of every delivered version with its mark, process or hold, which works off what ``catalogue`` and
+``fetch`` record and keeps its rows in the pipeline database. A daily duty is due at its hour, and
+a duty first seen is due at its next hour, not at once, so the first pass after a changeover is
+the scheduled one.
 """
 
 from __future__ import annotations
@@ -55,7 +57,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from rapidpipe.vpo import calibration, catalogue, fetch, solar_system
+from rapidpipe.vpo import arrivals, calibration, catalogue, fetch, solar_system
 from rapidpipe.vpo.store import Store
 
 GROUPS = ("supply", "plan", "deliver", "watch")
@@ -91,6 +93,12 @@ DUTIES = {d.name: d for d in (
          "whose work it calls)", 86400, calibration.work,
          "the files the operational context names that the store lacks after the pass (for a dry pass, those it would "
          "copy); their age is not known, since CRDS records no time a file joined a context", calibration.AT),
+    Duty("arrivals", "plan", "the record of every delivered L2 version the catalogue lists, one row each in the "
+         "pipeline database's arrivals table, with its kept copy and its mark, process or hold, set by a named, "
+         "dated rule of vpo-arrivals.toml", 3600, arrivals.work,
+         "the catalogue's L2 deliveries not yet in the record plus the recorded rows whose mark is to be set again "
+         "(their kept copy appeared or their rule changed): what a dry pass would write, zero after a pass that "
+         "worked; the oldest's age from its first sight"),
 )}
 
 
