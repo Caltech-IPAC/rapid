@@ -37,6 +37,21 @@ publish ZOGY's, is retired (a run body carrying it may say only
 does (:class:`~rapidpipe.science.difference.tools.ToolFailed`), never a
 fallback to the other.
 
+The science noise (rebuild-only, :mod:`rapidpipe.science.effective_gain`):
+when the L2 file carries intake's ``GAINEFF`` and ``RDNOIEFF`` and an
+``ERR`` HDU, the reformatted uncertainty image is the L2 err in DN/s
+(:func:`~rapidpipe.science.difference.reformat.reformat_err_image_as_uncertainty_image`),
+not the simple model, so the science catalog, the gain match's science
+pass and ZOGY's inputs read it, and every difference uncertainty (ZOGY,
+SFFT, naive) takes its source variance and the effective gain times
+EXPTIME (:func:`~rapidpipe.science.difference.uncertainty.compute_diffimage_uncertainty`);
+otherwise the simple model and ``[instrument] sca_gain``, as `dev`. The
+background-subtracted science image and every difference image carry
+``GAINEFF`` [e- per DN/s] and ``RDNOIEFF`` [e-], the comments naming their
+source, and no image published carries ``GAIN`` or ``RDNOISE``, which
+SExtractor would read as a gain and add the Poisson noise of its weight
+map a second time.
+
 Scope: ``{"expid", "sca", "fid"}``, the epoch's key without the dataset
 (the run's). Settings: the run's ``[difference]`` table, whose subtables
 are `dev`'s ini sections (``rapidpipe/settings/foundation-thin.toml``).
@@ -264,7 +279,7 @@ from rapidpipe.foundation.prefix import get
 from rapidpipe.foundation.steps import step
 from rapidpipe.products.diffimage import (
     INFORMATIONAL_SOURCE_FLAGS, SOURCE_FLAG_BRIGHT_FOOTPRINT, catalog_outcome_bit, infobitssci_cards)
-from rapidpipe.science import limmag, psfmodel
+from rapidpipe.science import effective_gain, limmag, psfmodel
 from rapidpipe.science.crossmatch.memory import associate_epoch
 from rapidpipe.science.crossmatch.xsources import accepted as accepted_xsources, xassociate_epoch
 from rapidpipe.science.difference import (
@@ -847,6 +862,12 @@ def run(job: JobContext) -> None:
     def w(name: str) -> Path:
         return work_dir / name
 
+    # Intake's effective gain [e-/DN] and readout noise [e-] from the L2 err, when it derived them;
+    # else the run's [instrument] values. No GAIN or RDNOISE stays in the science image.
+    sci_noise = science_noise(w(science_image_filename), sca_gain, sca_readout_noise)
+    logger.info("science noise: gain %s e-/DN, readout noise %s e- (%s); err image %s",
+                sci_noise.gain, sci_noise.readout_noise, sci_noise.source, sci_noise.use_err)
+
     # Image statistics for resizing (dev: HDU 1 of the delivered file).
     with step("reformat"):
         stats_sci_img = statistics.fits_data_statistics_with_clipping(
@@ -863,6 +884,10 @@ def run(job: JobContext) -> None:
         reformat.reformat_simdata_fits_file_and_compute_uncertainty_image_via_simple_model(
             w(science_image_filename), sca_gain, sca_readout_noise, avg_sci_img,
             w(reformatted_science_image_filename), w(reformatted_science_uncert_image_filename))
+        if sci_noise.use_err:
+            # The L2 err replaces the simple model wherever the science uncertainty is read.
+            reformat.reformat_err_image_as_uncertainty_image(
+                w(science_image_filename), w(reformatted_science_uncert_image_filename))
 
     settings = with_catalog_zero_point(settings, w(reformatted_science_image_filename))
 
@@ -894,6 +919,8 @@ def run(job: JobContext) -> None:
                    output_resampled_reference_uncert_image):
         # SWarp has read the .head symlinks; they would publish as copies.
         w(output.replace(".fits", ".head")).unlink(missing_ok=True)
+        # No GAIN in a reference image's header (rapidpipe.science.effective_gain).
+        effective_gain.update_fits_keywords(w(output))
 
     # Normalise the science PSF (the reference PSF is measured below).
     filename_sciimage_psf_normalized = staged["science_psf"].replace(".fits", "_normalized.fits")
@@ -912,6 +939,7 @@ def run(job: JobContext) -> None:
         filename_bkg_subbed_science_image = background.subtract_background(
             kit.runner, work_dir, paths["bkgest_code"], paths["bkgest_include_dir"],
             sci_fits_file_with_pv, bkgest)
+    sci_noise.write(w(filename_bkg_subbed_science_image))
     if not bkgest["subtract_from_reference"] and not swarp_subtracts:
         logger.warning("neither SWarp nor bkgest subtracts the reference-image background")
     if bkgest["subtract_from_reference"]:
@@ -1015,6 +1043,9 @@ def run(job: JobContext) -> None:
     if "rimtimsim" in science_image_filename:
         psf.transpose_image_data(w(filename_sciimage_psf_normalized))
 
+    # Every difference uncertainty's science term: the reformatted L2 err's source variance, when used.
+    science_err = w(reformatted_science_uncert_image_filename) if sci_noise.use_err else None
+
     # ZOGY. dev feeds it a fixed astrometric uncertainty (0.0 by default),
     # not the measured RMS, which the manifest records.
     zogy_astrometric_sigma = float(zogy_settings["astrometric_sigma"])
@@ -1059,11 +1090,12 @@ def run(job: JobContext) -> None:
         # Difference uncertainty: the catalogs' weight and error image.
         filename_diffimage_unc_masked = filename_diffimage_masked.replace("masked.fits", "uncert_masked.fits")
         uncertainty.compute_diffimage_uncertainty(
-            sca_gain * inputs.exptime,
+            sci_noise.gain_times_exptime,
             w(filename_bkg_subbed_science_image),
             w(output_resampled_gainmatched_reference_image),
             w(output_resampled_reference_cov_map), thresh,
-            w(filename_diffimage_masked), w(filename_diffimage_unc_masked), seed=seed)
+            w(filename_diffimage_masked), w(filename_diffimage_unc_masked), seed=seed,
+            science_err_filename=science_err)
 
         # ZOGY's catalogs detect on S_corr, as dev's do.
         psfcat_table = settings["psfcat_diffimage"]
@@ -1092,7 +1124,7 @@ def run(job: JobContext) -> None:
                   resampled_cov_map=output_resampled_reference_cov_map,
                   nan_indices=(nan_indices_sciimage, nan_indices_refimage),
                   reformatted_science_image=reformatted_science_image_filename,
-                  gain_times_exptime=sca_gain * inputs.exptime, thresh=thresh)
+                  gain_times_exptime=sci_noise.gain_times_exptime, science_err=science_err, thresh=thresh)
     rb = None if rb_model is None else (rb_classifier, realbogus.filter_of(w(science_image_filename)))
     sfft_names, sfft_catalogs = _run_sfft(
         science_image_filename=science_image_filename,
@@ -1222,7 +1254,20 @@ def run(job: JobContext) -> None:
                  filename_refgainmatchsexcat_catalog,
                  output_resampled_gainmatched_reference_uncert_image,
                  *zogy_catalogs.files, *sfft_catalogs.files, *naive_files]
+    # GAINEFF and RDNOIEFF in every difference image, and no GAIN in anything published.
+    difference_images = [name for name in (
+        *((filename_diffimage_masked, filename_diffimage_masked_negative) if run_zogy else ()),
+        sfft_names["diffimage"], sfft_names["diffimage"].replace(".fits", "_negative.fits"),
+        sfft_names["cconvdiff"], sfft_names["cconvdiff"].replace(".fits", "_negative.fits"),
+        *naive_files) if name.endswith(".fits") and "uncert" not in name and w(name).exists()]
+    for name in difference_images:
+        sci_noise.write(w(name))
     with step("trim"):
+        for name in {published_image, published_unc, output_resampled_reference_cov_map, published_psf,
+                     output_resampled_gainmatched_reference_image, REFERENCE_PSF_NAME,
+                     *[f for f in dev_files if f.endswith(".fits")]}:
+            if w(name).exists():
+                effective_gain.update_fits_keywords(w(name))
         published = trim(work_dir, images=[
             published_image, published_unc,
             output_resampled_reference_cov_map, published_psf,
@@ -1294,6 +1339,55 @@ def run(job: JobContext) -> None:
                 "infobits_science_l2": inputs.infobits_science,
                 "refpsf": refpsf_record, "residual_stars": residual_stars, "published": published},
             metrics=metrics)
+
+
+@dataclass(frozen=True)
+class ScienceNoise:
+    """The science image's gain and readout noise, and whether its L2 err is the science uncertainty."""
+
+    gain: float               # [e-/DN]
+    readout_noise: float      # [e-]
+    source: str               # "effective" (intake's GAINEFF and RDNOIEFF) or "settings" ([instrument])
+    use_err: bool             # the reformatted L2 ERR replaces the simple-model uncertainty
+    exptime: float            # [s], the science image's EXPTIME
+
+    @property
+    def gain_times_exptime(self) -> float:
+        """The gain of a DN/s image [e- per DN/s]."""
+        return self.gain * self.exptime
+
+    def write(self, path: Path) -> None:
+        """Write ``GAINEFF`` [e- per DN/s] and ``RDNOIEFF`` [e-] into a DN/s image's primary header, removing ``GAIN``."""
+        effective_gain.update_fits_keywords(path, gain=self.gain_times_exptime, readout_noise=self.readout_noise,
+                                            units="DN/s", source=self.source)
+
+
+def science_noise(science_image: Path, sca_gain: float, sca_readout_noise: float) -> ScienceNoise:
+    """The science image's noise parameters, its ``GAIN`` and ``RDNOISE`` cards removed from every HDU.
+
+    Parameters
+    ----------
+    science_image : pathlib.Path
+        The unzipped L2 FITS file, updated in place.
+    sca_gain, sca_readout_noise : float
+        The run's ``[instrument]`` values [e-/DN] and [e-], used when the
+        primary header has no ``GAINEFF`` and ``RDNOIEFF``.
+
+    Returns
+    -------
+    ScienceNoise
+        Intake's effective values when the primary header carries them, the
+        L2 err used when the file also has an ``ERR`` HDU; else the settings'
+        values and the simple model.
+    """
+    effective_gain.update_fits_keywords(science_image)
+    with fits.open(science_image) as hdul:
+        values = effective_gain.effective_gain_keywords(hdul[0].header)
+        has_err = "ERR" in hdul
+        exptime = float(hdul[1].header["EXPTIME"])
+    if values is None:
+        return ScienceNoise(sca_gain, sca_readout_noise, "settings", False, exptime)
+    return ScienceNoise(values[0], values[1], "effective", has_err, exptime)
 
 
 def science_image_numbers(stats: dict[str, Any], exptime: float) -> dict[str, float | None]:
@@ -1895,7 +1989,7 @@ def _run_sfft(*, kit, work_dir, settings, seed, science_image_filename,
               filename_bkg_subbed_science_image, gainmatched_reference, resampled_cov_map,
               nan_indices, scigainmatch_catalog, refgainmatch_catalog, science_psf,
               reference_psf, reformatted_science_image, gain_times_exptime,
-              thresh, rb=None, with_xsources=False,
+              thresh, science_err=None, rb=None, with_xsources=False,
               fit_psf: str | None = None) -> tuple[dict[str, str], _Catalogs]:
     """Run SFFT as `dev` does, then mask its difference and make both signs' catalogs.
 
@@ -1930,9 +2024,15 @@ def _run_sfft(*, kit, work_dir, settings, seed, science_image_filename,
     reformatted_science_image : str
         The image whose WCS gives the catalogs' sky positions.
     gain_times_exptime : float
-        The SCA gain times the exposure time, for the uncertainty image.
+        The gain times the exposure time [e- per DN/s], for the uncertainty
+        image: the effective gain's when intake derived one, else ``sca_gain``'s.
     thresh : float
         The coverage threshold below which the difference is masked.
+    science_err : pathlib.Path or None
+        The reformatted L2 err image (DN/s) whose source variance is the
+        uncertainty image's science term
+        (:func:`~rapidpipe.science.difference.uncertainty.compute_diffimage_uncertainty`);
+        None for the simple model's.
     rb : tuple or None
         ``(classifier, filter)``: `dev`'s real/bogus columns are added to both
         PSF-fit catalogs (:func:`_score_rb`) from the background-subtracted
@@ -2001,7 +2101,8 @@ def _run_sfft(*, kit, work_dir, settings, seed, science_image_filename,
         diffimage_unc = names["diffimage_unc"]
         uncertainty.compute_diffimage_uncertainty(
             gain_times_exptime, w(filename_bkg_subbed_science_image), w(gainmatched_reference),
-            w(resampled_cov_map), thresh, w(diffimage), w(diffimage_unc), seed=seed)
+            w(resampled_cov_map), thresh, w(diffimage), w(diffimage_unc), seed=seed,
+            science_err_filename=science_err)
 
     # dev detects on the cross-convolved image when crossconv_flag is set,
     # and names the negative catalog after its detection image (8f8ea43f).
@@ -2214,7 +2315,8 @@ def rb_metrics(classifier, calls: dict[str, dict[str, Any] | None]) -> dict[str,
 
 def _run_naive(*, kit, work_dir, settings, seed, filename_bkg_subbed_science_image,
                gainmatched_reference, resampled_cov_map, nan_indices,
-               reformatted_science_image, gain_times_exptime, thresh) -> tuple[list[str], int]:
+               reformatted_science_image, gain_times_exptime, thresh,
+               science_err=None) -> tuple[list[str], int]:
     """`dev`'s naive block but its Photutils PSF-fit catalogs, which are not made.
 
     ``reformatted_science_image`` (the PSF-fit catalogs' sky coordinates) is
@@ -2240,7 +2342,7 @@ def _run_naive(*, kit, work_dir, settings, seed, filename_bkg_subbed_science_ima
     unc = masked.replace("masked.fits", "uncert_masked.fits")
     uncertainty.compute_diffimage_uncertainty(
         gain_times_exptime, w(filename_bkg_subbed_science_image), w(gainmatched_reference),
-        w(resampled_cov_map), thresh, w(masked), w(unc), seed=seed)
+        w(resampled_cov_map), thresh, w(masked), w(unc), seed=seed, science_err_filename=science_err)
 
     counts = _sextractor_catalogs(
         kit=kit, work_dir=work_dir, settings=settings,

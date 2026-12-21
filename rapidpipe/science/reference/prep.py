@@ -60,6 +60,7 @@ from rapidpipe.products.filters import (
     rapid_filter_name,
     same_filter,
 )
+from rapidpipe.science.effective_gain import remove_gain_keywords
 
 logger = logging.getLogger(__name__)
 
@@ -250,6 +251,9 @@ def reformat_frame(work_dir: Path, input_filename: str, awaicgen_dict: Mapping[s
     exptime = hdr["EXPTIME"]
 
     hdr["BUNIT"] = "DN/s"
+    # Rebuild-only: no GAIN or RDNOISE in a reformatted file, nor intake's GAINEFF and RDNOIEFF,
+    # which no longer describe a frame scaled to the reference zero point.
+    remove_gain_keywords(hdr, ("GAIN", "RDNOISE", "GAINEFF", "RDNOIEFF"))
 
     data_norm = np.array(data) / exptime
 

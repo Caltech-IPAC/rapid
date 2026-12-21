@@ -7,12 +7,22 @@ primary HDU, pads it from 4088x4088 to 4089x4089 with one row and one
 column of the clipped mean, divides by EXPTIME (units DN/s), and writes a
 simple-model uncertainty image (photon noise and read noise only), both
 as float32 with FITS checksums.
+
+Two departures from `dev` (rebuild-only): neither file carries ``GAIN`` or
+``RDNOISE`` (:mod:`rapidpipe.science.effective_gain`: SExtractor would add
+the Poisson noise a second time), intake's ``GAINEFF`` becoming the gain
+times EXPTIME [e- per DN/s] for the DN/s image, and
+:func:`reformat_err_image_as_uncertainty_image` makes the uncertainty image
+from the L2 file's own ``ERR`` instead of the simple model, when intake
+derived an effective gain from it.
 """
 
 from __future__ import annotations
 
 import numpy as np
 from astropy.io import fits
+
+from rapidpipe.science.effective_gain import remove_gain_keywords, to_dn_per_second
 
 
 def reformat_simdata_fits_file_and_compute_uncertainty_image_via_simple_model(
@@ -29,6 +39,8 @@ def reformat_simdata_fits_file_and_compute_uncertainty_image_via_simple_model(
 
     exptime = hdr["EXPTIME"]
     hdr["BUNIT"] = "DN/s"
+    remove_gain_keywords(hdr)
+    to_dn_per_second(hdr, exptime)
 
     np_data = np.array(data)
     new_row = np.full(np_data.shape[1], clipped_image_mean)
@@ -53,3 +65,40 @@ def reformat_simdata_fits_file_and_compute_uncertainty_image_via_simple_model(
     hdul.close()
 
     return fname_output, fname_output_unc
+
+
+def reformat_err_image_as_uncertainty_image(input_filename, fname_output_unc) -> float:
+    """Write intake's ``ERR`` image as the reformatted uncertainty image, in DN/s on the padded grid.
+
+    The ``ERR`` HDU (DN) is divided by the SCI header's EXPTIME and padded
+    from 4088x4088 to 4089x4089, as the science image is, with one row and
+    one column of the median of its finite pixels; NaN pixels (DQ-masked)
+    stay NaN. The header is the SCI HDU's, ``BUNIT`` DN/s, without ``GAIN``
+    or ``RDNOISE``, its ``GAINEFF`` the gain times EXPTIME.
+
+    Parameters
+    ----------
+    input_filename : str or pathlib.Path
+        Intake's L2 FITS file, with ``SCI`` (HDU 1) and ``ERR`` in DN.
+    fname_output_unc : str or pathlib.Path
+        The uncertainty image written, float32 with FITS checksums.
+
+    Returns
+    -------
+    pad_value : float
+        The value of the padded row and column [DN/s].
+    """
+    with fits.open(input_filename) as hdul:
+        hdr = hdul[1].header.copy()
+        exptime = hdr["EXPTIME"]
+        err = np.array(hdul["ERR"].data, dtype=np.float64) / exptime
+    hdr["BUNIT"] = "DN/s"
+    remove_gain_keywords(hdr)
+    to_dn_per_second(hdr, exptime)
+
+    pad_value = float(np.nanmedian(err))
+    padded = np.full((err.shape[0] + 1, err.shape[1] + 1), pad_value)
+    padded[:-1, :-1] = err
+    fits.HDUList([fits.PrimaryHDU(header=hdr, data=padded.astype(np.float32))]).writeto(
+        fname_output_unc, overwrite=True, checksum=True)
+    return pad_value

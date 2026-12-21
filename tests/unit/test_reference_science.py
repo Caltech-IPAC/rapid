@@ -427,3 +427,21 @@ def test_stamp_writes_devs_keywords_without_fid_plus_the_foundations(tmp_path):
     assert (hdr["BIT04"], hdr["BIT08"]) == (4, 8)
     assert hdr["ZPSOURCE"] == "header"
     assert "CHECKSUM" in hdr and "DATASUM" in hdr
+
+
+def test_no_gain_or_gaineff_reaches_a_reformatted_frame_and_no_gain_the_stamped_reference(tmp_path):
+    name = _frame(tmp_path / "frame_g.fits", np.ones((4, 4), dtype=np.float32), gz=False)
+    with fits.open(tmp_path / name, mode="update") as hdul:
+        hdul[1].header["GAIN"], hdul[1].header["RDNOISE"] = 2.0, 9.4
+        hdul[1].header["GAINEFF"], hdul[1].header["RDNOIEFF"] = 1.7, 4.6
+    result = prep.reformat_frame(tmp_path, name, AWAICGEN, 2.0, 9.4)
+    for output in (result.reformatted, result.reformatted_unc):
+        hdr = fits.getheader(tmp_path / output, 0)
+        assert not {"GAIN", "RDNOISE", "GAINEFF", "RDNOIEFF"} & set(hdr) and hdr["EXPTIME"] == 140.0
+
+    path = tmp_path / "image.fits"
+    fits.PrimaryHDU(np.ones((3, 4)), fits.Header({"GAIN": 0.0, "RDNOISE": 9.4})).writeto(path)
+    header.add_keywords_to_reference_image_header(path, _values())
+    with fits.open(path, checksum=True) as hdul:
+        assert "GAIN" not in hdul[0].header and "RDNOISE" not in hdul[0].header
+        assert hdul[0].verify_checksum() == 1

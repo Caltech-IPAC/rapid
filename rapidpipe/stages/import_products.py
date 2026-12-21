@@ -347,6 +347,7 @@ def _epoch(job: JobContext, settings: dict, source: Path, epoch: dict) -> tuple[
             *wcs_columns.values(), header["NAXIS1"], header["NAXIS2"], field=field),
         **footprint,
         "pixel_area_map": None,  # dev's converted files name no pixel area map
+        "gain_eff": None, "read_noise_eff": None,  # nor carry intake's effective gain and readout noise
         # dev's converted files carry no MJD-AVG: the start plus half the exposure time
         "mjdmid": float(header["MJD-AVG"]) if "MJD-AVG" in header else mjdobs + exptime / 2.0 / 86400.0,
     }

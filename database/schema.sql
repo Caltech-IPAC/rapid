@@ -356,6 +356,8 @@ CREATE TABLE l2files (
     created timestamp without time zone DEFAULT now() NOT NULL,
     pixel_area_map text,                             -- PAMREF, the map's CRDS name; null when none
     mjdmid double precision,                         -- MJD-AVG, the exposure's mid-time; null: stored before the column
+    gain_eff real,                                   -- GAINEFF [e-/DN], effective gain from the L2 err; null: not derivable
+    read_noise_eff real,                             -- RDNOIEFF [e-], effective readout noise from the L2 err; null: not derivable
     UNIQUE (dataset, expid, sca, fid, job)
 );
 

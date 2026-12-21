@@ -136,8 +136,13 @@ EPOCH_FILES = {
 }
 
 
+#: The synthetic L2 ERR (DN) and the effective gain [e-/DN] and readout noise [e-] intake would have written.
+SCIENCE_ERR_DN = 7.0
+GAIN_EFF, READ_NOISE_EFF = 1.7, 4.6
+
+
 def write_epoch(directory: Path, *, seed: int = 20260922, magzp: float | None = 17.0,
-                vanished: bool = False) -> dict[str, Path]:
+                vanished: bool = False, err: bool = False, gain_card: bool = False) -> dict[str, Path]:
     """Write one synthetic epoch's input files under ``directory``.
 
     Parameters
@@ -151,6 +156,13 @@ def write_epoch(directory: Path, *, seed: int = 20260922, magzp: float | None = 
     vanished : bool
         Add :data:`VANISHED` to the reference image only, a source the
         negative difference image detects.
+    err : bool
+        Give the science file intake's ``ERR`` HDU (:data:`SCIENCE_ERR_DN`,
+        one pixel NaN) and ``GAINEFF`` and ``RDNOIEFF`` (:data:`GAIN_EFF`,
+        :data:`READ_NOISE_EFF`) in its primary header.
+    gain_card : bool
+        Give the science file's primary and SCI headers a ``GAIN`` and an
+        ``RDNOISE`` card, which the stage must remove.
 
     Returns
     -------
@@ -172,8 +184,17 @@ def write_epoch(directory: Path, *, seed: int = 20260922, magzp: float | None = 
     sci_header["ZPTMAG"] = ZPTMAG
     sci_header["SCA_NUM"] = 7
     sci_header["FILTER"] = "F184"
-    raw = fits.HDUList([fits.PrimaryHDU(), fits.ImageHDU(data=sci.astype(np.float32),
-                                                         header=sci_header)])
+    primary = fits.PrimaryHDU()
+    hdus = [primary, fits.ImageHDU(data=sci.astype(np.float32), header=sci_header)]
+    if gain_card:
+        for hdu in hdus:
+            hdu.header["GAIN"], hdu.header["RDNOISE"] = 2.0, 9.4
+    if err:
+        primary.header["GAINEFF"], primary.header["RDNOIEFF"] = GAIN_EFF, READ_NOISE_EFF
+        err_dn = np.full((NAXIS, NAXIS), SCIENCE_ERR_DN, dtype=np.float32)
+        err_dn[10, 20] = np.nan
+        hdus.append(fits.ImageHDU(data=err_dn, name="ERR"))
+    raw = fits.HDUList(hdus)
     raw.writeto(paths["science"].with_suffix(""))
     paths["science"].write_bytes(gzip.compress(paths["science"].with_suffix("").read_bytes(), mtime=0))
     paths["science"].with_suffix("").unlink()

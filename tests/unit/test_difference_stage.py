@@ -39,7 +39,14 @@ the science and every difference catalog take the science
 ``ZPTMAG`` as ``MAG_ZEROPOINT`` and the gain-match runs 0, the run's body unchanged;
 the SFFT image is coverage-masked; every bad input fails the
 job before a manifest is written; the shipped ``[difference]`` table is
-valid.
+valid. With intake's ``GAINEFF``, ``RDNOIEFF`` and ``ERR`` in the science
+file, the reformatted uncertainty image is the L2 err in DN/s, padded with
+its median, and every difference uncertainty takes its source variance and
+the effective gain times EXPTIME; without them, the simple model and
+``sca_gain``; either way the background-subtracted science image and every
+difference image carry ``GAINEFF`` [e- per DN/s] and ``RDNOIEFF`` [e-], their
+source in the comments, and no published image carries ``GAIN`` or
+``RDNOISE``.
 """
 
 from __future__ import annotations
@@ -67,6 +74,10 @@ from rapidpipe.science.load.catalogs import source_set, sources_prefilter
 from rapidpipe.science.spatial import field_center, healpix_indexes, tessellation_field
 from rapidpipe.foundation.local import JobContext
 from tests.support.fakedifftools import (
+    EXPTIME,
+    GAIN_EFF,
+    READ_NOISE_EFF,
+    SCIENCE_ERR_DN,
     SCIENCE_NAME,
     ZPTMAG,
     FakePsfCatalog,
@@ -1276,3 +1287,77 @@ def test_precomputed_without_a_set_or_an_unknown_mode_fails_the_settings_check()
     assert difference.psf_kinds(settings()["difference"]) == ["science"]
     assert difference.psf_kinds(set_body("science")["difference"]) == ["science"]
     assert difference.psf_kinds(set_body("measured")["difference"]) == ["reference", "science"]
+
+
+# ----------------------------------------------------------------------
+# The effective gain and the L2 err
+# ----------------------------------------------------------------------
+
+DIFFERENCE_IMAGES = ("sfftdiffimage_masked.fits", "sfftdiffimage_masked_negative.fits",
+                     "zogy_diffimage_masked.fits", "zogy_diffimage_masked_negative.fits",
+                     "naive_diffimage_masked.fits", "naive_diffimage_masked_negative.fits")
+
+
+def _recorded_uncertainties(monkeypatch) -> list[dict]:
+    calls = []
+    original = difference.uncertainty.compute_diffimage_uncertainty
+
+    def record(sca_gain, *args, science_err_filename=None, **kwargs):
+        calls.append({"gain": sca_gain, "output": Path(args[-1]).name,
+                      "err": None if science_err_filename is None else Path(science_err_filename).name})
+        return original(sca_gain, *args, science_err_filename=science_err_filename, **kwargs)
+
+    monkeypatch.setattr(difference.uncertainty, "compute_diffimage_uncertainty", record)
+    return calls
+
+
+def test_with_the_l2_err_the_uncertainty_is_the_err_and_the_effective_gain_is_written(
+        tmp_path, fakes, monkeypatch):
+    calls = _recorded_uncertainties(monkeypatch)
+    work = run_difference(tmp_path, write_epoch(tmp_path / "inputs", err=True, gain_card=True)) / "diff"
+    science = SCIENCE_NAME.removesuffix(".fits.gz")
+    unc = fits.getdata(work / f"{science}_reformatted_unc.fits.gz")
+    assert unc.shape == (65, 65)
+    expected = SCIENCE_ERR_DN / EXPTIME
+    inner = np.delete(unc[:64, :64].ravel(), 10 * 64 + 20)       # the NaN pixel is repaired before ZOGY
+    np.testing.assert_allclose(inner, expected, rtol=1e-6)
+    np.testing.assert_allclose(unc[64, :], expected, rtol=1e-6)  # padded with the err's median
+    assert {c["output"] for c in calls} == {"zogy_diffimage_uncert_masked.fits",
+                                            "sfftdiffimage_uncert_masked.fits",
+                                            "naive_diffimage_uncert_masked.fits"}
+    for call in calls:
+        assert call["err"] == f"{science}_reformatted_unc.fits"
+        assert call["gain"] == pytest.approx(GAIN_EFF * EXPTIME)
+    for name in ("bkg_subbed_science_image.fits", *DIFFERENCE_IMAGES):
+        header = fits.getheader(work / (name + ".gz"), 0)
+        assert header["GAINEFF"] == pytest.approx(GAIN_EFF * EXPTIME), name
+        assert header.comments["GAINEFF"] == "[e- per DN/s] effective gain x EXPTIME"
+        assert header["RDNOIEFF"] == pytest.approx(READ_NOISE_EFF)
+        assert header.comments["RDNOIEFF"] == "[e-] effective readout noise from L2 err"
+
+
+def test_without_the_l2_err_the_simple_model_and_the_settings_gain_are_used_and_written(
+        tmp_path, files, fakes, monkeypatch):
+    calls = _recorded_uncertainties(monkeypatch)
+    body = settings()
+    work = run_difference(tmp_path, files, body=body) / "diff"
+    sca_gain = float(body["difference"]["instrument"]["sca_gain"])
+    sca_readout_noise = float(body["difference"]["instrument"]["sca_readout_noise"])
+    assert calls and all(c["err"] is None and c["gain"] == pytest.approx(sca_gain * EXPTIME) for c in calls)
+    for name in ("bkg_subbed_science_image.fits", *DIFFERENCE_IMAGES):
+        header = fits.getheader(work / (name + ".gz"), 0)
+        assert header["GAINEFF"] == pytest.approx(sca_gain * EXPTIME), name
+        assert header.comments["GAINEFF"] == "[e- per DN/s] [instrument] sca_gain x EXPTIME"
+        assert header["RDNOIEFF"] == pytest.approx(sca_readout_noise)
+        assert header.comments["RDNOIEFF"] == "[e-] [instrument] sca_readout_noise"
+
+
+@pytest.mark.parametrize("err", [True, False], ids=["err", "no err"])
+def test_no_published_image_carries_gain_or_rdnoise(tmp_path, fakes, err):
+    work = run_difference(tmp_path, write_epoch(tmp_path / "inputs", err=err, gain_card=True)) / "diff"
+    images = [p for p in work.iterdir() if p.name.endswith(".fits.gz")]
+    assert len(images) > 20
+    for path in images:
+        with fits.open(path) as hdul:
+            for hdu in hdul:
+                assert "GAIN" not in hdu.header and "RDNOISE" not in hdu.header, path.name
