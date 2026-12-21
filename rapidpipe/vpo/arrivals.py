@@ -59,8 +59,9 @@ Table ``processing_versions``: one row per version label, a person's name for on
 processing, with ``run``, the one run that makes its products (the run pins the revision and the
 settings, and each job records its image digest). ``current_since`` set and ``retired_at`` null is
 the current marker; ``current_since`` and ``retired_at`` both null is the candidate. At most one of
-each, held by two partial unique indexes. Making a label and moving the marker are people's acts;
-no command writes the table yet.
+each, held by two partial unique indexes. Making a label and moving the marker are people's acts:
+the ``products`` duty makes the first current label, ``rapidpipe vpo candidate`` makes a candidate
+(``rapidpipe.vpo.products``), and no command moves the marker yet.
 
 What has been made from an arrival under a label is a join: the label's run, its intake job whose
 ``scope->>'file'`` is the file set (and whose ``manifest->>'source'`` is ``kept_url`` when the

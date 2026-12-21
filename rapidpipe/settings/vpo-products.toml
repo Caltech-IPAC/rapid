@@ -44,6 +44,10 @@ max_outstanding = 500
 # allows 20,000 vCPU, the account's on-demand standard quota is 20,000 vCPU shared with
 # production's rapid-ce-prompt (10,000), so dev can count on 10,000; live work's 500 jobs take at
 # most 2,000 at the largest stage's 4 vCPU (reference), leaving 8,000 vCPU, 2,000 such jobs.
+# The room under max_outstanding replaces the load case's run's own max_submissions_per_pass (500,
+# the label's), which bounded its first pass at keep-current-1 to 500 submissions a pass, about 80
+# a minute, with never more than 1,565 jobs outstanding (keep-current-load-finish, 2026-12-21). The
+# candidate's load case shares this ceiling with the current label's.
 [load_case]
 name = "load-case"
 outputs_prefix = "rapidpipe/load-case"

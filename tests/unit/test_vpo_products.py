@@ -30,9 +30,20 @@ class FakeRecord:
 
     def __init__(self, rows: list[dict], version: dict | None = None):
         self.rows, self.version, self.admitted, self.made = rows, version, {}, 0   # admitted by (label, file set, delivery)
+        self.next = None                                                          # the candidate
 
     def current(self):
         return self.version
+
+    def candidate(self):
+        return self.next
+
+    def labels(self):
+        return {v["label"] for v in (self.version, self.next) if v}
+
+    def make_candidate(self, version, who):
+        self.next = version
+        return version
 
     def make_current(self, version):
         self.made += 1
@@ -68,6 +79,7 @@ class FakePlanner:
     def __init__(self, outstanding: int = 0, waits: list | None = None, stopped=None, unsettled=None,
                  load_outstanding: int = 0):
         self.jobs, self.pending, self.waits, self.made, self.rooms = set(), outstanding, waits or [], 0, []
+        self.bounds = {}                  # by run: (room, whether it replaces the run's per-pass limit)
         self.stopped, self.why, self.load_pending, self.asked = stopped, unsettled, load_outstanding, {}
         self.taken_in = set()             # stems whose intake has ended
 
@@ -75,8 +87,13 @@ class FakePlanner:
         self.made += 1
         return {"label": settings["label"], "run": 7}
 
+    LANES = {"v1": 8, "v2": 9}            # each label's load-case run
+
     def lane(self, version, load, dry):
-        return {**version, "run": 8, "stopped": self.stopped}
+        return {**version, "run": self.LANES[version["label"]], "stopped": self.stopped}
+
+    def copy_version(self, version, label, why, who, dry):
+        return {**version, "label": label, "run": None if dry else 17, "why": why}
 
     def unsettled(self, load):
         return self.why
@@ -90,8 +107,9 @@ class FakePlanner:
     def outstanding(self, version):
         return self.load_pending if version["run"] == 8 else self.pending
 
-    def submit(self, version, stems, room, max_intake, dry):
+    def submit(self, version, stems, room, max_intake, dry, own_bound=False):
         self.rooms.append(room)
+        self.bounds[version["run"]] = (room, own_bound)
         self.asked[version["run"]] = list(stems)
         new = [s for s in stems if (version["run"], s) not in self.jobs][:min(room, max_intake)]
         if not dry:
@@ -283,3 +301,47 @@ def test_the_load_case_selections_take_its_frames_and_no_neighbour():
                       row("g", 1087, "2026-10-09T12:00:16.47", "WFI16")])
     taken = set(fetch.select(E, fetch.load_selections()).fileSetName)
     assert taken == {"a", "d", "f"}
+
+
+V2_LOAD = [arrival(f"l{i}", rule="load-case-1043") for i in range(3)]
+CURRENT = {"label": "v1", "run": 7, "job_definition": "dev-pipeline:8", "image_digest": "sha256:aa", "calibration": {}}
+
+
+def test_the_load_cases_room_replaces_its_runs_per_pass_limit_and_the_labels_own_lane_keeps_it():
+    record, planner = FakeRecord([arrival("live"), arrival("load", rule="load-case-1043")], V1), FakePlanner()
+    products.run(record, planner, WITH_LOAD, dry=False, now=NOW)
+    assert planner.bounds == {7: (SETTINGS["max_outstanding"], False), 8: (LOAD["max_outstanding"], True)}
+
+
+def test_a_candidate_made_by_one_command_has_the_load_case_admitted_at_its_own_run_while_the_label_admits_live():
+    record, planner = FakeRecord([*V2_LOAD, arrival("live", seen=30)], dict(CURRENT)), FakePlanner()
+    made = products.make_candidate(record, planner, "v2", "a second label", "ben", dry=False)
+    did = products.run(record, planner, WITH_LOAD, dry=False, now=NOW)
+    assert made["copy_of"] == "v1" and record.candidate()["image_digest"] == CURRENT["image_digest"]
+    assert record.under("v2/load-case") == {"l0", "l1", "l2"} and record.under("v1") == {"live"}
+    busy = did["load_case"]["outstanding"]                  # the current label's load case, counted against the ceiling
+    assert did["candidate"]["load_case"]["run"] == 9 and planner.bounds[9] == (LOAD["max_outstanding"] - busy, True)
+    again = products.run(record, planner, WITH_LOAD, dry=False, now=NOW)["candidate"]["load_case"]
+    assert again["admitted"] == 0 and sum(again["submitted"].values()) == 0
+
+
+def test_the_candidates_load_case_shares_the_ceiling_with_the_current_ones():
+    record = FakeRecord(V2_LOAD, dict(CURRENT))
+    record.next = {"label": "v2", "run": 17}
+    planner = FakePlanner(load_outstanding=LOAD["max_outstanding"] - 5)
+    did = products.run(record, planner, WITH_LOAD, dry=False, now=NOW)
+    assert planner.bounds[9][0] == LOAD["max_outstanding"] - did["load_case"]["outstanding"] < 5
+
+
+def test_a_candidate_is_refused_without_a_current_label_beside_another_candidate_or_under_a_taken_label():
+    import pytest
+    planner = FakePlanner()
+    for record, label in ((FakeRecord([]), "v2"), (FakeRecord([], dict(CURRENT)), "v1")):
+        with pytest.raises(ValueError):
+            products.make_candidate(record, planner, label, "why", "ben", dry=False)
+    record = FakeRecord([], dict(CURRENT))
+    products.make_candidate(record, planner, "v2", "why", "ben", dry=False)
+    with pytest.raises(ValueError):
+        products.make_candidate(record, planner, "v3", "why", "ben", dry=False)
+    dry = FakeRecord([], dict(CURRENT))
+    assert products.make_candidate(dry, planner, "v2", "why", "ben", dry=True)["run"] is None and dry.candidate() is None
