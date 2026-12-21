@@ -122,13 +122,15 @@ A pass, in order
    ``sha256``, and its metadata's source ``file_date`` against the catalogue row by the tie above. If it passes, it is recorded ``kept``; if not, it
    is reported as a conflict in the pass line and left as it is, and its file set is not tried
    in that pass. Nothing is rewritten.
-4. Work off the rest, oldest ``first_seen`` first, ``WORKERS`` (4) at once. That is the most
-   downloads from one place the card allows. Each version goes through: the redirect, the
+4. Work off the rest, oldest ``first_seen`` first, ``WORKERS`` (12) at once (4 until
+   2026-12-21: at 4 the load case's 13,857 versions took 960 an hour, 14 hours; at 12 on ``dev``'s
+   admin host, an m8a.4xlarge, conversion and gzip, 5.4 s of a version's 9.9, keep about 7 of
+   its 16 cores busy and the workers' 700 MiB each hold 8.2 of its 61 GiB). Each version goes through: the redirect, the
    download with its MD5, the tie, the conversion, gzip, SHA-256, a put-once write, and its
    record row. A failure is recorded with its reason and holds no other version. A refusal or a
    throttle from the archive (403 or 429 on the door, 503 SlowDown) stops the pass and is
    reported, not retried within it.
-5. Stop taking new versions after ``MAX_VERSIONS`` (1,000) or once ``STOP_AFTER`` (2,700 s, three
+5. Stop taking new versions after ``MAX_VERSIONS`` (3,000) or once ``STOP_AFTER`` (2,700 s, three
    quarters of the hour) has passed, and let those in hand finish. So no pass outlives its
    interval.
 6. Write the record, then return the line's ``did``: ``kept``, ``missing``, ``failed`` (versions
@@ -181,8 +183,8 @@ AGENT = {"User-Agent": "rapid-vpo-fetch"}
 SETTINGS = Path(__file__).resolve().parents[1] / "settings" / "vpo-fetch.toml"
 BASE = Path(__file__).resolve().parents[1] / "settings" / "foundation-thin.toml"
 TIE_SECONDS = 10.0
-WORKERS = 4
-MAX_VERSIONS = 1000
+WORKERS = 12
+MAX_VERSIONS = 3000
 STOP_AFTER = 2700.0
 RECORD_EVERY = 40
 #: The archive's answers that stop a pass: a refusal or a throttle, reported and not retried within it.
