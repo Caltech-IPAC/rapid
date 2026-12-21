@@ -34,6 +34,22 @@ outputs_prefix = "rapidpipe/keep-current"
 admit_per_pass = 400
 max_outstanding = 500
 
+# The load case (keep-current-load, 2026-12-21; the plan's default 13): the arrivals marked process
+# by a rule named "<name>-..." in vpo-arrivals.toml, programs 1043 and 1087, 14,073 frames, run for
+# throughput and cost only and never counted as the label's products of live data. They are
+# admitted at a run of their own for the label (dataset "<name>-<label>", the label run's revision
+# and settings), products under outputs_prefix, admissions under "<label>/<name>"; see
+# rapidpipe.vpo.products, "The load case". Its bounds are its own: admit_per_pass takes the whole
+# batch in one pass; max_outstanding is dev's room after live work, read 2026-12-21: dev-ce-prompt
+# allows 20,000 vCPU, the account's on-demand standard quota is 20,000 vCPU shared with
+# production's rapid-ce-prompt (10,000), so dev can count on 10,000; live work's 500 jobs take at
+# most 2,000 at the largest stage's 4 vCPU (reference), leaving 8,000 vCPU, 2,000 such jobs.
+[load_case]
+name = "load-case"
+outputs_prefix = "rapidpipe/load-case"
+admit_per_pass = 15000
+max_outstanding = 2000
+
 # What the run's dataset needs before anything is admitted, found or made by the pass. PSFs are
 # imported for each filter an eligible arrival has, from the set under the inputs bucket
 # (pipeline/s3/inputs-bucket); the reference set's name is the recipe's [difference] reference_psf_set.

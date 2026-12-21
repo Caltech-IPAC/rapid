@@ -14,17 +14,22 @@ SEEN = datetime.datetime(2026, 12, 20, 4, 0, tzinfo=datetime.timezone.utc)
 SETTINGS = {"label": "v1", "admit_per_pass": 10, "max_outstanding": 500}
 
 
-def arrival(name: str, mark: str = "process", delivered: int = 0, approved: tuple = (), seen: int = 0) -> dict:
+LOAD = {"name": "load-case", "outputs_prefix": "load", "admit_per_pass": 100, "max_outstanding": 50}
+WITH_LOAD = {**SETTINGS, "load_case": LOAD}
+
+
+def arrival(name: str, mark: str = "process", delivered: int = 0, approved: tuple = (), seen: int = 0,
+            rule: str = "process") -> dict:
     return {"file_set": name, "delivered": datetime.datetime(2026, 12, 1) + datetime.timedelta(days=delivered),
             "first_seen": SEEN + datetime.timedelta(hours=seen), "mark": mark, "approved_for": list(approved),
-            "filter": "F158"}
+            "filter": "F158", "rule": rule}
 
 
 class FakeRecord:
     """The record's tables: arrivals, one current label (made on demand) and admissions."""
 
     def __init__(self, rows: list[dict], version: dict | None = None):
-        self.rows, self.version, self.admitted, self.made = rows, version, {}, 0
+        self.rows, self.version, self.admitted, self.made = rows, version, {}, 0   # admitted by (label, file set, delivery)
 
     def current(self):
         return self.version
@@ -34,45 +39,63 @@ class FakeRecord:
         self.version = version
         return version
 
-    def eligible(self, label):
+    def eligible(self, label, rules=(None, False)):
+        prefix, inside = rules
         out = []
         for r in self.rows:
-            m = self.admitted.get((r["file_set"], r["delivered"]))
-            if r["mark"] == "process" or label in r["approved_for"] or m:
+            m = self.admitted.get((label, r["file_set"], r["delivered"]))
+            ours = r["rule"].startswith(prefix) if prefix else False
+            if (r["mark"] == "process" and ours == inside) or (not inside and label in r["approved_for"]) or m:
                 out.append({**r, **(m or {})})
         return out
 
     def admit(self, label, rows, now):
         for r in rows:
-            self.admitted[r["file_set"], r["delivered"]] = {"admitted_at": now, "state": "admitted"}
+            self.admitted[label, r["file_set"], r["delivered"]] = {"admitted_at": now, "state": "admitted"}
 
     def update(self, label, found, now):
-        for (f, d), m in self.admitted.items():
-            if f in found:
+        for (k, f, d), m in self.admitted.items():
+            if k == label and f in found:
                 m["state"], m["reason"], m["finished_at"] = found[f]
+
+    def under(self, label):
+        return {f for k, f, _ in self.admitted if k == label}
 
 
 class FakePlanner:
     """The pipeline: each stem's intake is submitted once; ``outstanding`` jobs are in Batch."""
 
-    def __init__(self, outstanding: int = 0, waits: list | None = None):
+    def __init__(self, outstanding: int = 0, waits: list | None = None, stopped=None, unsettled=None,
+                 load_outstanding: int = 0):
         self.jobs, self.pending, self.waits, self.made, self.rooms = set(), outstanding, waits or [], 0, []
+        self.stopped, self.why, self.load_pending, self.asked = stopped, unsettled, load_outstanding, {}
+        self.taken_in = set()             # stems whose intake has ended
 
     def make(self, settings):
         self.made += 1
         return {"label": settings["label"], "run": 7}
 
+    def lane(self, version, load, dry):
+        return {**version, "run": 8, "stopped": self.stopped}
+
+    def unsettled(self, load):
+        return self.why
+
+    def awaiting_intake(self, version, stems):
+        return [s for s in stems if s not in self.taken_in]
+
     def setup(self, version, filters, dry):
         return self.waits
 
     def outstanding(self, version):
-        return self.pending
+        return self.load_pending if version["run"] == 8 else self.pending
 
     def submit(self, version, stems, room, max_intake, dry):
         self.rooms.append(room)
-        new = [s for s in stems if s not in self.jobs][:min(room, max_intake)]
+        self.asked[version["run"]] = list(stems)
+        new = [s for s in stems if (version["run"], s) not in self.jobs][:min(room, max_intake)]
         if not dry:
-            self.jobs |= set(new)
+            self.jobs |= {(version["run"], s) for s in new}
         return {"submitted": {"intake": len(new)}, "held": []}
 
     def states(self, version, stems, held):
@@ -171,3 +194,76 @@ def test_a_live_set_arrival_is_marked_process_by_its_named_rule_and_a_dry_pass_w
     record = FakeRecord([{**arrival(marked["file_set"]), "filter": "F146"}], {"label": "v1", "run": 7})
     did = products.run(record, FakePlanner(), SETTINGS, dry=True, now=NOW)
     assert did["admitted"] == 1 and record.admitted == {}
+
+
+V1 = {"label": "v1", "run": 7}
+
+
+def test_a_load_case_arrival_is_admitted_at_its_own_run_and_never_at_the_label():
+    record, planner = FakeRecord([arrival("live"), arrival("load", rule="load-case-1043")], V1), FakePlanner()
+    did = products.run(record, planner, WITH_LOAD, dry=False, now=NOW)
+    assert record.under("v1") == {"live"} and record.under("v1/load-case") == {"load"}
+    assert planner.asked == {7: ["live"], 8: ["load"]} and did["load_case"]["run"] == 8
+
+
+def test_with_the_load_cases_run_stopped_or_at_its_ceiling_a_live_arrival_is_still_admitted_and_submitted():
+    for planner in (FakePlanner(stopped="2026-12-21T05:00:00Z"), FakePlanner(load_outstanding=LOAD["max_outstanding"])):
+        record = FakeRecord([arrival("live", seen=30), arrival("load", rule="load-case-1043")], V1)
+        did = products.run(record, planner, WITH_LOAD, dry=False, now=NOW)
+        assert record.under("v1") == {"live"} and did["submitted"] == {"intake": 1}
+        assert (7, "live") in planner.jobs and (8, "load") not in planner.jobs
+
+
+def test_the_load_case_is_admitted_only_once_its_supply_has_settled_and_then_whole():
+    rows = [arrival(f"l{i}", rule="load-case-1087") for i in range(30)]
+    record = FakeRecord(rows, V1)
+    did = products.run(record, FakePlanner(unsettled="the fetch duty's last pass left 900 versions to take"),
+                       WITH_LOAD, dry=False, now=NOW)
+    assert did["load_case"]["admitted"] == 0 and record.under("v1/load-case") == set()
+    did = products.run(record, FakePlanner(), WITH_LOAD, dry=False, now=NOW)
+    assert did["load_case"]["admitted"] == 30 and did["load_case"]["supply"] == "settled"
+
+
+def test_while_a_load_case_stem_awaits_its_intake_the_planner_is_given_only_those():
+    record = FakeRecord([arrival(f"l{i}", rule="load-case-1043") for i in range(4)], V1)
+    planner = FakePlanner()
+    planner.taken_in = {"l0", "l1"}
+    products.run(record, planner, WITH_LOAD, dry=False, now=NOW)
+    assert planner.asked[8] == ["l2", "l3"]
+    planner.taken_in = {"l0", "l1", "l2", "l3"}
+    products.run(record, planner, WITH_LOAD, dry=False, now=NOW)
+    assert planner.asked[8] == ["l0", "l1", "l2", "l3"]
+
+
+def test_the_load_case_rules_mark_only_its_kept_first_versions_and_take_none_of_the_live_set():
+    import pandas as pd
+
+    tie, rules = arrivals.load_rules()
+
+    def row(name, program, start, detector=8, kept=True, later=False, filter="F146"):
+        return {"file_set": name, "program": program, "filter": filter, "detector": detector,
+                "exposure_type": "WFI_IMAGE", "exposure_start": pd.Timestamp(start), "later_version": later,
+                "kept_url": f"s3://kept/l2/{name}.fits.gz" if kept else None}
+    D = pd.DataFrame([row("a", 1043, "2026-10-18T08:35:24"), row("b", 1043, "2026-10-18T08:35:24", kept=False),
+                      row("c", 1043, "2026-12-14T22:44:15", filter="F158"), row("d", 1087, "2026-10-10T03:33:28"),
+                      row("e", 1087, "2026-10-09T12:00:16.47", detector=15), row("f", 1087, "2026-10-09T12:00:16.47", detector=16),
+                      row("g", 1087, "2026-10-10T03:33:28", later=True), row("h", 1043, "2026-12-06T12:26:09", filter="F158")])
+    got = dict(zip(D.file_set, arrivals.mark(D, rules).rule))
+    assert got == {"a": "load-case-1043", "b": "november-cut", "c": "process", "d": "load-case-1087",
+                   "e": "load-case-1087-first", "f": "november-cut", "g": "november-cut", "h": "load-case-1043"}
+
+
+def test_the_load_case_selections_take_its_frames_and_no_neighbour():
+    import pandas as pd
+
+    from rapidpipe.vpo import fetch
+
+    def row(name, program, start, detector="WFI08"):
+        return {"fileSetName": name, "program": program, "exposure_start_time": pd.Timestamp(start),
+                "detector": detector, "optical_element": "F146", "pass": 1, "l2": True}
+    E = pd.DataFrame([row("a", 1043, "2026-09-28T05:37:27"), row("b", 1043, "2026-09-21T11:19:54"),
+                      row("c", 1043, "2026-12-14T22:23:41"), row("d", 1087, "2026-10-10T00:09:51"),
+                      row("e", 1087, "2026-10-09T13:54:49"), row("f", 1087, "2026-10-09T12:00:16.47", "WFI15"),
+                      row("g", 1087, "2026-10-09T12:00:16.47", "WFI16")])
+    taken = set(fetch.select(E, fetch.load_selections()).fileSetName)
+    assert taken == {"a", "d", "f"}
