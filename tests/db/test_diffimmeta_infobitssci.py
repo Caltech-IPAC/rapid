@@ -4,7 +4,8 @@ Contract (decision-infobitssci-gate): on ``diffimmeta`` as
 ``2026-12-04-diffimmeta.sql`` made it, the file renames ``registration_offset``
 ``registration_px`` keeping its values, adds the four nullable science-image
 columns, null on a row written before it, and recreates
-``diffimmeta_official`` with the table's columns, as ``schema.sql`` has them.
+``diffimmeta_official`` with the table's columns, as ``schema.sql`` has them
+less the later 2026-12-08 file's (:data:`LATER`).
 Run by foundation.yml against database/schema.sql, the 2026-12-04 state made
 from it inside the test's transaction, which is rolled back.
 """
@@ -16,12 +17,16 @@ from pathlib import Path
 DATABASE = Path(__file__).resolve().parents[2] / "database"
 SCRIPT = DATABASE / "2026-12-06-diffimmeta-infobitssci.sql"
 NEW = ("sciimage_gmedian", "sciimage_gdatascale", "sciimage_percentpixsat", "sciimage_fwhm")
+#: The columns 2026-12-08-diffimmeta-refpsf.sql adds after this file.
+LATER = ("refpsf_stars", "refpsf_sigma_px", "ref_sigma_px", "sci_psf_sigma_px", "ref_sci_sigma_ratio",
+         "psf_centroid_offset_x_px", "psf_centroid_offset_y_px", "psf_centroid_offset_radial_px",
+         "sci_star_sigma_px", "ref_sci_added_variance_px2")
 
 
 def _columns(cur, table: str) -> list[str]:
     cur.execute("SELECT column_name FROM information_schema.columns WHERE table_name = %s ORDER BY ordinal_position",
                 (table,))
-    return [name for (name,) in cur.fetchall()]
+    return [name for (name,) in cur.fetchall() if name not in LATER]
 
 
 def test_the_dated_file_takes_the_2026_12_04_diffimmeta_to_schema_sql(conn):
@@ -30,7 +35,7 @@ def test_the_dated_file_takes_the_2026_12_04_diffimmeta_to_schema_sql(conn):
         # The table and view as 2026-12-04-diffimmeta.sql left them, with one row.
         cur.execute("DROP VIEW diffimmeta_official")
         cur.execute("ALTER TABLE diffimmeta RENAME COLUMN registration_px TO registration_offset")
-        cur.execute("ALTER TABLE diffimmeta " + ", ".join(f"DROP COLUMN {c}" for c in NEW))
+        cur.execute("ALTER TABLE diffimmeta " + ", ".join(f"DROP COLUMN {c}" for c in NEW + LATER))
         cur.execute("CREATE VIEW diffimmeta_official AS SELECT t.*, o.id AS binding, j.run FROM diffimmeta t"
                     " JOIN official o ON o.closed_at IS NULL AND o.product = 'diffimages' AND o.job = t.job"
                     " JOIN jobs j ON j.id = t.job")

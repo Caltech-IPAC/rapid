@@ -8,7 +8,8 @@ the job's expected keys, and the official views show the row and its
 sources under the one ``pid`` the database drew, with its one ``diffimmeta``
 row official through the difference image's binding (decision-diffimmeta);
 the row carries the job's ``infobitssci`` and ``diffimmeta`` the science
-image's numbers (decision-infobitssci-gate).
+image's numbers (decision-infobitssci-gate) and the resampled reference's
+PSF measurement (decision-infobitssci-refpsf-bits).
 """
 
 from __future__ import annotations
@@ -109,3 +110,7 @@ def test_job_local_publishes_a_bound_difference_image_and_source_set(connect, tm
     ((fwhm, gmedian, registration),) = query(
         conn, "SELECT sciimage_fwhm, sciimage_gmedian, registration_px FROM diffimmeta_official")
     assert fwhm > 0 and gmedian > 1.0 and registration is None
+    ((stars, ratio, dx, dy, radial),) = query(
+        conn, "SELECT refpsf_stars, ref_sci_sigma_ratio, psf_centroid_offset_x_px, psf_centroid_offset_y_px,"
+              " psf_centroid_offset_radial_px FROM diffimmeta_official")
+    assert stars == 40 and ratio > 0 and abs(radial - (dx ** 2 + dy ** 2) ** 0.5) < 1e-6

@@ -136,7 +136,10 @@ the pipeline imports.
   release whose publisher calls the functions needs it applied first), then `2026-12-09-forced-aid-pid-index.sql` (`forced`'s
   `(aid)` index replaced by `(aid, pid)` on the parent and every child, for
   the packet stage's reuse read; applied after flight-kepler-9 is deleted,
-  while the children are nearly empty, with no packet job running).
+  while the children are nearly empty, with no packet job running),
+  then `2026-12-08-diffimmeta-refpsf.sql` (ten nullable
+  columns of the resampled reference's PSF measurement on `diffimmeta`,
+  and `diffimmeta_official` recreated with them).
 
   Applying one is one command, run by whoever merges the pull request that
   adds it, from an Operator host, with no database login of their own: in a
