@@ -131,7 +131,7 @@ def compute_refimage_infobits(metrics: Mapping[str, Any],
 
 def infobit_cards(definitions_path: str | Path,
                   params: Mapping[str, Any]) -> list[tuple[str, int, str]]:
-    """`dev` ``get_refimage_infobit_cards``: ``(BITnn, nn, definition)`` per bit not RESERVED."""
+    """`dev` ``get_refimage_infobit_cards``: ``(BITnn, 2**nn, definition)`` per bit not RESERVED."""
     cards = []
     with open(definitions_path) as f:
         for line in f:

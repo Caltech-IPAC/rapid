@@ -122,7 +122,7 @@ the difference's grade, the catalog-outcome bits and
 decision-infobitssci-gate), ``infobitsref`` the reference's infobits; the
 job computes its quality metrics before the trim gzips its products, so the
 grade is set before the row is written and stamped, with ``DBPID``,
-``JOBID`` and the ``BITnnVAL`` cards, into the published image's header:
+``JOBID`` and the ``BITnnVAL`` cards, defined in ``cdf/infobitssci.txt``, into the published image's header:
 :func:`stamp_infobits`)
 and ``sources`` (SFFT's positive and negative PSF-fit catalogs, as
 `dev`'s loader loads them, each through
@@ -266,7 +266,7 @@ from rapidpipe.foundation.local import JobContext
 from rapidpipe.foundation.prefix import get
 from rapidpipe.foundation.steps import step
 from rapidpipe.products.diffimage import (
-    INFORMATIONAL_SOURCE_FLAGS, SOURCE_FLAG_BRIGHT_FOOTPRINT, catalog_outcome_bit, infobitssci_cards)
+    DEFINITIONS_FILE, INFORMATIONAL_SOURCE_FLAGS, SOURCE_FLAG_BRIGHT_FOOTPRINT, catalog_outcome_bit, infobitssci_cards)
 from rapidpipe.science import limmag, psfmodel
 from rapidpipe.science.crossmatch.memory import associate_epoch
 from rapidpipe.science.crossmatch.xsources import accepted as accepted_xsources, xassociate_epoch
@@ -1228,7 +1228,8 @@ def run(job: JobContext) -> None:
             "usable_fraction", "registration_px", "n_xsources_read_positive", "n_xsources_snr_gt20",
             "core_fraction", "ring_fraction")}}, job.settings.get("gate"))
     metrics["infobitssci"] = infobits
-    stamp_infobits(w(published_image), infobits, inputs.pid, job.job, gate.thresholds(job.settings.get("gate")))
+    stamp_infobits(w(published_image), infobits, inputs.pid, job.job, gate.thresholds(job.settings.get("gate")),
+                   Path(cfg_path) / DEFINITIONS_FILE)
     logger.info("difference: expid %s -> pid %s, %d of %d positive and %d of %d negative sources kept,"
                 " infobitssci %d", key["expid"], inputs.pid, sources.num_rows, candidates,
                 negative_sources.num_rows, negative_candidates, infobits)
@@ -1341,7 +1342,8 @@ def science_image_numbers(stats: dict[str, Any], exptime: float) -> dict[str, fl
             "sciimage_percentpixsat": 100.0 * int(stats["satcount"]) / finite if finite > 0 else None}
 
 
-def stamp_infobits(image: Path, infobitssci: int, pid: int, job: int, thresholds: dict[str, Any]) -> None:
+def stamp_infobits(image: Path, infobitssci: int, pid: int, job: int, thresholds: dict[str, Any],
+                   definitions_path: Path) -> None:
     """Write ``INFOBITS``, ``DBPID``, ``JOBID`` and the ``BITnnVAL`` cards into the difference image's header.
 
     Parameters
@@ -1357,13 +1359,15 @@ def stamp_infobits(image: Path, infobitssci: int, pid: int, job: int, thresholds
     thresholds : dict
         The run's ``[gate]`` table with its defaults (:func:`rapidpipe.foundation.gate.thresholds`),
         whose values fill the cards' comments.
+    definitions_path : pathlib.Path
+        ``cdf/infobitssci.txt`` in ``[difference.paths] cfg_path``, the cards' definitions.
     """
     with fits.open(image, mode="update") as hdul:
         header = hdul[0].header
         header["INFOBITS"] = (int(infobitssci), "infobitssci, the bits BIT00VAL to BIT21VAL")
         header["DBPID"] = (int(pid), "diffimages.pid")
         header["JOBID"] = (int(job), "the difference job")
-        for keyword, value, comment in infobitssci_cards(thresholds):
+        for keyword, value, comment in infobitssci_cards(definitions_path, thresholds):
             header[keyword] = (value, comment)
         if "CHECKSUM" in header:
             hdul[0].add_checksum()
