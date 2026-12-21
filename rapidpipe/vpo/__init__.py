@@ -101,9 +101,12 @@ DUTIES = {d.name: d for d in (
          "the catalogue's L2 deliveries not yet in the record plus the recorded rows whose mark is to be set again "
          "(their kept copy appeared or their rule changed): what a dry pass would write, zero after a pass that "
          "worked; the oldest's age from its first sight"),
+    # products every 300 s: an image takes about four passes (admission and intake, then difference,
+    # then packet, then finished), so the interval is most of its wait; by hand a pass took 0.6 to
+    # 56 s, 1.2 s with nothing to do (keep-current-admit task 1), so it never overlaps itself.
     Duty("products", "plan", "every arrival marked process taken to finished products at the current version of the "
          "processing: admitted from the arrivals record, at most a bound a pass, submitted by the pipeline's own "
-         "planner under a ceiling on outstanding jobs, each image's state and times in the admissions table", 3600,
+         "planner under a ceiling on outstanding jobs, each image's state and times in the admissions table", 300,
          products.work,
          "the arrivals eligible at the current version (marked process, or approved for it) that are not finished: "
          "not yet admitted, admitted, waiting on a reference, working or failed; the oldest's age from its first sight"),

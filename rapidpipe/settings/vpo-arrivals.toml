@@ -49,6 +49,19 @@ mark = "hold"
 not_kept = true
 
 [[rules]]
+# The live set: the survey's deep-tier passes on XMM-LSS (program 1400) in F087
+# and F146, from the first on 2026-12-23 16:47 UTC, are processed as they
+# arrive. What is kept of them is the fetch duty's live selection; this rule
+# names their mark, which the last rule would otherwise give unnamed
+# (keep-current-admit task 2). No row of the record matched it when written.
+name = "live-set"
+date = "2026-12-21"
+mark = "process"
+program = [1400]
+filter = ["F087", "F146"]
+exposure_start_after = "2026-12-23T16:47:00"
+
+[[rules]]
 # What no rule above holds.
 name = "process"
 date = "2026-12-20"

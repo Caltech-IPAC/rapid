@@ -6,7 +6,7 @@ import dataclasses
 import datetime
 
 from rapidpipe import vpo
-from rapidpipe.vpo import products
+from rapidpipe.vpo import arrivals, products
 from rapidpipe.vpo.store import Store
 
 NOW = datetime.datetime(2026, 12, 21, 3, 0, tzinfo=datetime.timezone.utc)
@@ -156,3 +156,18 @@ def test_a_dry_pass_changes_nothing():
 def test_the_shipped_settings_load():
     settings = products.load_settings()
     assert settings["admit_per_pass"] >= 1 and settings["max_outstanding"] >= 1
+
+
+def test_a_live_set_arrival_is_marked_process_by_its_named_rule_and_a_dry_pass_would_admit_it():
+    import pandas as pd
+
+    tie, rules = arrivals.load_rules()
+    live = pd.DataFrame([{"file_set": "r0140001061001001001_0001_wfi08", "program": 1400, "filter": "F146",
+                          "detector": "WFI08", "exposure_type": "WFI_IMAGE",
+                          "exposure_start": pd.Timestamp("2026-12-23T18:00:00"), "later_version": False,
+                          "kept_url": "s3://kept/l2/r0140001061001001001_0001_wfi08.fits.gz"}])
+    marked = arrivals.mark(live, rules).iloc[0]
+    assert (marked["mark"], marked["rule"]) == ("process", "live-set")
+    record = FakeRecord([{**arrival(marked["file_set"]), "filter": "F146"}], {"label": "v1", "run": 7})
+    did = products.run(record, FakePlanner(), SETTINGS, dry=True, now=NOW)
+    assert did["admitted"] == 1 and record.admitted == {}
