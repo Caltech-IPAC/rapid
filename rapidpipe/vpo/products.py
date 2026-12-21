@@ -12,6 +12,12 @@ difference with the pipeline's own planner, :func:`rapidpipe.foundation.loop.run
 planner. It writes the table ``admissions`` and, through the planner, the run's jobs. It calls no
 other duty.
 
+Two databases, where an environment has them: the record is read where the ``arrivals`` duty
+writes it (the duties' database, ``RAPID_PARAMETER_PATH``'s), and the version's run, its label
+(``processing_versions``) and ``admissions`` live with the pipeline's runs, in the database
+``vpo-products.toml``'s ``[pipeline_database]`` names for the environment, on the same server;
+each job is given that database. An environment with no row has one database for both.
+
 The current version
 -------------------
 The current marker is the ``processing_versions`` row with ``current_since`` set and
@@ -101,6 +107,12 @@ def load_settings(path: Path = SETTINGS) -> dict:
         if int(body.get(key, 0)) < 1:
             raise ValueError(f"{path}: {key} must be 1 or more")
     return body
+
+
+def pipeline_database(settings: dict, env: str) -> str | None:
+    """The database the version's runs live in when it is not the duties' own: the settings'
+    ``[pipeline_database]`` row for ``env``, else None."""
+    return (settings.get("pipeline_database") or {}).get(env) or None
 
 
 def environment() -> str:
@@ -268,16 +280,21 @@ def run(record: Any, planner: Any, settings: dict, dry: bool, now: datetime.date
 # --- the record's tables ------------------------------------------------------------------------
 
 class Record:
-    """``processing_versions``, ``arrivals`` and ``admissions`` on one connection. The caller commits."""
+    """The arrivals record on ``conn`` (the duties' database, where the ``arrivals`` duty writes) and
+    the version's own tables, ``processing_versions``, ``runs`` and ``admissions``, on ``own`` (the
+    pipeline's database, :func:`pipeline_database`; ``conn`` when it is the same). Each write commits."""
 
-    def __init__(self, conn: Any):
-        self.conn = conn
+    def __init__(self, conn: Any, own: Any = None):
+        self.record, self.conn = conn, own if own is not None else conn
 
-    def _rows(self, sql: str, params: tuple = ()) -> list[dict]:
-        with self.conn.cursor() as cur:
+    def _rows(self, sql: str, params: tuple = (), conn: Any = None) -> list[dict]:
+        conn = conn or self.conn
+        with conn.cursor() as cur:
             cur.execute(sql, params)
             names = [d[0] for d in cur.description]
-            return [dict(zip(names, r)) for r in cur.fetchall()]
+            found = [dict(zip(names, r)) for r in cur.fetchall()]
+        conn.commit()                    # a read leaves no transaction open across the pass's Batch calls
+        return found
 
     def current(self) -> dict | None:
         found = self._rows("SELECT v.label, v.run, v.job_definition, v.image_digest, v.calibration, r.dataset,"
@@ -296,12 +313,19 @@ class Record:
         return self.current()
 
     def eligible(self, label: str) -> list[dict]:
-        """The arrivals eligible at ``label`` with their admission, if any."""
-        return self._rows(
-            "SELECT a.file_set, a.delivered, a.first_seen, a.mark, a.approved_for, a.filter,"
-            " m.admitted_at, m.state, m.reason, m.finished_at FROM arrivals a"
-            " LEFT JOIN admissions m ON m.label = %s AND m.file_set = a.file_set AND m.delivered = a.delivered"
-            " WHERE a.mark = 'process' OR %s = ANY (a.approved_for) OR m.label IS NOT NULL", (label, label))
+        """The arrivals eligible at ``label`` (marked process, or approved for it) and those admitted
+        at it, each with its admission, if any."""
+        made = {(r["file_set"], r["delivered"]): r for r in self._rows(
+            "SELECT file_set, delivered, admitted_at, state, reason, finished_at FROM admissions WHERE label = %s", (label,))}
+        columns = "file_set, delivered, first_seen, mark, approved_for, filter"
+        rows = self._rows(f"SELECT {columns} FROM arrivals WHERE mark = 'process' OR %s = ANY (approved_for)",
+                          (label,), self.record)
+        seen = {(r["file_set"], r["delivered"]) for r in rows}
+        rest = sorted({f for f, d in made if (f, d) not in seen})
+        if rest:
+            rows += [r for r in self._rows(f"SELECT {columns} FROM arrivals WHERE file_set = ANY (%s)", (rest,), self.record)
+                     if (r["file_set"], r["delivered"]) in made]
+        return [{**r, **made.get((r["file_set"], r["delivered"]), {})} for r in rows]
 
     def admit(self, label: str, rows: list[dict], now: datetime.datetime) -> None:
         from psycopg2.extras import execute_values
@@ -333,9 +357,11 @@ class Pipeline:
     """The pipeline as the pass uses it: :func:`rapidpipe.foundation.loop.run_pass` on Batch, the
     run's jobs and products as the planner's snapshot reads them, and the dataset's imports."""
 
-    def __init__(self, connect: Callable[[], Any], store: Store, env: str, batch: Any = None):
+    def __init__(self, connect: Callable[[], Any], store: Store, env: str, batch: Any = None,
+                 database: dict[str, str] | None = None):
         self.connect, self.store, self.env = connect, store, env
         self._batch = batch
+        self.database = database or {}       # PGHOST, PGPORT, PGDATABASE a job is given, with its own database
 
     @property
     def batch(self) -> Any:
@@ -451,7 +477,7 @@ class Pipeline:
             launch.submit(job, item["stage"], job_definition=version["job_definition"], conn=conn,
                           memory_mib=launch.memory_mib(version["settings"], item["stage"]),
                           vcpus=launch.vcpus(version["settings"], item["stage"]),
-                          environment_extra=launch.job_environment(version["settings"]),
+                          environment_extra={**launch.job_environment(version["settings"]), **self.database},
                           queue=item.get("queue") or self._name(settings["queue"]), one_attempt="queue" in item,
                           client=self.batch, outputs_root=root)
         return job
@@ -556,18 +582,28 @@ def _cut(counts: list[int], room: int) -> list[int]:
 
 def work(store: Store, dry: bool) -> dict:
     """One pass of the duty (the VPO's ``work``): see the module's text."""
-    from rapidpipe.db.connection import connect
+    from rapidpipe.db.connection import Endpoint, connect, parameter_tree_environment
 
-    def connection():
+    settings, env = load_settings(), environment()
+    name, database, endpoint = pipeline_database(settings, env), {}, None
+    if name:
+        tree = parameter_tree_environment(os.environ["RAPID_PARAMETER_PATH"])
+        endpoint = Endpoint(host=tree["PGHOST"], port=tree["PGPORT"], dbname=name)
+        database = {"PGHOST": tree["PGHOST"], "PGPORT": tree["PGPORT"], "PGDATABASE": name}
+
+    def duties():
         return connect(application_name="rapidpipe-vpo-products")
-    settings = load_settings()
-    pipeline = Pipeline(connection, store, environment())
-    pipeline.setup = _with(pipeline.setup, settings)          # the pass's settings, read once
-    pipeline.submit = _with(pipeline.submit, settings)
-    with connection() as conn:
-        did = run(Record(conn), pipeline, settings, dry)
-        conn.rollback() if dry else conn.commit()
-    return json.loads(json.dumps(did, default=str))
+
+    def pipeline():
+        return connect(endpoint=endpoint, application_name="rapidpipe-vpo-products")
+    planner = Pipeline(pipeline, store, env, database=database)
+    planner.setup = _with(planner.setup, settings)          # the pass's settings, read once
+    planner.submit = _with(planner.submit, settings)
+    with duties() as conn, pipeline() as own:
+        did = run(Record(conn, own), planner, settings, dry)
+        for c in (conn, own):
+            c.rollback() if dry else c.commit()
+    return json.loads(json.dumps({"database": name or "the duties'", **did}, default=str))
 
 
 def _with(method: Callable, settings: dict) -> Callable:

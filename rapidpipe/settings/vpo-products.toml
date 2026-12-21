@@ -48,3 +48,10 @@ gaia = {version = "DR3", prefix = "gaia/DR3/"}
 ned = {version = "36.1_20260527_v2", prefix = "ned/36.1_20260527_v2/"}
 lvs = {version = "20260424", prefix = "ned/36.1_20260527_v2/"}
 ss = {version = "rolling", prefix = "ss/"}
+
+# The database the version's runs, its label and its admissions live in, by environment, when it
+# is not the duties' own (the record is always read from the duties'). dev's `rapid` holds round 1
+# of the data model and is only read; its runs name round 2's database (rapid_systems env/dev.env,
+# Ben 2026-12-17). An environment with no row has one database for both.
+[pipeline_database]
+dev = "round2"
