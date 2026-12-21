@@ -15,7 +15,7 @@ ALTER TABLE processing_versions
     ADD COLUMN calibration jsonb;
 
 CREATE TABLE admissions (
-    label text NOT NULL REFERENCES processing_versions (label),
+    label text NOT NULL,                             -- a processing_versions label
     file_set text NOT NULL,
     delivered timestamp NOT NULL,
     admitted_at timestamp with time zone NOT NULL,

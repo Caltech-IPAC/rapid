@@ -863,9 +863,11 @@ CREATE UNIQUE INDEX processing_versions_one_candidate ON processing_versions ((t
 -- the duty's last pass found it (admitted, waiting on a reference, working,
 -- finished, failed) with the reason, and when its products were finished (its
 -- packet job's end). First sight is the arrival's first_seen, so the time from
--- first sight to finished products is a join. Written by the duty alone.
+-- first sight to finished products is a join. Written by the duty alone. No
+-- foreign key, as arrivals has none: the record is the VPO's, beside the runs,
+-- and scripts/delete_dataset.py reads only tables a key joins to a run.
 CREATE TABLE admissions (
-    label text NOT NULL REFERENCES processing_versions (label),
+    label text NOT NULL,                             -- a processing_versions label
     file_set text NOT NULL,
     delivered timestamp NOT NULL,
     admitted_at timestamp with time zone NOT NULL,

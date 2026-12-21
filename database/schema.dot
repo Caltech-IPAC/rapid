@@ -66,7 +66,6 @@ digraph schema {
   filters:fid_e:e -> psfs:fid_w:w [dir=back color="#b4bcc6"];
   scas:sca_e:e -> psfs:sca_w:w [dir=back color="#b4bcc6"];
   runs:id_e:e -> processing_versions:run_w:w [dir=back];
-  processing_versions:label_e:e -> admissions:label_w:w [dir=back];
   refimages:rfid_e:e -> refimimages:rfid_w:w [dir=back style=dashed];
   l2files:rid_e:e -> refimimages:rid_w:w [dir=back style=dashed];
   refimages:rfid_e:e -> refimcatalogs:rfid_w:w [dir=back style=dashed];
