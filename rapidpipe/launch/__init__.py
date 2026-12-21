@@ -50,7 +50,7 @@ def batch_client() -> Any:
 def submit(job_id: int, stage: str, *, job_definition: str, conn: Any = None, client: Any = None,
            memory_mib: int | None = None, vcpus: int | None = None, name_suffix: str = "",
            environment_extra: dict[str, str] | None = None, queue: str | None = None,
-           one_attempt: bool = False) -> str:
+           one_attempt: bool = False, outputs_root: str | None = None) -> str:
     """Submit job ``job_id`` (of ``stage``) to Batch as ``job run --job <id>``; return the Batch job id.
 
     ``queue`` is the job queue, ``RAPIDPIPE_BATCH_JOB_QUEUE`` without one. With
@@ -67,6 +67,7 @@ def submit(job_id: int, stage: str, *, job_definition: str, conn: Any = None, cl
     ``[batch.vcpus]`` value, :func:`vcpus`) for that many vCPUs. ``name_suffix`` ends
     the Batch job's name (the loop's rerun marks its one automatic rerun so).
     ``environment_extra`` (:func:`job_environment`) is added to the job's environment.
+    ``outputs_root`` is the job's ``RAPIDPIPE_OUTPUTS_ROOT``, this process's without one.
     When the queue or the outputs root is missing, or the Batch request itself
     raises, the row (with ``conn``) is marked ``failed`` with the error as its
     ``refusal`` and the error propagates; a failure recording the id after an
@@ -85,7 +86,7 @@ def submit(job_id: int, stage: str, *, job_definition: str, conn: Any = None, cl
             conn.commit()
 
     queue = queue or os.environ.get("RAPIDPIPE_BATCH_JOB_QUEUE")
-    root = os.environ.get("RAPIDPIPE_OUTPUTS_ROOT", "")
+    root = outputs_root or os.environ.get("RAPIDPIPE_OUTPUTS_ROOT", "")
     refusal = None
     if not queue:
         refusal = LaunchError("RAPIDPIPE_BATCH_JOB_QUEUE is not set: export the Batch job queue to submit"

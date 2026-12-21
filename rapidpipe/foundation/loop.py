@@ -1354,7 +1354,7 @@ def run_pass(conn_factory: Callable[[], Any], run: int, selection: Selection, st
              rerun: Callable[[int, str], Any] | None = None,
              unsent_sets: Callable[[], list[dict]] | None = None, spot: dict | None = None,
              stage: str | None = None, queue: str = "prompt",
-             draining: Callable[[], bool] = lambda: False) -> dict:
+             draining: Callable[[], bool] = lambda: False, max_submissions: int | None = None) -> dict:
     """One pass: reconcile with ``batch`` (a Batch client) when given, rerun once through ``rerun``
     (``(job, stage)``, on the prompt queue) each job whose container died for a reason not the
     code's, or whose Spot submission ended unpublished or was hedged (``spot``, the run's
@@ -1371,7 +1371,9 @@ def run_pass(conn_factory: Callable[[], Any], run: int, selection: Selection, st
     (``local`` for the loop's ``--local``, whose jobs run here). ``draining`` is asked before each
     rerun and each submission: once it answers true, the pass submits and reruns as the module's
     drain paragraph says, and its summary carries ``draining`` and ``left``, and ``drained`` the
-    drain's end; a pass it never answers true for returns what it would without it."""
+    drain's end; a pass it never answers true for returns what it would without it.
+    ``max_submissions`` lowers the run's ``[batch] max_submissions_per_pass`` for this pass, never
+    raises it (the products duty's remainder under its ceiling on outstanding jobs, ``rapidpipe.vpo.products``)."""
     with conn_factory() as conn:
         if batch is not None:
             medians = median_seconds(conn, run) if spot and spot.get("hedge_factor") else None
@@ -1391,6 +1393,8 @@ def run_pass(conn_factory: Callable[[], Any], run: int, selection: Selection, st
         if checked and job["id"] in checked["retrying"] or job["id"] in rerunning:
             job["state"] = "running"            # Batch's retry or the rerun in flight: pending, not failed
     cap = snap.settings.get("batch", {}).get("max_submissions_per_pass")
+    if max_submissions is not None:
+        cap = max_submissions if cap is None else min(cap, max_submissions)
     asked = draining()
     submissions, counts = plan(snap, stems, selection, max_intake, None if asked else cap, ids)
     submissions = cut_to_stage(submissions, counts, stage)

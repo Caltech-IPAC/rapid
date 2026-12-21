@@ -834,7 +834,12 @@ CREATE INDEX arrivals_exposure_start_idx ON arrivals (exposure_start);
 -- Versions of the processing: a label, a person's name for one version, and
 -- the one run that makes its products (the run pins revision and settings).
 -- current_since set and retired_at null is the current marker; both null is
--- the candidate; at most one of each. Written by people, no command yet.
+-- the candidate; at most one of each. The duty products makes the first
+-- current label on an empty record (rapidpipe.vpo.products); people make the
+-- rest. A label binds the image (image_digest, and job_definition, the Batch
+-- revision every job of the label runs on), the settings (its run's body and
+-- revision) and the calibration inputs (calibration: the CRDS context, the
+-- pixel-area index and the PSF sets, as read when the label was made).
 CREATE TABLE processing_versions (
     label text PRIMARY KEY,
     run bigint NOT NULL UNIQUE REFERENCES runs (id),
@@ -842,13 +847,37 @@ CREATE TABLE processing_versions (
     made_by text NOT NULL,
     why text NOT NULL,
     current_since timestamp with time zone,
-    retired_at timestamp with time zone
+    retired_at timestamp with time zone,
+    job_definition text,                             -- name:revision
+    image_digest text,                               -- sha256:...
+    calibration jsonb
 );
 
 CREATE UNIQUE INDEX processing_versions_one_current ON processing_versions ((true))
     WHERE current_since IS NOT NULL AND retired_at IS NULL;
 CREATE UNIQUE INDEX processing_versions_one_candidate ON processing_versions ((true))
     WHERE current_since IS NULL AND retired_at IS NULL;
+
+-- What the duty products admitted at a label (rapidpipe.vpo.products): one row
+-- per arrival and label, with when it was admitted and its image's state as
+-- the duty's last pass found it (admitted, waiting on a reference, working,
+-- finished, failed) with the reason, and when its products were finished (its
+-- packet job's end). First sight is the arrival's first_seen, so the time from
+-- first sight to finished products is a join. Written by the duty alone.
+CREATE TABLE admissions (
+    label text NOT NULL REFERENCES processing_versions (label),
+    file_set text NOT NULL,
+    delivered timestamp NOT NULL,
+    admitted_at timestamp with time zone NOT NULL,
+    state text NOT NULL CHECK (state IN ('admitted', 'waiting', 'working', 'finished', 'failed')),
+    reason text,
+    finished_at timestamp with time zone,
+    changed_at timestamp with time zone NOT NULL,
+    PRIMARY KEY (label, file_set, delivered),
+    FOREIGN KEY (file_set, delivered) REFERENCES arrivals (file_set, delivered)
+);
+
+CREATE INDEX admissions_state_idx ON admissions (label, state);
 
 --------------------------------------------------------------------------------
 -- The pieces of the divided tables: a fixed number each, made here and never again

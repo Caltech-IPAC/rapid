@@ -1,0 +1,158 @@
+"""The products duty (rapidpipe.vpo.products) on a faked record and planner: one stated contract each."""
+
+from __future__ import annotations
+
+import dataclasses
+import datetime
+
+from rapidpipe import vpo
+from rapidpipe.vpo import products
+from rapidpipe.vpo.store import Store
+
+NOW = datetime.datetime(2026, 12, 21, 3, 0, tzinfo=datetime.timezone.utc)
+SEEN = datetime.datetime(2026, 12, 20, 4, 0, tzinfo=datetime.timezone.utc)
+SETTINGS = {"label": "v1", "admit_per_pass": 10, "max_outstanding": 500}
+
+
+def arrival(name: str, mark: str = "process", delivered: int = 0, approved: tuple = (), seen: int = 0) -> dict:
+    return {"file_set": name, "delivered": datetime.datetime(2026, 12, 1) + datetime.timedelta(days=delivered),
+            "first_seen": SEEN + datetime.timedelta(hours=seen), "mark": mark, "approved_for": list(approved),
+            "filter": "F158"}
+
+
+class FakeRecord:
+    """The record's tables: arrivals, one current label (made on demand) and admissions."""
+
+    def __init__(self, rows: list[dict], version: dict | None = None):
+        self.rows, self.version, self.admitted, self.made = rows, version, {}, 0
+
+    def current(self):
+        return self.version
+
+    def make_current(self, version):
+        self.made += 1
+        self.version = version
+        return version
+
+    def eligible(self, label):
+        out = []
+        for r in self.rows:
+            m = self.admitted.get((r["file_set"], r["delivered"]))
+            if r["mark"] == "process" or label in r["approved_for"] or m:
+                out.append({**r, **(m or {})})
+        return out
+
+    def admit(self, label, rows, now):
+        for r in rows:
+            self.admitted[r["file_set"], r["delivered"]] = {"admitted_at": now, "state": "admitted"}
+
+    def update(self, label, found, now):
+        for (f, d), m in self.admitted.items():
+            if f in found:
+                m["state"], m["reason"], m["finished_at"] = found[f]
+
+
+class FakePlanner:
+    """The pipeline: each stem's intake is submitted once; ``outstanding`` jobs are in Batch."""
+
+    def __init__(self, outstanding: int = 0, waits: list | None = None):
+        self.jobs, self.pending, self.waits, self.made, self.rooms = set(), outstanding, waits or [], 0, []
+
+    def make(self, settings):
+        self.made += 1
+        return {"label": settings["label"], "run": 7}
+
+    def setup(self, version, filters, dry):
+        return self.waits
+
+    def outstanding(self, version):
+        return self.pending
+
+    def submit(self, version, stems, room, max_intake, dry):
+        self.rooms.append(room)
+        new = [s for s in stems if s not in self.jobs][:min(room, max_intake)]
+        if not dry:
+            self.jobs |= set(new)
+        return {"submitted": {"intake": len(new)}, "held": []}
+
+    def states(self, version, stems, held):
+        return {s: ("working", "intake", None) for s in stems}
+
+    def references(self, version, held):
+        return {"official": 0, "held": 0, "failed": 0}
+
+
+def test_a_second_pass_with_nothing_changed_admits_and_submits_nothing():
+    record, planner = FakeRecord([arrival("a"), arrival("b")]), FakePlanner()
+    products.run(record, planner, SETTINGS, dry=False, now=NOW)
+    again = products.run(record, planner, SETTINGS, dry=False, now=NOW)
+    assert again["admitted"] == 0 and sum(again["submitted"].values()) == 0
+
+
+def test_a_held_arrival_is_never_admitted():
+    record = FakeRecord([arrival("a"), arrival("held", mark="hold")])
+    products.run(record, FakePlanner(), SETTINGS, dry=False, now=NOW)
+    assert ("held", arrival("held")["delivered"]) not in record.admitted
+
+
+def test_a_later_version_of_a_file_set_is_not_admitted_without_a_recorded_approval():
+    first, later = arrival("a"), arrival("a", delivered=3, seen=5)
+    unapproved = products.choose([first, later], set(), "v1", 10)
+    approved = products.choose([first, {**later, "approved_for": ["v1"]}], set(), "v1", 10)
+    assert [r["delivered"] for r in unapproved] == [first["delivered"]]
+    assert len(approved) == 2
+
+
+def test_a_pass_admits_at_most_its_bound():
+    record = FakeRecord([arrival(f"s{i}") for i in range(25)])
+    did = products.run(record, FakePlanner(), SETTINGS, dry=False, now=NOW)
+    assert did["admitted"] == SETTINGS["admit_per_pass"] == len(record.admitted)
+
+
+def test_a_pass_submits_at_most_the_remainder_under_the_ceiling_on_outstanding_jobs():
+    planner = FakePlanner(outstanding=495)
+    products.run(FakeRecord([arrival(f"s{i}") for i in range(10)]), planner, SETTINGS, dry=False, now=NOW)
+    assert planner.rooms == [SETTINGS["max_outstanding"] - 495]
+
+
+def test_a_paused_duty_does_no_work(tmp_path):
+    store, calls = Store(str(tmp_path)), []
+    duty = dataclasses.replace(vpo.DUTIES["products"], work=lambda s, dry: calls.append(1) or {})
+    vpo.pause(store, duty.name, "test", "a pause")
+    line = vpo.run_pass(store, duty)
+    assert line["state"] == "paused" and calls == []
+
+
+def test_a_frame_with_no_reference_is_recorded_as_waiting_not_failed():
+    intake = {"id": 1, "stage": "intake", "state": "published", "scope": {"file": "a"}, "refusal": None, "ended": None}
+    failed_reference = {"id": 2, "stage": "reference", "state": "failed", "scope": {"field": 9, "fid": 2, "sca": 1},
+                        "refusal": "CommandExit: measured coverage 0.38 < 0.4", "ended": None}
+    l2 = {"a": ((5, 1, 2), 9)}
+    for jobs in ([intake], [intake, failed_reference]):
+        state, reason, _ = products.states(["a"], jobs, l2, refs={}, held={})["a"]
+        assert state == "waiting" and reason
+
+
+def test_an_empty_record_is_given_its_current_version_by_the_pass_which_goes_on():
+    record, planner = FakeRecord([arrival("a")]), FakePlanner()
+    did = products.run(record, planner, SETTINGS, dry=False, now=NOW)
+    products.run(record, planner, SETTINGS, dry=False, now=NOW)
+    assert record.made == planner.made == 1 and did["label"] == "v1" and did["admitted"] == 1
+
+
+def test_nothing_is_admitted_while_the_dataset_awaits_its_imports():
+    record = FakeRecord([arrival("a")])
+    did = products.run(record, FakePlanner(waits=["catalogs gaia"]), SETTINGS, dry=False, now=NOW)
+    assert did["admitted"] == 0 and record.admitted == {}
+
+
+def test_a_dry_pass_changes_nothing():
+    for version in (None, {"label": "v1", "run": 7}):
+        record, planner = FakeRecord([arrival("a")], version), FakePlanner()
+        products.run(record, planner, SETTINGS, dry=True, now=NOW)
+        assert record.made == 0 and record.admitted == {} and planner.jobs == set()
+
+
+def test_the_shipped_settings_load():
+    settings = products.load_settings()
+    assert settings["admit_per_pass"] >= 1 and settings["max_outstanding"] >= 1
