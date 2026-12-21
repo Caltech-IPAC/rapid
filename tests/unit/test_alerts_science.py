@@ -606,3 +606,33 @@ def test_an_aperture_holding_the_whole_stamp_needs_no_correction():
     from rapidpipe.science.alerts import forced
 
     assert forced.aperture_correction(_gaussian_stamp(15, 1.0), 1, diameter=40.0) == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("cards, expected", [
+    ({"GAIN": 5.0, "GAINEFF": 600.0}, 600.0),     # GAINEFF [e- per DN/s], never GAIN
+    ({"GAIN": 5.0}, None),
+    ({}, None),
+])
+def test_the_science_images_poisson_gain_is_its_gaineff_never_its_gain(tmp_path, monkeypatch, cards,
+                                                                       expected):
+    from rapidpipe.science.alerts import forced
+
+    n = 41
+    header = fits.Header({"CTYPE1": "RA---TAN", "CTYPE2": "DEC--TAN", "CRVAL1": 150.0, "CRVAL2": 2.0,
+                          "CRPIX1": 21.0, "CRPIX2": 21.0, "CD1_1": -3e-5, "CD1_2": 0.0, "CD2_1": 0.0,
+                          "CD2_2": 3e-5, **cards})
+    yy, xx = np.mgrid[:n, :n]
+    star = np.exp(-((xx - 20) ** 2 + (yy - 20) ** 2) / 4.0)
+    fits.PrimaryHDU((100.0 * star).astype(np.float32), header).writeto(tmp_path / "science.fits")
+    fits.PrimaryHDU((star[15:26, 15:26] / star[15:26, 15:26].sum()).astype(np.float32)).writeto(
+        tmp_path / "psf.fits")
+    gains = []
+
+    def error_array(data, product, gain=None, **kwargs):
+        gains.append(gain)
+        return np.ones(data.shape)
+
+    monkeypatch.setattr(forced, "error_array", error_array)
+    rows = forced.forced_photometry(str(tmp_path / "science.fits"), str(tmp_path / "psf.fits"),
+                                    [forced.Position(1, 150.0, 2.0)], rid=3, product="science")
+    assert len(rows) == 1 and gains == [expected]

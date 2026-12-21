@@ -43,7 +43,13 @@ offset is the copy's positions' as they are; ``[intake] gw_ghost`` (empty
 in the base) sets its SCA's box NaN in ``SCI``, ``ERR`` and ``VAR_*`` over the
 file's guide window rows plus the box's row offsets, leaves ``DQ`` as it was,
 writes ``NGWGHOST`` and counts the box in the manifest, and flight's box is
-WFI12's ghost, columns 2645 to 2668 and window rows plus 0 to 2.
+WFI12's ghost, columns 2645 to 2668 and window rows plus 0 to 2; the
+effective gain [e-/DN] and readout noise [e-] derived from the file's own
+``ERR`` and ``VAR_POISSON`` are ``GAINEFF`` and ``RDNOIEFF`` in its PRIMARY and
+SCI headers, their units in the comments, the ``l2files`` row's
+``gain_eff`` and ``read_noise_eff`` and the manifest's ``effective_gain``,
+no HDU carrying ``GAIN`` or ``RDNOISE``, and a file they cannot be derived
+from has neither keyword and null columns.
 """
 
 from __future__ import annotations
@@ -870,3 +876,35 @@ def test_lookup_under_a_reader_other_than_soc_l2_is_refused(tmp_path):
                      prefix=tmp_path.as_uri() + "/", connect=fake_connect(""))
     with pytest.raises(ValueError, match="pixel_area_map"):
         intake.run(job)
+
+
+def test_the_effective_gain_is_gaineff_in_the_headers_the_row_and_the_manifest_and_gain_is_gone(
+        tmp_path, source):
+    prefix = run_intake(tmp_path, source)
+    (l2file,) = pq.read_table(prefix / "l2files.parquet").to_pylist()
+    # The file's data are about 1 DN/s and its var_poisson 0.0025 (float16): g = data / (var_poisson t).
+    assert l2file["gain_eff"] == pytest.approx(1.0 / (float(np.float16(0.0025)) * EXPTIME), rel=0.01)
+    assert np.isfinite(l2file["read_noise_eff"]) and l2file["read_noise_eff"] >= 0.0
+    with gzip.open(prefix / f"{STEM}_cal.fits.gz") as stream, fits.open(stream, checksum=True) as hdul:
+        for hdu in (hdul["PRIMARY"], hdul["SCI"]):
+            assert hdu.header["GAINEFF"] == pytest.approx(l2file["gain_eff"], rel=1e-6)
+            assert hdu.header.comments["GAINEFF"] == "[e-/DN] effective gain from L2 var_poisson"
+            assert hdu.header["RDNOIEFF"] == pytest.approx(l2file["read_noise_eff"], rel=1e-6, abs=1e-6)
+            assert hdu.header.comments["RDNOIEFF"] == "[e-] effective readout noise from L2 err"
+        for hdu in hdul:
+            assert "GAIN" not in hdu.header and "RDNOISE" not in hdu.header
+            assert hdu.verify_checksum() == 1, hdu.name
+    recorded = json.loads((prefix / "manifest.json").read_text())["effective_gain"]
+    assert recorded["gain_eff"] == pytest.approx(l2file["gain_eff"])
+    assert recorded["var_rnoise_source"] == "err**2 - var_poisson" and recorded["gain_npix"] > 0
+
+
+def test_a_file_without_an_effective_gain_has_no_gaineff_and_null_columns(tmp_path, source, monkeypatch):
+    monkeypatch.setattr(intake.effective_gain, "effective_gain_from_fits", lambda path: None)
+    prefix = run_intake(tmp_path, source)
+    (l2file,) = pq.read_table(prefix / "l2files.parquet").to_pylist()
+    assert l2file["gain_eff"] is None and l2file["read_noise_eff"] is None
+    with gzip.open(prefix / f"{STEM}_cal.fits.gz") as stream, fits.open(stream) as hdul:
+        for hdu in hdul:
+            assert not {"GAIN", "RDNOISE", "GAINEFF", "RDNOIEFF"} & set(hdu.header)
+    assert json.loads((prefix / "manifest.json").read_text())["effective_gain"] is None

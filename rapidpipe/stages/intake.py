@@ -113,6 +113,15 @@ one: r00340 names ``roman_wfi_distortion_0003.asdf``, and the current
 context's ``0076`` puts the frame about 1,770 px away. The manifest's
 ``wcs`` records the reference, the store it was read from and the shift the fix made at the image
 centre (``metrics.wcs_shift_dx_px`` and ``_dy_px``).
+
+The effective gain and readout noise (rebuild-only,
+:mod:`rapidpipe.science.effective_gain`) are derived from the converted
+file's own ``ERR`` and ``VAR_POISSON`` (and ``VAR_RNOISE`` or ``VAR_FLAT``),
+over its finite pixels with no DQ flag: ``GAINEFF`` [e-/DN] and ``RDNOIEFF``
+[e-] in its PRIMARY and SCI headers, the ``l2files`` row's ``gain_eff`` and
+``read_noise_eff`` and the manifest's ``effective_gain``. A file without
+those arrays, or too few usable pixels, has neither keyword and null
+columns. No HDU keeps a ``GAIN`` or ``RDNOISE`` card.
 """
 
 from __future__ import annotations
@@ -137,7 +146,7 @@ from rapidpipe.foundation.local import JobContext
 from rapidpipe.foundation.loop import stem_ids
 from rapidpipe.foundation.prefix import get
 from rapidpipe.foundation.steps import step
-from rapidpipe.science import intake_openuniverse, intake_rimtimsim, references
+from rapidpipe.science import effective_gain, intake_openuniverse, intake_rimtimsim, references
 from rapidpipe.science.alerts.crossmatch import (
     GAIA_DEFAULT_REF_EPOCH, GAIA_PM_MAX_ARCSEC_PER_YEAR, epoch_offset_years, propagate_positions)
 from rapidpipe.science.catalogs.readers import cone_of_corners, gaia_reader
@@ -233,6 +242,14 @@ def run(job: JobContext) -> None:
             _shift_crpix(fits_path, shift)
         if area_map is not None:
             _write_pamref(fits_path, area_map)
+        with step("effective_gain"):
+            effective = effective_gain.effective_gain_from_fits(fits_path)
+            gain_eff = None if effective is None else effective["gain"]
+            read_noise_eff = None if effective is None else effective["readout_noise"]
+            # No GAIN or RDNOISE in the file, so no tool adds the Poisson noise a second time.
+            effective_gain.update_fits_keywords(fits_path, extnames=("PRIMARY", "SCI"), gain=gain_eff,
+                                                readout_noise=read_noise_eff, units="DN")
+        lap("effective_gain")
         with step("gzip"):
             gzip_file(fits_path, job.path / fits_name, int(settings["gzip_level"]))
         lap("gzip")
@@ -257,6 +274,7 @@ def run(job: JobContext) -> None:
     key = {"dataset": job.dataset, "expid": expid, "sca": ids["sca"], "fid": fid}
     l2file = _l2file(job, header, key, fits_name, limmag)
     l2file["pixel_area_map"] = area_map
+    l2file["gain_eff"], l2file["read_noise_eff"] = gain_eff, read_noise_eff
     dateobs = datetime.fromisoformat(header["DATE-OBS"])
     exposure = {"dataset": job.dataset, "expid": expid, "dateobs": dateobs,
                 "exptime": float(header["EXPTIME"]),
@@ -291,6 +309,11 @@ def run(job: JobContext) -> None:
                     "wcs_fit_results": fit},
         dq=dq, wcs=wcs, metrics={**metrics, **(gaia or {})},
         crpix_shift=shift, **area,
+        effective_gain=None if effective is None else {
+            "gain_eff": gain_eff, "read_noise_eff": read_noise_eff,
+            "gain_p16": effective["gain_p16"], "gain_p84": effective["gain_p84"],
+            "gain_npix": effective["gain_npix"], "rnoise_npix": effective["rnoise_npix"],
+            "var_rnoise_source": effective["var_rnoise_source"]},
         conversion={"hdus": conversion["hdus"], "asdf_bytes": asdf_path.stat().st_size,
                     "fits_bytes": fits_bytes, "fits_gz_bytes": (job.path / fits_name).stat().st_size,
                     "timings_s": timings})

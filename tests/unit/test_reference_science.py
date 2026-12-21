@@ -114,7 +114,7 @@ def _area_factor(path: Path) -> float:
     return ((0.11 / 3600.0) * (0.11 / 3600.0)) / abs(hdr["CD1_1"] * hdr["CD2_2"] - hdr["CD1_2"] * hdr["CD2_1"])
 
 
-def test_reformat_frame_matches_devs_formulas(tmp_path):
+def test_reformat_frame_matches_devs_formulas_with_the_read_noise_in_electrons(tmp_path):
     rng = np.random.default_rng(1)
     data = rng.normal(1000.0, 50.0, size=(16, 12)).astype(np.float32)
     data[3, 4] = -200.0  # a negative pixel: dev takes |data_norm|
@@ -129,7 +129,8 @@ def test_reformat_frame_matches_devs_formulas(tmp_path):
     scale = 10 ** (0.4 * (zp - zptmag)) * area_factor
     norm = np.array(data) / exptime
     expected = norm * scale
-    expected_unc = (np.sqrt(np.abs(norm) * exptime / gain + rn ** 2) / exptime) * scale
+    # The read noise in electrons, its variance over gain**2 in DN**2 (dev's difference stage, d5ea8844).
+    expected_unc = (np.sqrt(np.abs(norm) * exptime / gain + rn ** 2 / gain ** 2) / exptime) * scale
 
     assert result.reformatted == "frame_a_reformatted.fits"
     assert result.reformatted_unc == "frame_a_reformatted_unc.fits"
@@ -427,3 +428,21 @@ def test_stamp_writes_devs_keywords_without_fid_plus_the_foundations(tmp_path):
     assert (hdr["BIT04"], hdr["BIT08"]) == (4, 8)
     assert hdr["ZPSOURCE"] == "header"
     assert "CHECKSUM" in hdr and "DATASUM" in hdr
+
+
+def test_no_gain_or_gaineff_reaches_a_reformatted_frame_and_no_gain_the_stamped_reference(tmp_path):
+    name = _frame(tmp_path / "frame_g.fits", np.ones((4, 4), dtype=np.float32), gz=False)
+    with fits.open(tmp_path / name, mode="update") as hdul:
+        hdul[1].header["GAIN"], hdul[1].header["RDNOISE"] = 2.0, 9.4
+        hdul[1].header["GAINEFF"], hdul[1].header["RDNOIEFF"] = 1.7, 4.6
+    result = prep.reformat_frame(tmp_path, name, AWAICGEN, 2.0, 9.4)
+    for output in (result.reformatted, result.reformatted_unc):
+        hdr = fits.getheader(tmp_path / output, 0)
+        assert not {"GAIN", "RDNOISE", "GAINEFF", "RDNOIEFF"} & set(hdr) and hdr["EXPTIME"] == 140.0
+
+    path = tmp_path / "image.fits"
+    fits.PrimaryHDU(np.ones((3, 4)), fits.Header({"GAIN": 0.0, "RDNOISE": 9.4})).writeto(path)
+    header.add_keywords_to_reference_image_header(path, _values())
+    with fits.open(path, checksum=True) as hdul:
+        assert "GAIN" not in hdul[0].header and "RDNOISE" not in hdul[0].header
+        assert hdul[0].verify_checksum() == 1

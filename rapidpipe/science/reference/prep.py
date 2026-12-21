@@ -7,9 +7,13 @@ its HDU 1 read, the data divided by ``EXPTIME`` (``BUNIT`` DN/s) and
 scaled by ``10 ** (0.4 * (zprefimg - ZPTMAG))`` so the coadd sits on the
 filter's reference zero point, and written as a PRIMARY-HDU FITS file with
 HDU 1's header. The uncertainty image is `dev`'s simple model,
-``sqrt(|data_norm| * exptime / gain + rn ** 2) / exptime * scale``,
+``sqrt(|data_norm| * exptime / gain + rn ** 2 / gain ** 2) / exptime * scale``,
 written with the reformatted file's header. The arithmetic below is
-`dev`'s, operation for operation, so the float32 results are the same.
+`dev`'s, operation for operation, so the float32 results are the same,
+but for one departure: the read noise is in electrons, so its variance is
+divided by ``gain ** 2`` to DN**2, as `dev`'s difference stage does since
+d5ea8844 (``differenceImageSubs.py``); `dev`'s reference stage still adds
+``rn ** 2`` in electrons**2 to a DN variance (inert only at gain 1).
 
 Commissioning's ``use_nominal_zptmag`` (687c93b2, 8a4a172d) is one
 addition: given the per-filter nominal zero point table, each frame is
@@ -60,6 +64,7 @@ from rapidpipe.products.filters import (
     rapid_filter_name,
     same_filter,
 )
+from rapidpipe.science.effective_gain import remove_gain_keywords
 
 logger = logging.getLogger(__name__)
 
@@ -250,6 +255,9 @@ def reformat_frame(work_dir: Path, input_filename: str, awaicgen_dict: Mapping[s
     exptime = hdr["EXPTIME"]
 
     hdr["BUNIT"] = "DN/s"
+    # Rebuild-only: no GAIN or RDNOISE in a reformatted file, nor intake's GAINEFF and RDNOIEFF,
+    # which no longer describe a frame scaled to the reference zero point.
+    remove_gain_keywords(hdr, ("GAIN", "RDNOISE", "GAINEFF", "RDNOIEFF"))
 
     data_norm = np.array(data) / exptime
 
@@ -290,8 +298,9 @@ def reformat_frame(work_dir: Path, input_filename: str, awaicgen_dict: Mapping[s
     hdr = hdul[0].header
     data = hdul[0].data
 
-    pos_data = np.abs(data_norm)  # Ensure data are positive
-    data_unc = (np.sqrt(pos_data * exptime / sca_gain + sca_readout_noise ** 2) / exptime) \
+    # Ensure data are positive. Read noise is in electrons; /sca_gain**2 converts it to DN variance.
+    pos_data = np.abs(data_norm)
+    data_unc = (np.sqrt(pos_data * exptime / sca_gain + sca_readout_noise ** 2 / sca_gain ** 2) / exptime) \
         * flux_scale_factor
 
     hdu_unc = fits.PrimaryHDU(header=hdr, data=data_unc)

@@ -3,7 +3,8 @@
 Steps:
 
 1. Compute the effective gain and readout noise of the L2 image from its own
-   arrays.  The ASDF data are in DN/s and romancal writes
+   arrays, with ``rapidpipe.science.effective_gain`` (as intake does from its
+   FITS file).  The ASDF data are in DN/s and romancal writes
 
        var_poisson = data / (g * t)          [(DN/s)^2]
        err**2      = var_poisson + var_rnoise (+ var_flat, when present),
@@ -18,18 +19,17 @@ Steps:
 2. Convert the ASDF file to multi-extension FITS (SCI and ERR in DN) with
    main's ``rapidpipe.science.intake.asdf_to_fits``, as the intake stage
    does, with the ``[intake]`` settings, and write the effective gain and
-   readout noise into its PRIMARY and SCI headers as GAIN [electrons/DN] and
-   RDNOISE [electrons].
+   readout noise into its PRIMARY and SCI headers as GAINEFF [electrons/DN]
+   and RDNOIEFF [electrons], with no GAIN or RDNOISE card.
 3. Compute the 3-sigma clipped mean of SCI with
    ``rapidpipe.science.difference.statistics.fits_data_statistics_with_clipping``
    and run ``rapidpipe.science.difference.reformat.
    reformat_simdata_fits_file_and_compute_uncertainty_image_via_simple_model``
    with the effective gain and readout noise, as the difference stage does,
    giving the uncertainty image in DN/s (padded to 4089 x 4089).  Both
-   reformatted images inherit the SCI header, so their GAIN is rewritten as
-   the effective gain times EXPTIME [e- per DN/s], the gain for their units;
-   left at [e-/DN], SExtractor (GAIN_KEY = GAIN) would read it as the gain of
-   a DN/s image and overstate the photon noise by sqrt(EXPTIME).
+   reformatted images inherit the SCI header without GAIN or RDNOISE, as in
+   the pipeline: SExtractor (GAIN_KEY = GAIN) would add the photon noise of
+   a weight map that already holds it a second time.
 4. Display the model uncertainty beside the ASDF ERR array (DN/s) and plot
    their differences.
 
@@ -85,8 +85,13 @@ if str(REPO_ROOT) not in sys.path:
 SHIPPED_SETTINGS = REPO_ROOT / "rapidpipe" / "settings" / "foundation-thin.toml"
 N_SIGMA = 3.0          # Clipping of the science-image statistics, as in the difference stage
 HDU_INDEX = 1          # SCI HDU of the converted FITS file
-GAIN_DN_PER_SEC_COMMENT = "[e- per DN/s] effective gain x EXPTIME"
-ALL_DQ_BITS = 0xFFFFFFFF   # Every bit of the uint32 L2 DQ array: exclude a pixel with any flag
+
+from rapidpipe.science.effective_gain import (  # noqa: E402  (after the checkout is on sys.path)
+    ALL_DQ_BITS,
+    dq_keep,
+    effective_gain_and_readout_noise_from_arrays,
+    update_fits_keywords,
+)
 
 
 def parse_dq_bits(text):
@@ -153,87 +158,6 @@ def dq_selection_label(dq_bits):
     return f"dq & {dq_bits} = 0"
 
 
-def dq_keep(dq, dq_bits):
-    """Return the pixels whose DQ has none of the given bits set.
-
-    Parameters
-    ----------
-    dq : numpy.ndarray
-        Data-quality array (unsigned integers).
-    dq_bits : int
-        DQ bits that exclude a pixel.
-
-    Returns
-    -------
-    keep : numpy.ndarray of bool
-        True where ``dq & dq_bits == 0``.
-    """
-    return (np.asarray(dq).astype(np.uint64) & np.uint64(dq_bits)) == 0
-
-
-def effective_gain_and_readout_noise_from_arrays(data, err, var_poisson, dq, exptime,
-                                                 var_rnoise=None, var_flat=None, dq_bits=ALL_DQ_BITS):
-    """Compute the effective gain and readout noise from the arrays of a Roman L2 image.
-
-    Parameters
-    ----------
-    data : numpy.ndarray
-        Science array [DN/s].
-    err : numpy.ndarray
-        Total uncertainty array [DN/s].
-    var_poisson : numpy.ndarray
-        Poisson variance array [(DN/s)^2].
-    dq : numpy.ndarray
-        Data-quality array; pixels with any of ``dq_bits`` set are not used.
-    exptime : float
-        Exposure time [s].
-    var_rnoise : numpy.ndarray or None, optional
-        Read-noise variance array [(DN/s)^2]; if None it is taken as
-        err**2 - var_poisson (- var_flat).
-    var_flat : numpy.ndarray or None, optional
-        Flat-field variance array [(DN/s)^2], subtracted when var_rnoise is None.
-    dq_bits : int, optional
-        DQ bits that exclude a pixel; the default, ``ALL_DQ_BITS``, keeps dq == 0.
-
-    Returns
-    -------
-    result : dict
-        ``gain`` [electrons/DN] (median of data / (var_poisson * exptime) over
-        pixels with data > 0 and var_poisson > 0), its 16th/84th percentiles
-        ``gain_p16``/``gain_p84`` and pixel count ``gain_npix``;
-        ``readout_noise`` [electrons] (gain * exptime * sqrt(median read-noise
-        variance)) and ``rnoise_npix``; ``var_rnoise_source``.
-    """
-    data = np.asarray(data, dtype=np.float64)
-    err = np.asarray(err, dtype=np.float64)
-    var_poisson = np.asarray(var_poisson, dtype=np.float64)
-
-    if var_rnoise is not None:
-        var_rnoise = np.asarray(var_rnoise, dtype=np.float64)
-        var_rnoise_source = "var_rnoise"
-    elif var_flat is not None:
-        var_rnoise = err ** 2 - var_poisson - np.asarray(var_flat, dtype=np.float64)
-        var_rnoise_source = "err**2 - var_poisson - var_flat"
-    else:
-        var_rnoise = err ** 2 - var_poisson
-        var_rnoise_source = "err**2 - var_poisson"
-
-    good = dq_keep(dq, dq_bits) & np.isfinite(data) & np.isfinite(err) & np.isfinite(var_poisson)
-
-    use_gain = good & (data > 0.0) & (var_poisson > 0.0)
-    gain_per_pixel = data[use_gain] / (var_poisson[use_gain] * exptime)
-    gain = float(np.median(gain_per_pixel))
-
-    use_rnoise = good & np.isfinite(var_rnoise)
-    readout_noise = float(gain * exptime * np.sqrt(np.median(var_rnoise[use_rnoise])))
-
-    return {"gain": gain,
-            "gain_p16": float(np.percentile(gain_per_pixel, 16)),
-            "gain_p84": float(np.percentile(gain_per_pixel, 84)),
-            "gain_npix": int(use_gain.sum()),
-            "readout_noise": readout_noise,
-            "rnoise_npix": int(use_rnoise.sum()),
-            "var_rnoise_source": var_rnoise_source}
 
 
 def check_flux_step(flux_status, allow_flux_complete=False):
@@ -339,34 +263,27 @@ def pipeline_parameters(body):
             seed if seed >= 0 else None, bool(intake["rederive_wcs"]))
 
 
-def add_gain_keywords(fits_file, gain, readout_noise, extnames=("PRIMARY", "SCI"),
-                      gain_comment="[e-/DN] effective gain from L2 var_poisson"):
-    """Write the effective gain and readout noise as GAIN and RDNOISE into headers of a FITS file.
+def add_effective_gain_keywords(fits_file, gain, readout_noise, extnames=("PRIMARY", "SCI")):
+    """Write the effective gain and readout noise as GAINEFF and RDNOIEFF into headers of a DN FITS file.
+
+    Every GAIN and RDNOISE card in the file is removed.
 
     Parameters
     ----------
     fits_file : str
-        FITS file, updated in place; each updated HDU's checksum is recomputed.
+        FITS file in DN, updated in place; each updated HDU's checksum is recomputed.
     gain : float
-        Gain in the units of the image: [electrons/DN] for a DN image, the
-        effective gain times EXPTIME [electrons per DN/s] for a DN/s image.
+        Effective gain [electrons/DN].
     readout_noise : float
         Effective readout noise [electrons].
     extnames : sequence of str, optional
-        HDUs to update, by EXTNAME (PRIMARY for HDU 0).
-    gain_comment : str, optional
-        Comment of the GAIN card, stating its units.
+        HDUs to write the two keywords in, by EXTNAME (PRIMARY for HDU 0).
 
     Returns
     -------
     None
     """
-    with fits.open(fits_file, mode="update") as hdul:
-        for extname in extnames:
-            hdu = hdul[0] if extname == "PRIMARY" else hdul[extname]
-            hdu.header["GAIN"] = (float(gain), gain_comment)
-            hdu.header["RDNOISE"] = (float(readout_noise), "[e-] effective readout noise from L2 err")
-            hdu.add_checksum()
+    update_fits_keywords(fits_file, extnames=extnames, gain=gain, readout_noise=readout_noise, units="DN")
 
 
 def datascale(values):
@@ -563,8 +480,8 @@ def main():
     except ConversionError as e:
         sys.exit(f"*** Error: rapidpipe.science.intake.asdf_to_fits could not convert {asdf_file}: {e}")
     print(f"Wrote {fits_file} with {len(result['hdus'])} HDUs; DQ-masked pixels = {result['dq_masked']}")
-    add_gain_keywords(fits_file, eff["gain"], eff["readout_noise"])
-    print(f"Added GAIN = {eff['gain']:.4f} e-/DN and RDNOISE = {eff['readout_noise']:.4f} e- "
+    add_effective_gain_keywords(fits_file, eff["gain"], eff["readout_noise"])
+    print(f"Added GAINEFF = {eff['gain']:.4f} e-/DN and RDNOIEFF = {eff['readout_noise']:.4f} e- "
           f"to the PRIMARY and SCI headers of {fits_file}")
 
     # 3. Clipped mean and the simple-model uncertainty image, as the difference stage does.
@@ -575,14 +492,9 @@ def main():
 
     reformat.reformat_simdata_fits_file_and_compute_uncertainty_image_via_simple_model(
         fits_file, eff["gain"], eff["readout_noise"], clipped_mean, reformatted_file, unc_file)
-    gain_dn_per_sec = eff["gain"] * eff["exptime"]
-    for path in (reformatted_file, unc_file):
-        add_gain_keywords(path, gain_dn_per_sec, eff["readout_noise"], extnames=("PRIMARY",),
-                          gain_comment=GAIN_DN_PER_SEC_COMMENT)
     print(f"Wrote {reformatted_file}")
     print(f"Wrote {unc_file}")
-    print(f"Set GAIN = {gain_dn_per_sec:.4f} e- per DN/s (effective gain x EXPTIME) and "
-          f"RDNOISE = {eff['readout_noise']:.4f} e- in both")
+    print("Neither carries GAIN or RDNOISE")
 
     # 4. Compare with the ASDF ERR array, dropping the padded row and column.
     ny, nx = eff["err"].shape

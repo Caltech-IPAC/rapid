@@ -139,7 +139,10 @@ the pipeline imports.
   while the children are nearly empty, with no packet job running),
   then `2026-12-08-diffimmeta-refpsf.sql` (ten nullable
   columns of the resampled reference's PSF measurement on `diffimmeta`,
-  and `diffimmeta_official` recreated with them).
+  and `diffimmeta_official` recreated with them), then
+  `2026-12-21-l2files-effective-gain.sql` (`gain_eff` and `read_noise_eff`,
+  two nullable columns on `l2files`, which intake writes; existing rows stay
+  null; it only adds).
 
   Applying one is one command, run by whoever merges the pull request that
   adds it, from an Operator host, with no database login of their own: in a

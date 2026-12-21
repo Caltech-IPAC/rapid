@@ -309,8 +309,9 @@ def error_array(data, product, gain=None, mask=None, box_size=ERROR_BOX_PX, at=N
         ``"science"``: background rms plus the Poisson term of the
         background-subtracted signal, which needs ``gain``.
     gain : float, optional
-        Electrons per data unit, for the Poisson term. When None for a
-        science image the term is skipped and a warning logged.
+        Electrons per data unit, for the Poisson term: [e- per DN/s] for a
+        DN/s image (the gain times EXPTIME). When None for a science image
+        the term is skipped and a warning logged.
     mask : numpy.ndarray of bool, optional
         Pixels to leave out of the background estimate (non-finite pixels
         are always left out). Masked pixels get NaN error.
@@ -530,8 +531,11 @@ def forced_photometry(image_path, psf_path, positions, rid, product, uncert_path
     uncert_path : str, optional
         Per-pixel uncertainty file; see :func:`open_image`.
     gain : float, optional
-        For the science-image Poisson term when the error is estimated.
-        Defaults to the header's ``GAIN`` when present.
+        For the science-image Poisson term when the error is estimated, in
+        electrons per data unit: [e- per DN/s] for the DN/s science image.
+        Defaults to the header's ``GAINEFF`` when present (the difference
+        stage writes it as the gain times EXPTIME, [e- per DN/s]); never
+        ``GAIN``, which the pipeline keeps out of its images.
     fit_shape, margin
         See :func:`psfphot` and :func:`project_positions`.
 
@@ -552,7 +556,7 @@ def forced_photometry(image_path, psf_path, positions, rid, product, uncert_path
     error = image.error
     if error is None:            # computed only about the positions, all a fit reads (error_array)
         if gain is None:
-            gain = image.header.get("GAIN")
+            gain = image.header.get("GAINEFF")
         error = error_array(image.data, product, gain=gain, mask=image.mask, at=(x[idx], y[idx]))
     psf = load_psf(psf_path)
     flux, fluxerr, flags = psfphot(image.data, error, image.mask, psf, x[idx], y[idx], fit_shape=fit_shape)
