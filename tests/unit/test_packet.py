@@ -1,6 +1,8 @@
 """The packet stage's assembly (``write_set``) on a synthetic object set and two small images.
 
-Contracts: every record is valid 00.11; a member detected after the
+Contracts: every record is valid 00.12; the trigger is measured on its
+difference, science and reference images at its x, y, its history entries
+carrying none of it; a member detected after the
 trigger is not a previous detection and is not counted in nDiaSources;
 each index row's offset and length hold exactly its record; the three
 cutouts are (2 half width + 1) pixels square with off-chip pixels zero;
@@ -47,9 +49,10 @@ from rapidpipe.foundation import prefix
 from rapidpipe.science.catalogs.readers import catalog_reader
 from rapidpipe.science.statistics.sums import Sums
 from rapidpipe.stages.packet import (
-    CatalogInput, Read, WindowImage, _plain, _separation, alert_catalog, cap_triggers, covering,
-    measure_forced, neighbour, reference_dates, reliability, set_reference_dates, sky_errors,
-    window_reach, write_set, xsource_fields)
+    CatalogInput, Read, TriggerFiles, WindowImage, _plain, _separation, alert_catalog, cap_triggers,
+    covering, measure_forced, measure_triggers, neighbour, reference_background_subtracted,
+    reference_dates, reliability, set_reference_dates, sky_errors, window_reach, write_set,
+    xsource_fields)
 from tests.support import fakekete
 from tests.support.network import refuse_network
 from tests.support.catalogs import (
@@ -58,6 +61,7 @@ from tests.support.catalogs import (
 N = 100                       # image side, pixels
 RA0, DEC0 = 267.96, -28.72    # image centre
 SETTINGS = {"stamp_half_width": 64, "prv_window_days": 365.25, "forced_window_days": 30.0,
+            "aperture_diameter_px": 6.0,
             "max_alerts": 2000,
             "gaia_match": True, "ned_match": True, "lvs_match": True,
             "gaia_radius_arcsec": 1.0, "gaia_max_matches": 3,
@@ -103,9 +107,14 @@ def gaussian(size: int, x: float, y: float, sigma: float = 1.2) -> np.ndarray:
     return np.exp(-((xx - x) ** 2 + (yy - y) ** 2) / (2 * sigma ** 2))
 
 
-def write_epoch(directory, stars: list[tuple[float, float, float]], gzipped: bool = False) -> None:
-    """An epoch's job directory: difference, uncertainty, PSF, science and reference images."""
+def write_epoch(directory, stars: list[tuple[float, float, float]], gzipped: bool = False,
+                l2_stem: str | None = None) -> None:
+    """An epoch's job directory: difference, uncertainty, PSF, science and reference images, and the
+    trigger photometry's science and reference uncertainties and reference PSF (the science
+    uncertainty named after the epoch's L2 file, ``<l2_stem>.fits``, the directory's name by
+    default)."""
     directory.mkdir()
+    l2_stem = l2_stem or directory.name
     header = wcs().to_header()
     image = sum((flux * gaussian(N, x - 1, y - 1) / (2 * np.pi * 1.2 ** 2) for x, y, flux in stars),
                 np.zeros((N, N)))  # each star's total is `flux`
@@ -113,11 +122,15 @@ def write_epoch(directory, stars: list[tuple[float, float, float]], gzipped: boo
     for name, data in (("zogy_diffimage_masked.fits", image + rng.normal(0, 1, (N, N))),
                        ("zogy_diffimage_uncert_masked.fits", np.ones((N, N))),
                        ("bkg_subbed_science_image.fits", image + 5 + rng.normal(0, 1, (N, N))),
+                       (f"{l2_stem}_reformatted_unc.fits", np.ones((N, N))),
                        ("awaicgen_output_mosaic_image_resampled_gainmatched.fits",
-                        np.full((N, N), 3.0))):
+                        np.full((N, N), 3.0)),
+                       ("awaicgen_output_mosaic_uncert_image_resampled_gainmatched.fits",
+                        np.ones((N, N)))):
         fits.PrimaryHDU(data.astype(np.float32), header=header).writeto(directory / name)
     psf = gaussian(21, 10, 10)
-    fits.PrimaryHDU(psf / psf.sum()).writeto(directory / "diffpsf.fits")
+    for name in ("diffpsf.fits", "refimage_psf.fits"):
+        fits.PrimaryHDU(psf / psf.sum()).writeto(directory / name)
     if gzipped:   # as a difference job publishes them since the trim
         for path in list(directory.iterdir()):
             path.with_name(path.name + ".gz").write_bytes(gzip.compress(path.read_bytes()))
@@ -143,14 +156,14 @@ def source(epoch: int, sid: int, x: float, y: float, aid: int, zptmag: float | N
            area_map: str | None = None, job: int | None = None) -> Source:
     ra, dec = wcs().all_pix2world([x], [y], 1)
     return Source(sid=sid, source_job=SOURCE_JOB[epoch] if job is None else job, aid=aid, expid=epoch, sca=8, mjdobs=MJD[epoch], ra=float(ra[0]),
-                  dec=float(dec[0]), xfit=x - 1, yfit=y - 1, band="W146", xerr=0.1, yerr=0.1,
+                  dec=float(dec[0]), x=x - 1, y=y - 1, band="W146", xerr=0.1, yerr=0.1,
                   fluxfit=500.0, fluxerr=10.0, flags=0, field=1, pid=100 + epoch, exptime=60.0,
                   zptmag=zptmag, pixel_area_map=area_map)
 
 
 def build(tmp_path, reuse_first_epoch: bool, gzipped: bool = False, unreadable: str | None = None,
           broken_catalog: str | None = None, zptmags: dict | None = None, area_maps: dict | None = None,
-          load_map=None, earlier: Source | None = None):
+          load_map=None, earlier: Source | None = None, reference_background: bool = True):
     """Two objects: A with members in epochs 1, 2 and 3; B (near the edge) only in epoch 2.
 
     The packet set is epoch 2's; epoch 3's detection of A is after the trigger.
@@ -158,7 +171,8 @@ def build(tmp_path, reuse_first_epoch: bool, gzipped: bool = False, unreadable: 
     is 1 nJy) and its pixel area map's name (else none); ``load_map`` loads a map by name.
     ``unreadable`` names a file under the job directories (``e1/...``) overwritten with bytes
     that are not FITS. ``broken_catalog`` names a catalog whose copy could not be opened. ``earlier`` is one more
-    member of A, before epoch 1. The records are keyed by the ``xsid`` their ``diaSourceId`` packs.
+    member of A, before epoch 1. ``reference_background`` is whether the run subtracted the
+    reference's background. The records are keyed by the ``xsid`` their ``diaSourceId`` packs.
     """
     zptmags, area_maps = zptmags or {}, area_maps or {}
     write_epoch(tmp_path / "e1", [(50, 50, 400.0)], gzipped)
@@ -243,6 +257,7 @@ def build(tmp_path, reuse_first_epoch: bool, gzipped: bool = False, unreadable: 
     out = tmp_path / "out"
     out.mkdir()
     summary = write_set(read, SETTINGS, out, out.as_uri() + "/", "D", sync_seed="test",
+                        reference_background=reference_background,
                         **({"load_map": load_map} if load_map else {}))
     with (out / summary["avro"]).open("rb") as stream:
         records = list(fastavro.reader(stream))
@@ -414,8 +429,8 @@ def test_the_cap_keeps_the_highest_absolute_snr_triggers_in_sid_order():
     """dev's _cut_to_max_sources by |S/N|: a strong negative source outranks a weak positive one,
     a missing S/N ranks last, order by sid is kept, -1 keeps everything and 0 keeps none."""
     def trigger(sid, fluxfit, fluxerr):
-        return Source(sid=sid, aid=sid, expid=2, sca=8, mjdobs=MJD[2], ra=RA0, dec=DEC0, xfit=1.0,
-                      yfit=1.0, band="W146", xerr=0.1, yerr=0.1, fluxfit=fluxfit, fluxerr=fluxerr,
+        return Source(sid=sid, aid=sid, expid=2, sca=8, mjdobs=MJD[2], ra=RA0, dec=DEC0, x=1.0,
+                      y=1.0, band="W146", xerr=0.1, yerr=0.1, fluxfit=fluxfit, fluxerr=fluxerr,
                       flags=0, field=1, pid=102, exptime=60.0)
     triggers = [trigger(1, 50.0, 10.0),      # S/N 5
                 trigger(2, -900.0, 10.0),    # S/N -90: a negative source, the strongest
@@ -445,6 +460,71 @@ def test_an_image_without_a_science_psf_is_measured_on_its_difference_only(tmp_p
     assert measured == 1 and row["rid"] == 201 and abs(row["psf_flux"] - 400.0) < 50.0
     assert row["science_flux"] is None and row["science_fluxerr"] is None
     assert row["x"] == pytest.approx(50.0, abs=1e-6) and row["flags"] == 0   # dev's one-based x
+
+
+def test_the_trigger_is_measured_on_its_three_images_at_its_position(tmp_path):
+    """A's trigger: 500 on the difference (unit noise), the same plus a flat 5 on the science
+    image, a flat 3 and no star on the reference; each aperture 6 px across and corrected by its
+    PSF's encircled fraction; its earlier detection carries none of it."""
+    out, summary, records = build(tmp_path, reuse_first_epoch=False)
+    photometry = summary["trigger_photometry"]
+    assert {k: photometry[k] for k in ("triggers", "aperture_diameter_px", "science_psf_fit", "reference")} == {
+        "triggers": 2, "aperture_diameter_px": 6.0, "science_psf_fit": True, "reference": True}
+    corrections = photometry["aperture_corrections"]
+    assert set(corrections) == {"difference", "science", "reference"}
+    assert all(1.0 < c < 1.2 for c in corrections.values())   # a sigma 1.2 px Gaussian in a 3 px radius
+    area = np.pi * 3.0 ** 2
+    a = records[1]["diaSource"]
+    assert a["apFlux"] == pytest.approx(500.0, abs=5 * a["apFluxErr"]) and a["apFlags"] == 0
+    assert a["scienceApFlux"] == pytest.approx(500.0 + 5.0 * area * corrections["science"],
+                                               abs=5 * a["scienceApFluxErr"])
+    assert a["scienceApFlags"] == 0
+    assert a["scienceFlux"] is not None and a["sciencePsfFitFlags"] is not None
+    assert a["refApFlux"] == pytest.approx(3.0 * area * corrections["reference"], rel=1e-3)
+    assert a["refApFlags"] == 0 and a["refFlux"] is not None and a["refPsfFitFlags"] is not None
+    assert records[2]["diaSource"]["apFlux"] == pytest.approx(300.0, abs=5 * records[2]["diaSource"]["apFluxErr"])
+    (earlier,) = records[1]["prvDiaSources"]
+    assert all(earlier[name] is None for name in (
+        "apFlux", "apFluxErr", "apFlags", "scienceFlux", "sciencePsfFitFlags", "scienceApFlux",
+        "refFlux", "refPsfFitFlags", "refApFlux", "refApFlags"))
+
+
+def test_a_run_that_subtracts_no_reference_background_sends_no_reference_photometry(tmp_path):
+    out, summary, records = build(tmp_path, reuse_first_epoch=False, reference_background=False)
+    assert summary["trigger_photometry"]["reference"] is False
+    assert set(summary["trigger_photometry"]["aperture_corrections"]) == {"difference", "science"}
+    a = records[1]["diaSource"]
+    assert all(a[name] is None for name in ("refFlux", "refFluxErr", "refPsfFitFlags",
+                                            "refApFlux", "refApFluxErr", "refApFlags"))
+    assert a["apFlux"] is not None and a["scienceApFlux"] is not None
+
+
+def test_a_negative_trigger_measures_negative_and_an_aperture_off_the_chip_is_flagged(tmp_path):
+    """Measured on the positive (sci - ref) image, a negative source's apFlux is negative; one on
+    the chip's first column has its apertures flagged on every image."""
+    write_epoch(tmp_path / "e1", [(50, 50, -400.0)])
+    e1 = tmp_path / "e1"
+    files = TriggerFiles(diff=(e1 / "zogy_diffimage_masked.fits").as_uri(),
+                         diff_uncert=(e1 / "zogy_diffimage_uncert_masked.fits").as_uri(),
+                         diff_psf=(e1 / "diffpsf.fits").as_uri(),
+                         sci=(e1 / "bkg_subbed_science_image.fits").as_uri(),
+                         sci_uncert=(e1 / "e1_reformatted_unc.fits").as_uri(), sci_psf=None,
+                         ref=(e1 / "awaicgen_output_mosaic_image_resampled_gainmatched.fits").as_uri(),
+                         ref_uncert=(e1 / "awaicgen_output_mosaic_uncert_image_resampled_gainmatched.fits").as_uri(),
+                         ref_psf=(e1 / "refimage_psf.fits").as_uri())
+    negative, edge = source(1, 1, 50, 50, aid=7), source(1, 2, 1, 50, aid=8)
+    summary = measure_triggers([negative, edge], files, 6.0)
+    assert summary["science_psf_fit"] is False and negative.science_flux is None   # no science PSF
+    assert negative.apflux == pytest.approx(-400.0, abs=5 * negative.apfluxerr) and negative.ap_flags == 0
+    assert all(flags & fp.FLAG_AP_EDGE for flags in (edge.ap_flags, edge.science_ap_flags, edge.ref_ap_flags))
+
+
+@pytest.mark.parametrize("swarp, bkgest, expected", [
+    ("N", False, False), ("Y", False, True), (" n ", True, True)])
+def test_the_reference_is_measured_only_when_the_run_subtracts_its_background(swarp, bkgest, expected):
+    settings = {"difference": {"swarp": {"swarp_subtract_back": swarp},
+                               "bkgest": {"subtract_from_reference": bkgest}}}
+    assert reference_background_subtracted(settings) is expected
 
 
 def test_a_gzipped_epoch_gives_the_packets_a_plain_one_gives(tmp_path):
@@ -479,8 +559,9 @@ def test_a_staged_download_is_decompressed_beside_itself_and_removed(tmp_path, m
 
 
 def test_each_gzipped_file_is_decompressed_once_per_set(tmp_path, monkeypatch):
-    """Both readers and every role: the trigger's difference and science images feed forced and
-    the cutouts, and epoch 1's PSF is also every epoch's science PSF (a repeated request)."""
+    """Both readers and every role: the trigger's difference and science images feed forced, the
+    cutouts and the trigger photometry, which also reads the science and reference uncertainties
+    and the reference PSF; epoch 1's PSF is also every epoch's science PSF (a repeated request)."""
     opened = []
     init = gzip.GzipFile.__init__
 
@@ -494,7 +575,10 @@ def test_each_gzipped_file_is_decompressed_once_per_set(tmp_path, monkeypatch):
     build(tmp_path, reuse_first_epoch=False, gzipped=True)
     roles = ["zogy_diffimage_masked", "zogy_diffimage_uncert_masked", "diffpsf",
              "bkg_subbed_science_image"]
-    read = {f"e{e}/{role}.fits.gz" for e in (1, 2) for role in roles} | {f"e2/{REFERENCE_STAMP}.gz"}
+    read = {f"e{e}/{role}.fits.gz" for e in (1, 2) for role in roles} | {
+        f"e2/{name}.gz" for name in (REFERENCE_STAMP, "e2_reformatted_unc.fits",
+                                     "awaicgen_output_mosaic_uncert_image_resampled_gainmatched.fits",
+                                     "refimage_psf.fits")}
     assert sorted(str(tmp_path / name) for name in read) == sorted(opened)
 
 
@@ -648,7 +732,7 @@ def _xsource_row(**columns) -> dict:
             "fluxfit": 400.0, "snrfit": 40.0, "flagsfit": 4, "redchi": 1.25,
             "awinimage": 1.5, "bwinimage": 1.2, "errx2win": 4.0e-4, "erry2win": 9.0e-4,
             "errawinworld": 4.0e-7, "errbwinworld": 3.0e-7, "errthetawinworld": 0.0,
-            "x2win": 0.61, "y2win": 0.58, "xywin": -0.047, **columns}
+            "x2win": 0.61, "y2win": 0.58, "xywin": -0.047, "xfit": 49.3, "yfit": 38.8, **columns}
 
 
 def test_the_pixel_uncertainties_are_the_roots_of_sextractors_variances():
@@ -720,20 +804,32 @@ def test_elongation_is_null_without_both_widths(widths):
 @pytest.mark.parametrize("unfitted", [{"fluxfit": None}, {"snrfit": None}, {"snrfit": 0.0},
                                       {"fluxfit": float("nan")}, {"snrfit": float("inf")}])
 def test_an_unfitted_xsource_has_no_psf_flux_or_flags_and_keeps_its_aperture(unfitted):
-    """psfFlux is never the aperture's (00.10): no fit, so psfFlux, psfFluxErr and psfFitFlags are null."""
+    """psfFlux is never the aperture's (00.10): no fit, so psfFlux, psfFluxErr and psfFitFlags are null,
+    and so is the fit's position; SExtractor's stays."""
     fields = xsource_fields(_xsource_row(**unfitted))
     assert (fields["fluxfit"], fields["fluxerr"], fields["flags"]) == (None, None, None)
-    assert (fields["apflux"], fields["apfluxerr"]) == (380.0, 12.0)
+    assert (fields["xapflux"], fields["xapfluxerr"]) == (380.0, 12.0)
+    assert (fields["xfit"], fields["yfit"]) == (None, None)
+    assert (fields["x"], fields["y"]) == (49.0, 39.0)
+
+
+@pytest.mark.parametrize("position", [{"xfit": None}, {"yfit": None}, {"xfit": float("nan")},
+                                      {"yfit": float("inf")}])
+def test_a_fit_without_a_finite_position_has_no_fit_position(position):
+    """Both coordinates or neither: a fit whose centroid is missing or not finite gives no xfit, yfit."""
+    fields = xsource_fields(_xsource_row(**position))
+    assert (fields["xfit"], fields["yfit"]) == (None, None)
+    assert (fields["x"], fields["y"]) == (49.0, 39.0)
 
 
 def test_an_unfitted_trigger_ranks_by_its_aperture_snr_under_the_cap():
     """As it did when 00.09 sent the aperture as its psfFlux; a trigger with no S/N at all ranks last."""
     def trigger(sid, **flux):
-        return Source(sid=sid, aid=sid, expid=2, sca=8, mjdobs=MJD[2], ra=RA0, dec=DEC0, xfit=1.0,
-                      yfit=1.0, band="W146", xerr=0.1, yerr=0.1, flags=None, field=1, pid=102,
+        return Source(sid=sid, aid=sid, expid=2, sca=8, mjdobs=MJD[2], ra=RA0, dec=DEC0, x=1.0,
+                      y=1.0, band="W146", xerr=0.1, yerr=0.1, flags=None, field=1, pid=102,
                       exptime=60.0, **flux)
     fitted = trigger(1, fluxfit=100.0, fluxerr=10.0)                  # S/N 10
-    aperture = trigger(2, apflux=300.0, apfluxerr=10.0)               # no fit, aperture S/N 30
+    aperture = trigger(2, xapflux=300.0, xapfluxerr=10.0)             # no fit, aperture S/N 30
     nothing = trigger(3)
     assert cap_triggers([fitted, aperture, nothing], 1)[0] == [aperture]
     assert cap_triggers([fitted, aperture, nothing], 2)[0] == [fitted, aperture]
@@ -742,8 +838,10 @@ def test_an_unfitted_trigger_ranks_by_its_aperture_snr_under_the_cap():
 def test_a_fitted_xsource_carries_its_fit_and_zero_based_pixels():
     fields = xsource_fields(_xsource_row())
     assert (fields["fluxfit"], fields["fluxerr"], fields["flags"]) == (400.0, 10.0, 4)
-    assert (fields["apflux"], fields["apfluxerr"]) == (380.0, 12.0)
-    assert (fields["xfit"], fields["yfit"], fields["redchi"]) == (49.0, 39.0, 1.25)
+    assert (fields["xapflux"], fields["xapfluxerr"]) == (380.0, 12.0)
+    assert "apflux" not in fields                  # the forced aperture is the trigger photometry's
+    assert (fields["x"], fields["y"], fields["redchi"]) == (49.0, 39.0, 1.25)   # XWIN_IMAGE less one
+    assert (fields["xfit"], fields["yfit"]) == (49.3, 38.8)                     # the fit's, as stored
     source = Source.from_row({**fields, "expid": 1, "sca": 8, "mjdobs": MJD[1], "ra": RA0,
                               "dec": DEC0, "band": "F184"})
     assert source.snr == 40.0                      # [packet] max_alerts ranks by the fit's S/N

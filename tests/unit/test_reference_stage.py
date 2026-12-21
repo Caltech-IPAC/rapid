@@ -213,7 +213,7 @@ def test_a_job_writes_its_four_tables_with_one_rfid_and_its_files(tmp_path, fram
     # and in the header alike.
     assert ref["infobits"] & 2**8 and ref["status"] == 0
     assert (header["INFOBITS"], header["STATUS"]) == (ref["infobits"], ref["status"])
-    assert header["BIT08"] == 8 and "BIT09" not in header
+    assert header["BIT08"] == 256 and "BIT09" not in header
     metrics = manifest["metrics"]
     assert {"gmin", "gmax", "coverage_lt1", "coverage_lt2", "coverage_lt3",
             "awaicgen_seconds"} <= set(metrics)

@@ -136,7 +136,10 @@ the pipeline imports.
   release whose publisher calls the functions needs it applied first), then `2026-12-09-forced-aid-pid-index.sql` (`forced`'s
   `(aid)` index replaced by `(aid, pid)` on the parent and every child, for
   the packet stage's reuse read; applied after flight-kepler-9 is deleted,
-  while the children are nearly empty, with no packet job running), then
+  while the children are nearly empty, with no packet job running),
+  then `2026-12-08-diffimmeta-refpsf.sql` (ten nullable
+  columns of the resampled reference's PSF measurement on `diffimmeta`,
+  and `diffimmeta_official` recreated with them), then
   `2026-12-21-l2files-effective-gain.sql` (`gain_eff` and `read_noise_eff`,
   two nullable columns on `l2files`, which intake writes; existing rows stay
   null; it only adds).

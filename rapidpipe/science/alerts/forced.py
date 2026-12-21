@@ -569,6 +569,132 @@ def forced_photometry(image_path, psf_path, positions, rid, product, uncert_path
 
 
 # ---------------------------------------------------------------------------
+# Forced aperture photometry (new, not dev's: rapid_docs decision-trigger-forced-photometry)
+# ---------------------------------------------------------------------------
+
+#: Aperture flag: the aperture reaches beyond the image's outer pixel edges; the flux is
+#: the sum over the part on the image.
+FLAG_AP_EDGE = 1
+
+#: Aperture flag: a masked pixel (non-finite data, or an unusable uncertainty) overlaps
+#: the aperture; the flux is the sum over the rest. Non-finite results take FLAG_NONFINITE.
+FLAG_AP_MASKED = 2
+
+
+def apphot(data, error, mask, x, y, diameter):
+    """Forced circular-aperture fluxes at fixed pixel positions: one
+    ``aperture_photometry`` call over every position.
+
+    The aperture's overlap with each pixel is exact; masked pixels are
+    left out of the sum and set :data:`FLAG_AP_MASKED`, and the part of an
+    aperture beyond the image adds nothing and sets :data:`FLAG_AP_EDGE`.
+    No background is subtracted: the images measured are background-
+    subtracted already. No aperture correction is applied here
+    (:func:`aperture_correction`).
+
+    Parameters
+    ----------
+    data, error, mask : numpy.ndarray
+        Image, its per-pixel uncertainty, and the unusable-pixel mask.
+    x, y : array_like
+        1-based pixel positions, as :func:`psfphot` takes them.
+    diameter : float
+        The aperture's diameter [pixels].
+
+    Returns
+    -------
+    flux, fluxerr : numpy.ndarray of float
+        In the order of ``x``; the error is photutils' ``aperture_sum_err``,
+        ``sqrt(sum(w**2 * error**2))`` over the unmasked pixels from
+        photutils 3.1, ``w`` each pixel's overlap (3.0 weights by ``w``).
+    flags : numpy.ndarray of int
+        :data:`FLAG_AP_EDGE`, :data:`FLAG_AP_MASKED` and
+        :data:`FLAG_NONFINITE`, ORed.
+    """
+    from photutils.aperture import CircularAperture, aperture_photometry
+
+    x = np.asarray(x, dtype=float); y = np.asarray(y, dtype=float)
+    if len(x) == 0:
+        empty = np.zeros(0, dtype=float)
+        return empty, empty.copy(), np.zeros(0, dtype=int)
+    radius = float(diameter) / 2.0
+    # photutils works in 0-based array coordinates
+    apertures = CircularAperture(np.column_stack([x - 1.0, y - 1.0]), r=radius)
+    mask = np.asarray(mask, dtype=bool)
+    table = aperture_photometry(data, apertures, error=error, mask=mask, method="exact")
+    flux = np.asarray(table["aperture_sum"], dtype=float)
+    fluxerr = np.asarray(table["aperture_sum_err"], dtype=float)
+    flags = np.zeros(len(x), dtype=int)
+    ny, nx = np.shape(data)
+    # the image's outer pixel edges are at -0.5 and n - 0.5 in 0-based coordinates
+    off = ((x - 1.0 - radius < -0.5) | (x - 1.0 + radius > nx - 0.5)
+           | (y - 1.0 - radius < -0.5) | (y - 1.0 + radius > ny - 0.5))
+    flags[off] |= FLAG_AP_EDGE
+    for i, aperture_mask in enumerate(apertures.to_mask(method="exact")):
+        overlap = aperture_mask.get_values(mask.astype(float))
+        weights = aperture_mask.get_values(np.ones(mask.shape))
+        if np.any((overlap > 0) & (weights > 0)):
+            flags[i] |= FLAG_AP_MASKED
+    bad = ~np.isfinite(flux) | ~np.isfinite(fluxerr)
+    flags[bad] |= FLAG_NONFINITE
+    return flux, fluxerr, flags
+
+
+def psf_stamp(path):
+    """A PSF file's stamp and its oversampling (``OVERSAMP``, 1 when absent), for
+    :func:`aperture_correction`."""
+    data, header = _first_image_hdu(path)
+    return data, psfmodel.oversampling(header)
+
+
+def aperture_correction(psf_data, oversampling, diameter):
+    """The factor an aperture flux is multiplied by to estimate the PSF stamp's total.
+
+    ``1 / f``, ``f`` the fraction of the stamp's light (summed to 1) inside
+    a circular aperture of ``diameter`` detector pixels centered on the
+    stamp, its radius scaled by ``oversampling`` to the stamp's samples.
+    This is the PSF fit's convention: both estimate the light within the
+    stamp, not beyond it.
+
+    TODO (alerts-v01.00 to-do item 6): an encircled-energy correction for the
+    light beyond the stamp; change this and the PSF fit's normalization
+    together, so the aperture and PSF fluxes keep estimating the same total.
+
+    Parameters
+    ----------
+    psf_data : numpy.ndarray
+        The PSF stamp, centered at ``((n - 1) / 2, (m - 1) / 2)``.
+    oversampling : int
+        Samples per detector pixel on each axis.
+    diameter : float
+        The aperture's diameter [detector pixels].
+
+    Returns
+    -------
+    float
+        The correction, at least 1.
+
+    Raises
+    ------
+    ValueError
+        When the stamp has no positive total, or no light inside the aperture.
+    """
+    from photutils.aperture import CircularAperture, aperture_photometry
+
+    stamp = np.nan_to_num(np.asarray(psf_data, dtype=np.float64))
+    total = float(np.sum(stamp))
+    if not np.isfinite(total) or total <= 0.0:
+        raise ValueError(f"PSF stamp has non-positive total {total}")
+    ny, nx = stamp.shape
+    aperture = CircularAperture(((nx - 1) / 2.0, (ny - 1) / 2.0),
+                                r=float(diameter) / 2.0 * int(oversampling))
+    inside = float(aperture_photometry(stamp / total, aperture, method="exact")["aperture_sum"][0])
+    if not np.isfinite(inside) or inside <= 0.0:
+        raise ValueError(f"PSF stamp has no light inside a {diameter} px aperture")
+    return 1.0 / min(inside, 1.0)
+
+
+# ---------------------------------------------------------------------------
 # Table: one row per object and epoch, both products merged
 # ---------------------------------------------------------------------------
 
