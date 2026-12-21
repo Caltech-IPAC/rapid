@@ -114,7 +114,7 @@ def _area_factor(path: Path) -> float:
     return ((0.11 / 3600.0) * (0.11 / 3600.0)) / abs(hdr["CD1_1"] * hdr["CD2_2"] - hdr["CD1_2"] * hdr["CD2_1"])
 
 
-def test_reformat_frame_matches_devs_formulas(tmp_path):
+def test_reformat_frame_matches_devs_formulas_with_the_read_noise_in_electrons(tmp_path):
     rng = np.random.default_rng(1)
     data = rng.normal(1000.0, 50.0, size=(16, 12)).astype(np.float32)
     data[3, 4] = -200.0  # a negative pixel: dev takes |data_norm|
@@ -129,7 +129,8 @@ def test_reformat_frame_matches_devs_formulas(tmp_path):
     scale = 10 ** (0.4 * (zp - zptmag)) * area_factor
     norm = np.array(data) / exptime
     expected = norm * scale
-    expected_unc = (np.sqrt(np.abs(norm) * exptime / gain + rn ** 2) / exptime) * scale
+    # The read noise in electrons, its variance over gain**2 in DN**2 (dev's difference stage, d5ea8844).
+    expected_unc = (np.sqrt(np.abs(norm) * exptime / gain + rn ** 2 / gain ** 2) / exptime) * scale
 
     assert result.reformatted == "frame_a_reformatted.fits"
     assert result.reformatted_unc == "frame_a_reformatted_unc.fits"
