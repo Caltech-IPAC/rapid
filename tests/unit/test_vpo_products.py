@@ -224,6 +224,22 @@ def test_the_load_case_is_admitted_only_once_its_supply_has_settled_and_then_who
     assert did["load_case"]["admitted"] == 30 and did["load_case"]["supply"] == "settled"
 
 
+def test_the_arrivals_duty_settles_the_supply_by_a_pass_after_the_fetch_record_was_written_not_after_a_fetch_pass(tmp_path):
+    import json
+    import os
+    store = Store(str(tmp_path))
+    store.put("tables/fetch.parquet", b"record")
+    written = datetime.datetime(2026, 12, 21, 10, 42, tzinfo=datetime.timezone.utc).timestamp()
+    os.utime(tmp_path / "tables" / "fetch.parquet", (written, written))
+    def passes(arrivals_at):
+        store.put("vpo/arrivals.json", json.dumps({"pause": None, "last": {"at": arrivals_at}}).encode())
+        # a later fetch pass that kept nothing (it writes no record) is not the arrivals duty's to follow
+        store.put("vpo/fetch.json", json.dumps({"pause": None, "last": {"at": "2026-12-21T11:27:10Z", "seconds": 6}}).encode())
+        return products.unseen_by_arrivals(store)
+    assert "has not passed" in passes("2026-12-21T10:25:03Z")
+    assert passes("2026-12-21T11:25:04Z") is None
+
+
 def test_while_a_load_case_stem_awaits_its_intake_the_planner_is_given_only_those():
     record = FakeRecord([arrival(f"l{i}", rule="load-case-1043") for i in range(4)], V1)
     planner = FakePlanner()
