@@ -83,7 +83,7 @@ own work, each because the load case is one delivered batch:
 
 - it is admitted only once its supply has settled: by the fetch duty's own record, nothing its
   fetch selections (``<name>-...`` in ``vpo-fetch.toml``) take is left to keep but failing versions,
-  and the arrivals duty has passed since the fetch duty's last pass ended; so every frame is in
+  and the arrivals duty has passed since the fetch duty's record was last written; so every frame is in
   before any is admitted, and a reference is built from all of its field's frames;
 - while any admitted stem awaits its intake (none yet, or one in Batch), the planner is given only
   those stems, so no reference or difference is planned from part of the batch while a ceiling
@@ -425,6 +425,24 @@ class Record:
 
 # --- the pipeline: the planner, Batch and the imports ---------------------------------------------
 
+def unseen_by_arrivals(store: Store) -> str | None:
+    """Why the arrivals record may not yet show every version the fetch duty has kept, or None: the
+    arrivals duty's last pass did not start after the fetch duty's record (``tables/fetch.parquet``)
+    was last written. A fetch pass that keeps nothing writes no record, so it settles nothing and
+    unsettles nothing. (Until 2026-12-21 this compared the arrivals pass with the end of the fetch
+    duty's last pass; the fetch duty passes hourly two minutes after the arrivals duty, even with
+    nothing to do, so the load case's supply never settled: keep-current-load task 2.)"""
+    from rapidpipe.vpo import STAMP, state
+    written = store.head("tables/fetch.parquet")
+    if written is None:
+        return "the fetch duty has kept nothing"
+    arrivals = state(store, "arrivals").get("last") or {}
+    seen = arrivals.get("at") and datetime.datetime.strptime(arrivals["at"], STAMP).replace(tzinfo=datetime.timezone.utc)
+    if not seen or seen <= written["modified"]:
+        return f"the arrivals duty has not passed since the fetch duty's record was written ({written['modified']:%Y-%m-%dT%H:%M:%SZ})"
+    return None
+
+
 class Pipeline:
     """The pipeline as the pass uses it: :func:`rapidpipe.foundation.loop.run_pass` on Batch, the
     run's jobs and products as the planner's snapshot reads them, and the dataset's imports."""
@@ -492,14 +510,14 @@ class Pipeline:
     def unsettled(self, load: dict) -> str | None:
         """Why the load case's supply is still moving, or None: versions its fetch selections (those
         named ``<name>-...``) take are neither kept nor missing at source, failing ones aside, by the
-        fetch duty's own record; or the arrivals duty has not passed since the fetch duty's last pass
-        ended. Read from the record, not from the fetch duty's last line, which may predate the
-        selections."""
+        fetch duty's own record; or the arrivals duty has not passed since that record was last
+        written (:func:`unseen_by_arrivals`). Read from the record, not from the fetch duty's last
+        line, which may predate the selections."""
         import io
 
         import pandas as pd
 
-        from rapidpipe.vpo import STAMP, fetch, state
+        from rapidpipe.vpo import fetch
         chosen = {n: c for n, c in fetch.load_selections().items() if n.startswith(f"{load['name']}-")}
         raw = self.store.get("tables/exposures.parquet")
         if not chosen or raw is None:
@@ -509,13 +527,7 @@ class Pipeline:
         left = fetch.figure(O, record, datetime.datetime.now(datetime.timezone.utc), None)
         if left["backlog"] - left["failed"] > 0:
             return f"the fetch duty has {left['backlog'] - left['failed']} of its versions to take"
-        last, arrivals = (state(self.store, n).get("last") or {} for n in ("fetch", "arrivals"))
-        if not last.get("at"):
-            return "the fetch duty has made no pass"
-        ended = datetime.datetime.strptime(last["at"], STAMP) + datetime.timedelta(seconds=float(last.get("seconds") or 0))
-        if not arrivals.get("at") or datetime.datetime.strptime(arrivals["at"], STAMP) <= ended:
-            return f"the arrivals duty has not passed since the fetch duty's last pass ended ({ended:%Y-%m-%dT%H:%M:%SZ})"
-        return None
+        return unseen_by_arrivals(self.store)
 
     def awaiting_intake(self, version: dict, stems: list[str]) -> list[str]:
         """Of ``stems``, those with no intake job of the run yet or one in Batch."""

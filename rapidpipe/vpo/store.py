@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import json
 from pathlib import Path
 
@@ -50,7 +51,8 @@ class Store:
         return True
 
     def head(self, key: str) -> dict | None:
-        """``bytes`` and ``metadata`` of the object at ``key``, or None when nothing is there."""
+        """``bytes``, ``metadata`` and ``modified`` (when last written, a UTC datetime) of the object
+        at ``key``, or None when nothing is there."""
         if self.s3:
             try:
                 reply = self.client.head_object(Bucket=self.bucket, Key=self.prefix + key)
@@ -58,12 +60,14 @@ class Store:
                 if storage.is_not_found(e):
                     return None
                 raise
-            return {"bytes": reply["ContentLength"], "metadata": reply.get("Metadata") or {}}
+            return {"bytes": reply["ContentLength"], "metadata": reply.get("Metadata") or {},
+                    "modified": reply["LastModified"].astimezone(datetime.timezone.utc)}
         path = self.dir / key
         if not path.is_file():
             return None
         meta = self.dir / ".meta" / f"{key}.json"
-        return {"bytes": path.stat().st_size, "metadata": json.loads(meta.read_text()) if meta.is_file() else {}}
+        return {"bytes": path.stat().st_size, "metadata": json.loads(meta.read_text()) if meta.is_file() else {},
+                "modified": datetime.datetime.fromtimestamp(path.stat().st_mtime, datetime.timezone.utc)}
 
     def get(self, key: str) -> bytes | None:
         """The bytes at ``key``, or None when nothing is there."""
