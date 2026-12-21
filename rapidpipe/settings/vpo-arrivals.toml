@@ -24,6 +24,44 @@ mark = "hold"
 exposure_type_not = ["WFI_IMAGE"]
 
 [[rules]]
+# The load case (the plan's default 13; keep-current-load, 2026-12-21): programs 1043 and 1087, the
+# 14,073 frames the data-model rounds ran (round 4's 14,073 intakes, joined to the record by file
+# set: 1043 from 09-28 to 12-06, 11,772; 1087 on 10-10, 2,286, and WFI01 to WFI15 of its first
+# exposure on 10-09, 15), processed for throughput and cost only. Each rule takes a kept first
+# version only; the rest fall to the rules below (held by november-cut until kept, a later version
+# by first-version). The products duty takes what they mark at a run of their own, never at the
+# current label's (vpo-products.toml, [load_case]), and the names starting "load-case" say so.
+name = "load-case-1043"
+date = "2026-12-21"
+mark = "process"
+program = [1043]
+exposure_start_after = "2026-09-27T00:00:00"
+exposure_start_at_or_before = "2026-12-07T00:00:00"
+later_version = false
+not_kept = false
+
+[[rules]]
+name = "load-case-1087"
+date = "2026-12-21"
+mark = "process"
+program = [1087]
+exposure_start_after = "2026-10-10T00:00:00"
+exposure_start_at_or_before = "2026-10-11T00:00:00"
+later_version = false
+not_kept = false
+
+[[rules]]
+name = "load-case-1087-first"
+date = "2026-12-21"
+mark = "process"
+program = [1087]
+exposure_start_after = "2026-10-09T12:00:16"
+exposure_start_at_or_before = "2026-10-09T12:00:17"
+detector_not = [16, 17, 18]
+later_version = false
+not_kept = false
+
+[[rules]]
 # Hold everything taken before the end of the November dry-out pause, the
 # plan's default 10. No sky image starts inside the pause (2026-11-18 21:37 to
 # 11-28 18:55; only flats and darks of programs 1039 and 1063 do).
