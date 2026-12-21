@@ -23,8 +23,7 @@ CREATE TABLE admissions (
     reason text,
     finished_at timestamp with time zone,
     changed_at timestamp with time zone NOT NULL,
-    PRIMARY KEY (label, file_set, delivered),
-    FOREIGN KEY (file_set, delivered) REFERENCES arrivals (file_set, delivered)
+    PRIMARY KEY (label, file_set, delivered)        -- (file_set, delivered) is an arrivals row's key
 );
 
 CREATE INDEX admissions_state_idx ON admissions (label, state);
