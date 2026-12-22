@@ -134,8 +134,13 @@ class _Soc:
 
     def __init__(self, rows):
         self.rows, self.stamp = rows, 0
+        self.down, self.asked = (), []  # parts of the site addresses that fail; the site addresses asked for
 
-    def fetch(self, url, data=None, timeout=0):
+    def fetch(self, url, data=None, timeout=0, tries=6):
+        if not url.startswith(catalogue.SEARCH):
+            self.asked.append(url)
+            if any(part in url for part in self.down):
+                raise catalogue.Unserved(f"gave up on {url}: HTTP 500")
         if url.startswith(catalogue.SEARCH):
             body = json.loads(data)
             detector = [c["detector"] for c in body["conditions"] if "detector" in c][0]
@@ -200,8 +205,8 @@ def test_a_dry_pass_fetches_nothing(tmp_path, monkeypatch):
 def test_a_search_that_ends_early_fails_the_pass_and_records_no_poll(tmp_path, soc, monkeypatch):
     real = soc.fetch
 
-    def short(url, data=None, timeout=0):
-        status, body = real(url, data, timeout)
+    def short(url, data=None, timeout=0, tries=6):
+        status, body = real(url, data, timeout, tries)
         if url.startswith(catalogue.SEARCH) and b"WFI01" in data:
             reply = json.loads(body)
             reply["totalResults"] += 5
@@ -212,3 +217,89 @@ def test_a_search_that_ends_early_fails_the_pass_and_records_no_poll(tmp_path, s
     line = vpo.run_pass(Store(str(tmp_path)), vpo.DUTIES["catalogue"])
     assert line["state"] == "failed" and "ended early" in line["error"]
     assert not (tmp_path / "poll").exists()
+
+
+def _table(tmp_path, name):
+    import pandas as pd
+
+    return pd.read_parquet(tmp_path / "tables" / f"{name}.parquet")
+
+
+def test_a_segment_table_the_site_fails_to_serve_is_carried_and_named_and_the_search_still_recorded(tmp_path, soc, capsys):
+    store = Store(str(tmp_path))
+    catalogue.work(store, dry=False)
+    soc.down = ("segments/?program=1400",)
+    soc.rows = [_row("r1_0001_wfi01_f158", "1, 2", "2026-12-17T10:49:30.5280000")]
+    for _ in range(2):  # carried again by a second failing pass, still under the poll that fetched it
+        line = vpo.run_pass(store, vpo.DUTIES["catalogue"])
+        assert line["state"] == "ok" and (line["did"]["pages_failed"], line["did"]["pages_unasked"]) == (2, 0)
+        assert _table(tmp_path, "segments")[["segment_id", "poll"]].values.tolist() == [["1400.1.142.22", "20261220T000000Z"]]
+    assert _table(tmp_path, "exposures").first_seen.notna().sum() == 1
+    assert cli.main(["vpo", "status", "--root", str(tmp_path)]) == ExitCode.SUCCESS
+    assert "segments/1400.html (HTTP 500)" in capsys.readouterr().out
+
+
+def test_a_program_with_no_stored_page_and_no_search_row_is_asked_for_again_after_all_its_pages_fail(tmp_path, soc):
+    store = Store(str(tmp_path))
+    soc.rows, soc.down = [], ("program=1400", "/apt/1400/")
+    assert catalogue.work(store, dry=False)["programs"] == 0
+    soc.down = ()
+    assert catalogue.work(store, dry=False)["programs"] == 1
+
+
+def test_a_search_that_fails_fails_the_pass_and_records_no_poll(tmp_path, soc, monkeypatch):
+    def fetch(url, data=None, timeout=0, tries=6):
+        if url.startswith(catalogue.SEARCH):
+            raise catalogue.Unserved(f"gave up on {url}: HTTP 500")
+        return soc.fetch(url, data, timeout, tries)
+
+    monkeypatch.setattr(catalogue, "fetch", fetch)
+    assert vpo.run_pass(Store(str(tmp_path)), vpo.DUTIES["catalogue"])["state"] == "failed"
+    assert not (tmp_path / "poll").exists()
+
+
+def test_a_site_too_slow_for_the_limit_has_its_programs_asked_for_in_turn_and_the_search_asked_each_pass(tmp_path, soc, monkeypatch):
+    store = Store(str(tmp_path))
+    first = catalogue.work(store, dry=False)
+    record = catalogue.newest_poll(store)
+    record["programs"] = programs = list(range(1400, 1407))
+    store.put("poll/20261220T000000Z.json", json.dumps(record).encode())
+    clock = {"t": 0.0}
+    monkeypatch.setattr(catalogue.time, "monotonic", lambda: clock["t"])
+    monkeypatch.setattr(catalogue, "THREADS", 1)
+    real = soc.fetch
+
+    def slow(url, data=None, timeout=0, tries=6):
+        if not url.startswith(catalogue.SEARCH):
+            clock["t"] += timeout  # every page takes all the time it may, and fails
+            soc.asked.append(url)
+            raise catalogue.Unserved(f"gave up on {url}: TimeoutError()")
+        return real(url, data, timeout, tries)
+
+    monkeypatch.setattr(catalogue, "fetch", slow)
+    soc.asked.clear()
+    for _ in programs:
+        clock["t"], before = 0.0, len(soc.asked)
+        did = catalogue.work(store, dry=False)
+        assert clock["t"] <= catalogue.SITE_LIMIT + catalogue.SITE_TIMEOUT
+        assert did["search_rows"] == first["search_rows"] and did["segments"] == first["segments"]
+        assert did["pages_failed"] == len(soc.asked) - before
+        assert did["pages_failed"] + did["pages_unasked"] == 4 * len(programs)
+    apt = {url for url in soc.asked if "/apt/" in url}  # the last of a program's pages
+    assert len(apt) == len(programs)
+
+
+def test_a_failed_request_is_tried_as_often_as_asked_and_then_raises(monkeypatch):
+    tried = []
+
+    def urlopen(request, timeout):
+        tried.append(request.full_url)
+        raise catalogue.http.client.IncompleteRead(b"")
+
+    monkeypatch.setattr(catalogue.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(catalogue.time, "sleep", lambda s: None)
+    for tries in (1, 6):
+        tried.clear()
+        with pytest.raises(catalogue.Unserved):
+            catalogue.fetch("https://example.org/", tries=tries)
+        assert len(tried) == tries

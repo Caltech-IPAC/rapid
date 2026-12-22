@@ -6,7 +6,7 @@ and from ``dev``'s pipeline database on 2026-12-20.)
 
 The duty
 --------
-``arrivals``, group ``plan``, hourly: ``rapidpipe vpo run arrivals``, the command a person runs and
+``arrivals``, group ``plan``, every 300 s: ``rapidpipe vpo run arrivals``, the command a person runs and
 the one the timer runs. It reads the catalogue's ``tables/exposures.parquet`` and the fetch duty's
 ``tables/fetch.parquet`` from the duties' store, and its rules from
 ``rapidpipe/settings/vpo-arrivals.toml``. It writes only its own table, ``arrivals``, in the
