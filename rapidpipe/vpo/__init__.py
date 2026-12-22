@@ -95,9 +95,12 @@ DUTIES = {d.name: d for d in (
          "whose work it calls)", 86400, calibration.work,
          "the files the operational context names that the store lacks after the pass (for a dry pass, those it would "
          "copy); their age is not known, since CRDS records no time a file joined a context", calibration.AT),
+    # arrivals every 300 s, as products: a kept copy waited 40 minutes on average for an hourly pass
+    # (keep-current-replay, 2026-12-22), and a pass takes 4 s. It may run while a fetch pass does: the
+    # fetch record is replaced whole, so a pass reads the copies kept so far and the next the rest.
     Duty("arrivals", "plan", "the record of every delivered L2 version the catalogue lists, one row each in the "
          "pipeline database's arrivals table, with its kept copy and its mark, process or hold, set by a named, "
-         "dated rule of vpo-arrivals.toml", 3600, arrivals.work,
+         "dated rule of vpo-arrivals.toml", 300, arrivals.work,
          "the catalogue's L2 deliveries not yet in the record plus the recorded rows whose mark is to be set again "
          "(their kept copy appeared or their rule changed): what a dry pass would write, zero after a pass that "
          "worked; the oldest's age from its first sight"),

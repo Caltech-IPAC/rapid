@@ -26,10 +26,20 @@ site stamps on it), so a page or APT file is written once for each distinct cont
 the UTC time the poll began. Pages, APT files and poll records are never overwritten; the three
 tables are replaced by each pass.
 
-A pass polls the programs the last poll found (and any program MAST's rows name that it did not),
+A page the site does not serve does not stop the pass. Each page is asked for once a pass, the next
+pass being the retry, and no page is asked for once :data:`SITE_LIMIT` seconds have gone, so with
+the whole site down the search is still asked in full. The poll's record lists the pages that
+``failed`` and those ``unasked``, apart, and in the place of each stands the last poll's entry for
+it, if there was one, with ``carried``: the poll that last fetched it. The programs and segments
+tables give that poll for every row (``poll``). The search is what the other duties work from: if
+it fails or ends early the pass fails and no poll is recorded.
+
+A pass polls the programs the last poll listed (and any program MAST's rows name that it did not),
 and MAST's rows for exposures begun in the last :data:`WINDOW_DAYS` days, since L2 has followed
 its exposure by up to 43 hours. The first pass against an empty store looks for every program id
-in :data:`FIRST_RANGE` and reads every row. The exposures table keeps the rows it had and adds
+in :data:`FIRST_RANGE` and reads every row. A poll lists every program it was to ask for but those
+the site said it does not have, the ones it did not finish asking for first, so the next pass
+begins with them. The exposures table keeps the rows it had and adds
 each search row not already in it by file set, ``filedate`` and levels, stamped ``first_seen``
 with the poll that found it (empty for the first pass's rows, a baseline). ``current`` marks the
 newest version of each file set; ``l2_hours`` is the L2 file's date less the end of the exposure,
@@ -42,6 +52,7 @@ import datetime
 import gzip
 import hashlib
 import html
+import http.client
 import io
 import json
 import re
@@ -59,6 +70,14 @@ AGENT = {"User-Agent": "rapid-vpo-catalogue"}
 DETECTORS = [f"WFI{n:02d}" for n in range(1, 19)]
 PAGE = 5000
 THREADS = 4
+#: Seconds a pass may go on asking the site for pages: six times what a pass takes with the site
+#: well (100 s, 2026-12-22), a sixth of the duty's hour.
+SITE_LIMIT = 600
+#: Seconds one site page may take to answer. A program's four pages fit in the limit at this, so the
+#: programs a pass begins with are always finished and none is left out for good.
+SITE_TIMEOUT = 120
+#: How many failed pages a pass's line names; the poll's record has them all.
+NAMED = 20
 WINDOW_DAYS = 4
 FIRST_RANGE = range(1000, 2101)
 #: The search columns asked for; the search adds ArchiveFileID and s_region itself.
@@ -83,11 +102,17 @@ def _now() -> datetime.datetime:
     return datetime.datetime.now(datetime.timezone.utc)
 
 
-def fetch(url: str, data: bytes | None = None, timeout: int = 280) -> tuple[int, bytes]:
-    """GET or POST ``url``; (status, body). A 404 is returned, anything else is tried six times."""
+class Unserved(RuntimeError):
+    """A source did not serve a request."""
+
+
+def fetch(url: str, data: bytes | None = None, timeout: int = 280, tries: int = 6) -> tuple[int, bytes]:
+    """GET or POST ``url``; (status, body). A 404 is returned, anything else is tried ``tries`` times
+    and then raises :class:`Unserved`."""
     headers = dict(AGENT, **({"Content-Type": "application/json"} if data else {}))
     error = ""
-    for attempt in range(6):
+    for attempt in range(tries):
+        time.sleep(5 * attempt)
         try:
             with urllib.request.urlopen(urllib.request.Request(url, data, headers), timeout=timeout) as r:
                 return r.status, r.read()
@@ -95,10 +120,9 @@ def fetch(url: str, data: bytes | None = None, timeout: int = 280) -> tuple[int,
             if e.code == 404:
                 return 404, b""
             error = f"HTTP {e.code}"
-        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+        except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as e:
             error = repr(e)
-        time.sleep(5 * (attempt + 1))
-    raise RuntimeError(f"gave up on {url}: {error}")
+    raise Unserved(f"gave up on {url}: {error}")
 
 
 def _keep(store: Store, kind: str, program: int, suffix: str, body: bytes) -> dict:
@@ -107,20 +131,36 @@ def _keep(store: Store, kind: str, program: int, suffix: str, body: bytes) -> di
     return {"kind": kind, "program": program, "key": key, "bytes": len(body), "new": store.put_new(key, body)}
 
 
-def site_program(store: Store, program: int) -> list[dict]:
-    """One program's page, segment table and APT file; an empty list when the site has no such program."""
-    status, page = fetch(f"{SITE}/program/?program={program}")
-    if status != 200 or ABSENT in page:
-        return []
-    kept = [_keep(store, "site/program", program, "html", page)]
-    for suffix, query in (("html", ""), ("xml", "&download=")):
-        status, body = fetch(f"{SITE}/segments/?program={program}{query}")
-        if status == 200:
-            kept.append(_keep(store, "site/segments", program, suffix, body))
-    status, body = fetch(f"{SITE}/download/roman/apt/{program}/")
-    if status == 200 and body:
-        kept.append(_keep(store, "apt", program, "apt", body))
-    return kept
+def site_program(store: Store, program: int, until: float) -> dict | None:
+    """One program's page, segment table (HTML and XML) and APT file, each asked for once and none
+    after ``until`` (monotonic seconds): what was ``kept``, ``failed`` and ``unasked``. None when the
+    site has no such program."""
+    got: dict[str, Any] = {"program": program, "kept": [], "failed": [], "unasked": []}
+    for kind, suffix, path in (("site/program", "html", f"program/?program={program}"),
+                               ("site/segments", "html", f"segments/?program={program}"),
+                               ("site/segments", "xml", f"segments/?program={program}&download="),
+                               ("apt", "apt", f"download/roman/apt/{program}/")):
+        page = {"kind": kind, "program": program, "suffix": suffix}
+        if time.monotonic() >= until:
+            got["unasked"].append(page)
+            continue
+        try:
+            status, body = fetch(f"{SITE}/{path}", timeout=SITE_TIMEOUT, tries=1)
+        except Unserved as e:
+            got["failed"].append({**page, "error": str(e).rpartition(": ")[2]})
+            continue
+        if status == 200 and body and ABSENT not in body:
+            got["kept"].append(_keep(store, kind, program, suffix, body))
+        elif kind == "site/program":
+            return None
+    return got
+
+
+def _carried(last: dict | None, pages: list[dict]) -> list[dict]:
+    """The last poll's entries for ``pages``, which this one did not get, marked with the poll that did."""
+    had = {(k["kind"], k["program"], k["key"].rpartition(".")[2]): k for k in (last or {"site": []})["site"]}
+    entries = [had.get((p["kind"], p["program"], p["suffix"])) for p in pages]
+    return [{**k, "new": False, "carried": k.get("carried") or last["poll"]} for k in entries if k]
 
 
 def mast_part(store: Store, poll: str, part: str, conditions: list[dict]) -> dict:
@@ -152,23 +192,28 @@ def plan(store: Store, now: datetime.datetime) -> dict:
         return {"first": True, "programs": list(FIRST_RANGE), "conditions": []}
     since = (now - datetime.timedelta(days=WINDOW_DAYS)).strftime("%Y-%m-%dT%H:%M:%S")
     seen = {p for part in last["mast"] for p in part.get("programs", [])}
-    return {"first": False, "programs": sorted(set(last["programs"]) | seen), "conditions": [{"exposure_start_time": ">=" + since}]}
+    return {"first": False, "programs": last["programs"] + sorted(seen - set(last["programs"])),
+            "conditions": [{"exposure_start_time": ">=" + since}]}
 
 
 def poll(store: Store, now: datetime.datetime) -> dict:
     """Fetch and store what :func:`plan` names; the poll's record, which is also stored."""
-    asked = plan(store, now)
+    last, asked = newest_poll(store), plan(store, now)
     name = now.strftime("%Y%m%dT%H%M%SZ")
     with ThreadPoolExecutor(THREADS) as pool:
-        kept = [k for ks in pool.map(lambda n: site_program(store, n), asked["programs"]) for k in ks]
+        until = time.monotonic() + SITE_LIMIT
+        got = [g for g in pool.map(lambda n: site_program(store, n, until), asked["programs"]) if g]
         base = [{"dataset_category": "detector"}] + asked["conditions"]
         parts = list(pool.map(lambda d: mast_part(store, name, d.lower(), base + [{"detector": d}]), DETECTORS))
     short = [p["part"] for p in parts if p["rows"] != p["total"]]
     if short:
         raise RuntimeError(f"the search ended early for {' '.join(short)}; nothing recorded for poll {name}")
+    failed, unasked = ([page for g in got for page in g[why]] for why in ("failed", "unasked"))
+    got.sort(key=lambda g: not g["unasked"])  # stable: those not finished keep their order, before the rest
     record = {"poll": name, "began": now.isoformat(timespec="seconds"),
               "ended": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
-              "programs": sorted({k["program"] for k in kept}), "site": kept, "mast": parts}
+              "programs": [g["program"] for g in got], "failed": failed, "unasked": unasked,
+              "site": [k for g in got for k in g["kept"]] + _carried(last, failed + unasked), "mast": parts}
     store.put_new(f"poll/{name}.json", json.dumps(record, indent=1).encode())
     return record
 
@@ -193,14 +238,14 @@ def site_tables(store: Store, record: dict) -> tuple[Any, Any]:
         if not entry["key"].endswith(".html"):
             continue
         page = (store.get(entry["key"]) or b"").decode(errors="replace")
-        program = entry["program"]
+        program, asked = entry["program"], entry.get("carried") or record["poll"]
         if entry["kind"] == "site/program":
             head = re.search(r"<h1>(.*?)</h1>", page, re.S)
             title = re.search(r"<b>\s*Title\s*:?\s*</b>:?(.*?)(?:<br>|</p>|<b>)", page, re.S)
             status = re.search(r"Program Status:</b>(.*?)</p>", page, re.S)
             programs.append({"program": program, "soc_type": _text(head.group(1)).split()[0] if head else None,
                              "title": _text(title.group(1)) if title else None,
-                             "status": _text(status.group(1)) if status else None, "apt": "/download/roman/apt/" in page})
+                             "status": _text(status.group(1)) if status else None, "apt": "/download/roman/apt/" in page, "poll": asked})
             continue
         for table, body in re.findall(r'<table[^>]*id="(visits\d)"[^>]*>(.*?)</table>', page, re.S):
             for row in re.findall(r"<tr[^>]*>(.*?)</tr>", body, re.S):
@@ -209,7 +254,7 @@ def site_tables(store: Store, record: dict) -> tuple[Any, Any]:
                     continue
                 seg = {"program": program, "segment_id": cells[0], "plan": cells[1], "pass": cells[2], "segment": cells[3],
                        "status": cells[4], "targets": cells[5], "templates": cells[6], "hours": cells[7], "table": table,
-                       "start": None, "end": None, "window_start": None, "window_end": None}
+                       "start": None, "end": None, "window_start": None, "window_end": None, "poll": asked}
                 if table == "visits1":
                     seg["start"] = _utc(cells[8], "%b %d, %Y %H:%M:%S") if len(cells) > 8 else None
                     seg["end"] = _utc(cells[9], "%b %d, %Y %H:%M:%S") if len(cells) > 9 else None
@@ -218,7 +263,9 @@ def site_tables(store: Store, record: dict) -> tuple[Any, Any]:
                     if days:
                         seg["window_start"], seg["window_end"] = _utc(days[0], "%b %d, %Y"), _utc(days[-1], "%b %d, %Y")
                 segments.append(seg)
-    P, S = pd.DataFrame(programs).sort_values("program"), pd.DataFrame(segments)
+    P = pd.DataFrame(programs, columns=["program", "soc_type", "title", "status", "apt", "poll"]).sort_values("program")
+    S = pd.DataFrame(segments, columns=["program", "segment_id", "plan", "pass", "segment", "status", "targets", "templates",
+                                        "hours", "table", "start", "end", "window_start", "window_end", "poll"])
     for column in ("plan", "pass", "segment", "hours"):
         S[column] = pd.to_numeric(S[column], errors="coerce")
     for column in ("start", "end", "window_start", "window_end"):
@@ -269,5 +316,10 @@ def work(store: Store, dry: bool) -> dict:
     record = poll(store, now)
     did = tables(store, record)
     did["pages_new"] = sum(1 for k in record["site"] if k["new"])
+    did["pages_failed"], did["pages_unasked"] = len(record["failed"]), len(record["unasked"])
+    if record["failed"]:
+        names = [f"{p['kind'].rpartition('/')[2]}/{p['program']}.{p['suffix']} ({p['error']})" for p in record["failed"]]
+        more = [f"{len(names) - NAMED} more in poll/{record['poll']}.json"] if len(names) > NAMED else []
+        did["failed"] = names[:NAMED] + more
     did["search_rows"] = sum(p["rows"] for p in record["mast"])
     return did
