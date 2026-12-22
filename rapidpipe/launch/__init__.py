@@ -34,6 +34,7 @@ from rapidpipe.db.connection import parameter_tree_environment
 from rapidpipe.foundation import attempts, publish_kafka
 from rapidpipe.foundation.bookkeeping import admit
 from rapidpipe.foundation.local import failure_reason
+from rapidpipe.foundation.loop import RERUN_SUFFIX
 
 __all__ = ["LaunchError", "batch_client", "find", "job_environment", "memory_mib", "spot", "submit", "vcpus"]
 
@@ -57,7 +58,7 @@ def find(job_id: int, stage: str, launched: datetime.datetime, *, queues: list[s
          client: Any) -> tuple[dict | None, bool]:
     """The Batch job that is job ``job_id``'s, for a row that carries no ``batch_job_id``: ``(job, sure)``.
 
-    Read from what :func:`submit` gives every submission: the name, the command (``job run --job
+    Read from what :func:`submit` gives every submission: the name (a rerun's too), the command (``job run --job
     <id>``) and the database in its environment (``PGDATABASE``), since two databases of one server
     number their jobs alike. A Batch job of that name on ``queues`` made before ``launched`` (the row's,
     less a minute for the two clocks) or given another ``database`` is not the row's. ``job`` is
@@ -66,8 +67,9 @@ def find(job_id: int, stage: str, launched: datetime.datetime, *, queues: list[s
     it is. Batch keeps an ended job at least 7 days, so no answer is an answer only within them.
     """
     since = (launched - datetime.timedelta(minutes=1)).timestamp() * 1000
-    ids = [j["jobId"] for queue in queues for page in client.get_paginator("list_jobs").paginate(
-               jobQueue=queue, filters=[{"name": "JOB_NAME", "values": [_name(stage, job_id)]}])
+    ids = [j["jobId"] for queue in queues for suffix in ("", RERUN_SUFFIX)
+           for page in client.get_paginator("list_jobs").paginate(
+               jobQueue=queue, filters=[{"name": "JOB_NAME", "values": [_name(stage, job_id) + suffix]}])
            for j in page["jobSummaryList"] if j["createdAt"] >= since]
     ours, sure = [], True
     for i in range(0, len(ids), 100):

@@ -119,7 +119,7 @@ class Duty:
     def one_pass(self, kill: str | None = None, bounds: dict = BOUNDS) -> dict | None:
         """A pass by a new process; ``None`` when it was killed."""
         planner = Pipeline(self.connect, Store("/nonexistent"), "test", batch=self.batch)
-        self.batch.kill = kill
+        self.batch.kill, self.batch.at = kill, datetime.datetime.now(datetime.timezone.utc)
         try:
             return products.run(self.record, planner, bounds, dry=False)
         except Killed:
@@ -133,11 +133,11 @@ class Duty:
                         (self.run_id, stage))
 
     def age(self, job: int, interval: str = "10 minutes") -> None:
-        """Make a job's row, and any Batch job of it, that much older."""
-        ((launched,),) = self.sql("UPDATE jobs SET launched = launched - %s::interval WHERE id = %s RETURNING launched",
-                                  (interval, job))
+        """Make a job's row, and any Batch job of it, that much older, each as long after or before the row as it was."""
+        ((moved,),) = self.sql("UPDATE jobs SET launched = launched - %s::interval WHERE id = %s"
+                                        " RETURNING extract(epoch FROM %s::interval)::float8", (interval, job, interval))
         for held in self.batch.of(job):
-            held["createdAt"] = launched.timestamp() * 1000 + 500
+            held["createdAt"] -= moved * 1000
 
     def take_in(self, job: int, ra: float = CENTRE[0], dec: float = CENTRE[1], size: float = 0.3) -> None:
         """The intake's container: a frame of ``size`` degrees at ``(ra, dec)``, published."""
@@ -268,9 +268,8 @@ def test_a_job_batch_took_before_the_pass_died_is_read_as_any_job_and_never_subm
     assert did["recovered"] == {"found": [job]} and submitted(did) == 0 and len(duty.batch.jobs) == 1
     assert duty.sql("SELECT batch_job_id FROM jobs WHERE id = %s", (job,)) == [("batch-1",)]
     duty.batch.jobs["batch-1"].update(status="FAILED", statusReason="Host EC2 (instance i-0) terminated.")
-    duty.one_pass()
-    ((_, state, refusal, _),) = duty.jobs("intake")
-    assert state == "failed" and refusal.startswith("Batch FAILED") and len(duty.batch.jobs) == 1
+    (again,) = duty.one_pass()["retried"]                                     # its container's death is seen, as any job's
+    assert again["job"] == job and again["cause"].startswith("Batch FAILED")
 
 
 def test_a_job_whose_container_recorded_itself_is_found_by_that_record(duty):

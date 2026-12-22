@@ -11,6 +11,9 @@ S3 prefix. ``run`` exits 0 for a pass that is ok, paused or dry and 1 for one th
 ``vpo candidate LABEL --why TEXT [--dry]`` makes the candidate version beside the current one, a
 copy of it under a new name, which the ``products`` duty then works (``rapidpipe.vpo.products``,
 "The candidate"); it prints one line of JSON and exits 65 when refused.
+``vpo retry RUN [--job N ...] [--dry]`` submits again the failed jobs of a run the ``products`` duty
+works, by the duty's own rule (``rapidpipe.vpo.products``, "A failed job"), or the jobs named; it prints
+one line of JSON, each job with its cause and earlier tries, and exits 65 when refused.
 
 ``vpo run --hold`` with no duty is the resident planner, of which the held pass is built.
 
@@ -94,6 +97,17 @@ def add_parser(subparsers: Any) -> None:
     made.add_argument("--why", required=True, help="Why the candidate is made, recorded on its label and run.")
     made.add_argument("--dry", action="store_true", help="Say what would be made and change nothing.")
     made.add_argument("--root", help="The duties' store (default RAPIDPIPE_VPO_ROOT).")
+    again = verbs.add_parser(
+        "retry", help="Submit again the failed jobs of a run that failed for a passing cause, or those named.",
+        description="Submit again the failed jobs of RUN, one the products duty works, that failed for a passing "
+                    "cause (a broken read from S3, a container that died without recording why) and have had no "
+                    "other try: what the duty's next pass would do. --job names jobs instead, whatever their cause "
+                    "and tries. Either way a job is left alone when no unfinished image marked process waits on it, "
+                    "its run is stopped, Batch has not ended it, or the ceiling on outstanding jobs is reached.")
+    again.add_argument("run", type=int, metavar="RUN", help="The run's id.")
+    again.add_argument("--job", type=int, action="append", dest="jobs", metavar="N", help="A job by id; repeat for more.")
+    again.add_argument("--dry", action="store_true", help="Name each job it would submit, its cause and its tries, and change nothing.")
+    again.add_argument("--root", help="The duties' store (default RAPIDPIPE_VPO_ROOT).")
     run.add_argument("--hold", action="store_true",
                      help="Admit and submit nothing: the command resident, reporting and reaching the "
                           "database, with its work off.")
@@ -169,11 +183,12 @@ def duties(args: argparse.Namespace) -> int:
     return int(ExitCode.FAILURE if line["state"] == "failed" else ExitCode.SUCCESS)
 
 
-def make_candidate(args: argparse.Namespace) -> int:
-    """``vpo candidate``: one line of JSON, what was made (or would be, with ``--dry``)."""
+def on_products(args: argparse.Namespace) -> int:
+    """``vpo candidate`` and ``vpo retry``: one line of JSON, what was done (or would be, with ``--dry``)."""
     from rapidpipe.vpo import products
     try:
-        made = products.candidate(_store(args), args.label, args.why, getpass.getuser(), args.dry)
+        made = (products.retry(_store(args), args.run, args.jobs, args.dry) if args.verb == "retry" else
+                products.candidate(_store(args), args.label, args.why, getpass.getuser(), args.dry))
     except ValueError as refused:
         raise CommandExit(int(ExitCode.INPUT_REJECTED), str(refused)) from refused
     print(json.dumps(made, sort_keys=True), flush=True)
@@ -182,8 +197,8 @@ def make_candidate(args: argparse.Namespace) -> int:
 
 def command(args: argparse.Namespace) -> int:
     verb = getattr(args, "verb", None)
-    if verb == "candidate":
-        return make_candidate(args)
+    if verb in ("candidate", "retry"):
+        return on_products(args)
     if verb in ("status", "show", "pause", "resume", "due") or (verb == "run" and args.duty):
         return duties(args)
     if verb != "run":
