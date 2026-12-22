@@ -47,7 +47,8 @@ One pass
    ``admitted_at``.
 3. Submit: the planner's pass over every admitted file set, its stems the record's ``file_set``,
    on the label's job definition, with nothing rerun: a failed job holds only what depends on it,
-   and is not resubmitted (retrying is a later handover, plan default 6). At most
+   and is not resubmitted (handing retries to a duty is a later card), save the two the planner
+   plans again: a job never submitted and a reference refused for its coverage. At most
    ``max_outstanding`` jobs of the run are launched or running after the pass: the planner's own
    per-pass limit (``[batch] max_submissions_per_pass``, ``plan``'s ``max_submissions``) is
    lowered to the remainder, every stage counted, the next stages of earlier admissions included.
@@ -55,8 +56,9 @@ One pass
 4. Record each admitted image's state (:func:`states`): ``admitted`` (no job yet), ``working``
    (a job of its chain in work, or its next job not yet submitted), ``waiting`` (no reference for
    its field and filter, with the reason: not yet planned, in work, held by the planner, or
-   failed), ``finished`` (its packet set made: published, sent or held, since ``dev`` sends
-   nothing) with ``finished_at``, the packet job's end, or ``failed`` with the job's refusal. A
+   refused for its coverage, the job and its count of frames named), ``finished`` (its packet set made: published, sent or held, since ``dev`` sends
+   nothing) with ``finished_at``, the packet job's end, or ``failed`` with the refusal of its own job or
+   of its field's reference (one failed for any cause but coverage, which no later frame cures). A
    row is written only when its state, reason or end changed.
 
 The pipeline's rule for a reference (``rapidpipe.foundation.loop``, read 2026-12-21): with no
@@ -66,6 +68,26 @@ under it (``coverage`` selection, the recipe's), and every row, those it was bui
 is differenced against it. A field whose estimated coverage is short is held by the planner and
 planned again each pass, so it is built when enough frames have arrived; a frame with no
 reference waits and is not failed. A reference once official is never rebuilt by the pass.
+
+A reference refused for its coverage (the coadd measured short of what the estimate allowed) is
+planned again once the rule gives it a frame the refused job did not have, and not before.
+
+A pass that was cut off
+-----------------------
+(keep-current-stuck-states, 2026-12-22.) One pass runs at a time (:func:`only_pass`, a lock in the
+pipeline's database held for the pass); a second does nothing and says so under ``nothing_done``. So a job
+still ``launched`` with no Batch job id when a pass begins is one a dead pass left, and each lane
+first settles its run's (:meth:`Pipeline.recover`, reported under ``recovered``):
+
+- Batch holds a job of its name, its command and its database, or its container recorded itself:
+  the id is written on the row, which is then read as any job;
+- Batch holds none, and the row is between two minutes and seven days old, so that Batch would list
+  one: it was never submitted. It is marked failed (``NeverSubmitted: ...``), takes no room, and the planner
+  plans its work again, holding the run's references until a lost intake is made again;
+- an import this process ran for a pass that is gone published nothing (publication is one
+  transaction): the same, and the imports step makes it again;
+- it cannot be told: marked failed (``SubmissionUnknown: ...``) and not planned again;
+- it is newer than two minutes: left for the next pass.
 
 The load case
 -------------
@@ -83,7 +105,7 @@ own work, each because the load case is one delivered batch:
 
 - it is admitted only once its supply has settled: by the fetch duty's own record, nothing its
   fetch selections (``<name>-...`` in ``vpo-fetch.toml``) take is left to keep but failing versions,
-  and the arrivals duty has passed since the fetch duty's record was last written; so every frame is in
+  and every copy it kept for them is in the arrivals record; so every frame is in
   before any is admitted, and a reference is built from all of its field's frames;
 - while any admitted stem awaits its intake (none yet, or one in Batch), the planner is given only
   those stems, so no reference or difference is planned from part of the batch while a ceiling
@@ -117,7 +139,9 @@ a later card; until then nothing is admitted at its own run. ``did["candidate"]`
 
 ``did``: ``label``, ``run``, ``setup`` (what is awaited, empty when ready), ``admitted`` (this
 pass), ``submitted`` (by stage), ``outstanding`` (jobs launched or running after it) and
-``room``, ``states`` (images by state), ``references`` (official, held), ``hours`` (first sight to
+``room``, ``recovered`` (when a cut-off pass left jobs), ``states`` (images by state),
+``failed_on`` (failed images, by whether their own job or their reference failed),
+``references`` (official, held, refused, failed), ``hours`` (first sight to
 finished products, admission to finished products and first sight to admission, each as
 ``n``, ``p50``, ``p90`` and ``max`` over finished images), ``backlog`` and ``oldest_hours``.
 
@@ -130,13 +154,14 @@ first sight. With no current label, every arrival marked process.
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import json
 import os
 import tempfile
 import tomllib
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from rapidpipe.vpo.store import Store
 
@@ -144,6 +169,13 @@ SETTINGS = Path(__file__).resolve().parents[1] / "settings" / "vpo-products.toml
 STATES = ("admitted", "waiting", "working", "finished", "failed")
 WHO = "rapidpipe-vpo-products"
 PENDING = ("launched", "running")
+#: The start of a failed image's reason when what failed is its field's reference, not a job of its own.
+ON_REFERENCE = "reference job "
+#: The start of the ``refusal`` of a job whose submission cannot be told either way; it is not planned again.
+UNKNOWN = "SubmissionUnknown: "
+#: How old a row must be, and may be, for Batch's not listing its job to show there was none, in
+#: seconds: Batch documents no delay before a job is listed, and keeps an ended one at least 7 days.
+LISTED = (120, 7 * 86400)
 
 
 def load_settings(path: Path = SETTINGS) -> dict:
@@ -197,9 +229,11 @@ def states(admitted: list[str], jobs: list[dict], l2: dict, refs: dict, held: di
     ``jobs`` are the run's (``id``, ``stage``, ``state``, ``scope``, ``refusal``, ``ended``);
     ``l2`` the dataset's official L2 rows by the stem their intake read, each ``(key, field)``
     with ``key`` ``(expid, sca, fid)``; ``refs`` the official references by ``(field, fid)``;
-    ``held`` the planner's reasons for references it holds, by ``(field, fid)``."""
+    ``held`` the planner's reasons for references it holds, by ``(field, fid)``. A job never
+    submitted (``loop.never_submitted``) is no job of its image's chain."""
+    from rapidpipe.foundation.loop import coverage_refused, never_submitted
     latest: dict[tuple, dict] = {}
-    for job in sorted(jobs, key=lambda j: j["id"]):
+    for job in sorted((j for j in jobs if not never_submitted(j)), key=lambda j: j["id"]):
         scope = job["scope"]
         if job["stage"] == "intake":
             latest["intake", scope["file"]] = job
@@ -243,10 +277,15 @@ def states(admitted: list[str], jobs: list[dict], l2: dict, refs: dict, held: di
             out[stem] = ("working", f"reference of field {field} official; its difference job next", None)
         else:
             reference = latest.get(("reference", (field, key[2])))
-            if (field, key[2]) in held:
-                why = f"held by the planner: {held[field, key[2]]}"
+            if reference is not None and coverage_refused(reference):
+                why = (f"reference job {reference['id']} refused with {len(reference['frames'])} frames"
+                       f" ({reference['refusal']}): planned again once the reference rule gives it a frame it did not have")
             elif reference is not None and bad(reference):
-                why = f"reference job {reference['id']} failed: {reference.get('refusal') or 'failed'}"
+                out[stem] = ("failed", f"{ON_REFERENCE}{reference['id']} of field {field} filter {key[2]}:"
+                             f" {reference.get('refusal') or 'failed'}", None)
+                continue
+            elif (field, key[2]) in held:
+                why = f"held by the planner: {held[field, key[2]]}"
             elif reference is not None:
                 why = f"reference job {reference['id']} {reference['state']}"
             else:
@@ -266,15 +305,18 @@ def _spread(values: list[float]) -> dict:
 
 
 def figures(rows: list[dict], now: datetime.datetime) -> dict:
-    """``states``, ``hours``, ``backlog`` and ``oldest_hours`` from the eligible arrivals, each with
-    ``first_seen`` and, once admitted, ``admitted_at``, ``state`` and ``finished_at``."""
+    """``states``, ``failed_on`` (the failed ones, by whose job failed), ``hours``, ``backlog`` and
+    ``oldest_hours`` from the eligible arrivals, each with ``first_seen`` and, once admitted,
+    ``admitted_at``, ``state``, ``reason`` and ``finished_at``."""
     def h(a, b):
         return (a - b).total_seconds() / 3600
     done = [r for r in rows if r.get("state") == "finished" and r.get("finished_at")]
     left = [r for r in rows if r.get("state") != "finished"]
     counts = {s: sum(1 for r in rows if r.get("state") == s) for s in STATES}
     counts["not admitted"] = sum(1 for r in rows if r.get("state") is None)
+    on_reference = sum(1 for r in rows if r.get("state") == "failed" and (r.get("reason") or "").startswith(ON_REFERENCE))
     return {"states": counts,
+            "failed_on": {"own job": counts["failed"] - on_reference, "reference": on_reference},
             "hours": {"sight_to_products": _spread([h(r["finished_at"], r["first_seen"]) for r in done]),
                       "admission_to_products": _spread([h(r["finished_at"], r["admitted_at"]) for r in done]),
                       "sight_to_admission": _spread([h(r["admitted_at"], r["first_seen"]) for r in rows
@@ -326,7 +368,7 @@ def load_case(record: Any, planner: Any, version: dict, load: dict, dry: bool, n
     if lane.get("stopped"):
         return {**out, "stopped": str(lane["stopped"]), **figures(rows, now)}
     waiting = any(not r.get("admitted_at") for r in rows)
-    out["supply"] = (planner.unsettled(load) if waiting else None) or "settled"
+    out["supply"] = (planner.unsettled(load, record.unrecorded) if waiting else None) or "settled"
     return {**out, **_lane(record, planner, lane, key, (load["name"], True), load, dry, now,
                            admit=out["supply"] == "settled", whole=True, busy=busy)}
 
@@ -338,8 +380,11 @@ def _lane(record: Any, planner: Any, version: dict, key: str, rules: tuple, boun
     ``max_outstanding``, ``busy`` of it taken elsewhere); nothing admitted unless ``admit``; with
     ``whole`` (the load case), the planner is given only the admitted stems that await their intake
     while any does, and the room under ``max_outstanding`` replaces the run's per-pass limit."""
-    rows = record.eligible(key, rules)
     did: dict[str, Any] = {}
+    recovered = planner.recover(version, dry)
+    if recovered:
+        did["recovered"] = recovered
+    rows = record.eligible(key, rules)
     wanted = sorted({r["filter"] for r in rows if r.get("filter")})
     did["setup"] = planner.setup(version, wanted, dry)
     new = []
@@ -444,6 +489,12 @@ class Record:
                      if (r["file_set"], r["delivered"]) in made]
         return [{**r, **made.get((r["file_set"], r["delivered"]), {})} for r in rows]
 
+    def unrecorded(self, urls: list[str]) -> list[str]:
+        """Of the kept copies ``urls``, those no arrival carries as its ``kept_url``."""
+        return [r["url"] for r in self._rows(
+            "SELECT u.url FROM unnest(%s::text[]) AS u (url) WHERE NOT EXISTS"
+            " (SELECT 1 FROM arrivals a WHERE a.kept_url = u.url) ORDER BY 1", (urls,), self.record)]
+
     def admit(self, label: str, rows: list[dict], now: datetime.datetime) -> None:
         from psycopg2.extras import execute_values
         with self.conn.cursor() as cur:
@@ -470,22 +521,22 @@ class Record:
 
 # --- the pipeline: the planner, Batch and the imports ---------------------------------------------
 
-def unseen_by_arrivals(store: Store) -> str | None:
-    """Why the arrivals record may not yet show every version the fetch duty has kept, or None: the
-    arrivals duty's last pass did not start after the fetch duty's record (``tables/fetch.parquet``)
-    was last written. A fetch pass that keeps nothing writes no record, so it settles nothing and
-    unsettles nothing. (Until 2026-12-21 this compared the arrivals pass with the end of the fetch
-    duty's last pass; the fetch duty passes hourly two minutes after the arrivals duty, even with
-    nothing to do, so the load case's supply never settled: keep-current-load task 2.)"""
-    from rapidpipe.vpo import STAMP, state
-    written = store.head("tables/fetch.parquet")
-    if written is None:
-        return "the fetch duty has kept nothing"
-    arrivals = state(store, "arrivals").get("last") or {}
-    seen = arrivals.get("at") and datetime.datetime.strptime(arrivals["at"], STAMP).replace(tzinfo=datetime.timezone.utc)
-    if not seen or seen <= written["modified"]:
-        return f"the arrivals duty has not passed since the fetch duty's record was written ({written['modified']:%Y-%m-%dT%H:%M:%SZ})"
-    return None
+@contextlib.contextmanager
+def only_pass(connect: Callable[[], Any]) -> Iterator[bool]:
+    """Whether this is the one products pass on the database, held until the block ends.
+
+    A transaction's advisory lock on a connection of its own, its transaction left open: the
+    pipeline's login reaches the server through a pooler that gives a connection to a client for one
+    transaction, so a session's lock would stay with a server connection others are given. The
+    server drops the lock when the pass ends or its process dies."""
+    with connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT pg_try_advisory_xact_lock(hashtext(%s))", (WHO,))
+            held = cur.fetchone()[0]
+        try:
+            yield held
+        finally:
+            conn.rollback()
 
 
 class Pipeline:
@@ -572,12 +623,13 @@ class Pipeline:
         return {"label": label, "run": run, "why": why, "job_definition": version["job_definition"],
                 "image_digest": version["image_digest"], "calibration": version["calibration"]}
 
-    def unsettled(self, load: dict) -> str | None:
-        """Why the load case's supply is still moving, or None: versions its fetch selections (those
-        named ``<name>-...``) take are neither kept nor missing at source, failing ones aside, by the
-        fetch duty's own record; or the arrivals duty has not passed since that record was last
-        written (:func:`unseen_by_arrivals`). Read from the record, not from the fetch duty's last
-        line, which may predate the selections."""
+    def unsettled(self, load: dict, unrecorded: Callable[[list[str]], list[str]]) -> str | None:
+        """Why the load case's supply is still moving, or None: of the versions its fetch selections
+        (those named ``<name>-...``) take, by the fetch duty's own record, some are neither kept nor
+        missing at source, failing ones aside; or some are kept and their copies are not in the
+        arrivals record (``unrecorded``: of kept copies' URLs, those it lacks). The two records are
+        matched by the kept object's URL, which the arrivals duty takes from the fetch record. No
+        pass's time is read, so when passes ran, or failed, changes nothing."""
         import io
 
         import pandas as pd
@@ -587,17 +639,83 @@ class Pipeline:
         raw = self.store.get("tables/exposures.parquet")
         if not chosen or raw is None:
             return "no fetch selection of the load case, or no catalogue"
-        record = fetch.read_record(self.store)
-        O = fetch.outstanding(fetch.select(pd.read_parquet(io.BytesIO(raw)), chosen), record)
-        left = fetch.figure(O, record, datetime.datetime.now(datetime.timezone.utc), None)
+        taken, record = fetch.select(pd.read_parquet(io.BytesIO(raw)), chosen), fetch.read_record(self.store)
+        left = fetch.figure(fetch.outstanding(taken, record), record, datetime.datetime.now(datetime.timezone.utc), None)
         if left["backlog"] - left["failed"] > 0:
             return f"the fetch duty has {left['backlog'] - left['failed']} of its versions to take"
-        return unseen_by_arrivals(self.store)
+        rows = [record.get(fetch._key(*v)) or {} for v in taken[fetch.VERSION].itertuples(index=False)]
+        root = fetch._parent(self.store.root).rstrip("/")
+        lacking = unrecorded(sorted({f"{root}/{r['key']}" for r in rows if r.get("state") == "kept" and r.get("key")}))
+        if lacking:
+            return f"the arrivals record lacks {len(lacking)} of its kept copies, {lacking[0]} the first"
+        return None
+
+    def recover(self, version: dict, dry: bool, settings: dict | None = None) -> dict[str, list[int]]:
+        """The run's jobs with no Batch job id that have not ended, or that a container ended, each settled (only said, with ``dry``); see the
+        module's text, "A pass that was cut off". The jobs by what was found: ``never_submitted``,
+        ``found`` (Batch holds it: its id is recorded, and it is read as any job), ``unknown`` and
+        ``too_new`` (left for the next pass); empty when there are none. Called holding
+        :func:`only_pass`, so no such row is one a live pass is submitting."""
+        from rapidpipe import launch
+        from rapidpipe.foundation import attempts, loop
+        with self.connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT id, stage, state, scope ? 'source_dir', attempts, launched,"
+                        " extract(epoch FROM now() - launched)::float8 FROM jobs WHERE run = %s"
+                        " AND batch_job_id IS NULL AND (state IN ('launched', 'running')"
+                        " OR (state = 'failed' AND attempts <> '{}'::jsonb)) ORDER BY id", (version["run"],))
+            rows = cur.fetchall()
+            conn.commit()
+        did: dict[str, list[int]] = {}
+        for job, stage, state, here, entries, launched, age in rows:
+            batch_id, queue, submitted, refusal = None, None, None, None
+            if stage == "import" and here:       # run in the pass's own process, which is gone; publication is one commit
+                verdict, refusal = "never_submitted", "the import was cut off with its pass before it published anything"
+            elif entries:                       # its container started, and recorded itself
+                verdict, batch_id = "found", max(entries, key=lambda b: entries[b].get("started") or "")
+            elif state == "running":            # a person's own `job local`: no submission to tell of
+                continue
+            elif age < LISTED[0]:
+                verdict = "too_new"
+            else:
+                settings = settings or load_settings()
+                given = {**launch.job_environment(version["settings"]), **self.database}
+                spot = launch.spot(version["settings"])
+                queues = [self._name(settings["queue"]), *([spot["queue"]] if spot else [])]
+                held, sure = launch.find(job, stage, launched, queues=queues, database=given.get("PGDATABASE"),
+                                         client=self.batch)
+                if held:
+                    verdict, batch_id, queue = "found", held["jobId"], held["jobQueue"].rsplit("/", 1)[-1]
+                    submitted = datetime.datetime.fromtimestamp(held["createdAt"] / 1000, datetime.timezone.utc)
+                elif not sure:
+                    verdict, refusal = "unknown", "Batch holds a job of its name that does not say whose it is"
+                elif age > LISTED[1]:
+                    verdict, refusal = "unknown", (f"no Batch job id was recorded and {age / 86400:.0f} days have passed;"
+                                                   " Batch keeps an ended job 7")
+                else:
+                    verdict, refusal = "never_submitted", "its launcher died before the submission; Batch holds no job of it"
+            did.setdefault(verdict, []).append(job)
+            if dry or verdict == "too_new":
+                continue
+            with self.connect() as conn:
+                with conn.cursor() as cur:
+                    if batch_id:
+                        cur.execute("UPDATE jobs SET batch_job_id = %s WHERE id = %s AND batch_job_id IS NULL", (batch_id, job))
+                        if submitted:
+                            attempts.record(cur, job, batch_id, {
+                                "queue": queue, "submitted": submitted.isoformat(timespec="seconds"), "why": "first"})
+                    else:
+                        cur.execute("UPDATE jobs SET state = 'failed', ended = now(), refusal = %s WHERE id = %s AND state = %s"
+                                    " AND batch_job_id IS NULL",
+                                    ((loop.NEVER_SUBMITTED if verdict == "never_submitted" else UNKNOWN) + refusal, job, state))
+                conn.commit()
+        return did
 
     def awaiting_intake(self, version: dict, stems: list[str]) -> list[str]:
-        """Of ``stems``, those with no intake job of the run yet or one in Batch."""
+        """Of ``stems``, those with no intake job of the run yet or one in Batch; one never submitted is none."""
+        from rapidpipe.foundation.loop import never_submitted
         snap = self._snapshot(version)
-        latest = {j["scope"]["file"]: j["state"] for j in sorted(snap.jobs, key=lambda j: j["id"]) if j["stage"] == "intake"}
+        latest = {j["scope"]["file"]: j["state"] for j in sorted(snap.jobs, key=lambda j: j["id"])
+                  if j["stage"] == "intake" and not never_submitted(j)}
         return [s for s in stems if s not in snap.published_stems and latest.get(s) in (None, *PENDING)]
 
     def _definition(self, settings: dict) -> tuple[str, str, str]:
@@ -662,7 +780,8 @@ class Pipeline:
         with self.connect() as conn, conn.cursor() as cur:   # the snapshot holds the planner's stages, not imports
             cur.execute("SELECT id, state, scope, refusal FROM jobs WHERE run = %s AND stage = 'import' ORDER BY id",
                         (version["run"],))
-            imports = [dict(zip(("id", "state", "scope", "refusal"), r)) for r in cur.fetchall()]
+            imports = [j for r in cur.fetchall()
+                       if not loop.never_submitted(j := dict(zip(("id", "state", "scope", "refusal"), r)))]
             conn.commit()
         wanted = [n for n in settings["imports"]["catalogs"] if snap.settings["packet"].get(f"{n}_match", False)]
         missing = [n for n in wanted if n not in snap.catalogs]
@@ -786,9 +905,16 @@ class Pipeline:
         return states(stems, jobs, l2, snap.refs, {(h["field"], h["fid"]): h["reason"] for h in held})
 
     def references(self, version: dict, held: list[dict]) -> dict:
+        """The dataset's references: ``official``, ``held`` by the planner, and of the fields with none
+        official, those whose latest job was ``refused`` for its coverage or ``failed`` otherwise."""
+        from rapidpipe.foundation.loop import coverage_refused, never_submitted
         snap = self._snapshot(version)
-        made = [j for j in snap.jobs if j["stage"] == "reference"]
-        return {"official": len(snap.refs), "held": len(held), "failed": sum(1 for j in made if j["state"] == "failed")}
+        latest = {(int(j["scope"]["field"]), int(j["scope"]["fid"])): j for j in sorted(snap.jobs, key=lambda j: j["id"])
+                  if j["stage"] == "reference" and not never_submitted(j)}
+        left = [j for need, j in latest.items() if need not in snap.refs]
+        refused = sum(coverage_refused(j) for j in left)
+        return {"official": len(snap.refs), "held": len(held), "refused": refused,
+                "failed": sum(j["state"] == "failed" or bool(j["state"] == "published" and j["refusal"]) for j in left) - refused}
 
 
 def _cut(counts: list[int], room: int) -> list[int]:
@@ -837,16 +963,20 @@ def _connections(store: Store) -> tuple[dict, Callable, Callable, "Pipeline", st
     planner = Pipeline(pipeline, store, env, database=database)
     planner.setup = _with(planner.setup, settings)          # the pass's settings, read once
     planner.submit = _with(planner.submit, settings)
+    planner.recover = _with(planner.recover, settings)
     return settings, duties, pipeline, planner, name
 
 
 def work(store: Store, dry: bool) -> dict:
     """One pass of the duty (the VPO's ``work``): see the module's text."""
     settings, duties, pipeline, planner, name = _connections(store)
-    with duties() as conn, pipeline() as own:
-        did = run(Record(conn, own), planner, settings, dry)
-        for c in (conn, own):
-            c.rollback() if dry else c.commit()
+    with contextlib.nullcontext(True) if dry else only_pass(pipeline) as mine:
+        if not mine:
+            return {"database": name or "the duties'", "nothing_done": "another products pass is running"}
+        with duties() as conn, pipeline() as own:
+            did = run(Record(conn, own), planner, settings, dry)
+            for c in (conn, own):
+                c.rollback() if dry else c.commit()
     return json.loads(json.dumps({"database": name or "the duties'", **did}, default=str))
 
 

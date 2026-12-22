@@ -95,6 +95,11 @@ a kill): the pass resubmits it once, its Batch job named with
 :data:`RERUN_SUFFIX`, and holds it pending; if the rerun's container dies
 too, the job stays ``failed``.
 
+Two failed jobs do not hold their key. A row marked :data:`NEVER_SUBMITTED`, whose
+launcher died before anything was started, is planned again as if it were not there;
+until its intake is made again no reference is planned. A reference refused for its
+coverage is planned again once the selection gives it a frame it did not have.
+
 A pass submits at most the run's ``[batch] max_submissions_per_pass``, in
 stage order; the rest are ``deferred`` to the next pass.
 
@@ -195,7 +200,8 @@ One pass, in order:
   and is reported under ``held`` ("estimated coverage X < Z"), with or
   without the bound, every pass, so it is planned once enough frames arrive.
   A reference job whose coadd measures short of ``min_coverage_fraction``
-  fails (exit 65, the measured fraction its reason), as any failed job.
+  fails (exit 65, the measured fraction its reason); it is planned again only
+  when these rules choose a frame that job was not given.
 - With ``[reference.selection] before_mjd`` set, the reference's epochs are
   bounded: it names only those rows with ``mjdobs < before_mjd``, and
   waits until the selection's intake has drained (no
@@ -276,6 +282,24 @@ DIFFERENCES_IN_FLIGHT = 500
 #: Batch's job states before it ends one (``SUCCEEDED`` and ``FAILED`` end it).
 BATCH_ACTIVE = ("SUBMITTED", "PENDING", "RUNNABLE", "STARTING", "RUNNING")
 STAGES = ("psf", "intake", "reference", "difference", "packet")
+#: The start of the ``refusal`` of a job shown never to have run: its row was made and its launcher
+#: died before anything was started (``rapidpipe.vpo.products`` finds and marks them). Nothing ran, so
+#: :func:`plan` plans its work again.
+NEVER_SUBMITTED = "NeverSubmitted: "
+#: A reference job's refusal for want of coverage, as the reference stage raises it and the job's row
+#: records it: the one failure more frames can cure.
+COVERAGE_REFUSAL = re.compile(r"CommandExit: (?:estimated|measured) coverage [\d.]+ < ")
+
+
+def never_submitted(job: Mapping[str, Any]) -> bool:
+    """Whether a job's row is one marked :data:`NEVER_SUBMITTED`."""
+    return job["state"] == "failed" and (job.get("refusal") or "").startswith(NEVER_SUBMITTED)
+
+
+def coverage_refused(job: Mapping[str, Any]) -> bool:
+    """Whether a job is a reference that failed for want of coverage (:data:`COVERAGE_REFUSAL`)."""
+    return (job["stage"] == "reference" and job["state"] == "failed"
+            and COVERAGE_REFUSAL.match(job.get("refusal") or "") is not None)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -689,7 +713,10 @@ class Snapshot:
 
     Keys are tuples: an L2 key is ``(expid, sca, fid)``, a reference key
     ``(field, fid)``. ``jobs`` are this run's jobs of the loop's stages:
-    dicts with ``id``, ``stage``, ``state``, ``scope`` and ``refusal``.
+    dicts with ``id``, ``stage``, ``state``, ``scope`` and ``refusal``; an
+    unpublished intake's has ``claims``, whether it expects its exposure's
+    ``exposures`` row, and a reference refused for its coverage
+    (:func:`coverage_refused`) has ``frames``, the ``(expid, sca)`` it was given.
     """
 
     dataset: str
@@ -730,6 +757,18 @@ def snapshot(conn, run: int) -> Snapshot:
                  " AND state = 'published' AND scope->>'dataset' = %s", (d,))}
         jobs = _rows(cur, "SELECT id, stage, state, scope, refusal FROM jobs WHERE run = %s AND stage = ANY(%s)"
                           " ORDER BY id", (run, list(STAGES)))
+        intakes = [j for j in jobs if j["stage"] == "intake" and j["state"] != "published"]
+        refused = {j["id"]: j for j in jobs if coverage_refused(j)}
+        claiming = {r["job"] for r in _rows(
+            cur, "SELECT job FROM job_inputs WHERE job = ANY(%s) AND kind = 'expects' AND product = 'exposures'",
+            ([j["id"] for j in intakes],))} if intakes else set()
+        for j in intakes:
+            j["claims"] = j["id"] in claiming
+        for j in refused.values():
+            j["frames"] = set()
+        for r in (_rows(cur, "SELECT job, key FROM job_inputs WHERE job = ANY(%s) AND kind = 'input'"
+                             " AND product = 'l2files'", (list(refused),)) if refused else ()):
+            refused[r["job"]]["frames"].add((int(r["key"]["expid"]), int(r["key"]["sca"])))
         bound = _rows(cur, "SELECT id, product, key, job FROM official WHERE closed_at IS NULL"
                            " AND job IS NOT NULL AND key->>'dataset' = %s", (d,))
         # A row's stem is the file its intake job read (null for an imported row), which the selection
@@ -1099,18 +1138,24 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
     ``deferred_differences`` counts the rest; no other stage is held by it, and a value under
     1, which would defer every difference for ever, is a ``ValueError``. A job published but refused its binding
     (``refusal`` set) is reported under ``failed`` with a failed one, each with its
-    ``refusal``, and like a failed one holds its key: neither is submitted again.
+    ``refusal``, and like a failed one holds its key: neither is submitted again, but for two.
+    A job :func:`never_submitted` is planned as if its row were not there, except that while an
+    intake it was for is still to be made again, no reference is planned, as while one is pending.
+    A reference refused for its coverage (:func:`coverage_refused`), when it is its field and
+    filter's latest, is planned again once the coverage selection gives it a frame the refused
+    job did not have.
     """
     ids = ids or {}
     d = snap.dataset
     # The selected filters' fids by pipeline name; every filter of the table when none is selected.
     names = selection.filters if selection.filters is not None else {"F" + n[1:] for n in snap.fids}
     fids = {name: _fid(name, snap.fids) for name in names}
+    jobs = [j for j in snap.jobs if not never_submitted(j)]
     run_jobs = defaultdict(list)
-    for job in snap.jobs:
+    for job in jobs:
         run_jobs[job["stage"]].append(job)
     pending = {s: [j for j in run_jobs[s] if j["state"] in PENDING] for s in STAGES}
-    failed = [j for j in snap.jobs if j["state"] == "failed" or (j["state"] == "published" and j.get("refusal"))]
+    failed = [j for j in jobs if j["state"] == "failed" or (j["state"] == "published" and j.get("refusal"))]
     taken = {s: [j for j in run_jobs[s] if j["state"] in ("launched", "running", "failed")
                  or (j["state"] == "published" and j.get("refusal"))] for s in STAGES}
 
@@ -1130,7 +1175,8 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
     admitted = {s: a for s in stems if (a := selection.admits_stem(s)) is not None}
     known = snap.published_stems | {j["scope"]["file"] for j in run_jobs["intake"]}
     new = sorted(s for s in admitted if s not in known)
-    claimed: set = set(snap.exposures) | {int(j["scope"]["expid"]) for j in pending["intake"]}
+    claimed: set = set(snap.exposures) | {int(j["scope"]["expid"]) for j in pending["intake"]
+                                             if j.get("claims", True)}
 
     # PSF: per (filter, SCA) of the new stems without an official science row, one job; its stems wait.
     served = set()
@@ -1172,7 +1218,8 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
 
     selected = {k: v for k, v in snap.l2.items()
                 if selection.admits_row(v.get("stem"), k[1], k[2], set(fids.values()), v["program"], v["mjdobs"])}
-    intake_pending = bool(pending["intake"])
+    owed = {j["scope"]["file"] for j in snap.jobs if j["stage"] == "intake" and never_submitted(j)}.intersection(new)
+    intake_pending = bool(pending["intake"] or owed)
     bound = snap.settings["reference"]["selection"].get("before_mjd")
     after = {k: v for k, v in selected.items() if bound is None or v["mjdobs"] >= float(bound)}
 
@@ -1197,7 +1244,12 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
     if mode not in coverage.SELECTION_TYPES:
         raise ValueError(f"[reference.selection] selection_type {mode!r} is not one of {coverage.SELECTION_TYPES}")
     min_frames = int(chosen["min_frames"])
-    held_refs = {(int(j["scope"]["field"]), int(j["scope"]["fid"])) for j in taken["reference"]}
+    latest = {(int(j["scope"]["field"]), int(j["scope"]["fid"])): j
+              for j in sorted(taken["reference"], key=lambda j: j["id"])}
+    # (field, fid) -> the frames its latest reference job, refused for its coverage, was given.
+    refused = {need: j["frames"] for need, j in latest.items()
+               if mode == "coverage" and coverage_refused(j) and "frames" in j}
+    held_refs = set(latest) - set(refused)
     scope_sca = {}                              # (field, fid) -> the first SCA of the rows it serves
     for (_, sca, fid), row in after.items():
         scope_sca[row["field"], fid] = min(sca, scope_sca.get((row["field"], fid), sca))
@@ -1225,6 +1277,8 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
         for (field, fid), rows in sorted(frames.items()):
             if (field, fid) in snap.refs or (field, fid) in held_refs:
                 continue
+            if (field, fid) in refused and {(e, s) for e, s, _ in rows} <= refused[field, fid]:
+                continue                        # it would be refused again; none chosen (short again) is no new frame
             if (field, fid) in held_why:
                 held.append({"field": field, "fid": fid, "reason": held_why[field, fid]})
                 continue
