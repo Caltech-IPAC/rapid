@@ -46,9 +46,9 @@ One pass
    ``approved_for`` is a later card). Each admitted arrival is a row of ``admissions`` with its
    ``admitted_at``.
 3. Submit: the planner's pass over every admitted file set, its stems the record's ``file_set``,
-   on the label's job definition, with nothing rerun: a failed job holds only what depends on it,
-   and is not resubmitted (handing retries to a duty is a later card), save the two the planner
-   plans again: a job never submitted and a reference refused for its coverage. At most
+   on the label's job definition: a failed job holds only what depends on it and is not planned
+   again, save the two the planner plans again: a job never submitted and a reference refused for
+   its coverage. Then, in the room left, the failed jobs owed another try ("A failed job"). At most
    ``max_outstanding`` jobs of the run are launched or running after the pass: the planner's own
    per-pass limit (``[batch] max_submissions_per_pass``, ``plan``'s ``max_submissions``) is
    lowered to the remainder, every stage counted, the next stages of earlier admissions included.
@@ -71,6 +71,20 @@ reference waits and is not failed. A reference once official is never rebuilt by
 
 A reference refused for its coverage (the coadd measured short of what the estimate allowed) is
 planned again once the rule gives it a frame the refused job did not have, and not before.
+
+A failed job
+------------
+(keep-current-retry, 2026-12-22.) A job that failed for a passing cause is submitted once more, by the
+pass or by a person's ``rapidpipe vpo retry RUN`` (:func:`retry`), whichever comes first: the same row on
+the label's own job definition, its output a new attempt's. A passing cause (:data:`PASSING`) is one that
+has been seen to pass: a read from S3 that broke off, or a container that died without recording why.
+Every other cause is a person's to read first, and is not retried. One rule serves both
+(:func:`_retry`): the job is what an admitted, unfinished image waits on; that image is still marked
+``process`` or approved; its run is not stopped; it has had no try beyond its first
+(``attempts.tries``: one Batch took, one it refused and one that cannot be told count alike, whoever
+asked); Batch has ended its last submission; and there is room under the lane's ceiling, new work
+first. A person who names a job goes past the cause and the count, and past nothing else. A pass
+reports ``retried``, each with its ``cause`` and earlier ``tries``.
 
 A pass that was cut off
 -----------------------
@@ -140,16 +154,18 @@ a later card; until then nothing is admitted at its own run. ``did["candidate"]`
 ``did``: ``label``, ``run``, ``setup`` (what is awaited, empty when ready), ``admitted`` (this
 pass), ``submitted`` (by stage), ``outstanding`` (jobs launched or running after it) and
 ``room``, ``recovered`` (when a cut-off pass left jobs), ``states`` (images by state),
-``failed_on`` (failed images, by whether their own job or their reference failed),
+``retried``, ``failed_on`` (failed images, by whether their own job or their reference failed),
+``not_retried`` (failed images nothing will retry),
 ``references`` (official, held, refused, failed), ``hours`` (first sight to
 finished products, admission to finished products and first sight to admission, each as
 ``n``, ``p50``, ``p90`` and ``max`` over finished images), ``backlog`` and ``oldest_hours``.
 
 The backlog figure
 ------------------
-``backlog`` is the number of arrivals eligible at the current label and not finished: admitted
-or not, waiting, working and failed alike. ``oldest_hours`` is the oldest one's age from its
-first sight. With no current label, every arrival marked process.
+``backlog`` is the number of arrivals eligible at the current label, not finished and still to be
+worked: admitted or not, waiting, working, or failed and owed another try. A failed image nothing
+will retry is in ``not_retried`` instead, a person's to read. ``oldest_hours`` is the age of the
+backlog's oldest from its first sight. With no current label, every arrival marked process.
 """
 
 from __future__ import annotations
@@ -158,11 +174,13 @@ import contextlib
 import datetime
 import json
 import os
+import re
 import tempfile
 import tomllib
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+from rapidpipe.products.storage import BROKEN_READ_NAMES
 from rapidpipe.vpo.store import Store
 
 SETTINGS = Path(__file__).resolve().parents[1] / "settings" / "vpo-products.toml"
@@ -173,6 +191,11 @@ PENDING = ("launched", "running")
 ON_REFERENCE = "reference job "
 #: The start of the ``refusal`` of a job whose submission cannot be told either way; it is not planned again.
 UNKNOWN = "SubmissionUnknown: "
+#: The ``refusal`` of a job that failed for a passing cause: a broken read from S3, whatever its exit
+#: code, or a container that ended without recording itself (``loop.reconcile``'s reason).
+PASSING = re.compile(rf"(?:{'|'.join(BROKEN_READ_NAMES)}): |Batch ")
+#: How many times a job that failed for a passing cause is submitted beyond its first.
+EXTRA_TRIES = 1
 #: How old a row must be, and may be, for Batch's not listing its job to show there was none, in
 #: seconds: Batch documents no delay before a job is listed, and keeps an ended one at least 7 days.
 LISTED = (120, 7 * 86400)
@@ -224,7 +247,8 @@ def choose(rows: list[dict], admitted: set[tuple], label: str, bound: int) -> li
 
 
 def states(admitted: list[str], jobs: list[dict], l2: dict, refs: dict, held: dict) -> dict[str, tuple]:
-    """Each admitted file set's ``(state, reason, finished_at)``.
+    """Each admitted file set's ``(state, reason, finished_at, job)``, ``job`` the failed job a
+    ``failed`` one waits on, else None.
 
     ``jobs`` are the run's (``id``, ``stage``, ``state``, ``scope``, ``refusal``, ``ended``);
     ``l2`` the dataset's official L2 rows by the stem their intake read, each ``(key, field)``
@@ -246,35 +270,35 @@ def states(admitted: list[str], jobs: list[dict], l2: dict, refs: dict, held: di
         return job["state"] == "failed" or (job["state"] == "published" and bool(job.get("refusal")))
 
     def failed(job: dict) -> tuple:
-        return "failed", f"{job['stage']} job {job['id']}: {job.get('refusal') or 'failed'}", None
+        return "failed", f"{job['stage']} job {job['id']}: {job.get('refusal') or 'failed'}", None, job["id"]
 
     out = {}
     for stem in admitted:
         intake = latest.get(("intake", stem))
         if intake is None:
-            out[stem] = ("admitted", "not yet taken in", None)
+            out[stem] = ("admitted", "not yet taken in", None, None)
             continue
         if bad(intake):
             out[stem] = failed(intake)
             continue
         if intake["state"] != "published" or stem not in l2:
-            out[stem] = ("working", f"intake job {intake['id']} {intake['state']}", None)
+            out[stem] = ("working", f"intake job {intake['id']} {intake['state']}", None, None)
             continue
         key, field = l2[stem]
         packet, difference = latest.get(("packet", key)), latest.get(("difference", key))
         if packet is not None and packet["state"] == "published" and not packet.get("refusal"):
-            out[stem] = ("finished", None, packet["ended"])
+            out[stem] = ("finished", None, packet["ended"], None)
         elif packet is not None and bad(packet):
             out[stem] = failed(packet)
         elif packet is not None:
-            out[stem] = ("working", f"packet job {packet['id']} {packet['state']}", None)
+            out[stem] = ("working", f"packet job {packet['id']} {packet['state']}", None, None)
         elif difference is not None and bad(difference):
             out[stem] = failed(difference)
         elif difference is not None:
             out[stem] = ("working", f"difference job {difference['id']} {difference['state']}"
-                         + ("; its packet job next" if difference["state"] == "published" else ""), None)
+                         + ("; its packet job next" if difference["state"] == "published" else ""), None, None)
         elif (field, key[2]) in refs:
-            out[stem] = ("working", f"reference of field {field} official; its difference job next", None)
+            out[stem] = ("working", f"reference of field {field} official; its difference job next", None, None)
         else:
             reference = latest.get(("reference", (field, key[2])))
             if reference is not None and coverage_refused(reference):
@@ -282,7 +306,7 @@ def states(admitted: list[str], jobs: list[dict], l2: dict, refs: dict, held: di
                        f" ({reference['refusal']}): planned again once the reference rule gives it a frame it did not have")
             elif reference is not None and bad(reference):
                 out[stem] = ("failed", f"{ON_REFERENCE}{reference['id']} of field {field} filter {key[2]}:"
-                             f" {reference.get('refusal') or 'failed'}", None)
+                             f" {reference.get('refusal') or 'failed'}", None, reference["id"])
                 continue
             elif (field, key[2]) in held:
                 why = f"held by the planner: {held[field, key[2]]}"
@@ -290,7 +314,7 @@ def states(admitted: list[str], jobs: list[dict], l2: dict, refs: dict, held: di
                 why = f"reference job {reference['id']} {reference['state']}"
             else:
                 why = "no reference yet: planned once no intake of the run is pending"
-            out[stem] = ("waiting", f"field {field} filter {key[2]}: {why}", None)
+            out[stem] = ("waiting", f"field {field} filter {key[2]}: {why}", None, None)
     return out
 
 
@@ -304,19 +328,23 @@ def _spread(values: list[float]) -> dict:
     return {"n": len(v), "p50": at(0.5), "p90": at(0.9), "max": round(v[-1], 2)}
 
 
-def figures(rows: list[dict], now: datetime.datetime) -> dict:
-    """``states``, ``failed_on`` (the failed ones, by whose job failed), ``hours``, ``backlog`` and
-    ``oldest_hours`` from the eligible arrivals, each with ``first_seen`` and, once admitted,
-    ``admitted_at``, ``state``, ``reason`` and ``finished_at``."""
+def figures(rows: list[dict], now: datetime.datetime, owed: frozenset[str] = frozenset()) -> dict:
+    """``states``, ``failed_on`` (the failed ones, by whose job failed), ``not_retried`` (the failed
+    ones not in ``owed``, the file sets whose failed job is still to be tried again), ``hours``,
+    ``backlog`` and ``oldest_hours`` from the eligible arrivals, each with ``first_seen`` and, once
+    admitted, ``admitted_at``, ``state``, ``reason`` and ``finished_at``."""
     def h(a, b):
         return (a - b).total_seconds() / 3600
     done = [r for r in rows if r.get("state") == "finished" and r.get("finished_at")]
-    left = [r for r in rows if r.get("state") != "finished"]
+    def lost(row):
+        return row.get("state") == "failed" and row["file_set"] not in owed
+    left = [r for r in rows if r.get("state") != "finished" and not lost(r)]
     counts = {s: sum(1 for r in rows if r.get("state") == s) for s in STATES}
     counts["not admitted"] = sum(1 for r in rows if r.get("state") is None)
     on_reference = sum(1 for r in rows if r.get("state") == "failed" and (r.get("reason") or "").startswith(ON_REFERENCE))
     return {"states": counts,
             "failed_on": {"own job": counts["failed"] - on_reference, "reference": on_reference},
+            "not_retried": sum(map(lost, rows)),
             "hours": {"sight_to_products": _spread([h(r["finished_at"], r["first_seen"]) for r in done]),
                       "admission_to_products": _spread([h(r["finished_at"], r["admitted_at"]) for r in done]),
                       "sight_to_admission": _spread([h(r["admitted_at"], r["first_seen"]) for r in rows
@@ -403,16 +431,63 @@ def _lane(record: Any, planner: Any, version: dict, key: str, rules: tuple, boun
     did["submitted"] = counts.get("submitted", {})
     did["outstanding"] = outstanding + sum(did["submitted"].values())
     did["room"] = room
+    found = planner.states(version, stems, counts.get("held", []))
+    did["retried"], left = _retry(planner, version, key, rows, found, room - sum(did["submitted"].values()), dry)
+    did["outstanding"] += len(did["retried"])
+    owed = frozenset(f for f, v in found.items() if v[3] in left["owed"])
     if not dry:
-        found = planner.states(version, stems, counts.get("held", []))
-        record.update(key, found, now)
+        if did["retried"]:
+            found = planner.states(version, stems, counts.get("held", []))
+        record.update(key, {f: v[:3] for f, v in found.items()}, now)
         rows = record.eligible(key, rules)
         did["references"] = planner.references(version, counts.get("held", []))
         did["failed"] = sorted({v[1] for v in found.values() if v[0] == "failed"})[:5]
     else:
         for r in new:
             r["admitted_at"], r["state"] = now, "admitted"
-    return {**did, **figures(rows, now)}
+    return {**did, **figures(rows, now, owed)}
+
+
+def _retry(planner: Any, version: dict, key: str, rows: list[dict], found: dict[str, tuple], room: int, dry: bool,
+           named: list[int] | None = None) -> tuple[list[dict], dict]:
+    """Submit again the failed jobs of ``version``'s run that are owed it, at most ``room``, or
+    those of ``named``: see the module's text, "A failed job". ``rows`` are the lane's arrivals under
+    ``key`` and ``found`` their states. Returns those submitted (those that would be, with ``dry``)
+    and the rest as ``{"owed": ids still to be tried, "why": {id: the reason not}}``."""
+    waiting: dict[int, set[str]] = {}
+    for stem, state in found.items():
+        if state[3] is not None:
+            waiting.setdefault(state[3], set()).add(stem)
+    wanted = {r["file_set"] for r in rows if r["mark"] == "process" or key in (r.get("approved_for") or [])}
+    done, why, owed = [], {}, set()
+    jobs = planner.job_rows(version, sorted(waiting) if named is None else named)
+    asked = [j["job"] for j in jobs if j["state"] == "failed" and (named or j["exit_code"] == 75 or PASSING.match(j["cause"]))]
+    active = planner.active(version, asked) if asked else set()
+    for job in jobs:
+        n = job["job"]
+        if job["stopped"]:
+            why[n] = "its run is stopped"
+        elif job["state"] != "failed":
+            why[n] = f"it is {job['state']}, not failed"
+        elif n not in waiting:
+            why[n] = "no unfinished image waits on it"
+        elif not waiting[n] & wanted:
+            why[n] = "its image is no longer marked process"
+        elif n in active:                       # Batch's own repeat of an exit 75, or an end not yet known
+            why[n] = "Batch has not ended it"
+            owed.add(n)
+        elif named is None and not PASSING.match(job["cause"]):
+            why[n] = "its cause is not a passing one"
+        elif named is None and job["tries"] >= EXTRA_TRIES:
+            why[n] = "it has had its other try"
+        elif len(done) >= room:
+            why[n] = "no room under the ceiling on outstanding jobs"
+            owed.add(n)
+        elif dry or planner.resubmit(version, n, job["stage"]):
+            done.append({k: job[k] for k in ("job", "stage", "cause", "tries")})
+        else:
+            why[n] = "it is no longer failed"
+    return done, {"owed": owed, "why": why}
 
 
 # --- the record's tables ------------------------------------------------------------------------
@@ -670,19 +745,16 @@ class Pipeline:
             batch_id, queue, submitted, refusal = None, None, None, None
             if stage == "import" and here:       # run in the pass's own process, which is gone; publication is one commit
                 verdict, refusal = "never_submitted", "the import was cut off with its pass before it published anything"
-            elif entries:                       # its container started, and recorded itself
-                verdict, batch_id = "found", max(entries, key=lambda b: entries[b].get("started") or "")
+            elif own := {b: e for b, e in entries.items() if "retried" not in e}:   # its container started, and recorded itself
+                verdict, batch_id = "found", max(own, key=lambda b: own[b].get("started") or "")
+            elif state == "failed":             # a retry Batch refused: there is no job to name
+                continue
             elif state == "running":            # a person's own `job local`: no submission to tell of
                 continue
             elif age < LISTED[0]:
                 verdict = "too_new"
             else:
-                settings = settings or load_settings()
-                given = {**launch.job_environment(version["settings"]), **self.database}
-                spot = launch.spot(version["settings"])
-                queues = [self._name(settings["queue"]), *([spot["queue"]] if spot else [])]
-                held, sure = launch.find(job, stage, launched, queues=queues, database=given.get("PGDATABASE"),
-                                         client=self.batch)
+                held, sure = self._find(version, job, stage, launched, settings)
                 if held:
                     verdict, batch_id, queue = "found", held["jobId"], held["jobQueue"].rsplit("/", 1)[-1]
                     submitted = datetime.datetime.fromtimestamp(held["createdAt"] / 1000, datetime.timezone.utc)
@@ -709,6 +781,64 @@ class Pipeline:
                                     ((loop.NEVER_SUBMITTED if verdict == "never_submitted" else UNKNOWN) + refusal, job, state))
                 conn.commit()
         return did
+
+    def _find(self, version: dict, job: int, stage: str, launched: datetime.datetime,
+              settings: dict | None = None) -> tuple[dict | None, bool]:
+        """The Batch job of a row that names none (:func:`rapidpipe.launch.find`)."""
+        from rapidpipe import launch
+        given = {**launch.job_environment(version["settings"]), **self.database}
+        spot = launch.spot(version["settings"])
+        queues = [self._name((settings or load_settings())["queue"]), *([spot["queue"]] if spot else [])]
+        return launch.find(job, stage, launched, queues=queues, database=given.get("PGDATABASE"), client=self.batch)
+
+    def job_rows(self, version: dict, ids: list[int]) -> list[dict]:
+        """The run's jobs of ``ids``, in order: ``job``, ``stage``, ``state``, ``cause`` (its refusal),
+        ``exit_code``, ``tries`` (``attempts.tries``) and whether the run is ``stopped``."""
+        from rapidpipe.foundation import attempts
+        with self.connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT j.id, j.stage, j.state, coalesce(j.refusal, ''), j.exit_code, j.attempts,"
+                        " r.stopped IS NOT NULL"
+                        " FROM jobs j JOIN runs r ON r.id = j.run WHERE j.run = %s AND j.id = ANY(%s) ORDER BY j.id",
+                        (version["run"], ids))
+            rows = cur.fetchall()
+            conn.commit()
+        return [{"job": job, "stage": stage, "state": state, "cause": cause, "exit_code": code,
+                 "tries": attempts.tries(entries), "stopped": stopped}
+                for job, stage, state, cause, code, entries, stopped in rows]
+
+    def active(self, version: dict, ids: list[int]) -> set[int]:
+        """Of the run's jobs ``ids``, those Batch has not ended, or cannot be told of; one it no longer
+        describes has ended."""
+        from rapidpipe.foundation.loop import BATCH_ACTIVE
+        with self.connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT id, stage, launched, batch_job_id FROM jobs WHERE run = %s AND id = ANY(%s)", (version["run"], ids))
+            rows = cur.fetchall()
+            conn.commit()
+        named = {r[3]: r[0] for r in rows if r[3]}
+        out, batch_ids = set(), list(named)
+        for i in range(0, len(batch_ids), 100):
+            out |= {named[b["jobId"]] for b in self.batch.describe_jobs(jobs=batch_ids[i:i + 100])["jobs"]
+                    if b["status"] in BATCH_ACTIVE}
+        for job, stage, launched, batch_id in rows:
+            if not batch_id:                    # its last submission was refused, or its answer never came
+                held, sure = self._find(version, job, stage, launched)
+                if not sure or (held and held["status"] in BATCH_ACTIVE):
+                    out.add(job)
+        return out
+
+    def resubmit(self, version: dict, job: int, stage: str) -> bool:
+        """Submit a failed job's own row once more (``attempts.claim``, then ``launch.submit``); False
+        when the row is no longer failed."""
+        from rapidpipe.foundation import attempts, loop
+        settings = load_settings()
+        with self.connect() as conn:
+            with conn.cursor() as cur:
+                claimed = attempts.claim(cur, job)
+            conn.commit()                       # recorded before Batch is asked
+            if claimed:
+                self._launch(conn, version, settings, self.outputs_root(settings, version), job, stage,
+                             name_suffix=loop.RERUN_SUFFIX)
+        return claimed
 
     def awaiting_intake(self, version: dict, stems: list[str]) -> list[str]:
         """Of ``stems``, those with no intake job of the run yet or one in Batch; one never submitted is none."""
@@ -808,16 +938,22 @@ class Pipeline:
         return waits
 
     def _submit(self, version: dict, settings: dict, root: str, item: dict) -> int:
-        from rapidpipe import foundation, launch
+        from rapidpipe import foundation
         with self.connect() as conn:
             job = foundation.create_job(conn, version["run"], item["stage"], item["scope"], item["inputs"], item["expects"])
-            launch.submit(job, item["stage"], job_definition=version["job_definition"], conn=conn,
-                          memory_mib=launch.memory_mib(version["settings"], item["stage"]),
-                          vcpus=launch.vcpus(version["settings"], item["stage"]),
-                          environment_extra={**launch.job_environment(version["settings"]), **self.database},
-                          queue=item.get("queue") or self._name(settings["queue"]), one_attempt="queue" in item,
-                          client=self.batch, outputs_root=root)
+            self._launch(conn, version, settings, root, job, item["stage"], item.get("queue"))
         return job
+
+    def _launch(self, conn: Any, version: dict, settings: dict, root: str, job: int, stage: str,
+                spot: str | None = None, name_suffix: str = "") -> None:
+        """A job's submission as the label's: its definition, resources, environment and database; one
+        attempt on the queue ``spot`` when given, else the prompt queue."""
+        from rapidpipe import launch
+        launch.submit(job, stage, job_definition=version["job_definition"], conn=conn,
+                      memory_mib=launch.memory_mib(version["settings"], stage), vcpus=launch.vcpus(version["settings"], stage),
+                      environment_extra={**launch.job_environment(version["settings"]), **self.database},
+                      queue=spot or self._name(settings["queue"]), one_attempt=spot is not None,
+                      name_suffix=name_suffix, client=self.batch, outputs_root=root)
 
     def _import_catalogs(self, version: dict, settings: dict, names: list[str]) -> int:
         bucket = self._bucket("pipeline/s3/catalogs-bucket")
@@ -943,6 +1079,32 @@ def make_candidate(record: Any, planner: Any, label: str, why: str, who: str, dr
             "job_definition": made["job_definition"], "image_digest": made["image_digest"]}
 
 
+def retry_run(record: Any, planner: Any, settings: dict, run: int, named: list[int] | None, dry: bool) -> dict:
+    """The failed jobs of ``run`` submitted again as a pass would (:func:`_retry`), or those of
+    ``named``; ``run`` is one a pass works: a label's own, or its load case's."""
+    load = settings.get("load_case")
+    prefix = load["name"] if load else None
+    lanes = []                                  # (version, admissions key, rules, bounds)
+    for version in filter(None, (record.current(), record.candidate())):
+        lanes.append((version, version["label"], (prefix, False), settings))
+        if load and (lane := planner.lane(version, load, True)):
+            lanes.append((lane, f"{version['label']}/{prefix}", (prefix, True), load))
+    mine = next((lane for lane in lanes if lane[0]["run"] == run), None)
+    if mine is None:
+        raise ValueError(f"run {run} is not one the products duty works: those are {sorted(v['run'] for v, *_ in lanes)}")
+    version, key, rules, bounds = mine
+    unknown = sorted(set(named or []) - {j["job"] for j in planner.job_rows(version, named or [])})
+    if unknown:
+        raise ValueError(f"not jobs of run {run}: {unknown}")
+    rows = record.eligible(key, rules)
+    found = planner.states(version, sorted({r["file_set"] for r in rows if r.get("admitted_at")}), [])
+    busy = sum(planner.outstanding(v) for v, _, _, b in lanes if b is bounds)       # those under one ceiling
+    done, left = _retry(planner, version, key, rows, found, int(bounds["max_outstanding"]) - busy, dry, named)
+    reasons = list(left["why"].values())
+    return {"run": run, "dry": dry, "retried": done, "left": (
+        [{"job": n, "why": w} for n, w in left["why"].items()] if named else {w: reasons.count(w) for w in sorted(set(reasons))})}
+
+
 def _connections(store: Store) -> tuple[dict, Callable, Callable, "Pipeline", str | None]:
     """The settings, the two connection factories (the duties' database, the pipeline's) and the
     planner on them."""
@@ -978,6 +1140,17 @@ def work(store: Store, dry: bool) -> dict:
             for c in (conn, own):
                 c.rollback() if dry else c.commit()
     return json.loads(json.dumps({"database": name or "the duties'", **did}, default=str))
+
+
+def retry(store: Store, run: int, named: list[int] | None, dry: bool) -> dict:
+    """``rapidpipe vpo retry``: :func:`retry_run` on the environment's record, never beside a pass."""
+    settings, duties, pipeline, planner, name = _connections(store)
+    with contextlib.nullcontext(True) if dry else only_pass(pipeline) as mine:
+        if not mine:
+            raise ValueError("a products pass is running: ask again when it has ended")
+        with duties() as conn, pipeline() as own:
+            did = retry_run(Record(conn, own), planner, settings, run, named, dry)
+    return {"database": name or "the duties'", **did}
 
 
 def candidate(store: Store, label: str, why: str, who: str, dry: bool) -> dict:

@@ -147,6 +147,11 @@ def publish_dir(
         s3.upload_file(str(last_path), location.bucket, key)
 
 
+#: A read of an S3 object's body that broke off after the response began, by botocore's class names:
+#: the connection closed or reset (8 packet jobs of 25,400 on 2026-12-21 and 22), or fewer bytes
+#: than the object's length. Nothing below the stage repeats it.
+BROKEN_READ_NAMES = ("ResponseStreamingError", "IncompleteReadError")
+
 #: Recognised as network-shaped: a fetch or publish is retryable when the
 #: exception's class name ends with one of these, checked by name (suffix,
 #: not exact match, so a test's stand-in class such as
@@ -161,6 +166,7 @@ TRANSIENT_EXCEPTION_NAMES = (
     "ThrottlingException",
     "RequestTimeout",
     "RequestTimeoutException",
+    *BROKEN_READ_NAMES,
 )
 
 #: A ClientError-shaped exception's ``response["Error"]["Code"]`` values

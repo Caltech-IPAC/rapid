@@ -123,7 +123,10 @@ class FakePlanner:
         return {"submitted": {"intake": len(new)}, "held": []}
 
     def states(self, version, stems, held):
-        return {s: ("working", "intake", None) for s in stems}
+        return {s: ("working", "intake", None, None) for s in stems}
+
+    def job_rows(self, version, ids):
+        return []
 
     def references(self, version, held):
         return {"official": 0, "held": 0, "failed": 0}
@@ -182,15 +185,15 @@ def reference(refusal: str, **more) -> dict:
 def test_a_frame_whose_reference_can_still_come_is_waiting_and_a_coverage_refusal_is_named_with_its_frames():
     assert products.states(["a"], [INTAKE], L2, refs={}, held={})["a"][0] == "waiting"
     refused = reference("CommandExit: measured coverage 0.3812 < 0.4", frames={(1, 1), (2, 1), (3, 1)})
-    state, reason, _ = products.states(["a"], [INTAKE, refused], L2, refs={}, held={})["a"]
+    state, reason, *_ = products.states(["a"], [INTAKE, refused], L2, refs={}, held={})["a"]
     assert state == "waiting" and "reference job 2 " in reason and "3 frames" in reason and "0.3812" in reason
 
 
 def test_frames_of_a_reference_failed_for_any_other_cause_are_failed_with_its_refusal_and_counted_apart():
     failed = reference("ToolFailed: awaicgen exited with code 4")
-    state, reason, _ = products.states(["a"], [INTAKE, failed], L2, refs={}, held={})["a"]
+    state, reason, *_ = products.states(["a"], [INTAKE, failed], L2, refs={}, held={})["a"]
     assert state == "failed" and "awaicgen exited with code 4" in reason
-    own, why, _ = products.states(["b"], [{**INTAKE, "scope": {"file": "b"}, "state": "failed", "refusal": "E: x"}],
+    own, why, *_ = products.states(["b"], [{**INTAKE, "scope": {"file": "b"}, "state": "failed", "refusal": "E: x"}],
                                   {}, refs={}, held={})["b"]
     rows = [{**arrival(n), "admitted_at": NOW, "state": s, "reason": r} for n, s, r in (("a", state, reason), ("b", own, why))]
     did = products.figures(rows, NOW)

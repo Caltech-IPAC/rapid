@@ -15,6 +15,7 @@ import contextlib
 
 import psycopg2
 import pytest
+from botocore.exceptions import IncompleteReadError, ResponseStreamingError
 
 from rapidpipe import foundation
 from rapidpipe.cli import main as cli
@@ -94,8 +95,10 @@ def job_run(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("exc", [ClientError("ThrottlingException"), ClientError("SlowDown", 503),
-                                 psycopg2.OperationalError("server closed the connection unexpectedly")],
-                         ids=["throttling", "slowdown", "operational"])
+                                 psycopg2.OperationalError("server closed the connection unexpectedly"),
+                                 ResponseStreamingError(error="Connection broken: IncompleteRead(8 bytes read)"),
+                                 IncompleteReadError(actual_bytes=8, expected_bytes=9)],
+                         ids=["throttling", "slowdown", "operational", "broken stream", "short body"])
 def test_a_transient_failure_exits_75_and_records_75(job_run, exc):
     code, (row_code, refusal) = job_run(exc)
     assert code == row_code == ExitCode.TRANSIENT_FAILURE

@@ -2,7 +2,7 @@
 
 ``jobs.attempts`` is a JSON object keyed by Batch job id, one entry per
 submission of the job (a Batch job may hold Batch's own retries; its entry
-names the last). Four writers add to an entry, each its own fields:
+names the last). Five writers add to an entry, each its own fields:
 
 - the submitter (``rapidpipe.launch.submit``): ``queue``, ``submitted``,
   ``why`` (``first`` or ``rerun``);
@@ -15,7 +15,9 @@ names the last). Four writers add to an entry, each its own fields:
   for one it terminates as a straggler: ``hedged`` and ``status_reason``;
 - a stop of the run (``rapidpipe.foundation.stop``): ``terminated`` and
   ``status_reason`` for each Batch job it asks to end, and the reconcile's
-  fields for each it finds ended.
+  fields for each it finds ended;
+- a retry of the failed job (:func:`claim`): ``refusal``, the failure's cause, which the row
+  loses when the job starts again, and ``retried``, when the retry was asked for.
 
 Times are ISO 8601 UTC strings. :func:`report` reads the entries of a run.
 """
@@ -42,6 +44,29 @@ def record(cur, job_id: int, batch_job_id: str, fields: dict[str, Any]) -> None:
     cur.execute("UPDATE jobs SET attempts = attempts || jsonb_build_object(%s::text,"
                 " coalesce(attempts -> %s, '{}'::jsonb) || %s::jsonb) WHERE id = %s",
                 (batch_job_id, batch_job_id, json.dumps(fields), job_id))
+
+
+def claim(cur, job_id: int) -> bool:
+    """Take a failed job for one more submission, before Batch is asked (on the caller's transaction).
+
+    Whether the row was ``failed`` and is now ``launched``, with no Batch job id until the submission
+    records one. Its last submission's entry keeps the cause and the time, so the retry counts
+    (:func:`tries`) even when Batch refuses it or the process dies before the answer.
+    """
+    cur.execute("UPDATE jobs SET state = 'launched', launched = now(), ended = NULL, exit_code = NULL, refusal = NULL,"
+                " batch_job_id = NULL, attempts = CASE"
+                " WHEN batch_job_id IS NULL THEN attempts ELSE attempts || jsonb_build_object(batch_job_id,"
+                " coalesce(attempts -> batch_job_id, '{}'::jsonb) || jsonb_build_object('refusal', refusal,"
+                " 'retried', %s::text)) END WHERE id = %s AND state = 'failed'", (now(), job_id))
+    return cur.rowcount == 1
+
+
+def tries(entries: dict[str, dict]) -> int:
+    """How many times a job was submitted beyond its first, by its row's ``attempts``: the further
+    submissions Batch took, whoever made them, or the retries asked for (:func:`claim`), which count
+    one Batch refused or one that cannot be told, whichever is more. Batch's own repeats inside a
+    submission are not counted."""
+    return max(len(entries) - 1, sum("retried" in e for e in entries.values()), 0)
 
 
 def _t(text: str | None) -> dt.datetime | None:
