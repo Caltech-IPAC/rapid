@@ -15,6 +15,11 @@ divided by ``gain ** 2`` to DN**2, as `dev`'s difference stage does since
 d5ea8844 (``differenceImageSubs.py``); `dev`'s reference stage still adds
 ``rn ** 2`` in electrons**2 to a DN variance (inert only at gain 1).
 
+Rebuild-only (rapid_docs decision reference-err-uncertainty): a frame
+whose file has an ``ERR`` HDU (DN) takes ``ERR / exptime * scale`` as its
+uncertainty image instead of the simple model, which then serves only
+frames without one.
+
 Commissioning's ``use_nominal_zptmag`` (687c93b2, 8a4a172d) is one
 addition: given the per-filter nominal zero point table, each frame is
 scaled by its filter's nominal ZPTMAG in place of its header ``ZPTMAG``,
@@ -191,6 +196,7 @@ class PreparedFrame:
     flux_scale_factor: float
     zptmag_source: str = "header"
     pixel_area: float = float("nan")   # [deg^2], the A in the scale factor
+    uncertainty_source: str = "model"  # "err": the file's ERR; "model": the simple model
 
 
 def nominal_zptmag_for(nominal_zptmag: Mapping[str, float], filter_name: str | None) -> float:
@@ -233,6 +239,8 @@ def reformat_frame(work_dir: Path, input_filename: str, awaicgen_dict: Mapping[s
     run's ``nominal_pixel_area``), is the ``A`` in the factor; otherwise
     ``A`` is the frame's own WCS pixel area. The factor is ``10 ** (0.4 *
     (zprefimg - ZPTMAG)) * A_mosaic / A`` (module docstring).
+    The uncertainty image is the file's ``ERR`` in DN/s times the factor
+    when the file has an ``ERR`` HDU, else the simple model.
     ``surface_brightness`` false drops ``A_mosaic / A`` and gives `dev`'s
     factor, for a run body stored before ``nominal_pixel_area`` existed
     (whose awaicgen still runs with ``-sf 1``).
@@ -251,6 +259,7 @@ def reformat_frame(work_dir: Path, input_filename: str, awaicgen_dict: Mapping[s
     hdul = fits.open(fname_input)
     hdr = hdul[1].header
     data = hdul[1].data
+    err = np.array(hdul["ERR"].data) if "ERR" in hdul else None
 
     exptime = hdr["EXPTIME"]
 
@@ -298,10 +307,18 @@ def reformat_frame(work_dir: Path, input_filename: str, awaicgen_dict: Mapping[s
     hdr = hdul[0].header
     data = hdul[0].data
 
-    # Ensure data are positive. Read noise is in electrons; /sca_gain**2 converts it to DN variance.
-    pos_data = np.abs(data_norm)
-    data_unc = (np.sqrt(pos_data * exptime / sca_gain + sca_readout_noise ** 2 / sca_gain ** 2) / exptime) \
-        * flux_scale_factor
+    if err is not None:
+        # Rebuild-only: the L2 file's own ERR (DN), in DN/s and scaled as the frame is.
+        uncertainty_source = "err"
+        data_unc = (err / exptime) * flux_scale_factor
+    else:
+        # Ensure data are positive. Read noise is in electrons; /sca_gain**2 converts it to DN variance.
+        uncertainty_source = "model"
+        pos_data = np.abs(data_norm)
+        data_unc = (np.sqrt(pos_data * exptime / sca_gain + sca_readout_noise ** 2 / sca_gain ** 2) / exptime) \
+            * flux_scale_factor
+    logger.info("Uncertainty image of %s: %s", refimage_input_filename,
+                "the file's ERR" if err is not None else "the simple model")
 
     hdu_unc = fits.PrimaryHDU(header=hdr, data=data_unc)
     hdu_list_unc = [hdu_unc]
@@ -316,7 +333,8 @@ def reformat_frame(work_dir: Path, input_filename: str, awaicgen_dict: Mapping[s
         reformatted=fname_output, reformatted_unc=fname_output_unc,
         exptime=float(exptime), jd=float(jd), mjdobs=mjdobs, zprefimg=float(zprefimg),
         zptmag=float(zptmag), flux_scale_factor=float(flux_scale_factor),
-        zptmag_source=zptmag_source, pixel_area=float(pixel_area))
+        zptmag_source=zptmag_source, pixel_area=float(pixel_area),
+        uncertainty_source=uncertainty_source)
 
 
 def write_list_files(work_dir: Path, awaicgen_dict: Mapping[str, Any],
