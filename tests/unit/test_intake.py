@@ -208,7 +208,7 @@ def run_intake(tmp_path: Path, source: Path, stem: str = STEM, *,
                crpix_shift: tuple[float, float] = (0.0, 0.0),
                rederive_wcs: bool = False, program_id: int | str = -1,
                surveys: tuple[int, ...] = (-1, -4), expid: int = EXPID, exposure_ids=None,
-               gw_ghost=(), pixel_area_map: dict | None = None) -> Path:
+               gw_ghost=(), pixel_area_map: dict | None = None, scope: dict | None = None) -> Path:
     prefix = tmp_path / "outputs"
     prefix.mkdir(parents=True)
     settings = {**SETTINGS, "intake": {**SETTINGS["intake"], "source_root": source.as_uri() + "/",
@@ -223,7 +223,7 @@ def run_intake(tmp_path: Path, source: Path, stem: str = STEM, *,
     if expects_exposure:
         expects.append({"kind": "expects", "product": "exposures", "key": {}, "source_job": None,
                         "binding": None})
-    job = JobContext(job=1, run=1, stage="intake", scope={"dataset": "r00342", "file": stem, "expid": expid},
+    job = JobContext(job=1, run=1, stage="intake", scope={"dataset": "r00342", "file": stem, "expid": expid, **(scope or {})},
                      survey="HLWAS", dataset="r00342", settings=settings,
                      inputs=[{"kind": "input", "product": "psfs", "key": {}, "source_job": 9,
                               "binding": None}, *expects],

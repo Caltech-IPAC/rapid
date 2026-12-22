@@ -146,7 +146,7 @@ class Duty:
         w = make_refimage_wcs(ra, dec, n, n, -PIX, PIX, 0.0)
         sky = w.pixel_to_world([-0.5, n - 0.5, n - 0.5, -0.5], [-0.5, -0.5, n - 0.5, n - 0.5])
         field, start = tessellation_field(ra, dec), datetime.datetime(2026, 12, 14)
-        key = {"dataset": DATASET, "expid": scope["expid"], "sca": SCA, "fid": FID}
+        key = {"dataset": scope["dataset"], "expid": scope["expid"], "sca": SCA, "fid": FID}
         row = {"rid": job, **key, "field": field, "hp6": 0, "hp9": 0, "dateobs": start, "mjdobs": 61000.0 + job,
                "exptime": 60.0, "filename": f"{job}.fits", "checksum": "0" * 32, "status": 1, "crval1": ra, "crval2": dec,
                "crpix1": 1.0, "crpix2": 1.0, "cd11": 1e-5, "cd12": 0.0, "cd21": 0.0, "cd22": 1e-5, "ra": ra, "dec": dec,
@@ -154,7 +154,7 @@ class Duty:
                "ra0": ra, "dec0": dec, **{f"ra{i + 1}": float(v) for i, v in enumerate(sky.ra.deg)},
                **{f"dec{i + 1}": float(v) for i, v in enumerate(sky.dec.deg)}}
         self.world.write(job, 1, {"l2files": [row], "exposures": [
-            {"dataset": DATASET, "expid": scope["expid"], "dateobs": start, "exptime": 60.0, "program_id": 342}]})
+            {"dataset": scope["dataset"], "expid": scope["expid"], "dateobs": start, "exptime": 60.0, "program_id": 342}]})
         done = publish(self.world.conn, job, 1, self.world.prefix(job, 1))
         assert done["refusal"] is None
 

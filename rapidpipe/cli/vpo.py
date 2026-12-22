@@ -8,9 +8,13 @@ up to date and prints its recorded state; ``vpo run DUTY [--dry]`` makes one pas
 line; ``vpo pause DUTY --why TEXT`` and ``vpo resume DUTY`` record or lift a pause (a group's name
 stands for its duties). Their store is ``--root`` or ``RAPIDPIPE_VPO_ROOT``, a directory or an
 S3 prefix. ``run`` exits 0 for a pass that is ok, paused or dry and 1 for one that failed.
-``vpo candidate LABEL --why TEXT [--dry]`` makes the candidate version beside the current one, a
-copy of it under a new name, which the ``products`` duty then works (``rapidpipe.vpo.products``,
-"The candidate"); it prints one line of JSON and exits 65 when refused.
+A new version of the processing goes one route (``rapidpipe.vpo.products``, "The candidate"), each
+step with ``--why TEXT`` and ``[--dry]``, one line of JSON, and exit 65 when refused:
+``vpo candidate LABEL [--image production|DIGEST] [--set TABLE.key=value ...]`` makes the candidate
+beside the current version, a copy of it but for what is named; ``vpo approve LABEL [--rule NAME ...]
+[--program N ...] [--file-set NAME ...] [--load-case]`` gives it arrivals, which the ``products`` duty
+then works; ``vpo current LABEL`` makes it the current version and closes the old one; ``vpo retire
+LABEL`` closes it instead.
 ``vpo retry RUN [--job N ...] [--dry]`` submits again the failed jobs of a run the ``products`` duty
 works, by the duty's own rule (``rapidpipe.vpo.products``, "A failed job"), or the jobs named; it prints
 one line of JSON, each job with its cause and earlier tries, and exits 65 when refused.
@@ -88,15 +92,41 @@ def add_parser(subparsers: Any) -> None:
         if verb == "pause":
             sub.add_argument("--why", required=True, help="The reason, recorded with who paused it and when.")
     made = verbs.add_parser(
-        "candidate", help="Make the candidate version beside the current one: its image, settings and calibration under a new label.",
+        "candidate", help="Make the candidate version beside the current one: a copy of it but for the image and settings named.",
         description="Make the candidate processing version: the current label's image, calibration inputs and run "
                     "(revision, settings body and layers, copied to the live run of dataset LABEL) under LABEL, "
-                    "recorded in processing_versions with no current_since. The products duty's next pass works "
-                    "the candidate's load case beside the current label's work. Refused while a candidate exists.")
+                    "but for --image and --set, what differs recorded with it. It is given no work: 'vpo approve' "
+                    "does that. Refused while a candidate exists.")
     made.add_argument("label", help="The new label, a person's name for the version.")
-    made.add_argument("--why", required=True, help="Why the candidate is made, recorded on its label and run.")
-    made.add_argument("--dry", action="store_true", help="Say what would be made and change nothing.")
-    made.add_argument("--root", help="The duties' store (default RAPIDPIPE_VPO_ROOT).")
+    made.add_argument("--image", metavar="IMAGE", help="Another image: 'production', the production definition's, or a digest (sha256:...).")
+    made.add_argument("--set", action="append", default=[], dest="sets", metavar="TABLE.key=value",
+                      help="A setting that differs, its value as TOML writes it; repeat for more.")
+    given = verbs.add_parser(
+        "approve", help="Approve arrivals for the candidate, or ask for its load case.",
+        description="Approve for the candidate LABEL the arrivals of any --rule, any --program and any --file-set given "
+                    "(all three kinds must hold): those marked process, and with --rule first-version later deliveries "
+                    "whose copy is kept, the newest of each file set. The products duty then works them at the "
+                    "candidate's own run, after the current label's work. Refused for the current label, and when a "
+                    "file set has another delivery approved or admitted at the candidate.")
+    given.add_argument("label", help="The candidate's label.")
+    given.add_argument("--rule", action="append", default=[], dest="rules", metavar="NAME", help="Arrivals marked by this rule; repeat for more.")
+    given.add_argument("--program", action="append", default=[], type=int, dest="programs", metavar="N", help="Arrivals of this program; repeat for more.")
+    given.add_argument("--file-set", action="append", default=[], dest="file_sets", metavar="NAME", help="This file set's arrival; repeat for more.")
+    given.add_argument("--load-case", action="store_true", help="Ask for the load case at the candidate, at a run of its own.")
+    moved = verbs.add_parser(
+        "current", help="Make the candidate the current version and close the old one.",
+        description="Move the current marker to the candidate LABEL and close the old label, in one transaction; arrivals "
+                    "then go to LABEL. Refused while a job of the old label is launched or running. --dry says how many "
+                    "images LABEL has not finished, which the next passes work.")
+    moved.add_argument("label", help="The candidate's label.")
+    closed = verbs.add_parser(
+        "retire", help="Close the candidate: it is worked no more, its products and rows kept.",
+        description="Close the candidate LABEL in the record. Refused while a job of it is launched or running.")
+    closed.add_argument("label", help="The candidate's label.")
+    for sub in (made, given, moved, closed):
+        sub.add_argument("--why", required=True, help="The reason, recorded on the label with who and when.")
+        sub.add_argument("--dry", action="store_true", help="Say what would be done and change nothing.")
+        sub.add_argument("--root", help="The duties' store (default RAPIDPIPE_VPO_ROOT).")
     again = verbs.add_parser(
         "retry", help="Submit again the failed jobs of a run that failed for a passing cause, or those named.",
         description="Submit again the failed jobs of RUN, one the products duty works, that failed for a passing "
@@ -184,11 +214,18 @@ def duties(args: argparse.Namespace) -> int:
 
 
 def on_products(args: argparse.Namespace) -> int:
-    """``vpo candidate`` and ``vpo retry``: one line of JSON, what was done (or would be, with ``--dry``)."""
+    """The verbs on the ``products`` duty's record: one line of JSON, what was done (or would be, with ``--dry``)."""
     from rapidpipe.vpo import products
+    who = getpass.getuser()
+    act = {
+        "candidate": lambda r, p, s: products.make_candidate(r, p, args.label, args.why, who, args.dry, args.image, args.sets),
+        "approve": lambda r, p, s: products.approve_arrivals(r, p, s, args.label, args.why, who, args.dry, args.rules,
+                                                             args.programs, args.file_sets, args.load_case),
+        "current": lambda r, p, s: products.move_current(r, p, s, args.label, args.why, who, args.dry),
+        "retire": lambda r, p, s: products.retire_candidate(r, p, s, args.label, args.why, who, args.dry),
+        "retry": lambda r, p, s: products.retry_run(r, p, s, args.run, args.jobs, args.dry)}[args.verb]
     try:
-        made = (products.retry(_store(args), args.run, args.jobs, args.dry) if args.verb == "retry" else
-                products.candidate(_store(args), args.label, args.why, getpass.getuser(), args.dry))
+        made = products.command(_store(args), args.dry, act)
     except ValueError as refused:
         raise CommandExit(int(ExitCode.INPUT_REJECTED), str(refused)) from refused
     print(json.dumps(made, sort_keys=True), flush=True)
@@ -197,7 +234,7 @@ def on_products(args: argparse.Namespace) -> int:
 
 def command(args: argparse.Namespace) -> int:
     verb = getattr(args, "verb", None)
-    if verb in ("candidate", "retry"):
+    if verb in ("candidate", "approve", "current", "retire", "retry"):
         return on_products(args)
     if verb in ("status", "show", "pause", "resume", "due") or (verb == "run" and args.duty):
         return duties(args)

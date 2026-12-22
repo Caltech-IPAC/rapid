@@ -4,7 +4,7 @@ Contracts: a kept copy (the ``fetch`` duty's unmasked conversion) run
 through the stage with a DQ mask and a ghost box makes the products its
 ASDF makes, every plane and card equal but the write-time checksums and
 every row value equal but the output's URL and the gzip's checksum; the
-stage reads the newest kept version of the file set; a file without
+stage reads the kept copy its scope names, else the newest of the file set; a file without
 photometry takes the run's nominal zeropoint, as from its ASDF; and what
 a kept copy cannot redo (a re-derived gWCS, another SIP degree, a mask
 already applied) is refused.
@@ -88,6 +88,14 @@ def test_the_stage_reads_the_newest_kept_version(tmp_path, sources, monkeypatch)
     keep(asdf_root / f"{STEM}_cal.asdf", kept_root, "20270801T000000000")
     manifest = json.loads((run(tmp_path, kept_root, "kept-fits", monkeypatch) / "manifest.json").read_text())
     assert manifest["source"].endswith(f"{STEM}/20270801T000000000.fits.gz")
+
+
+def test_the_stage_reads_the_kept_copy_its_scope_names_and_not_a_newer_one(tmp_path, sources, monkeypatch):
+    asdf_root, kept_root = sources
+    keep(asdf_root / f"{STEM}_cal.asdf", kept_root, "20270801T000000000")
+    named = (kept_root / STEM / "20270701T160000000.fits.gz").as_uri()
+    out = run(tmp_path, kept_root, "kept-fits", monkeypatch, scope={"source": named})
+    assert json.loads((out / "manifest.json").read_text())["source"] == named
 
 
 def test_a_file_without_photometry_takes_the_runs_nominal_zeropoint(tmp_path):

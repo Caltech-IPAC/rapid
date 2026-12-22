@@ -5,7 +5,7 @@
 # duties' store.
 
 # The version the duty makes current on an empty record (keep-current-admit, 2026-12-21). A label
-# is a person's name for one version; another version is a candidate made beside it (a later card).
+# is a person's name for one version; another version is a candidate made beside it (vpo candidate).
 label = "keep-current-1"
 why = "the first version of keep-current: every arrival marked process, at rally-kepler's settings read from the kept FITS"
 dataset = "keep-current"
@@ -36,7 +36,8 @@ max_outstanding = 500
 
 # The load case (keep-current-load, 2026-12-21; the plan's default 13): the arrivals marked process
 # by a rule named "<name>-..." in vpo-arrivals.toml, programs 1043 and 1087, 14,073 frames, run for
-# throughput and cost only and never counted as the label's products of live data. They are
+# throughput and cost only and never counted as the label's products of live data. Worked at a label
+# only where a person asked for it (vpo approve LABEL --load-case), they are
 # admitted at a run of their own for the label (dataset "<name>-<label>", the label run's revision
 # and settings), products under outputs_prefix, admissions under "<label>/<name>"; see
 # rapidpipe.vpo.products, "The load case". Its bounds are its own: admit_per_pass takes the whole
@@ -47,7 +48,7 @@ max_outstanding = 500
 # The room under max_outstanding replaces the load case's run's own max_submissions_per_pass (500,
 # the label's), which bounded its first pass at keep-current-1 to 500 submissions a pass, about 80
 # a minute, with never more than 1,565 jobs outstanding (keep-current-load-finish, 2026-12-21). The
-# candidate's load case shares this ceiling with the current label's.
+# candidate's load case and its approved arrivals share this ceiling with the current label's load case.
 [load_case]
 name = "load-case"
 outputs_prefix = "rapidpipe/load-case"
