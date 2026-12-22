@@ -90,7 +90,7 @@ def test_mjd_to_jd():
 
 
 def _frame(path: Path, data: np.ndarray, *, exptime=140.0, zptmag=26.84, mjd=61679.086,
-           filt="W146", gz=True, pixel_scale=0.11) -> str:
+           filt="W146", gz=True, pixel_scale=0.11, err=None) -> str:
     sci = fits.ImageHDU(data=data, name="SCI")
     sci.header["CTYPE1"], sci.header["CTYPE2"] = "RA---TAN", "DEC--TAN"
     sci.header["CRVAL1"], sci.header["CRVAL2"] = 150.0, 2.0
@@ -101,7 +101,8 @@ def _frame(path: Path, data: np.ndarray, *, exptime=140.0, zptmag=26.84, mjd=616
     sci.header["MJD-OBS"] = mjd
     sci.header["FILTER"] = filt
     raw = path.with_suffix("") if gz else path
-    fits.HDUList([fits.PrimaryHDU(), sci]).writeto(raw)
+    hdus = [fits.PrimaryHDU(), sci] + ([fits.ImageHDU(data=err, name="ERR")] if err is not None else [])
+    fits.HDUList(hdus).writeto(raw)
     if gz:
         path.write_bytes(gzip.compress(raw.read_bytes()))
         raw.unlink()
@@ -137,6 +138,7 @@ def test_reformat_frame_matches_devs_formulas_with_the_read_noise_in_electrons(t
     assert result.flux_scale_factor == scale
     assert result.zprefimg == zp and result.exptime == exptime
     assert result.jd == 61679.086 + 2400000.5
+    assert result.uncertainty_source == "model"  # no ERR HDU
     with fits.open(tmp_path / result.reformatted, checksum=True) as hdul:
         assert len(hdul) == 1
         assert hdul[0].header["BUNIT"] == "DN/s"
@@ -148,6 +150,29 @@ def test_reformat_frame_matches_devs_formulas_with_the_read_noise_in_electrons(t
     # The delivered and unzipped files are gone, as dev removes them.
     assert not (tmp_path / "frame_a.fits").exists()
     assert not (tmp_path / "frame_a.fits.gz").exists()
+
+
+def test_reformat_frame_takes_the_uncertainty_from_err_when_the_file_has_one(tmp_path):
+    """Decision reference-err-uncertainty: ERR (DN) over EXPTIME, times the frame's scale, NaN kept."""
+    rng = np.random.default_rng(2)
+    data = rng.normal(1000.0, 50.0, size=(16, 12)).astype(np.float32)
+    err = rng.uniform(5.0, 40.0, size=data.shape).astype(np.float32)
+    data[5, 6] = err[5, 6] = np.nan  # a pixel intake masked
+    name = _frame(tmp_path / "frame_e.fits.gz", data, err=err)
+
+    result = prep.reformat_frame(tmp_path, name, AWAICGEN, 2.0, 9.4)
+
+    expected_unc = (err / 140.0) * result.flux_scale_factor
+    assert result.uncertainty_source == "err"
+    with fits.open(tmp_path / result.reformatted_unc, checksum=True) as hdul:
+        assert len(hdul) == 1
+        assert hdul[0].header["BUNIT"] == "DN/s"
+        np.testing.assert_array_equal(hdul[0].data, expected_unc)
+        assert np.isnan(hdul[0].data[5, 6])
+        assert np.count_nonzero(np.isnan(hdul[0].data)) == 1
+    # Neither the gain nor the read noise enters: other values give the same image.
+    other = prep.reformat_frame(tmp_path, _frame(tmp_path / "frame_f.fits.gz", data, err=err), AWAICGEN, 1.0, 20.0)
+    np.testing.assert_array_equal(fits.getdata(tmp_path / other.reformatted_unc), expected_unc)
 
 
 def test_reformat_frame_takes_an_unzipped_frame(tmp_path):
