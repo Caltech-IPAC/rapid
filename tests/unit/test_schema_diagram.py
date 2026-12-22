@@ -1,9 +1,10 @@
-"""scripts/schema_diagram.py: it reads every table of schema.sql, and the committed diagram matches it."""
+"""scripts/schema_diagram.py: it reads every table of schema.sql, and the committed dot and svg match it."""
 
 from __future__ import annotations
 
 import importlib.util
 import re
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
@@ -51,6 +52,39 @@ def test_the_committed_dot_matches_schema_sql():
     assert committed == schema_diagram.to_dot(TABLES, PARENTS), (
         "database/schema.dot is stale: run python scripts/schema_diagram.py and commit "
         "database/schema.dot and database/schema.svg")
+
+
+def svg_columns(svg_text: str) -> dict[str, set[str]]:
+    """The texts of each table's node in a rendered diagram, by table name.
+
+    Parameters
+    ----------
+    svg_text : str
+        A ``schema.svg`` as Graphviz writes it.
+
+    Returns
+    -------
+    dict of str to set of str
+        Each node's ``<title>`` (its table) mapped to the stripped texts it draws.
+    """
+    ns = "{http://www.w3.org/2000/svg}"
+    svg = ET.fromstring(svg_text)
+    return {g.find(ns + "title").text: {t.text.strip() for t in g.iter(ns + "text") if t.text}
+            for g in svg.iter(ns + "g") if g.get("class") == "node"}
+
+
+def test_the_committed_svg_draws_every_column_of_schema_sql():
+    drawn = svg_columns((ROOT / "database" / "schema.svg").read_text())
+    missing = {t: [c[0] for c in cols if c[0] not in drawn.get(t, set())] for t, cols in TABLES.items()}
+    assert not {t: m for t, m in missing.items() if m}, (
+        "database/schema.svg is stale: run python scripts/schema_diagram.py and commit it")
+
+
+def test_a_column_missing_from_the_svg_is_found():
+    svg = (ROOT / "database" / "schema.svg").read_text()
+    stale = re.sub(r">gain_eff</text>", "></text>", svg)
+    assert "gain_eff" not in svg_columns(stale)["l2files"]
+    assert "gain_eff" in svg_columns(svg)["l2files"]
 
 
 def test_dot_only_writes_the_dot_beside_out(tmp_path):
