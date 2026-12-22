@@ -69,6 +69,9 @@ class FakeRecord:
             if k == label and f in found:
                 m["state"], m["reason"], m["finished_at"] = found[f]
 
+    def unrecorded(self, urls):
+        return []
+
     def under(self, label):
         return {f for k, f, _ in self.admitted if k == label}
 
@@ -95,8 +98,11 @@ class FakePlanner:
     def copy_version(self, version, label, why, who, dry):
         return {**version, "label": label, "run": None if dry else 17, "why": why}
 
-    def unsettled(self, load):
+    def unsettled(self, load, unrecorded):
         return self.why
+
+    def recover(self, version, dry):
+        return {}
 
     def awaiting_intake(self, version, stems):
         return [s for s in stems if s not in self.taken_in]
@@ -164,14 +170,31 @@ def test_a_paused_duty_does_no_work(tmp_path):
     assert line["state"] == "paused" and calls == []
 
 
-def test_a_frame_with_no_reference_is_recorded_as_waiting_not_failed():
-    intake = {"id": 1, "stage": "intake", "state": "published", "scope": {"file": "a"}, "refusal": None, "ended": None}
-    failed_reference = {"id": 2, "stage": "reference", "state": "failed", "scope": {"field": 9, "fid": 2, "sca": 1},
-                        "refusal": "CommandExit: measured coverage 0.38 < 0.4", "ended": None}
-    l2 = {"a": ((5, 1, 2), 9)}
-    for jobs in ([intake], [intake, failed_reference]):
-        state, reason, _ = products.states(["a"], jobs, l2, refs={}, held={})["a"]
-        assert state == "waiting" and reason
+INTAKE = {"id": 1, "stage": "intake", "state": "published", "scope": {"file": "a"}, "refusal": None, "ended": None}
+L2 = {"a": ((5, 1, 2), 9)}
+
+
+def reference(refusal: str, **more) -> dict:
+    return {"id": 2, "stage": "reference", "state": "failed", "scope": {"field": 9, "fid": 2, "sca": 1},
+            "refusal": refusal, "ended": None, **more}
+
+
+def test_a_frame_whose_reference_can_still_come_is_waiting_and_a_coverage_refusal_is_named_with_its_frames():
+    assert products.states(["a"], [INTAKE], L2, refs={}, held={})["a"][0] == "waiting"
+    refused = reference("CommandExit: measured coverage 0.3812 < 0.4", frames={(1, 1), (2, 1), (3, 1)})
+    state, reason, _ = products.states(["a"], [INTAKE, refused], L2, refs={}, held={})["a"]
+    assert state == "waiting" and "reference job 2 " in reason and "3 frames" in reason and "0.3812" in reason
+
+
+def test_frames_of_a_reference_failed_for_any_other_cause_are_failed_with_its_refusal_and_counted_apart():
+    failed = reference("ToolFailed: awaicgen exited with code 4")
+    state, reason, _ = products.states(["a"], [INTAKE, failed], L2, refs={}, held={})["a"]
+    assert state == "failed" and "awaicgen exited with code 4" in reason
+    own, why, _ = products.states(["b"], [{**INTAKE, "scope": {"file": "b"}, "state": "failed", "refusal": "E: x"}],
+                                  {}, refs={}, held={})["b"]
+    rows = [{**arrival(n), "admitted_at": NOW, "state": s, "reason": r} for n, s, r in (("a", state, reason), ("b", own, why))]
+    did = products.figures(rows, NOW)
+    assert did["states"]["failed"] == 2 and did["failed_on"] == {"own job": 1, "reference": 1}
 
 
 def test_an_empty_record_is_given_its_current_version_by_the_pass_which_goes_on():
@@ -242,20 +265,72 @@ def test_the_load_case_is_admitted_only_once_its_supply_has_settled_and_then_who
     assert did["load_case"]["admitted"] == 30 and did["load_case"]["supply"] == "settled"
 
 
-def test_the_arrivals_duty_settles_the_supply_by_a_pass_after_the_fetch_record_was_written_not_after_a_fetch_pass(tmp_path):
-    import json
-    import os
-    store = Store(str(tmp_path))
-    store.put("tables/fetch.parquet", b"record")
-    written = datetime.datetime(2026, 12, 21, 10, 42, tzinfo=datetime.timezone.utc).timestamp()
-    os.utime(tmp_path / "tables" / "fetch.parquet", (written, written))
-    def passes(arrivals_at):
-        store.put("vpo/arrivals.json", json.dumps({"pause": None, "last": {"at": arrivals_at}}).encode())
-        # a later fetch pass that kept nothing (it writes no record) is not the arrivals duty's to follow
-        store.put("vpo/fetch.json", json.dumps({"pause": None, "last": {"at": "2026-12-21T11:27:10Z", "seconds": 6}}).encode())
-        return products.unseen_by_arrivals(store)
-    assert "has not passed" in passes("2026-12-21T10:25:03Z")
-    assert passes("2026-12-21T11:25:04Z") is None
+class Supply:
+    """The catalogue, the fetch duty's record and the real arrivals pass over them, for one load-case file set."""
+
+    def __init__(self, root):
+        from tests.unit.test_vpo_arrivals import Memory
+        self.store, self.record = Store(str(root / "soc")), Memory()
+        self.store.put("poll/20261220T040337Z.json", b"{}")
+
+    def lists(self, rows: list[tuple[str, str | None]]) -> None:
+        """The catalogue's rows of the file set, each ``(filedate, the kept copy's own date or None)``."""
+        import pandas as pd
+
+        from rapidpipe.vpo import fetch
+        from tests.unit.test_vpo_arrivals import _put, _row
+        listed = [_row("a", filedate, start="2026-10-18T08:35:24") for filedate, _ in rows]
+        _put(self.store, "exposures", listed)
+        fetch.write_record(self.store, {
+            fetch._key("a", r["filedate"], r["productLevel"]): {
+                "fileSetName": "a", "filedate": pd.Timestamp(r["filedate"]).isoformat(), "productLevel": r["productLevel"],
+                "state": "kept", "key": f"l2/a/{own}.fits.gz"} for r, (_, own) in zip(listed, rows) if own})
+
+    def arrivals_pass(self, fails: bool = False) -> None:
+        def work(store, dry):
+            if fails:
+                raise RuntimeError("the database is unreachable")
+            return arrivals.run(store, self.record, arrivals.load_rules(), dry, NOW.replace(tzinfo=None))
+        line = vpo.run_pass(self.store, dataclasses.replace(vpo.DUTIES["arrivals"], work=work))
+        assert line["state"] == ("failed" if fails else "ok")
+
+    def unsettled(self) -> str | None:
+        def unrecorded(urls):
+            return [u for u in urls if u not in set(self.record.frame["kept_url"].dropna())]
+        return products.Pipeline(None, self.store, "test").unsettled(LOAD, unrecorded)
+
+
+def test_the_supply_is_unsettled_while_a_kept_version_is_not_in_the_arrivals_record_failed_pass_or_not(tmp_path):
+    supply = Supply(tmp_path)
+    supply.lists([("2026-10-20T00:00:00", None)])
+    supply.arrivals_pass()
+    assert "to take" in supply.unsettled()
+    supply.lists([("2026-10-20T00:00:00", "20261020")])
+    assert "lacks 1 of its kept copies" in supply.unsettled()               # its last pass worked, before the copy was kept
+    supply.arrivals_pass(fails=True)
+    assert "lacks 1 of its kept copies" in supply.unsettled()
+
+
+def test_the_supply_is_settled_once_the_records_agree_failed_pass_or_not_and_whatever_is_written_after(tmp_path):
+    supply = Supply(tmp_path)
+    supply.lists([("2026-10-20T00:00:00", "20261020")])
+    supply.arrivals_pass()
+    assert supply.unsettled() is None
+    supply.arrivals_pass(fails=True)
+    supply.lists([("2026-10-20T00:00:00", "20261020")])                     # the fetch record written again, later than any pass
+    assert supply.unsettled() is None
+
+
+def test_a_tied_delivery_shares_its_kept_copy_and_a_later_delivery_needs_its_own_in_the_arrivals_record(tmp_path):
+    supply = Supply(tmp_path)
+    tied = [("2026-10-20T00:00:00", "20261020"), ("2026-10-20T00:00:03", "20261020")]
+    supply.lists(tied)
+    supply.arrivals_pass()
+    assert len(supply.record.frame) == 1 and supply.unsettled() is None
+    supply.lists([*tied, ("2026-11-02T00:00:00", "20261102")])
+    assert "20261102" in supply.unsettled()
+    supply.arrivals_pass()
+    assert len(supply.record.frame) == 2 and supply.unsettled() is None
 
 
 def test_while_a_load_case_stem_awaits_its_intake_the_planner_is_given_only_those():

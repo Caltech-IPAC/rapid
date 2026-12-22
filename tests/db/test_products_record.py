@@ -39,6 +39,11 @@ def test_the_record_round_trip(connect):
         (row,) = record.eligible("v1", ("load-case", False))
         assert (row["state"], row["finished_at"], row["admitted_at"]) == ("finished", done, NOW)
         assert products.figures([row], done)["hours"]["sight_to_products"]["p50"] == 6.0
+        with conn.cursor() as cur:
+            cur.execute("UPDATE arrivals SET kept_url = 's3://kept/l2/a/1.fits.gz' WHERE file_set = 'a'")
+        conn.commit()
+        assert record.unrecorded(["s3://kept/l2/a/1.fits.gz", "s3://kept/l2/a/2.fits.gz"]) == ["s3://kept/l2/a/2.fits.gz"]
+        assert record.unrecorded([]) == []
     finally:
         conn.rollback()
         with conn.cursor() as cur:
