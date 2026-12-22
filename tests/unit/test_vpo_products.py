@@ -369,7 +369,7 @@ def test_the_load_case_selections_take_its_frames_and_no_neighbour():
 
     def row(name, program, start, detector="WFI08"):
         return {"fileSetName": name, "program": program, "exposure_start_time": pd.Timestamp(start),
-                "detector": detector, "optical_element": "F146", "pass": 1, "l2": True}
+                "detector": detector, "optical_element": "F146", "exposure_type": "WFI_IMAGE", "pass": 1, "l2": True}
     E = pd.DataFrame([row("a", 1043, "2026-09-28T05:37:27"), row("b", 1043, "2026-09-21T11:19:54"),
                       row("c", 1043, "2026-12-14T22:23:41"), row("d", 1087, "2026-10-10T00:09:51"),
                       row("e", 1087, "2026-10-09T13:54:49"), row("f", 1087, "2026-10-09T12:00:16.47", "WFI15"),

@@ -24,6 +24,17 @@ optical_element = ["F087", "F146"]
 exposure_start_after = "2026-12-23T16:47:00"
 exposure_start_before = "2026-12-25T06:22:00"
 
+# The replay (keep-current-replay, 2026-12-22): the sky images of programs 1400, 1089 and 1042 the
+# SOC made on 2026-12-17, 4,698 first deliveries, switched on together as one delivery and taken by
+# the duties from the archive to finished products. 1400 pass 142 is a survey pass in F158 (2,916).
+# The time bounds stand for the file dates: 1089's next exposure, 19:18:15, was made on 12-18.
+[selections.replay]
+on = true
+program = [1400, 1089, 1042]
+exposure_type = ["WFI_IMAGE"]
+exposure_start_after = "2026-12-17T00:00:00"
+exposure_start_before = "2026-12-17T19:17:00"
+
 # The load case (keep-current-load, 2026-12-21; the plan's default 13): programs 1043 and 1087, the
 # 14,073 frames the data-model rounds ran, kept so the arrivals record can mark them process under
 # the rules named load-case-* (vpo-arrivals.toml). 1043 from 2026-09-28 to 12-06 (11,772, 216 of
