@@ -69,7 +69,8 @@ files, the SOC simulation as `dev`'s converter wrote it (fake sources and
 stem, by the same module: the key and the name are the SOC reader's, the
 observation identifiers the stem's.
 ``kept-fits`` reads the ``fetch`` duty's kept copy of a SOC L2 file
-(:mod:`rapidpipe.vpo.fetch`), the newest under ``<source_root><stem>/``
+(:mod:`rapidpipe.vpo.fetch`): the one the job's scope names (``source``, its URL, which the
+``products`` duty gives), else the newest under ``<source_root><stem>/``
 (each kept version is keyed by the file's own date, so the last key is the
 newest delivery), with the SOC stem and checks: it is the ASDF's own
 conversion with nothing masked, so
@@ -213,7 +214,7 @@ def run(job: JobContext) -> None:
 
     source = settings["source_root"].rstrip("/") + "/" + READERS[reader]["source_key"](stem)
     if reader == "kept-fits":
-        source = newest(source, unsigned=bool(settings["unsigned"]))
+        source = job.scope.get("source") or newest(source, unsigned=bool(settings["unsigned"]))
     asdf_path = get(source, unsigned=bool(settings["unsigned"]))
     lap("fetch")
     area_map = area_source = None

@@ -109,7 +109,7 @@ DUTIES = {d.name: d for d in (
     # 56 s, 1.2 s with nothing to do (keep-current-admit task 1), so it never overlaps itself.
     Duty("products", "plan", "every arrival marked process taken to finished products at the current version of the "
          "processing: admitted from the arrivals record, at most a bound a pass, submitted by the pipeline's own "
-         "planner under a ceiling on outstanding jobs, a job failed for a passing cause submitted once more, each "
+         "planner under a ceiling on outstanding jobs, then the arrivals a person approved for the candidate version, a job failed for a passing cause submitted once more, each "
          "image's state and times in the admissions table", 300,
          products.work,
          "the arrivals eligible at the current version (marked process, or approved for it) still to be worked: "

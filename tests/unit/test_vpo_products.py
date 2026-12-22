@@ -41,6 +41,9 @@ class FakeRecord:
     def labels(self):
         return {v["label"] for v in (self.version, self.next) if v}
 
+    def several_kept(self, file_sets):
+        return set()
+
     def make_candidate(self, version, who):
         self.next = version
         return version
@@ -92,10 +95,11 @@ class FakePlanner:
 
     LANES = {"v1": 8, "v2": 9}            # each label's load-case run
 
-    def lane(self, version, load, dry):
-        return {**version, "run": self.LANES[version["label"]], "stopped": self.stopped}
+    def lane(self, version, load):
+        run = self.LANES.get(version["label"])
+        return run and {**version, "run": run, "stopped": self.stopped}
 
-    def copy_version(self, version, label, why, who, dry):
+    def copy_version(self, version, label, why, who, dry, image=None, sets=()):
         return {**version, "label": label, "run": None if dry else 17, "why": why}
 
     def unsettled(self, load, unrecorded):
@@ -111,9 +115,9 @@ class FakePlanner:
         return self.waits
 
     def outstanding(self, version):
-        return self.load_pending if version["run"] == 8 else self.pending
+        return self.load_pending if version["run"] == 8 else self.pending if version["run"] == 7 else 0
 
-    def submit(self, version, stems, room, max_intake, dry, own_bound=False):
+    def submit(self, version, stems, room, max_intake, dry, own_bound=False, sources=None):
         self.rooms.append(room)
         self.bounds[version["run"]] = (room, own_bound)
         self.asked[version["run"]] = list(stems)
@@ -145,12 +149,14 @@ def test_a_held_arrival_is_never_admitted():
     assert ("held", arrival("held")["delivered"]) not in record.admitted
 
 
-def test_a_later_version_of_a_file_set_is_not_admitted_without_a_recorded_approval():
+def test_of_a_file_sets_deliveries_one_is_admitted_the_approved_one_where_there_is_one_and_never_a_second():
     first, later = arrival("a"), arrival("a", delivered=3, seen=5)
     unapproved = products.choose([first, later], set(), "v1", 10)
     approved = products.choose([first, {**later, "approved_for": ["v1"]}], set(), "v1", 10)
     assert [r["delivered"] for r in unapproved] == [first["delivered"]]
-    assert len(approved) == 2
+    assert [r["delivered"] for r in approved] == [later["delivered"]]
+    for had in (first, later):
+        assert products.choose([first, {**later, "approved_for": ["v1"]}], {("a", had["delivered"])}, "v1", 10) == []
 
 
 def test_a_pass_admits_at_most_its_bound():
@@ -389,6 +395,27 @@ def test_the_load_cases_room_replaces_its_runs_per_pass_limit_and_the_labels_own
     record, planner = FakeRecord([arrival("live"), arrival("load", rule="load-case-1043")], V1), FakePlanner()
     products.run(record, planner, WITH_LOAD, dry=False, now=NOW)
     assert planner.bounds == {7: (SETTINGS["max_outstanding"], False), 8: (LOAD["max_outstanding"], True)}
+
+
+def test_the_load_case_is_counted_and_not_worked_at_a_label_nobody_asked_for_it_at():
+    record, planner = FakeRecord([*V2_LOAD, arrival("live")], dict(CURRENT)), FakePlanner()
+    planner.LANES = {}
+    products.make_candidate(record, planner, "v2", "why", "ben", dry=False)
+    did = products.run(record, planner, WITH_LOAD, dry=False, now=NOW)
+    for part in (did, did["candidate"]):
+        assert part["load_case"]["images"] == 3 and part["load_case"]["not_asked"] == "not asked for at this label"
+    assert {k for k, *_ in record.admitted} == {"v1"} and did["backlog"] == 1
+
+
+def test_a_candidate_is_given_the_approved_alone_after_the_current_labels_work_and_under_the_load_cases_ceiling():
+    record = FakeRecord([arrival("both", approved=("v2",)), arrival("live"), *V2_LOAD], dict(CURRENT))
+    record.next, planner = {"label": "v2", "run": 17}, FakePlanner(load_outstanding=LOAD["max_outstanding"] - 5)
+    did = products.run(record, planner, WITH_LOAD, dry=False, now=NOW)
+    assert record.under("v1") == {"both", "live"} and record.under("v2") == {"both"}
+    assert list(planner.asked) == [7, 8, 17, 9]                              # the order of the pass
+    assert planner.bounds[17] == (LOAD["max_outstanding"] - did["load_case"]["outstanding"], True)
+    assert planner.bounds[9][0] == planner.bounds[17][0] - 1                 # and the candidate's own work counts too
+    assert {"backlog", "oldest_hours", "hours", "states"} <= set(did["candidate"])
 
 
 def test_a_candidate_made_by_one_command_has_the_load_case_admitted_at_its_own_run_while_the_label_admits_live():

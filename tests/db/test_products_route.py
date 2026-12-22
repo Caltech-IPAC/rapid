@@ -1,0 +1,366 @@
+"""The route of a new version of the processing, on the real record (keep-current-route): a candidate
+made, given approved arrivals, worked beside the current label, made current or retired.
+
+The duty, its database and its Batch are :mod:`tests.db.test_products_stuck`'s: real passes, the real
+planner and snapshot. The candidate's dataset is given its science PSF as the duty's imports would.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from rapidpipe.vpo import products
+from rapidpipe.vpo.store import Store
+from tests.db import test_products_stuck as stuck
+from tests.db.proof.fixture import CURRENT
+from tests.db.test_products_stuck import FID, SCA, duty, stem  # noqa: F401 (duty: a fixture)
+
+LOAD = {"name": "load-case", "outputs_prefix": "load", "admit_per_pass": 100, "max_outstanding": 50}
+BOUNDS = {**stuck.BOUNDS, "load_case": LOAD}
+IMAGE = ("d:2", "sha256:" + "b" * 64, "new-revision")
+
+
+class Pipeline(stuck.Pipeline):
+    """The stuck tests' planner, giving any dataset its PSF, and one other image to choose."""
+
+    world = None
+
+    def setup(self, version, filters, dry):
+        key = {"dataset": version["dataset"], "fid": FID, "sca": SCA, "kind": "science"}
+        if not dry and not self.world.rows("SELECT 1 FROM psfs WHERE dataset = %s", (version["dataset"],)):
+            self.world.job(version["run"], "import", {"psf": 1}, {"psfs": [{
+                "psfid": version["run"], **key, "psf_set": None, "filename": "psf.fits", "checksum": "0" * 32, "status": 1}]},
+                expects=[{"product": "psfs", "key": key, "binding": CURRENT}])
+        return []
+
+    def unsettled(self, load, unrecorded):
+        return None
+
+    def _definition(self, settings, digest=None):
+        return IMAGE
+
+
+class Route:
+    """The commands and passes on the duty's database."""
+
+    def __init__(self, duty):  # noqa: F811
+        self.duty, self.record, self.sql = duty, duty.record, duty.sql
+        self.planner = Pipeline(duty.connect, Store("/nonexistent"), "test", batch=duty.batch)
+        self.planner.world = duty.world
+
+    def one_pass(self, bounds: dict = BOUNDS, dry: bool = False) -> dict:
+        return products.run(self.record, self.planner, bounds, dry=dry)
+
+    def candidate(self, label: str = "v2", dry: bool = False, **named) -> dict:
+        return products.make_candidate(self.record, self.planner, label, "a test", "ben", dry, **named)
+
+    def approve(self, *numbers: int, label: str = "v2", dry: bool = False, **by) -> dict:
+        return products.approve_arrivals(self.record, self.planner, BOUNDS, label, "a test", "ben", dry,
+                                         file_sets=[stem(n) for n in numbers], **by)
+
+    def move(self, label: str = "v2", dry: bool = False) -> dict:
+        return products.move_current(self.record, self.planner, BOUNDS, label, "a test", "ben", dry)
+
+    def retire(self, label: str = "v2", dry: bool = False) -> dict:
+        return products.retire_candidate(self.record, self.planner, BOUNDS, label, "a test", "ben", dry)
+
+    def arrive(self, n: int, delivered: str = "2026-12-14", rule: str = "process", mark: str = "process", program: int = 1) -> None:
+        self.sql("INSERT INTO arrivals (file_set, delivered, catalogue_rows, filter, program, first_seen, baseline, kept_url,"
+                 " mark, rule, rule_date, marked_at) VALUES (%s, %s, 1, 'F184', %s, %s::timestamptz + (%s::date - '2026-12-14'::date)"
+                 " * interval '1 day', false, %s, %s, %s, '2026-12-20', now())",
+                 (stem(n), delivered, program, stuck.SEEN, delivered, self.kept(n, delivered), mark, rule))
+
+    def redeliver(self, n: int, delivered: str = "2026-12-18") -> None:
+        self.arrive(n, delivered, products.LATER, "hold")
+
+    @staticmethod
+    def kept(n: int, delivered: str) -> str:
+        return f"s3://kept/l2/{stem(n)}/{delivered.replace('-', '')}.fits.gz"
+
+    def admitted(self, label: str) -> dict[str, str]:
+        """The file sets admitted at a label, each with its delivery."""
+        return {f: f"{d:%Y-%m-%d}" for f, d in self.sql("SELECT file_set, delivered FROM admissions WHERE label = %s", (label,))}
+
+    def intakes(self, label: str) -> list[tuple]:
+        """A label's intake jobs: ``(id, scope)``."""
+        return self.sql("SELECT j.id, j.scope FROM jobs j JOIN processing_versions v ON v.run = j.run"
+                        " WHERE v.label = %s AND j.stage = 'intake' ORDER BY j.id", (label,))
+
+    def labels(self) -> dict[str, str]:
+        return {label: "retired" if retired else "current" if since else "candidate" for label, since, retired in
+                self.sql("SELECT label, current_since, retired_at FROM processing_versions")}
+
+    def end_jobs(self) -> None:
+        for job, *_ in self.sql("SELECT id FROM jobs WHERE state IN ('launched', 'running')"):
+            self.duty.end(job, "ToolFailed: a test")
+
+
+@pytest.fixture()
+def route(duty):  # noqa: F811
+    try:
+        yield Route(duty)
+    finally:
+        duty.world.conn.rollback()
+        duty.sql("DELETE FROM arrivals")
+
+
+def body(route, label: str) -> tuple:
+    ((settings, layers, revision, why),) = route.sql(
+        "SELECT r.settings, r.layers, r.revision, r.why FROM runs r JOIN processing_versions v ON v.run = r.id WHERE v.label = %s", (label,))
+    return settings, layers, revision, why
+
+
+def test_a_candidate_differs_from_the_current_label_by_what_was_named_and_that_is_recorded(route):
+    named = "reference.selection.max_frames=40"
+    route.candidate("same")
+    assert body(route, "same")[:1] == body(route, "v1")[:1] and "differs in: nothing" in body(route, "same")[3]
+    current, same = route.record.current(), route.record.candidate()
+    assert all(same[k] == current[k] for k in ("job_definition", "image_digest", "calibration"))
+    route.retire("same")
+
+    dry = route.candidate("v2", dry=True, image="production", sets=[named])
+    assert dry["run"] is None and "v2" not in route.labels()
+    made = route.candidate("v2", image="production", sets=[named])
+    settings, layers, revision, why = body(route, "v2")
+    was = json.loads(json.dumps(stuck.SETTINGS))
+    was["reference"]["selection"]["max_frames"] = 40
+    assert settings == was and revision == IMAGE[2] and layers["layers"][-1]["sets"] == [named]
+    assert (made["job_definition"], made["image_digest"]) == IMAGE[:2]
+    assert dry["differs"] == made["differs"] and len(made["differs"]) == 2
+    ((recorded,),) = route.sql("SELECT why FROM processing_versions WHERE label = 'v2'")
+    assert all(d in why and d in recorded for d in made["differs"])
+
+
+def test_a_candidate_whose_command_was_cut_off_is_completed_by_the_same_command_and_by_no_other(route, monkeypatch):
+    with monkeypatch.context() as patched:
+        patched.setattr(route.record, "make_candidate", lambda *a: (_ for _ in ()).throw(stuck.Killed()))
+        with pytest.raises(stuck.Killed):
+            route.candidate("v2", image="production")
+    assert "v2" not in route.labels()
+    with pytest.raises(ValueError, match="other settings"):
+        route.candidate("v2")
+    route.candidate("v2", image="production")
+    assert route.labels()["v2"] == "candidate"
+    assert route.sql("SELECT count(*) FROM runs WHERE dataset = 'v2'") == [(1,)]
+
+
+def test_an_approved_arrival_is_admitted_at_the_candidates_run_and_an_unapproved_one_is_not(route):
+    route.arrive(1), route.arrive(2)
+    route.candidate()
+    did = route.one_pass()
+    assert route.admitted("v2") == {} and did["admitted"] == 2 and route.intakes("v2") == []
+    assert route.approve(1, dry=True)["approved"] == 1 and route.one_pass()["candidate"].get("admitted") is None
+    assert route.approve(1) == {"label": "v2", "run": route.record.candidate()["run"], "dry": False, "approved": 1,
+                                "already": 0, "left": {}}
+    did = route.one_pass()["candidate"]
+    assert list(route.admitted("v2")) == [stem(1)] and did["submitted"]["intake"] == 1 and did["backlog"] == 1
+    assert len(route.admitted("v1")) == 2
+    again = route.one_pass()
+    assert stuck.submitted(again) == again["admitted"] == 0
+    assert stuck.submitted(again["candidate"]) == again["candidate"]["admitted"] == 0
+    assert route.approve(1)["already"] == 1
+
+
+def test_approval_is_by_rule_program_and_file_set_together_and_leaves_what_a_rule_holds_or_the_load_case_has(route):
+    route.arrive(1, program=5), route.arrive(2, program=6)
+    route.arrive(3, rule="november-cut", mark="hold", program=5), route.arrive(4, rule="load-case-9", program=5)
+    route.candidate()
+
+    def by(**selection):
+        return products.approve_arrivals(route.record, route.planner, BOUNDS, "v2", "why", "ben", True, **selection)
+    did = by(programs=[5])
+    assert did["approved"] == 1 and sorted(did["left"].values()) == [1, 1] and "held by november-cut" in did["left"]
+    assert by(programs=[5, 6])["approved"] == 2 and by(rules=["process"], programs=[6])["approved"] == 1
+    for nothing in ({}, {"programs": [7]}):
+        with pytest.raises(ValueError):
+            by(**nothing)
+
+
+def test_approval_is_refused_for_the_current_label_and_for_one_that_is_not_the_candidate(route):
+    route.arrive(1)
+    for label in ("v1", "v2"):
+        with pytest.raises(ValueError):
+            route.approve(1, label=label)
+    assert route.sql("SELECT approved_for FROM arrivals") == [([],)]
+
+
+def test_the_approval_cut_between_its_two_databases_has_approved_nothing_and_is_completed_by_running_it_again(route, monkeypatch):
+    route.arrive(1), route.arrive(2)
+    route.candidate()
+    with monkeypatch.context() as patched:
+        patched.setattr(route.record, "approve", lambda *a: (_ for _ in ()).throw(stuck.Killed()))
+        with pytest.raises(stuck.Killed):
+            route.approve(1, 2)
+    route.one_pass()
+    assert route.admitted("v2") == {}
+    assert route.approve(1, 2)["approved"] == 2
+    route.one_pass()
+    assert len(route.admitted("v2")) == 2
+
+
+def test_an_approval_for_a_later_label_leaves_an_earlier_ones_as_it_was(route):
+    route.arrive(1)
+    route.candidate("v2"), route.approve(1), route.retire("v2")
+    route.candidate("v3"), route.approve(1, label="v3")
+    assert route.sql("SELECT approved_for FROM arrivals") == [(["v2", "v3"],)]
+
+
+def test_a_redelivery_approved_is_admitted_once_at_that_delivery_and_its_intake_reads_its_copy(route, monkeypatch):
+    monkeypatch.setenv("RAPID_SOURCE_REVISION", IMAGE[2])
+    route.arrive(1)
+    route.one_pass()
+    route.redeliver(1)
+    assert route.one_pass()["admitted"] == 0
+    route.candidate(image="production")
+    did = products.approve_arrivals(route.record, route.planner, BOUNDS, "v2", "why", "ben", False,
+                                    rules=[products.LATER], file_sets=[stem(1)])
+    assert did["approved"] == 1
+    with pytest.raises(ValueError, match="another delivery"):               # an overlapping approval, before any pass
+        route.approve(1)
+    route.one_pass()
+    assert route.admitted("v2") == {stem(1): "2026-12-18"} and route.admitted("v1") == {stem(1): "2026-12-14"}
+    ((job, scope),) = route.intakes("v2")
+    assert scope["source"] == route.kept(1, "2026-12-18")
+    with pytest.raises(ValueError, match="another delivery"):               # and one after
+        route.approve(1)
+
+    route.end_jobs()
+    route.move()                                                            # the first delivery is still marked process
+    did = route.one_pass()
+    assert did["label"] == "v2" and did["admitted"] == 0 and len(route.intakes("v2")) == 1
+    assert route.admitted("v2") == {stem(1): "2026-12-18"}
+
+
+def test_a_redelivery_approved_and_not_yet_admitted_when_the_marker_moves_is_still_the_one_admitted(route):
+    route.arrive(1)
+    route.redeliver(1)
+    route.candidate()
+    products.approve_arrivals(route.record, route.planner, BOUNDS, "v2", "why", "ben", False, rules=[products.LATER])
+    route.move()
+    route.one_pass()
+    assert route.admitted("v2") == {stem(1): "2026-12-18"}
+
+
+def test_an_image_of_several_copies_is_held_with_the_reason_where_the_labels_image_cannot_be_told_which(route):
+    route.arrive(1), route.arrive(2)
+    route.redeliver(1)
+    did = route.one_pass()
+    ((_, scope),) = route.intakes("v1")
+    assert scope["file"] == stem(2) and "source" not in scope and did["states"]["waiting"] == 1
+    assert route.duty.states()[stem(1)] == ("waiting", products.SEVERAL)
+    assert stuck.submitted(route.one_pass()) == 0
+    route.duty.take_in(route.intakes("v1")[0][0])                           # the rest go on without it
+    assert route.one_pass()["submitted"]["reference"] == 1
+
+
+def test_an_intake_is_not_repeated_where_it_could_read_another_copy_than_the_one_chosen(route):
+    route.arrive(1)
+    route.one_pass()
+    ((job, _),) = route.intakes("v1")
+    route.duty.end(job, "ResponseStreamingError: Connection broken")
+    route.duty.age(job)
+    route.redeliver(1)
+    assert route.one_pass()["retried"] == []
+
+
+def test_the_load_case_is_worked_only_where_a_person_asked_for_it(route):
+    route.arrive(1, rule="load-case-9")
+    route.candidate()
+    did = route.one_pass()
+    assert did["load_case"]["images"] == did["candidate"]["load_case"]["images"] == 1
+    assert did["load_case"]["not_asked"] and route.admitted("v1") == route.admitted("v2") == {}
+
+    def ask(dry):
+        return products.approve_arrivals(route.record, route.planner, BOUNDS, "v2", "why", "ben", dry, load_case=True)["load_case"]
+    assert ask(True) == ask(False) == {"images": 1, "asked_already": False} and ask(False)["asked_already"]
+    did = route.one_pass()
+    assert did["candidate"]["load_case"]["admitted"] == 1 and did["load_case"]["not_asked"]
+    assert list(route.admitted("v2/load-case")) == [stem(1)] and route.admitted("v2") == {}
+
+
+def test_the_marker_moves_in_one_step_leaving_one_current_label_and_new_arrivals_go_to_it(route):
+    route.arrive(1), route.arrive(2)
+    route.candidate()
+    route.approve(1)
+    route.one_pass()
+    route.end_jobs()
+    dry = route.move(dry=True)
+    assert dry["retired"] == "v1" and dry["unfinished"]["backlog"] == 2 and route.labels() == {"v1": "current", "v2": "candidate"}
+    route.move()
+    assert route.labels() == {"v1": "retired", "v2": "current"}
+    assert route.duty.sql("SELECT state FROM admissions WHERE label = 'v1'") == [("failed",), ("failed",)]  # as the jobs ended
+    kept = route.sql("SELECT * FROM admissions WHERE label = 'v1' ORDER BY file_set")
+    route.arrive(3)
+    did = route.one_pass()
+    assert did["label"] == "v2" and did["admitted"] == 2 and "candidate" not in did
+    assert set(route.admitted("v2")) == {stem(1), stem(2), stem(3)}
+    assert route.sql("SELECT * FROM admissions WHERE label = 'v1' ORDER BY file_set") == kept
+    assert len(route.intakes("v1")) == 2
+
+
+def test_the_marker_does_not_move_while_the_old_label_has_a_job_or_when_a_label_is_not_as_read(route):
+    route.arrive(1)
+    route.candidate()
+    route.one_pass()
+    with pytest.raises(ValueError, match="1 jobs"):
+        route.move()
+    route.end_jobs()
+    ((job, _),) = route.intakes("v1")
+    route.duty.batch.of(job)[0]["status"] = "RUNNABLE"                       # Batch is repeating it
+    with pytest.raises(ValueError, match="1 jobs"):
+        route.move()
+    route.duty.batch.of(job)[0]["status"] = "FAILED"
+    with pytest.raises(ValueError):
+        route.record.move("v1", "nobody", "a test")                          # its second statement finds no candidate
+    assert route.labels() == {"v1": "current", "v2": "candidate"}
+
+
+def test_a_retired_candidate_is_worked_no_more_and_its_rows_stay(route):
+    route.arrive(1), route.arrive(2)
+    route.candidate()
+    route.approve(1)
+    route.one_pass()
+    with pytest.raises(ValueError, match="jobs"):
+        route.retire()
+    route.end_jobs()
+    route.retire()
+    assert route.labels() == {"v1": "current", "v2": "retired"}
+    kept, jobs = route.sql("SELECT * FROM admissions WHERE label = 'v2'"), len(route.intakes("v2"))
+    assert kept[0][4] == "failed"                                            # what its last job did is recorded
+    assert "candidate" not in route.one_pass()
+    assert route.sql("SELECT * FROM admissions WHERE label = 'v2'") == kept and len(route.intakes("v2")) == jobs == 1
+
+
+def test_a_candidates_run_may_be_named_to_retry_and_a_stopped_one_holds_up_nothing(route):
+    route.arrive(1)
+    route.candidate()
+    route.approve(1)
+    route.one_pass()
+    run = route.record.candidate()["run"]
+    ((job, _),) = route.intakes("v2")
+    route.duty.end(job, "ResponseStreamingError: Connection broken")
+    done = products.retry_run(route.record, route.planner, BOUNDS, run, None, dry=True)
+    assert [j["job"] for j in done["retried"]] == [job]
+    route.sql("UPDATE runs SET stopped = now(), stopped_by = 'test', stopped_why = 'test' WHERE id = %s", (run,))
+    route.arrive(2)
+    did = route.one_pass()
+    assert did["admitted"] == 1 and did["candidate"]["stopped"] and "submitted" not in did["candidate"]
+
+
+def test_from_an_empty_store_the_first_label_admits_a_candidate_follows_and_an_unchanged_pass_does_nothing(route):
+    first, run = "a-first-label", route.record.current()["run"]
+    route.sql("DELETE FROM processing_versions")
+    route.planner.make = lambda settings: {"label": settings["label"], "run": run, "why": "first", "job_definition": "d:1",
+                                           "image_digest": "sha256:0", "calibration": {}}
+    settings = {**BOUNDS, "label": first}
+    assert route.one_pass(settings)["label"] == first and route.labels() == {first: "current"}
+    route.arrive(1), route.arrive(2, rule="load-case-9")
+    did = route.one_pass(settings)
+    assert did["admitted"] == 1 and did["load_case"]["images"] == 1 and did["load_case"]["run"] is None
+    route.candidate("a-second")
+    did = route.one_pass(settings)
+    assert did["admitted"] == stuck.submitted(did) == 0 and did["candidate"]["run"] and "submitted" not in did["candidate"]
+    assert route.sql("SELECT DISTINCT label FROM admissions") == [(first,)]
+    assert route.sql("SELECT count(*) FROM datasets WHERE name LIKE 'load-case%%'") == [(0,)]

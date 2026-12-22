@@ -33,7 +33,7 @@ report is SQL with no Parquet; ``first_seen``, RAPID's first sight of it (the ca
 ``first_seen``, or the catalogue's first poll for a row of that poll's baseline, when ``baseline``
 is true and no receipt time is known); ``kept_url``, the fetch duty's kept copy of any of its rows,
 or null; the mark (``mark``, ``rule``, ``rule_date``, ``marked_at``); ``approved_for``, the version
-labels a person approved this delivery for, which no command writes yet; ``recorded_at``.
+labels a person approved this delivery for (``rapidpipe vpo approve``); ``recorded_at``.
 
 The mark
 --------
@@ -61,7 +61,7 @@ settings, and each job records its image digest). ``current_since`` set and ``re
 the current marker; ``current_since`` and ``retired_at`` both null is the candidate. At most one of
 each, held by two partial unique indexes. Making a label and moving the marker are people's acts:
 the ``products`` duty makes the first current label, ``rapidpipe vpo candidate`` makes a candidate
-(``rapidpipe.vpo.products``), and no command moves the marker yet.
+and ``rapidpipe vpo current`` moves the marker to it (``rapidpipe.vpo.products``).
 
 What has been made from an arrival under a label is a join: the label's run, its intake job whose
 ``scope->>'file'`` is the file set (and whose ``manifest->>'source'`` is ``kept_url`` when the
