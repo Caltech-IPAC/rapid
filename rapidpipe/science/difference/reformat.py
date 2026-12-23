@@ -15,6 +15,10 @@ times EXPTIME [e- per DN/s] for the DN/s image, and
 :func:`reformat_err_image_as_uncertainty_image` makes the uncertainty image
 from the L2 file's own ``ERR`` instead of the simple model, when intake
 derived an effective gain from it.
+
+A third, :func:`write_dq_flag_image` (rapid_docs decision
+difference-dq-flags), writes the L2 file's ``DQ`` on the same padded grid
+as the flag image every difference-image SExtractor run takes.
 """
 
 from __future__ import annotations
@@ -102,3 +106,40 @@ def reformat_err_image_as_uncertainty_image(input_filename, fname_output_unc) ->
     fits.HDUList([fits.PrimaryHDU(header=hdr, data=padded.astype(np.float32))]).writeto(
         fname_output_unc, overwrite=True, checksum=True)
     return pad_value
+
+
+def write_dq_flag_image(input_filename, fname_output_flags) -> bool:
+    """Write intake's ``DQ`` image as SExtractor's flag image, every bit, on the padded grid.
+
+    The ``DQ`` HDU (roman_datamodels pixel flags, uint32) is padded from
+    4088x4088 to 4089x4089, as the science image is, with one row and one
+    column of 0, and written as int32 holding the same 32 bits with no
+    ``BZERO``: SExtractor ignores ``BZERO``, so the unsigned form would give
+    every pixel bit 31. A file without ``DQ`` gets an all-zero image of the
+    science image's padded shape, since SExtractor asked for ``IMAFLAGS_ISO``
+    without a flag image fails.
+
+    Parameters
+    ----------
+    input_filename : str or pathlib.Path
+        Intake's L2 FITS file, with ``SCI`` (HDU 1) and, when the ASDF had one, ``DQ``.
+    fname_output_flags : str or pathlib.Path
+        The flag image written, int32 with FITS checksums.
+
+    Returns
+    -------
+    has_dq : bool
+        Whether the file had a ``DQ`` HDU; False means the image is all zero.
+    """
+    with fits.open(input_filename) as hdul:
+        has_dq = "DQ" in hdul
+        if has_dq:
+            dq = np.asarray(hdul["DQ"].data).astype(np.uint32)
+        else:
+            dq = np.zeros(hdul[1].data.shape, dtype=np.uint32)
+    padded = np.zeros((dq.shape[0] + 1, dq.shape[1] + 1), dtype=np.uint32)
+    padded[:-1, :-1] = dq
+    hdu = fits.PrimaryHDU(data=padded.view(np.int32))
+    hdu.header["DQSOURCE"] = ("DQ" if has_dq else "none", "L2 DQ HDU the flags are from; none: all zero")
+    fits.HDUList([hdu]).writeto(fname_output_flags, overwrite=True, checksum=True)
+    return has_dq

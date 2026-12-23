@@ -32,7 +32,9 @@ from rapidpipe.science.difference.tools import ToolRunner
 logger = logging.getLogger(__name__)
 
 #: `dev`'s option order. FLAG_IMAGE and FLAG_TYPE are read from the
-#: dictionary but omitted from the command line ("OMIT FLAGS" in `dev`).
+#: dictionary but omitted from the command line ("OMIT FLAGS" in `dev`),
+#: unless FLAG_IMAGE names a file (rebuild-only, rapid_docs decision
+#: difference-dq-flags): then both follow the others.
 _SEXTRACTOR_OPTIONS = (
     "CATALOG_NAME", "CATALOG_TYPE", "PARAMETERS_NAME", "DETECT_TYPE",
     "DETECT_MINAREA", "DETECT_MAXAREA", "THRESH_TYPE", "DETECT_THRESH",
@@ -52,6 +54,9 @@ _SEXTRACTOR_OPTIONS = (
     "INTERP_MAXYLAG", "INTERP_TYPE",
 )
 _READ_BUT_OMITTED = ("FLAG_IMAGE", "FLAG_TYPE")
+
+#: The settings' FLAG_IMAGE value that names no file, as `dev` ships it.
+FLAG_IMAGE_PLACEHOLDER = "fill_in_by_launch_script"
 
 
 def _key(option: str) -> str:
@@ -80,6 +85,10 @@ def build_sextractor_command_line_args(
     for option in _SEXTRACTOR_OPTIONS:
         args.append("-" + option)
         args.append(sextractor_dict[_key(option)])
+    if sextractor_dict[_key("FLAG_IMAGE")] != FLAG_IMAGE_PLACEHOLDER:
+        for option in _READ_BUT_OMITTED:
+            args.append("-" + option)
+            args.append(sextractor_dict[_key(option)])
     logger.info("code_to_execute_args = %s", args)
     return args
 
@@ -174,6 +183,7 @@ def difference_image_catalog(
     override_weight_type_and_filter: bool,
     overrides: Mapping[str, str] | None = None,
     executable: str = "sex",
+    flag_image: str | None = None,
 ) -> int:
     """One `dev` difference-image SExtractor block; returns the source count.
 
@@ -183,7 +193,9 @@ def difference_image_catalog(
     ZOGY/SFFT call, so the naive calls see the configured ones).
     ``overrides`` (`dev`'s ``[SEXTRACTOR_DIFFIMAGE_SFFT]`` or
     ``[SEXTRACTOR_DIFFIMAGE_NAIVE]``, as :func:`detection_overrides` gives
-    them) are laid over last.
+    them) are laid over last. ``flag_image``, the job's DQ flag image, is
+    passed as ``FLAG_IMAGE`` with the table's ``FLAG_TYPE``; the parameter
+    file's ``IMAFLAGS_ISO`` needs one (rapid_docs decision difference-dq-flags).
     """
     params_file = cfg_path + "/rapidSexParamsDiffImage.inp"
     d = dict(sextractor_diffimage_dict)
@@ -198,6 +210,8 @@ def difference_image_catalog(
     d["sextractor_filter_name"] = cfg_path + "/rapidSexDiffImageFilter.conv"
     d["sextractor_starnnw_name"] = cfg_path + "/rapidSexDiffImageStarGalaxyClassifier.nnw"
     d["sextractor_catalog_name"] = catalog_name
+    if flag_image is not None:
+        d["sextractor_flag_image"] = flag_image
     d.update(overrides or {})
     runner.run(build_sextractor_command_line_args(d, executable), cwd=work_dir)
 

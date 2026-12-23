@@ -77,9 +77,11 @@ from rapidpipe.foundation.local import JobContext
 from tests.support.fakedifftools import (
     EXPTIME,
     GAIN_EFF,
+    NAXIS,
     READ_NOISE_EFF,
     SCIENCE_ERR_DN,
     SCIENCE_NAME,
+    TRANSIENT,
     ZPTMAG,
     FakePsfCatalog,
     FakeRbClassifier,
@@ -699,6 +701,59 @@ def test_sfft_and_naive_catalogs_take_their_detection_overrides(tmp_path, files,
         assert option(call, "-FILTER_NAME") == f"{cdf_dir()}/rapidSexDiffImageSfftFilter.conv"
     # dev 8f8ea43f: the negative SFFT catalog is named after its detection image.
     assert option(sfft_runs[1], "-CATALOG_NAME") == "sfftdiffimage_masked_negative.txt"
+
+
+def _difference_catalog_calls(runner):
+    return [c for c in runner.calls if c[0].endswith("sex")
+            and "rapidSexParamsDiffImage.inp" in c[c.index("-PARAMETERS_NAME") + 1]]
+
+
+def test_every_difference_catalog_takes_the_l2_dq_as_its_flag_image(tmp_path, fakes):
+    """Rapid_docs decision difference-dq-flags: one flag image, all six runs, the DQ bits in the catalogs."""
+    runner, _ = fakes
+    dq = np.zeros((NAXIS, NAXIS), dtype=np.uint32)
+    x, y = int(TRANSIENT[0]), int(TRANSIENT[1])
+    dq[y - 1:y + 2, x - 1:x + 2] = np.uint32(1 << 31) | 4     # bit 31 and JUMP_DET under the transient
+    prefix = run_difference(tmp_path, write_epoch(tmp_path / "inputs", dq=dq))
+    calls = _difference_catalog_calls(runner)
+    assert len(calls) == 6                                     # ZOGY, SFFT and naive, both signs
+    flag_image = SCIENCE_NAME.removesuffix(".gz").replace(".fits", "_dqflags.fits")
+    for call in calls:
+        assert call[call.index("-FLAG_IMAGE") + 1] == flag_image
+        assert call[call.index("-FLAG_TYPE") + 1] == "OR"
+    # The other SExtractor runs keep dev's omission.
+    assert all("-FLAG_IMAGE" not in c for c in runner.calls if c[0].endswith("sex") and c not in calls)
+    work = prefix / "diff"
+    assert not (work / flag_image).exists() and not (work / (flag_image + ".gz")).exists()
+    catalog = pq.read_table(work / "sfftdiffimage_masked.parquet").to_pydict()
+    flagged = [(f, n) for f, n, cx, cy in zip(catalog["IMAFLAGS_ISO"], catalog["NIMAFLAGS_ISO"],
+                                             catalog["X_IMAGE"], catalog["Y_IMAGE"])
+               if abs(cx - 1 - x) <= 1 and abs(cy - 1 - y) <= 1]
+    assert flagged == [(2 ** 31 + 4, 1)]
+    assert sum(f != 0 for f in catalog["IMAFLAGS_ISO"]) == 1
+    assert any(line.split()[catalog_column(work / "sfftdiffimage_masked.txt", "IMAFLAGS_ISO")] == "2147483652"
+               for line in (work / "sfftdiffimage_masked.txt").read_text().splitlines()
+               if not line.startswith("#"))
+
+
+def catalog_column(path: Path, name: str) -> int:
+    """The zero-based column of ``name`` in a SExtractor ASCII_HEAD catalog."""
+    for line in path.read_text().splitlines():
+        fields = line.split()
+        if line.startswith("#") and len(fields) > 2 and fields[2] == name:
+            return int(fields[1]) - 1
+    raise KeyError(name)
+
+
+def test_without_dq_the_flag_image_is_all_zero_and_every_catalog_is_made(tmp_path, files, fakes):
+    runner, _ = fakes
+    prefix = run_difference(tmp_path, files)
+    calls = _difference_catalog_calls(runner)
+    assert len(calls) == 6 and all("-FLAG_IMAGE" in c for c in calls)
+    (row,) = read(prefix, "diffimages")
+    assert not row["infobitssci"] & 63                         # no catalog-not-made bit
+    catalog = pq.read_table(prefix / "diff" / "sfftdiffimage_masked.parquet").to_pydict()
+    assert catalog["IMAFLAGS_ISO"] and not any(catalog["IMAFLAGS_ISO"]) and not any(catalog["NIMAFLAGS_ISO"])
 
 
 @pytest.mark.parametrize("differencers", [{}, {"zogy": {"run_zogy": False},
