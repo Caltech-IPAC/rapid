@@ -208,13 +208,16 @@ def run_intake(tmp_path: Path, source: Path, stem: str = STEM, *,
                crpix_shift: tuple[float, float] = (0.0, 0.0),
                rederive_wcs: bool = False, program_id: int | str = -1,
                surveys: tuple[int, ...] = (-1, -4), expid: int = EXPID, exposure_ids=None,
-               gw_ghost=(), pixel_area_map: dict | None = None, scope: dict | None = None) -> Path:
+               gw_ghost=(), pixel_area_map: dict | None = None, scope: dict | None = None,
+               jump_grow: int | None = None) -> Path:
     prefix = tmp_path / "outputs"
     prefix.mkdir(parents=True)
     settings = {**SETTINGS, "intake": {**SETTINGS["intake"], "source_root": source.as_uri() + "/",
                                        "dq_mask_bits": dq_mask_bits, "crpix_shift": list(crpix_shift),
                                        "gw_ghost": list(gw_ghost),
                                        "rederive_wcs": rederive_wcs, "program_id": program_id}}
+    if jump_grow is not None:
+        settings["intake"]["jump_grow"] = jump_grow
     if pixel_area_map is not None:
         settings["pixel_area_map"] = pixel_area_map
     settings["crds_store"] = {"root": (tmp_path / "store").as_uri()}
