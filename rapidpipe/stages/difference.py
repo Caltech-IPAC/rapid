@@ -52,6 +52,16 @@ source, and no image published carries ``GAIN`` or ``RDNOISE``, which
 SExtractor would read as a gain and add the Poisson noise of its weight
 map a second time.
 
+The DQ flags (rebuild-only, rapid_docs decision difference-dq-flags): the
+reformat step writes the L2 file's ``DQ``, every bit, padded to the
+science grid, as ``<sci>_dqflags.fits``
+(:func:`~rapidpipe.science.difference.reformat.write_dq_flag_image`; all
+zero for a file without ``DQ``), and every difference-image SExtractor
+run, both signs of ZOGY, SFFT and naive, takes it as ``FLAG_IMAGE`` with
+``FLAG_TYPE`` OR, where `dev` omits the pair. The catalogs carry
+``IMAFLAGS_ISO`` and ``NIMAFLAGS_ISO``; ``xsources`` stores neither, and
+the flag image is not uploaded.
+
 Scope: ``{"expid", "sca", "fid"}``, the epoch's key without the dataset
 (the run's). Settings: the run's ``[difference]`` table, whose subtables
 are `dev`'s ini sections (``rapidpipe/settings/foundation-thin.toml``).
@@ -761,8 +771,12 @@ def with_catalog_zero_point(settings: dict[str, Any], science_image: Path) -> di
 def _sextractor_catalogs(*, kit: Toolkit, work_dir: Path, settings: dict[str, Any],
                          positive: dict[str, str], negative: dict[str, str], weight_image: str,
                          override_weight_type_and_filter: bool,
-                         overrides: dict[str, str] | None) -> dict[str, int | None]:
+                         overrides: dict[str, str] | None,
+                         flag_image: str | None = None) -> dict[str, int | None]:
     """`dev`'s SExtractor block, positive then negative; the source count per sign.
+
+    ``flag_image``, the job's DQ flag image, is both signs' ``FLAG_IMAGE``
+    (rapid_docs decision difference-dq-flags).
 
     A sign whose SExtractor exits nonzero or writes no catalog counts None, with a
     warning, and the job goes on: its ``infobitssci`` catalog-outcome bit is set
@@ -777,7 +791,7 @@ def _sextractor_catalogs(*, kit: Toolkit, work_dir: Path, settings: dict[str, An
                 detection_image=names["detection"], input_image=names["input"],
                 weight_image=weight_image, catalog_name=names["catalog"],
                 override_weight_type_and_filter=override_weight_type_and_filter,
-                overrides=overrides, executable=paths["sextractor"])
+                overrides=overrides, executable=paths["sextractor"], flag_image=flag_image)
         except (ToolFailed, FileNotFoundError) as exc:
             logger.warning("no SExtractor catalog %s on %s: %s", names["catalog"], names["input"], exc)
             counts[sign] = None
@@ -793,7 +807,8 @@ def _run_catalogs(*, differencer: str, kit: Toolkit, work_dir: Path, settings: d
                   positive: dict[str, str], negative: dict[str, str], weight_image: str,
                   psf_image: str, sky_coords_image: str, psfcat_names: dict[str, str],
                   override_weight_type_and_filter: bool, write_parquet: bool,
-                  overrides: dict[str, str] | None, seed: int | None) -> _Catalogs:
+                  overrides: dict[str, str] | None, seed: int | None,
+                  flag_image: str | None = None) -> _Catalogs:
     """`dev`'s SExtractor then Photutils blocks, positive then negative; ``bits`` the SExtractor outcomes.
 
     ``positive``/``negative`` map ``detection``, ``input`` and ``catalog``
@@ -803,7 +818,7 @@ def _run_catalogs(*, differencer: str, kit: Toolkit, work_dir: Path, settings: d
     result = _Catalogs(sextractor=_sextractor_catalogs(
         kit=kit, work_dir=work_dir, settings=settings, positive=positive, negative=negative,
         weight_image=weight_image, override_weight_type_and_filter=override_weight_type_and_filter,
-        overrides=overrides))
+        overrides=overrides, flag_image=flag_image))
     result.bits = _outcome_bits(differencer, result.sextractor)
     result.files += [names["catalog"] for sign, names in (("positive", positive), ("negative", negative))
                      if result.sextractor[sign] is not None]
@@ -901,6 +916,11 @@ def run(job: JobContext) -> None:
             # The L2 err replaces the simple model wherever the science uncertainty is read.
             reformat.reformat_err_image_as_uncertainty_image(
                 w(science_image_filename), w(reformatted_science_uncert_image_filename))
+        # Rebuild-only: the L2 DQ as every difference-image SExtractor run's flag image, on the
+        # padded grid; all zero without DQ (rapid_docs decision difference-dq-flags).
+        dq_flag_image_filename = science_image_filename.replace(".fits", "_dqflags.fits")
+        if not reformat.write_dq_flag_image(w(science_image_filename), w(dq_flag_image_filename)):
+            logger.info("science image has no DQ: the SExtractor flag image is all zero")
 
     settings = with_catalog_zero_point(settings, w(reformatted_science_image_filename))
 
@@ -1132,13 +1152,14 @@ def run(job: JobContext) -> None:
                 psfcat_names={"catalog": psfcat_table["output_zogy_psfcat_filename"],
                               "finder": psfcat_table["output_zogy_psfcat_finder_filename"],
                               "residual": psfcat_table["output_zogy_psfcat_residual_filename"]},
-                override_weight_type_and_filter=True, write_parquet=True, overrides=None, seed=seed)
+                override_weight_type_and_filter=True, write_parquet=True, overrides=None, seed=seed,
+                flag_image=dq_flag_image_filename)
         zogy_catalogs.files += [filename_diffimage_masked, filename_diffimage_masked_negative,
                                 filename_diffimage_unc_masked, filename_diffpsf,
                                 filename_scorrimage_masked, filename_scorrimage_masked_negative]
     infobits = zogy_catalogs.bits
 
-    common = dict(kit=kit, work_dir=work_dir, settings=settings, seed=seed,
+    common = dict(kit=kit, work_dir=work_dir, settings=settings, seed=seed, flag_image=dq_flag_image_filename,
                   filename_bkg_subbed_science_image=filename_bkg_subbed_science_image,
                   gainmatched_reference=output_resampled_gainmatched_reference_image,
                   resampled_cov_map=output_resampled_reference_cov_map,
@@ -2093,7 +2114,7 @@ def _run_sfft(*, kit, work_dir, settings, seed, science_image_filename,
               nan_indices, scigainmatch_catalog, refgainmatch_catalog, science_psf,
               reference_psf, reformatted_science_image, gain_times_exptime,
               thresh, science_err=None, rb=None, with_xsources=False,
-              fit_psf: str | None = None) -> tuple[dict[str, str], _Catalogs]:
+              fit_psf: str | None = None, flag_image: str | None = None) -> tuple[dict[str, str], _Catalogs]:
     """Run SFFT as `dev` does, then mask its difference and make both signs' catalogs.
 
     A nonzero exit raises :class:`~rapidpipe.science.difference.tools.ToolFailed`
@@ -2227,7 +2248,7 @@ def _run_sfft(*, kit, work_dir, settings, seed, science_image_filename,
             override_weight_type_and_filter=True, write_parquet=True,
             overrides=sextractor.detection_overrides(
                 settings["sextractor_diffimage_sfft"], crossconv_flag, settings["paths"]["cfg_path"]),
-            seed=seed)
+            seed=seed, flag_image=flag_image)
     # dev's SFFT upload: the solution and the negative images; the difference, its uncertainty and PSF are kept anyway.
     catalogs.files += [names["soln"], diffimage_negative] + (
         [cconvdiff, cconvdiff_negative] if crossconv_flag else [])
@@ -2430,7 +2451,7 @@ def rb_metrics(classifier, calls: dict[str, dict[str, Any] | None]) -> dict[str,
 def _run_naive(*, kit, work_dir, settings, seed, filename_bkg_subbed_science_image,
                gainmatched_reference, resampled_cov_map, nan_indices,
                reformatted_science_image, gain_times_exptime, thresh,
-               science_err=None) -> tuple[list[str], int]:
+               science_err=None, flag_image: str | None = None) -> tuple[list[str], int]:
     """`dev`'s naive block but its Photutils PSF-fit catalogs, which are not made.
 
     ``reformatted_science_image`` (the PSF-fit catalogs' sky coordinates) is
@@ -2466,7 +2487,8 @@ def _run_naive(*, kit, work_dir, settings, seed, filename_bkg_subbed_science_ima
                   "catalog": masked_negative.replace(".fits", ".txt")},
         weight_image=unc, override_weight_type_and_filter=False,
         overrides=sextractor.detection_overrides(
-            settings["sextractor_diffimage_naive"], False, settings["paths"]["cfg_path"]))
+            settings["sextractor_diffimage_naive"], False, settings["paths"]["cfg_path"]),
+        flag_image=flag_image)
     catalogs = [name.replace(".fits", ".txt") for sign, name in (("positive", masked), ("negative", masked_negative))
                 if counts[sign] is not None]
     return [masked, masked_negative, unc, *catalogs], _outcome_bits("naive", counts)

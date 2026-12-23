@@ -142,7 +142,8 @@ GAIN_EFF, READ_NOISE_EFF = 1.7, 4.6
 
 
 def write_epoch(directory: Path, *, seed: int = 20260922, magzp: float | None = 17.0,
-                vanished: bool = False, err: bool = False, gain_card: bool = False) -> dict[str, Path]:
+                vanished: bool = False, err: bool = False, gain_card: bool = False,
+                dq: np.ndarray | None = None) -> dict[str, Path]:
     """Write one synthetic epoch's input files under ``directory``.
 
     Parameters
@@ -163,6 +164,8 @@ def write_epoch(directory: Path, *, seed: int = 20260922, magzp: float | None = 
     gain_card : bool
         Give the science file's primary and SCI headers a ``GAIN`` and an
         ``RDNOISE`` card, which the stage must remove.
+    dq : numpy.ndarray or None
+        Give the science file intake's ``DQ`` HDU, these uint32 pixel flags.
 
     Returns
     -------
@@ -194,6 +197,8 @@ def write_epoch(directory: Path, *, seed: int = 20260922, magzp: float | None = 
         err_dn = np.full((NAXIS, NAXIS), SCIENCE_ERR_DN, dtype=np.float32)
         err_dn[10, 20] = np.nan
         hdus.append(fits.ImageHDU(data=err_dn, name="ERR"))
+    if dq is not None:
+        hdus.append(fits.ImageHDU(data=np.asarray(dq, dtype=np.uint32), name="DQ"))
     raw = fits.HDUList(hdus)
     raw.writeto(paths["science"].with_suffix(""))
     paths["science"].write_bytes(gzip.compress(paths["science"].with_suffix("").read_bytes(), mtime=0))
@@ -351,12 +356,22 @@ class FakeToolRunner:
         detection = images[0]
         data, _ = _read(cwd / detection)
         params = _params(_option(args, "-PARAMETERS_NAME"))
+        # As SExtractor: IMAFLAGS_ISO asked for with no flag image exits 1 ("cannot open flag.fits").
+        flags = None
+        if "-FLAG_IMAGE" in args:
+            flags = fits.getdata(cwd / _option(args, "-FLAG_IMAGE")).astype(np.int32).view(np.uint32)
+        elif "IMAFLAGS_ISO" in params:
+            raise ToolFailed("sex", 1, "cannot open flag.fits")
         # SExtractor's ASCII_HEAD: a vector (FLUX_APER(1) ... FLUX_APER(6)) has one header
         # line, at its first element, under its bare name.
         lines = [f"#{i + 1:4d} {p.split('(')[0]}\n" for i, p in enumerate(params)
                  if "(" not in p or p.endswith("(1)")]
         for x, y, flux in _peaks(data):
-            lines.append(" ".join(_catalog_row(p, x, y, flux) for p in params) + "\n")
+            # The isophote is the peak pixel alone: its flag is IMAFLAGS_ISO.
+            flag = int(flags[y, x]) if flags is not None else 0
+            lines.append(" ".join(str(flag) if p == "IMAFLAGS_ISO" else str(int(flag != 0))
+                                  if p == "NIMAFLAGS_ISO" else _catalog_row(p, x, y, flux)
+                                  for p in params) + "\n")
         (cwd / _option(args, "-CATALOG_NAME")).write_text("".join(lines))
 
     def _swarp(self, args, cwd: Path) -> None:
