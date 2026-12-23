@@ -83,10 +83,11 @@ class FakePlanner:
     """The pipeline: each stem's intake is submitted once; ``outstanding`` jobs are in Batch."""
 
     def __init__(self, outstanding: int = 0, waits: list | None = None, stopped=None, unsettled=None,
-                 load_outstanding: int = 0):
+                 load_outstanding: int = 0, candidate_outstanding: int = 0):
         self.jobs, self.pending, self.waits, self.made, self.rooms = set(), outstanding, waits or [], 0, []
         self.bounds = {}                  # by run: (room, whether it replaces the run's per-pass limit)
         self.stopped, self.why, self.load_pending, self.asked = stopped, unsettled, load_outstanding, {}
+        self.candidate_pending = candidate_outstanding
         self.taken_in = set()             # stems whose intake has ended
 
     def make(self, settings):
@@ -115,7 +116,7 @@ class FakePlanner:
         return self.waits
 
     def outstanding(self, version):
-        return self.load_pending if version["run"] == 8 else self.pending if version["run"] == 7 else 0
+        return {7: self.pending, 8: self.load_pending, 17: self.candidate_pending}.get(version["run"], 0)
 
     def submit(self, version, stems, room, max_intake, dry, own_bound=False, sources=None, owed=None):
         self.rooms.append(room)
@@ -453,6 +454,17 @@ def test_the_candidates_load_case_shares_the_ceiling_with_the_current_ones():
     planner = FakePlanner(load_outstanding=LOAD["max_outstanding"] - 5)
     did = products.run(record, planner, WITH_LOAD, dry=False, now=NOW)
     assert planner.bounds[9][0] == LOAD["max_outstanding"] - did["load_case"]["outstanding"] < 5
+
+
+def test_the_current_labels_load_case_and_a_candidate_with_jobs_out_stay_under_the_one_ceiling_together():
+    out = LOAD["max_outstanding"] - 2                                        # the candidate's own jobs, launched or running
+    for candidate in ({"label": "v2", "run": 17}, {"label": "v2", "run": 17, "stopped": "2026-12-23T05:00:00Z"}):
+        record, planner = FakeRecord(V2_LOAD, dict(CURRENT)), FakePlanner(candidate_outstanding=out)
+        record.next = candidate
+        did = products.run(record, planner, WITH_LOAD, dry=False, now=NOW)
+        assert sum(did["load_case"]["submitted"].values()) == 2 < len(V2_LOAD)   # work is left, and the room is the remainder
+        assert did["load_case"]["outstanding"] + out <= LOAD["max_outstanding"]
+        assert planner.bounds[9][0] == 0                                     # and the candidate's load case has none left
 
 
 def test_a_candidate_is_refused_without_a_current_label_beside_another_candidate_or_under_a_taken_label():
