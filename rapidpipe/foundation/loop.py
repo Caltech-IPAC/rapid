@@ -1369,6 +1369,34 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
     return out, counts
 
 
+def _in_flight(snap: Snapshot, jobs: Iterable[int]) -> None:
+    """Read the snapshot's failed ``jobs`` as running: each is being run again, or is about to be."""
+    jobs = set(jobs)
+    for job in snap.jobs:
+        if job["id"] in jobs and job["state"] == "failed":
+            job["state"] = "running"
+
+
+def yield_claim(cur, job: int) -> bool:
+    """Before an intake is submitted again: drop its expectation of its exposure's ``exposures`` row
+    where another holds it, the row being official or a pending intake of the same run expecting it;
+    whether it was dropped (on the caller's transaction).
+
+    :func:`plan` gives that expectation to one intake of an exposure, and to another once the first
+    has failed. A failed intake run again beside such a sister would be the second to bind the key,
+    and the publisher refuses a job's whole binding for it, its ``l2files`` row included. Without
+    the expectation the intake writes no ``exposures`` row and binds its ``l2files`` row alone, as
+    any other detector of the exposure does."""
+    cur.execute(
+        "DELETE FROM job_inputs i USING jobs j WHERE i.job = %s AND j.id = i.job AND j.stage = 'intake'"
+        " AND i.kind = 'expects' AND i.product = 'exposures' AND (EXISTS (SELECT 1 FROM official o"
+        " WHERE o.product = 'exposures' AND o.key = i.key AND o.job IS NOT NULL AND o.closed_at IS NULL)"
+        " OR EXISTS (SELECT 1 FROM job_inputs s JOIN jobs sj ON sj.id = s.job WHERE s.job <> i.job"
+        " AND s.kind = 'expects' AND s.product = 'exposures' AND s.key = i.key AND sj.run = j.run"
+        " AND sj.state IN ('launched', 'running')))", (job,))
+    return cur.rowcount == 1
+
+
 def cut_to_stage(submissions: list[dict], counts: dict, stage: str | None) -> list[dict]:
     """The submissions of ``stage`` alone, the other stages' counted as ``cut`` instead of
     ``submitted``; every submission, unchanged, when ``stage`` is ``None``."""
@@ -1394,7 +1422,7 @@ def pass_cap(settings: dict, max_submissions: int | None = None, own_bound: bool
 
 def dry_run(conn_factory: Callable[[], Any], run: int, selection: Selection, stems: list[str],
             max_intake: int = 100, stage: str | None = None, max_submissions: int | None = None,
-            own_bound: bool = False) -> dict:
+            own_bound: bool = False, owed: Callable[[list[dict]], Iterable[int]] | None = None) -> dict:
     """One pass's plan without the pass: the submissions it would make, as ``job submit``
     takes them, under ``submissions``, with the pass's counts; nothing is recorded or
     submitted and Batch is not asked. ``stage`` keeps one stage's (:func:`cut_to_stage`).
@@ -1404,10 +1432,11 @@ def dry_run(conn_factory: Callable[[], Any], run: int, selection: Selection, ste
     expected keys, and the exposure's name is listed under ``unassigned``. The pass itself
     assigns each such name its id before it plans, so its submissions differ from these only in
     those ids; ``rapidpipe exposure id --dataset D --name N`` assigns one by hand.
-    ``max_submissions`` and ``own_bound`` are :func:`run_pass`'s."""
+    ``max_submissions``, ``own_bound`` and ``owed`` are :func:`run_pass`'s."""
     with conn_factory() as conn:
         snap = snapshot(conn, run)
         ids = known_exposure_ids(conn, snap.dataset, _new_names(snap, stems, selection))
+    _in_flight(snap, owed(snap.jobs) if owed else ())
     cap = pass_cap(snap.settings, max_submissions, own_bound)
     submissions, counts = plan(snap, stems, selection, max_intake, cap, ids)
     submissions = cut_to_stage(submissions, counts, stage)
@@ -1421,7 +1450,7 @@ def run_pass(conn_factory: Callable[[], Any], run: int, selection: Selection, st
              unsent_sets: Callable[[], list[dict]] | None = None, spot: dict | None = None,
              stage: str | None = None, queue: str = "prompt",
              draining: Callable[[], bool] = lambda: False, max_submissions: int | None = None,
-             own_bound: bool = False) -> dict:
+             own_bound: bool = False, owed: Callable[[list[dict]], Iterable[int]] | None = None) -> dict:
     """One pass: reconcile with ``batch`` (a Batch client) when given, rerun once through ``rerun``
     (``(job, stage)``, on the prompt queue) each job whose container died for a reason not the
     code's, or whose Spot submission ended unpublished or was hedged (``spot``, the run's
@@ -1441,7 +1470,10 @@ def run_pass(conn_factory: Callable[[], Any], run: int, selection: Selection, st
     drain's end; a pass it never answers true for returns what it would without it.
     ``max_submissions`` lowers the run's ``[batch] max_submissions_per_pass`` for this pass, never
     raises it (the products duty's remainder under its ceiling on outstanding jobs, ``rapidpipe.vpo.products``),
-    except with ``own_bound``, when it replaces it (:func:`pass_cap`)."""
+    except with ``own_bound``, when it replaces it (:func:`pass_cap`). ``owed`` is given the snapshot's
+    jobs, after the reconcile, and answers with the failed ones its caller will itself submit again
+    (the products duty's retry): the plan counts each as pending, so an intake among them keeps its
+    exposure's claim and holds the references until its frame is in."""
     with conn_factory() as conn:
         if batch is not None:
             medians = median_seconds(conn, run) if spot and spot.get("hedge_factor") else None
@@ -1457,9 +1489,8 @@ def run_pass(conn_factory: Callable[[], Any], run: int, selection: Selection, st
                 continue                                # stays failed, as a job the code failed
             rerun(died["job"], died["stage"])
             rerunning.add(died["job"])
-    for job in snap.jobs:
-        if checked and job["id"] in checked["retrying"] or job["id"] in rerunning:
-            job["state"] = "running"            # Batch's retry or the rerun in flight: pending, not failed
+    # Batch's retry, the rerun in flight or the caller's own retry to come: pending, not failed
+    _in_flight(snap, {*(checked["retrying"] if checked else ()), *rerunning, *(owed(snap.jobs) if owed else ())})
     cap = pass_cap(snap.settings, max_submissions, own_bound)
     asked = draining()
     submissions, counts = plan(snap, stems, selection, max_intake, None if asked else cap, ids)

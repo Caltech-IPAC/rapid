@@ -140,21 +140,24 @@ class Duty:
             held["createdAt"] -= moved * 1000
 
     def take_in(self, job: int, ra: float = CENTRE[0], dec: float = CENTRE[1], size: float = 0.3) -> None:
-        """The intake's container: a frame of ``size`` degrees at ``(ra, dec)``, published."""
+        """The intake's container: a frame of ``size`` degrees at ``(ra, dec)``, published; as the stage
+        does, its exposure's row is written only when the job expects it."""
         ((scope,),) = self.sql("SELECT scope FROM jobs WHERE id = %s", (job,))
+        sca = loop.stem_ids(scope["file"])["sca"]
+        claims = bool(self.sql("SELECT 1 FROM job_inputs WHERE job = %s AND kind = 'expects' AND product = 'exposures'", (job,)))
         n = int(size / PIX)
         w = make_refimage_wcs(ra, dec, n, n, -PIX, PIX, 0.0)
         sky = w.pixel_to_world([-0.5, n - 0.5, n - 0.5, -0.5], [-0.5, -0.5, n - 0.5, n - 0.5])
         field, start = tessellation_field(ra, dec), datetime.datetime(2026, 12, 14)
-        key = {"dataset": scope["dataset"], "expid": scope["expid"], "sca": SCA, "fid": FID}
+        key = {"dataset": scope["dataset"], "expid": scope["expid"], "sca": sca, "fid": FID}
         row = {"rid": job, **key, "field": field, "hp6": 0, "hp9": 0, "dateobs": start, "mjdobs": 61000.0 + job,
                "exptime": 60.0, "filename": f"{job}.fits", "checksum": "0" * 32, "status": 1, "crval1": ra, "crval2": dec,
                "crpix1": 1.0, "crpix2": 1.0, "cd11": 1e-5, "cd12": 0.0, "cd21": 0.0, "cd22": 1e-5, "ra": ra, "dec": dec,
                "overlapfields": [int(f) for f in overlapping_fields(ra, dec, *w.wcs.crpix, -PIX, 0.0, 0.0, PIX, n, n, field=field)],
                "ra0": ra, "dec0": dec, **{f"ra{i + 1}": float(v) for i, v in enumerate(sky.ra.deg)},
                **{f"dec{i + 1}": float(v) for i, v in enumerate(sky.dec.deg)}}
-        self.world.write(job, 1, {"l2files": [row], "exposures": [
-            {"dataset": scope["dataset"], "expid": scope["expid"], "dateobs": start, "exptime": 60.0, "program_id": 342}]})
+        exposure = {"dataset": scope["dataset"], "expid": scope["expid"], "dateobs": start, "exptime": 60.0, "program_id": 342}
+        self.world.write(job, 1, {"l2files": [row], **({"exposures": [exposure]} if claims else {})})
         done = publish(self.world.conn, job, 1, self.world.prefix(job, 1))
         assert done["refusal"] is None
 
