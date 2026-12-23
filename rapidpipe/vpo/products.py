@@ -5,7 +5,7 @@ version of the processing, with nobody asking, and the time it took recorded.
 
 The duty
 --------
-``products``, group ``plan``, hourly: ``rapidpipe vpo run products``, the command a person runs and
+``products``, group ``plan``, due every 300 s: ``rapidpipe vpo run products``, the command a person runs and
 the one the timer runs. It reads the arrivals record (``arrivals``, the ``arrivals`` duty's table),
 the version labels (``processing_versions``) and the current version's run, and works off the
 difference with the pipeline's own planner, :func:`rapidpipe.foundation.loop.run_pass`: no second
@@ -84,6 +84,20 @@ Every other cause is a person's to read first, and is not retried. One rule serv
 asked); Batch has ended its last submission; and there is room under the lane's ceiling, new work
 first. A person who names a job goes past the cause and the count, and past nothing else. A pass
 reports ``retried``, each with its ``cause`` and earlier ``tries``.
+
+(keep-current-fixes, 2026-12-23.) Three things hold across a retry:
+
+- an intake the pass is still to submit again counts as pending when the pass plans
+  (:meth:`Pipeline.owed`, ``loop.run_pass``'s ``owed``): no reference is planned without its frame,
+  and it keeps its exposure's claim, the expectation of the ``exposures`` row one intake of an
+  exposure carries, so a sister detector new in the pass is given none;
+- an intake submitted again gives the claim up where another holds it (``loop.yield_claim``, in
+  :meth:`Pipeline.resubmit`), which is how a job a person names runs beside a sister planned since
+  it failed: two jobs expecting the one row would have the second to publish refused its whole
+  binding, and its image lost;
+- a resubmission Batch refuses (:class:`Refused`) does not fail the duty's pass: the pass names it
+  under ``refused`` and goes on, the job's other try spent and its image failed under Batch's
+  words, a person's ``vpo retry RUN --job N`` still open. To a person's command it is an error.
 
 A pass that was cut off
 -----------------------
@@ -199,7 +213,7 @@ it is ``waiting``, with that reason.
 ``did``: ``label``, ``run``, ``setup`` (what is awaited, empty when ready), ``admitted`` (this
 pass), ``submitted`` (by stage), ``outstanding`` (jobs launched or running after it) and
 ``room``, ``recovered`` (when a cut-off pass left jobs), ``states`` (images by state),
-``retried``, ``failed_on`` (failed images, by whether their own job or their reference failed),
+``retried``, ``refused`` (resubmissions Batch refused, when there are any), ``failed_on`` (failed images, by whether their own job or their reference failed),
 ``not_retried`` (failed images nothing will retry),
 ``references`` (official, held, refused, failed), ``hours`` (first sight to
 finished products, admission to finished products and first sight to admission, each as
@@ -241,6 +255,11 @@ UNKNOWN = "SubmissionUnknown: "
 PASSING = re.compile(rf"(?:{'|'.join(BROKEN_READ_NAMES)}): |Batch ")
 #: How many times a job that failed for a passing cause is submitted beyond its first.
 EXTRA_TRIES = 1
+
+
+class Refused(RuntimeError):
+    """Batch did not take a failed job's resubmission; the row is failed again, under the error named here."""
+
 #: How old a row must be, and may be, for Batch's not listing its job to show there was none, in
 #: seconds: Batch documents no delay before a job is listed, and keeps an ended one at least 7 days.
 LISTED = (120, 7 * 86400)
@@ -500,7 +519,11 @@ def _lane(record: Any, planner: Any, version: dict, key: str, rules: tuple, boun
                if r.get("kept_url")} if names_copy(version) else {}
     outstanding = planner.outstanding(version)
     room = max(0, int(bounds["max_outstanding"]) - outstanding - busy)
-    counts = (planner.submit(version, asked, room, int(bounds["admit_per_pass"]), dry, whole, sources)
+    again = (_wanted(rows, key) & set(stems)) - several
+
+    def to_retry(jobs: list[dict]) -> set[int]:
+        return planner.owed(version, jobs, again)
+    counts = (planner.submit(version, asked, room, int(bounds["admit_per_pass"]), dry, whole, sources, to_retry)
               if asked and not did["setup"] else {})
     did["submitted"] = counts.get("submitted", {})
     did["outstanding"] = outstanding + sum(did["submitted"].values())
@@ -510,12 +533,15 @@ def _lane(record: Any, planner: Any, version: dict, key: str, rules: tuple, boun
         found = planner.states(version, stems, counts.get("held", []))
         return {f: ("waiting", SEVERAL, None, None) if f in unread and v[0] == "admitted" else v for f, v in found.items()}
     found = look()
+    refused: list[dict] = []
     did["retried"], left = _retry(planner, version, key, rows, found, room - sum(did["submitted"].values()), dry,
-                                  several=several)
+                                  several=several, refused=refused)
+    if refused:
+        did["refused"] = refused
     did["outstanding"] += len(did["retried"])
     owed = frozenset(f for f, v in found.items() if v[3] in left["owed"])
     if not dry:
-        if did["retried"]:
+        if did["retried"] or refused:
             found = look()
         record.update(key, {f: v[:3] for f, v in found.items()}, now)
         rows = eligible()
@@ -527,18 +553,26 @@ def _lane(record: Any, planner: Any, version: dict, key: str, rules: tuple, boun
     return {**did, **figures(rows, now, owed)}
 
 
+def _wanted(rows: list[dict], key: str) -> set[str]:
+    """Of the lane's arrivals ``rows``, the file sets still marked process or approved under ``key``."""
+    return {r["file_set"] for r in rows if r["mark"] == "process" or key in (r.get("approved_for") or [])}
+
+
 def _retry(planner: Any, version: dict, key: str, rows: list[dict], found: dict[str, tuple], room: int, dry: bool,
-           named: list[int] | None = None, several: set[str] | frozenset = frozenset()) -> tuple[list[dict], dict]:
+           named: list[int] | None = None, several: set[str] | frozenset = frozenset(),
+           refused: list[dict] | None = None) -> tuple[list[dict], dict]:
     """Submit again the failed jobs of ``version``'s run that are owed it, at most ``room``, or
     those of ``named``: see the module's text, "A failed job". ``rows`` are the lane's arrivals under
     ``key``, ``found`` their states and ``several`` those whose intake could read another copy than
     the one chosen, never repeated. Returns those submitted (those that would be, with ``dry``)
-    and the rest as ``{"owed": ids still to be tried, "why": {id: the reason not}}``."""
+    and the rest as ``{"owed": ids still to be tried, "why": {id: the reason not}}``. A resubmission
+    Batch refuses (:class:`Refused`) is added to ``refused`` where a list is given, the duty's; without
+    one, a person's command, it is raised."""
     waiting: dict[int, set[str]] = {}
     for stem, state in found.items():
         if state[3] is not None:
             waiting.setdefault(state[3], set()).add(stem)
-    wanted = {r["file_set"] for r in rows if r["mark"] == "process" or key in (r.get("approved_for") or [])}
+    wanted = _wanted(rows, key)
     done, why, owed = [], {}, set()
     jobs = planner.job_rows(version, sorted(waiting) if named is None else named)
     asked = [j["job"] for j in jobs if j["state"] == "failed" and (named or j["exit_code"] == 75 or PASSING.match(j["cause"]))]
@@ -565,10 +599,19 @@ def _retry(planner: Any, version: dict, key: str, rows: list[dict], found: dict[
         elif len(done) >= room:
             why[n] = "no room under the ceiling on outstanding jobs"
             owed.add(n)
-        elif dry or planner.resubmit(version, n, job["stage"]):
-            done.append({k: job[k] for k in ("job", "stage", "cause", "tries")})
         else:
-            why[n] = "it is no longer failed"
+            try:
+                taken = dry or planner.resubmit(version, n, job["stage"])
+            except Refused as exc:
+                if refused is None:
+                    raise
+                refused.append({"job": n, "stage": job["stage"], "refusal": str(exc)})
+                why[n] = "Batch refused its resubmission"
+                continue
+            if taken:
+                done.append({k: job[k] for k in ("job", "stage", "cause", "tries")})
+            else:
+                why[n] = "it is no longer failed"
     return done, {"owed": owed, "why": why}
 
 
@@ -886,7 +929,8 @@ class Pipeline:
         if not chosen or raw is None:
             return "no fetch selection of the load case, or no catalogue"
         taken, record = fetch.select(pd.read_parquet(io.BytesIO(raw)), chosen), fetch.read_record(self.store)
-        left = fetch.figure(fetch.outstanding(taken, record), record, datetime.datetime.now(datetime.timezone.utc), None)
+        # the fetch duty's own clock, without a zone as the catalogue's first-seen times are
+        left = fetch.figure(fetch.outstanding(taken, record), record, fetch._utcnow(), None)
         if left["backlog"] - left["failed"] > 0:
             return f"the fetch duty has {left['backlog'] - left['failed']} of its versions to take"
         rows = [record.get(fetch._key(*v)) or {} for v in taken[fetch.VERSION].itertuples(index=False)]
@@ -997,18 +1041,37 @@ class Pipeline:
                     out.add(job)
         return out
 
+    def owed(self, version: dict, jobs: list[dict], stems: set[str]) -> set[int]:
+        """Of the planner's snapshot ``jobs``, the failed intakes of ``stems`` the pass's retry is still
+        to submit (:func:`_retry`'s rule for them): each its stem's latest, failed for a passing cause,
+        with no try beyond its first."""
+        from rapidpipe.foundation.loop import never_submitted
+        latest = {j["scope"]["file"]: j for j in sorted(jobs, key=lambda j: j["id"])
+                  if j["stage"] == "intake" and not never_submitted(j)}
+        asked = [j["id"] for stem, j in latest.items()
+                 if stem in stems and j["state"] == "failed" and PASSING.match(j.get("refusal") or "")]
+        return {r["job"] for r in self.job_rows(version, asked) if r["tries"] < EXTRA_TRIES} if asked else set()
+
     def resubmit(self, version: dict, job: int, stage: str) -> bool:
         """Submit a failed job's own row once more (``attempts.claim``, then ``launch.submit``); False
-        when the row is no longer failed."""
+        when the row is no longer failed. An intake first gives up its exposure's claim where another
+        holds it (``loop.yield_claim``). :class:`Refused` when Batch does not take it, the row
+        failed again by ``launch.submit`` and its try spent."""
         from rapidpipe.foundation import attempts, loop
+        from rapidpipe.foundation.local import failure_reason
         settings = load_settings()
+        root = self.outputs_root(settings, version)
         with self.connect() as conn:
             with conn.cursor() as cur:
                 claimed = attempts.claim(cur, job)
+                if claimed and stage == "intake":
+                    loop.yield_claim(cur, job)
             conn.commit()                       # recorded before Batch is asked
             if claimed:
-                self._launch(conn, version, settings, self.outputs_root(settings, version), job, stage,
-                             name_suffix=loop.RERUN_SUFFIX)
+                try:
+                    self._launch(conn, version, settings, root, job, stage, name_suffix=loop.RERUN_SUFFIX)
+                except Exception as exc:
+                    raise Refused(failure_reason(exc)) from exc
         return claimed
 
     def awaiting_intake(self, version: dict, stems: list[str]) -> list[str]:
@@ -1186,16 +1249,18 @@ class Pipeline:
         return loop.Selection.parse(reader="kept-fits", stems=stems)
 
     def submit(self, version: dict, stems: list[str], room: int, max_intake: int, dry: bool,
-               own_bound: bool = False, sources: dict[str, str] | None = None, settings: dict | None = None) -> dict:
+               own_bound: bool = False, sources: dict[str, str] | None = None,
+               owed: Callable[[list[dict]], set[int]] | None = None, settings: dict | None = None) -> dict:
         """The planner's pass over ``stems``, at most ``room`` submissions (in place of the run's
         per-pass limit with ``own_bound``, else under it), nothing rerun; its counts. An intake's scope
-        names the copy ``sources`` gives for its stem."""
+        names the copy ``sources`` gives for its stem. ``owed`` is ``loop.run_pass``'s: the failed
+        jobs the pass will itself submit again, planned around as pending."""
         from rapidpipe.foundation import loop
         settings = settings or load_settings()
         selection = self._selection(stems)
         if dry:
             plan = loop.dry_run(self.connect, version["run"], selection, stems, max_intake,
-                                max_submissions=room, own_bound=own_bound)
+                                max_submissions=room, own_bound=own_bound, owed=owed)
             plan["submitted"] = dict(zip(plan["submitted"], _cut(list(plan["submitted"].values()), room)))
             return plan
         root = self.outputs_root(settings, version)
@@ -1204,7 +1269,7 @@ class Pipeline:
             source = (sources or {}).get(item["scope"]["file"]) if item["stage"] == "intake" else None
             return self._submit(version, settings, root, {**item, "scope": {**item["scope"], "source": source}} if source else item)
         return loop.run_pass(self.connect, version["run"], selection, stems, submit, max_intake, self.batch,
-                             rerun=None, max_submissions=room, own_bound=own_bound)
+                             rerun=None, max_submissions=room, own_bound=own_bound, owed=owed)
 
     def states(self, version: dict, stems: list[str], held: list[dict]) -> dict:
         snap = self._snapshot(version)

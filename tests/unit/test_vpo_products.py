@@ -117,7 +117,7 @@ class FakePlanner:
     def outstanding(self, version):
         return self.load_pending if version["run"] == 8 else self.pending if version["run"] == 7 else 0
 
-    def submit(self, version, stems, room, max_intake, dry, own_bound=False, sources=None):
+    def submit(self, version, stems, room, max_intake, dry, own_bound=False, sources=None, owed=None):
         self.rooms.append(room)
         self.bounds[version["run"]] = (room, own_bound)
         self.asked[version["run"]] = list(stems)
@@ -282,18 +282,19 @@ class Supply:
         self.store, self.record = Store(str(root / "soc")), Memory()
         self.store.put("poll/20261220T040337Z.json", b"{}")
 
-    def lists(self, rows: list[tuple[str, str | None]]) -> None:
-        """The catalogue's rows of the file set, each ``(filedate, the kept copy's own date or None)``."""
+    def lists(self, rows: list[tuple]) -> None:
+        """The catalogue's rows of the file set, each ``(filedate, the kept copy's own date or None)`` and,
+        for a version the catalogue met after its first poll, when it first saw it."""
         import pandas as pd
 
         from rapidpipe.vpo import fetch
         from tests.unit.test_vpo_arrivals import _put, _row
-        listed = [_row("a", filedate, start="2026-10-18T08:35:24") for filedate, _ in rows]
+        listed = [_row("a", filedate, *seen, start="2026-10-18T08:35:24") for filedate, _, *seen in rows]
         _put(self.store, "exposures", listed)
         fetch.write_record(self.store, {
             fetch._key("a", r["filedate"], r["productLevel"]): {
                 "fileSetName": "a", "filedate": pd.Timestamp(r["filedate"]).isoformat(), "productLevel": r["productLevel"],
-                "state": "kept", "key": f"l2/a/{own}.fits.gz"} for r, (_, own) in zip(listed, rows) if own})
+                "state": "kept", "key": f"l2/a/{own}.fits.gz"} for r, (_, own, *_) in zip(listed, rows) if own})
 
     def arrivals_pass(self, fails: bool = False) -> None:
         def work(store, dry):
@@ -328,6 +329,22 @@ def test_the_supply_is_settled_once_the_records_agree_failed_pass_or_not_and_wha
     supply.arrivals_pass(fails=True)
     supply.lists([("2026-10-20T00:00:00", "20261020")])                     # the fetch record written again, later than any pass
     assert supply.unsettled() is None
+
+
+def test_a_version_still_to_fetch_first_seen_dated_or_not_leaves_the_supply_unsettled_and_the_lanes_after_it_worked(tmp_path):
+    supply = Supply(tmp_path)                           # one met at the catalogue's first poll, one after it
+    supply.lists([("2026-10-20T00:00:00", None), ("2026-10-21T00:00:00", None, "2026-12-22T09:00:00")])
+    record = FakeRecord([arrival("load", rule="load-case-1043"), arrival("new", mark="hold", approved=("v2",))], V1)
+    record.next = {"label": "v2", "run": 17}
+    planner = FakePlanner()
+    planner.unsettled = products.Pipeline(None, supply.store, "test").unsettled
+    did = products.run(record, planner, WITH_LOAD, dry=False, now=NOW)
+    assert "2 of its versions to take" in did["load_case"]["supply"] and did["load_case"]["admitted"] == 0
+    assert did["candidate"]["admitted"] == 1 and (17, "new") in planner.jobs
+    assert "to take" in did["candidate"]["load_case"]["supply"]
+    again = products.run(record, planner, WITH_LOAD, dry=False, now=NOW)
+    for lane in (again, again["load_case"], again["candidate"], again["candidate"]["load_case"]):
+        assert lane["admitted"] == 0 and sum(lane["submitted"].values()) == 0
 
 
 def test_a_tied_delivery_shares_its_kept_copy_and_a_later_delivery_needs_its_own_in_the_arrivals_record(tmp_path):

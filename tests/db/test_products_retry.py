@@ -10,7 +10,9 @@ import pytest
 
 from rapidpipe.vpo import products
 from rapidpipe.vpo.store import Store
-from tests.db.test_products_stuck import BOUNDS, Pipeline, duty, stem  # noqa: F401 (duty: a fixture)
+from rapidpipe.foundation import loop
+from tests.db.test_products_stuck import BOUNDS, SETTINGS, Pipeline, duty, stem  # noqa: F401 (duty: a fixture)
+from tests.db.test_products_stuck import submitted as stuck_submitted
 
 BROKEN = "ResponseStreamingError: An error occurred while reading from response stream: Connection broken"
 OTHER = "ToolFailed: bkgest exited with code 35"
@@ -83,6 +85,33 @@ def test_a_retry_batch_refuses_counts_as_the_one(duty, monkeypatch):  # noqa: F8
     did = duty.one_pass()
     assert retried(did) == [] and "recovered" not in did and did["not_retried"] == 1
     assert retried(by_hand(duty, job)) == [job]
+
+
+def test_a_resubmission_batch_refuses_is_named_by_the_pass_which_works_its_later_lanes_and_is_not_made_again(duty, monkeypatch):  # noqa: F811
+    job = fail(duty)
+    version = duty.record.current()
+    duty.record.make_candidate({**version, "label": "v2", "why": "test", "run": duty.world.run("a candidate", SETTINGS)}, "test")
+    duty.arrive(2)
+    duty.sql("UPDATE arrivals SET mark = 'hold', approved_for = '{v2}' WHERE file_set = %s", (stem(2),))
+    taken = duty.batch.submit_job
+
+    def refuse_again(**request):                        # Batch takes a first submission and refuses a second
+        if request["jobName"].endswith(loop.RERUN_SUFFIX):
+            raise RuntimeError("Batch: no")
+        return taken(**request)
+    with monkeypatch.context() as patched:
+        patched.setattr(duty.batch, "submit_job", refuse_again)
+        did = duty.one_pass()
+    assert retried(did) == [] and did["refused"] == [{"job": job, "stage": "intake", "refusal": "RuntimeError: Batch: no"}]
+    assert did["outstanding"] == 0 and did["not_retried"] == 1 and did["backlog"] == 0
+    assert duty.states()[stem(1)] == ("failed", f"intake job {job}: RuntimeError: Batch: no")
+    assert did["candidate"]["admitted"] == 1 and did["candidate"]["submitted"]["intake"] == 1     # the lane after it
+    assert len(duty.batch.of(job)) == 1 and cause_kept(duty, job)
+
+    did = duty.one_pass()                               # nothing changed: the refused job has had its other try
+    assert retried(did) == [] and "refused" not in did and "recovered" not in did and did["not_retried"] == 1
+    assert stuck_submitted(did) == stuck_submitted(did["candidate"]) == 0 and len(duty.batch.of(job)) == 1
+    assert retried(by_hand(duty, job)) == [job] and len(duty.batch.of(job)) == 2       # a person can still submit it
 
 
 @pytest.mark.parametrize("told", [True, False], ids=["Batch's record says whose it is", "it does not"])
