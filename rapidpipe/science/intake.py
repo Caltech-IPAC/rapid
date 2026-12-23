@@ -21,6 +21,9 @@ the one addition: where ``DQ & dq_mask_bits`` is nonzero the pixel is NaN
 in ``SCI``, ``ERR`` and every ``VAR_*`` array, each of those HDUs carries
 ``DQMASK`` (the bits) and ``NDQMASK`` (the pixels), and ``DQ`` is written
 unchanged; ``dq_mask_bits = 0`` is `dev`'s conversion, nothing masked.
+``jump_grow`` (rebuild-only, default 0) adds to that mask the square of
+that many pixels about every pixel flagged JUMP_DET, whose flag often
+misses the hit's own peak by a pixel; ``JUMPGROW`` then records it.
 A guide-window ghost box (:func:`gw_ghost_pixels`, rebuild-only: a
 detector's fixed columns over the rows of the exposure's own guide window,
 which the L2 DQ does not flag) is set NaN the same way, its pixel count in
@@ -59,6 +62,7 @@ import numpy as np
 from astropy.io import fits
 from astropy.table import Table
 from astropy.time import Time
+from scipy.ndimage import binary_dilation
 
 from rapidpipe.products.filters import ROMAN_TO_RAPID_FILTER_NAMES
 
@@ -72,6 +76,9 @@ SCIENCE_NODE_NAME = "data"
 
 #: The ASDF node holding the data-quality flags.
 DQ_NODE_NAME = "dq"
+
+#: roman_datamodels' JUMP_DET pixel flag, the one ``[intake] jump_grow`` grows.
+JUMP_DET = 4
 
 #: The nodes set NaN where the DQ mask is set (#238's ``dq_masked_node_names``).
 DQ_MASKED_NODE_NAMES = ("data", "err", "var_poisson", "var_rnoise", "var_flat")
@@ -503,7 +510,8 @@ def dq_flag_names(mask_bits: int) -> str:
 
 def build_image_hdu(node_name, array, primary_hdr, wcs_header, science_shape, exptime,
                     sip_degree: int, dq_masked: np.ndarray | None = None,
-                    dq_mask_bits: int = 0, gw_ghost: np.ndarray | None = None) -> fits.ImageHDU:
+                    dq_mask_bits: int = 0, gw_ghost: np.ndarray | None = None,
+                    jump_grow: int = 0) -> fits.ImageHDU:
     """One ASDF array as an image HDU in DN, with the science WCS when laid out like the science image.
 
     With ``dq_masked``, a node of :data:`DQ_MASKED_NODE_NAMES` is NaN there
@@ -532,18 +540,19 @@ def build_image_hdu(node_name, array, primary_hdr, wcs_header, science_shape, ex
     else:
         hdr["BUNIT"] = ("DN**2", "units of this array")
     hdr["EXPTSCAL"] = (float(exptime) ** exponent, "factor applied to convert from the ASDF units")
-    apply_masks(node_name, data, hdr, dq_masked, dq_mask_bits, gw_ghost)
+    apply_masks(node_name, data, hdr, dq_masked, dq_mask_bits, gw_ghost, jump_grow)
     return fits.ImageHDU(data=data, header=hdr, name=extname)
 
 
 def apply_masks(node_name: str, data: np.ndarray, hdr: fits.Header, dq_masked: np.ndarray | None,
-                dq_mask_bits: int, gw_ghost: np.ndarray | None) -> None:
+                dq_mask_bits: int, gw_ghost: np.ndarray | None, jump_grow: int) -> None:
     """Set the DQ mask's and the ghost box's pixels NaN in one image, in place, and record them.
 
     The one place either source's mask is applied: the ASDF conversion's
     (:func:`build_image_hdu`) and a kept copy's (:func:`kept_to_fits`). Only
     a node of :data:`DQ_MASKED_NODE_NAMES` is touched; its header gains
-    ``DQMASK`` and ``NDQMASK`` with ``dq_masked``, ``NGWGHOST`` with ``gw_ghost``.
+    ``DQMASK`` and ``NDQMASK`` with ``dq_masked`` (and ``JUMPGROW`` when the
+    jumps were grown), ``NGWGHOST`` with ``gw_ghost``.
     """
     if node_name not in DQ_MASKED_NODE_NAMES:
         return
@@ -551,20 +560,29 @@ def apply_masks(node_name: str, data: np.ndarray, hdr: fits.Header, dq_masked: n
         data[dq_masked] = np.nan
         hdr["DQMASK"] = (dq_mask_bits, "DQ bits set to NaN here")
         hdr["NDQMASK"] = (int(np.count_nonzero(dq_masked)), "number of pixels set to NaN by DQMASK")
+        if jump_grow:
+            hdr["JUMPGROW"] = (jump_grow, "pixels about each JUMP_DET pixel also NaN")
     if gw_ghost is not None:
         data[gw_ghost] = np.nan
         hdr["NGWGHOST"] = (int(np.count_nonzero(gw_ghost)), "pixels NaN on the guide-window ghost")
 
 
 def masks(dq, shape: tuple[int, int], sca: int, window_ystart, window_ystop, dq_mask_bits: int,
-          gw_ghost: Sequence[Mapping[str, Any]]) -> tuple[np.ndarray | None, np.ndarray | None]:
-    """The DQ mask's pixels (None when ``dq_mask_bits`` is 0) and the ghost box's (None when
-    ``gw_ghost`` names no box for ``sca``), for :func:`apply_masks`."""
+          gw_ghost: Sequence[Mapping[str, Any]], jump_grow: int) -> tuple[np.ndarray | None, np.ndarray | None]:
+    """The DQ mask's pixels, with those within ``jump_grow`` of a JUMP_DET pixel (None when both
+    settings are 0), and the ghost box's (None when ``gw_ghost`` names no box for ``sca``), for
+    :func:`apply_masks`."""
+    if jump_grow < 0:
+        raise ConversionError(f"jump_grow {jump_grow} is not a number of pixels")
     dq_masked = None
-    if dq_mask_bits:
+    if dq_mask_bits or jump_grow:
         # #238 converts a file without a usable DQ array unmasked, with a
         # warning; here a run that asked for the mask gets it or a failed job.
         dq_masked = find_dq_masked_pixels(dq, dq_mask_bits)
+        if jump_grow:
+            square = np.ones((2 * jump_grow + 1,) * 2, dtype=bool)
+            dq_masked |= binary_dilation(find_dq_masked_pixels(dq, JUMP_DET), square)
+            log.info("the DQ mask takes in the pixels within %d of a JUMP_DET pixel", jump_grow)
         log.info("DQ mask %d (%s): %d pixels (%.3f%%) set to NaN", dq_mask_bits,
                  dq_flag_names(dq_mask_bits), np.count_nonzero(dq_masked), 100.0 * np.mean(dq_masked))
     ghost = None
@@ -589,7 +607,7 @@ def build_table_hdu(node_name, table):
 def build_fits_file(dm, asdf_path, fits_path, *, sip_degree: int, sip_max_pix_error: float,
                     nominal_zptmag: Mapping[str, float], swname: str, swvers: str,
                     created: str, dq_mask_bits: int = 0,
-                    gw_ghost: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
+                    gw_ghost: Sequence[Mapping[str, Any]] = (), jump_grow: int = 0) -> dict[str, Any]:
     """Write the FITS file of an open data model one HDU at a time.
 
     Returns ``hdus`` (the EXTNAMEs), ``dq_masked`` (pixels the DQ mask set
@@ -616,10 +634,10 @@ def build_fits_file(dm, asdf_path, fits_path, *, sip_degree: int, sip_max_pix_er
     wcs_header = gwcs_to_fits_sip_header(dm.meta.wcs, science_shape, sip_degree, sip_max_pix_error)
     sci_nan_input = int(np.count_nonzero(np.isnan(image_nodes[0][1])))
     window = getattr(dm.meta, "guide_star", None)
-    dq_masked, ghost = masks(dict(image_nodes)[DQ_NODE_NAME] if dq_mask_bits else None, science_shape,
+    dq_masked, ghost = masks(dict(image_nodes)[DQ_NODE_NAME] if dq_mask_bits or jump_grow else None, science_shape,
                              int(str(dm.meta.instrument.detector).upper().removeprefix("WFI")) if gw_ghost else 0,
                              getattr(window, "window_ystart", None), getattr(window, "window_ystop", None),
-                             dq_mask_bits, gw_ghost)
+                             dq_mask_bits, gw_ghost, jump_grow)
 
     partial = Path(str(fits_path) + ".partial")
     partial.unlink(missing_ok=True)
@@ -629,7 +647,7 @@ def build_fits_file(dm, asdf_path, fits_path, *, sip_degree: int, sip_max_pix_er
         extnames.append("PRIMARY")
         for node_name, array in image_nodes:
             hdu = build_image_hdu(node_name, array, primary_hdr, wcs_header, science_shape, exptime,
-                                  sip_degree, dq_masked, dq_mask_bits, ghost)
+                                  sip_degree, dq_masked, dq_mask_bits, ghost, jump_grow)
             fits.append(partial, hdu.data, hdu.header, checksum=True)
             extnames.append(hdu.name)
             del hdu  # one array in memory at a time
@@ -695,7 +713,8 @@ MAKER_KEYWORDS = ("SWNAME", "SWVERS", "CREATED")
 
 def kept_to_fits(kept_path, fits_path, *, distortion=None, sip_degree: int, sip_max_pix_error: float,
                  nominal_zptmag: Mapping[str, float], swname: str, swvers: str, created: str,
-                 dq_mask_bits: int = 0, gw_ghost: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
+                 dq_mask_bits: int = 0, gw_ghost: Sequence[Mapping[str, Any]] = (),
+                 jump_grow: int = 0) -> dict[str, Any]:
     """A kept copy (the ``fetch`` duty's unmasked conversion) as :func:`asdf_to_fits` would write its ASDF.
 
     The kept copy is :func:`build_fits_file`'s output with nothing masked,
@@ -724,7 +743,8 @@ def kept_to_fits(kept_path, fits_path, *, distortion=None, sip_degree: int, sip_
         read = plain
     try:
         result = _kept_to_fits(read, fits_path, partial, sip_degree, nominal_zptmag,
-                               {"SWNAME": swname, "SWVERS": swvers, "CREATED": created}, dq_mask_bits, gw_ghost)
+                               {"SWNAME": swname, "SWVERS": swvers, "CREATED": created}, dq_mask_bits, gw_ghost,
+                               jump_grow)
     finally:
         plain.unlink(missing_ok=True)
     log.info("wrote %s from the kept copy %s", fits_path, kept_path)
@@ -732,7 +752,8 @@ def kept_to_fits(kept_path, fits_path, *, distortion=None, sip_degree: int, sip_
 
 
 def _kept_to_fits(kept_path, fits_path, partial: Path, sip_degree: int, nominal_zptmag: Mapping[str, float],
-                  stamp: dict[str, str], dq_mask_bits: int, gw_ghost: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+                  stamp: dict[str, str], dq_mask_bits: int, gw_ghost: Sequence[Mapping[str, Any]],
+                  jump_grow: int) -> dict[str, Any]:
     with fits.open(kept_path, memmap=False) as hdul:
         primary = hdul[0].header
         sci = hdul["SCI"]
@@ -750,10 +771,11 @@ def _kept_to_fits(kept_path, fits_path, partial: Path, sip_degree: int, nominal_
         if zptmag is None:
             raise ConversionError(f"no zeropoint for optical element {optical_element}")
         sci_nan_input = int(np.count_nonzero(np.isnan(sci.data)))
-        dq_masked, ghost = masks(hdul["DQ"].data if dq_mask_bits else None, sci.data.shape,
+        dq_masked, ghost = masks(hdul["DQ"].data if dq_mask_bits or jump_grow else None, sci.data.shape,
                                  int(primary["SCA_NUM"]),
                                  primary.get("HIERARCH meta guide_star window_ystart"),
-                                 primary.get("HIERARCH meta guide_star window_ystop"), dq_mask_bits, gw_ghost)
+                                 primary.get("HIERARCH meta guide_star window_ystop"), dq_mask_bits, gw_ghost,
+                                 jump_grow)
         for hdu in hdul:
             for keyword in ("CHECKSUM", "DATASUM"):  # rewritten last, as a conversion writes them
                 hdu.header.remove(keyword, ignore_missing=True)
@@ -763,7 +785,8 @@ def _kept_to_fits(kept_path, fits_path, partial: Path, sip_degree: int, nominal_
             if "ZPTMAG" in hdu.header and hdu.header["ZPTMAG"] != zptmag:
                 hdu.header["ZPTMAG"] = zptmag
             if hdu.header.get("ASDFNODE") is not None:
-                apply_masks(hdu.header["ASDFNODE"], hdu.data, hdu.header, dq_masked, dq_mask_bits, ghost)
+                apply_masks(hdu.header["ASDFNODE"], hdu.data, hdu.header, dq_masked, dq_mask_bits, ghost,
+                            jump_grow)
         try:
             hdul.writeto(partial, checksum=True)
         except BaseException:

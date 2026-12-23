@@ -87,6 +87,12 @@ own NaN (``nan_input``), the masked pixels (``masked``) and the NaN written
 (``nan_output``, their union); ``metrics.masked_fraction`` is ``masked``
 over the image's pixels.
 
+``[intake] jump_grow`` (rebuild-only; 0, the base, adds nothing) adds to
+that mask every pixel within so many pixels, rows and columns, of one ``DQ``
+flags JUMP_DET (1: its 3 x 3), whether or not the bits name the flag;
+``dq.jump_grow`` then records it and the counts above include the pixels.
+Only ``soc-l2`` files and their kept copies are read this way.
+
 ``[intake] gw_ghost`` (rebuild-only; empty, the base, masks nothing) lists
 guide-window ghost boxes the L2 DQ does not flag, one per SCA: fixed
 columns over the rows of the exposure's own guide window
@@ -196,6 +202,12 @@ def run(job: JobContext) -> None:
         raise ValueError(f"[intake] gw_ghost needs a guide window, which only soc-l2 files and their"
                          f" kept copies carry, not {reader!r}'s")
     ghost_setting = {"gw_ghost": gw_ghost} if gw_ghost else {}
+    # A run made before the key has none in its settings: 0, as before.
+    jump_grow = int(settings.get("jump_grow", 0))
+    if jump_grow and reader not in SOC_READERS:
+        raise ValueError(f"[intake] jump_grow reads L2's JUMP_DET flag, which only soc-l2 files and their"
+                         f" kept copies carry, not {reader!r}'s")
+    grow_setting = {"jump_grow": jump_grow} if jump_grow else {}
     # A run made before the [pixel_area_map] table has none in its settings: no lookup, as before.
     area_settings = job.settings.get("pixel_area_map", {"lookup": False})
     if area_settings["lookup"] and reader not in SOC_READERS:
@@ -238,7 +250,7 @@ def run(job: JobContext) -> None:
                 nominal_zptmag=settings["nominal_zptmag"], swname="rapidpipe intake",
                 swvers=f"job {job.job}",  # the job names its run, the run its revision
                 created=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                dq_mask_bits=int(settings["dq_mask_bits"]), **ghost_setting)
+                dq_mask_bits=int(settings["dq_mask_bits"]), **ghost_setting, **grow_setting)
         lap("convert")
         shift = [float(v) for v in settings["crpix_shift"]]
         if any(shift):
@@ -286,7 +298,7 @@ def run(job: JobContext) -> None:
     fit = primary_fit(primary)
     masked = conversion["dq_masked"] or 0
     dq = {"mask_bits": int(settings["dq_mask_bits"]), "masked": masked,
-          "nan_input": conversion["sci_nan_input"], "nan_output": nan_output}
+          "nan_input": conversion["sci_nan_input"], "nan_output": nan_output, **grow_setting}
     if gw_ghost:
         dq["gw_ghost"] = conversion["gw_ghost"] or 0
     metrics = {"masked_fraction": masked / n_pixels}

@@ -7,7 +7,7 @@ every row value equal but the output's URL and the gzip's checksum; the
 stage reads the kept copy its scope names, else the newest of the file set; a file without
 photometry takes the run's nominal zeropoint, as from its ASDF; and what
 a kept copy cannot redo (a re-derived gWCS, another SIP degree, a mask
-already applied) is refused.
+already applied) is refused. ``jump_grow`` is one contract for both readers.
 """
 
 from __future__ import annotations
@@ -56,9 +56,9 @@ def sources(tmp_path: Path) -> tuple[Path, Path]:
     return asdf_root, kept_root
 
 
-def run(tmp_path: Path, root: Path, reader: str, monkeypatch, **kwargs) -> Path:
+def run(tmp_path: Path, root: Path, reader: str, monkeypatch, gw_ghost=GHOST, **kwargs) -> Path:
     monkeypatch.setitem(SETTINGS, "intake", {**SETTINGS["intake"], "reader": reader})
-    return run_intake(tmp_path / reader, root, dq_mask_bits=1 | 2 | 1024 | 33554432, gw_ghost=GHOST, **kwargs)
+    return run_intake(tmp_path / reader, root, dq_mask_bits=1 | 2 | 1024 | 33554432, gw_ghost=gw_ghost, **kwargs)
 
 
 def test_a_kept_copy_makes_the_products_its_asdf_makes(tmp_path, sources, monkeypatch):
@@ -81,6 +81,35 @@ def test_a_kept_copy_makes_the_products_its_asdf_makes(tmp_path, sources, monkey
         assert rows[0] == rows[1], table
     dq = [json.loads((p / "manifest.json").read_text())["dq"] for p in (asdf_out, kept_out)]
     assert dq[0] == dq[1]
+
+
+@pytest.mark.parametrize("reader", ["soc-l2", "kept-fits"])
+def test_jump_grow_masks_the_jumps_and_their_neighbours_besides_the_bits_and_zero_changes_nothing(
+        tmp_path, sources, monkeypatch, reader):
+    root = dict(zip(("soc-l2", "kept-fits"), sources))[reader]
+    without, off, on = (run(tmp_path / name, root, reader, monkeypatch, gw_ghost=(), jump_grow=grow)
+                        for name, grow in (("without", None), ("off", 0), ("on", 1)))
+    planes = []
+    for out in (without, off, on):
+        with fits.open(out / f"{STEM}_cal.fits.gz") as hdul:
+            planes.append({h.name: (h.header.copy(), np.array(h.data)) for h in hdul if h.is_image and h.data is not None})
+    written = ("CHECKSUM", "DATASUM", "CREATED")
+    for name, (header, data) in planes[0].items():
+        assert planes[1][name][1].tobytes() == data.tobytes(), name
+        cards = [[tuple(c) for c in h.cards if c.keyword not in written] for h in (header, planes[1][name][0])]
+        assert cards[0] == cards[1], name
+    flags = planes[0]["DQ"][1]
+    (y, x), = np.argwhere(flags & 4)
+    square = np.zeros(flags.shape, bool)
+    square[y - 1:y + 2, x - 1:x + 2] = True
+    for name in ("SCI", "ERR", "VAR_POISSON"):
+        plain, grown = np.isnan(planes[0][name][1]), np.isnan(planes[2][name][1])
+        assert not (plain & square).any() and (grown == (plain | square)).all(), name
+        assert planes[2][name][0]["NDQMASK"] == planes[0][name][0]["NDQMASK"] + 9, name
+    assert (planes[2]["DQ"][1] == flags).all()
+    dq = [json.loads((p / "manifest.json").read_text())["dq"] for p in (without, off, on)]
+    assert dq[0] == dq[1] and dq[2] == {**dq[0], "jump_grow": 1, "masked": dq[0]["masked"] + 9,
+                                        "nan_output": dq[0]["nan_output"] + 9}
 
 
 def test_the_stage_reads_the_newest_kept_version(tmp_path, sources, monkeypatch):

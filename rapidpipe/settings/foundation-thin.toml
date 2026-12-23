@@ -59,6 +59,11 @@ limmag_maxiters = 10
 # roman_datamodels pixel flags: DO_NOT_USE 1, SATURATED 2, DEAD 1024,
 # HOT 2048, NONLINEAR 65536, NO_LIN_CORR 1048576, UNRELIABLE_FLAT 33554432.
 dq_mask_bits = 0
+# New, not dev's: pixels, in rows and columns, by which the mask is grown
+# about every pixel L2 flags JUMP_DET (4), that flag only: romancal sets it
+# on a hit's peak pixel in 23.5 % of hits and somewhere in the 3 x 3 about the
+# peak in 96.5 %. 1 masks the 3 x 3 about each jump. 0 grows nothing.
+jump_grow = 0
 # New, not dev's: guide-window ghost boxes the L2 DQ does not flag, set NaN
 # as the DQ mask sets its pixels. One inline table per SCA: `sca`,
 # `columns = [first, last]` (science pixels, 0-based, inclusive) and
