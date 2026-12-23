@@ -7,10 +7,15 @@
 [selections.science]
 # The ice characterization pointing at NGC 6811 in F158, since the pause that
 # ended 2026-11-28 18:55 UTC: 360 versions, 69.3 GiB of ASDF (vpo-fetch task 1).
+# It ends with the field's last F158 visit, 2026-12-22 22:59 to 23:03 UTC (72 images, read from
+# dev's arrivals record on 2026-12-23): with no end, as until then, any later F158 exposure of the
+# program was kept, marked process and worked unasked (keep-current-fixes). A later delivery of an
+# exposure inside the window is still taken, as for every selection.
 on = true
 program = [1043]
 optical_element = ["F158"]
 exposure_start_after = "2026-11-28T18:55:00"
+exposure_start_before = "2026-12-23T00:00:00"
 
 [selections.live]
 # The survey's first deep-tier passes on XMM-LSS in F087 and F146: site

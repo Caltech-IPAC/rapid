@@ -26,6 +26,12 @@ class Pipeline(stuck.Pipeline):
     """The stuck tests' planner, giving any dataset its PSF, and one other image to choose."""
 
     world = None
+    finished = frozenset()                # (label, file set): images whose packet set is said to be made
+
+    def states(self, version, stems, held):
+        """The real states, but for ``finished``: the fixture plays no reference, difference or packet container."""
+        found = super().states(version, stems, held)
+        return {s: ("finished", None, stuck.SEEN, None) if (version["label"], s) in self.finished else v for s, v in found.items()}
 
     def setup(self, version, filters, dry):
         key = {"dataset": version["dataset"], "fid": FID, "sca": SCA, "kind": "science"}
@@ -112,7 +118,8 @@ def body(route, label: str) -> tuple:
     return settings, layers, revision, why
 
 
-def test_a_candidate_differs_from_the_current_label_by_what_was_named_and_that_is_recorded(route):
+def test_a_candidate_differs_from_the_current_label_by_what_was_named_and_that_is_recorded(route, monkeypatch):
+    monkeypatch.setenv("RAPID_SOURCE_REVISION", IMAGE[2])                    # the command runs in the image it names
     named = "reference.selection.max_frames=40"
     route.candidate("same")
     assert body(route, "same")[:1] == body(route, "v1")[:1] and "differs in: nothing" in body(route, "same")[3]
@@ -131,6 +138,25 @@ def test_a_candidate_differs_from_the_current_label_by_what_was_named_and_that_i
     assert dry["differs"] == made["differs"] and len(made["differs"]) == 2
     ((recorded,),) = route.sql("SELECT why FROM processing_versions WHERE label = 'v2'")
     assert all(d in why and d in recorded for d in made["differs"])
+
+
+def test_a_set_is_refused_naming_its_key_and_the_image_unless_the_candidates_image_ships_the_key(route, monkeypatch):
+    new, gone = "intake.jump_grow=1", "difference.a_key_no_base_has=2"
+    route.sql("UPDATE runs SET settings = jsonb_set(settings, '{difference,a_key_no_base_has}', '1')")
+    assert "jump_grow" not in body(route, "v1")[0].get("intake", {})         # the body predates the key; this code's base has it
+    monkeypatch.setenv("RAPID_SOURCE_REVISION", IMAGE[2])                    # the command runs in the newer image
+    for dry in (True, False):
+        with pytest.raises(ValueError, match=r"intake\.jump_grow.*sha256:0 \(d:1"):    # v1's image, built from other code
+            route.candidate(dry=dry, sets=[new])
+        with pytest.raises(ValueError, match=rf"difference\.a_key_no_base_has.*{IMAGE[1][:19]} \(d:2"):
+            route.candidate(dry=dry, image="production", sets=[gone])       # in the copied body, in no base
+    monkeypatch.delenv("RAPID_SOURCE_REVISION")                              # a command that cannot say what it runs in
+    with pytest.raises(ValueError, match=r"intake\.jump_grow"):
+        route.candidate(image="production", sets=[new])
+    assert route.labels() == {"v1": "current"} and route.sql("SELECT count(*) FROM runs WHERE dataset = 'v2'") == [(0,)]
+    monkeypatch.setenv("RAPID_SOURCE_REVISION", IMAGE[2])
+    assert "intake.jump_grow: (absent) -> 1" in route.candidate(image="production", sets=[new])["differs"]
+    assert body(route, "v2")[0]["intake"] == {"jump_grow": 1}
 
 
 def test_a_candidate_whose_command_was_cut_off_is_completed_by_the_same_command_and_by_no_other(route, monkeypatch):
@@ -241,6 +267,61 @@ def test_a_redelivery_approved_and_not_yet_admitted_when_the_marker_moves_is_sti
     route.move()
     route.one_pass()
     assert route.admitted("v2") == {stem(1): "2026-12-18"}
+
+
+def test_a_chosen_redelivery_is_carried_from_label_to_label_and_each_label_owes_that_delivery_alone(route, monkeypatch):
+    monkeypatch.setenv("RAPID_SOURCE_REVISION", IMAGE[2])                    # each label's image reads the copy its scope names
+    first, later, last = "2026-12-14", "2026-12-18", "2026-12-19"
+    chosen = {stem(1): later, stem(2): first}
+    route.arrive(1), route.arrive(2)
+    route.redeliver(1, later), route.redeliver(2, later)                     # file set 2's is approved by nobody
+
+    def owed(label):
+        """What the label owes by ``current --dry``, then by the pass after the marker moved, which must agree."""
+        dry = route.move(label, dry=True)["unfinished"]
+        route.move(label)
+        did = route.one_pass()
+        assert did["label"] == label and route.admitted(label) == chosen
+        assert dry["backlog"] == did["backlog"] == 2 and dry["states"]["not admitted"] == did["admitted"] == 2
+        assert did["states"]["not admitted"] == 0
+        route.planner.finished = {(label, stem(1)), (label, stem(2))}
+        did = route.one_pass()
+        assert did["states"]["finished"] == 2 and did["backlog"] == 0 and did["oldest_hours"] is None
+        again = route.one_pass()
+        assert again["admitted"] == stuck.submitted(again) == 0 and again["backlog"] == 0
+
+    route.candidate(image="production")
+    route.approve(1, rules=[products.LATER])
+    owed("v2")                                                               # moved before its chosen delivery was admitted
+
+    route.redeliver(1, last)
+    route.candidate("other", image="production")                             # a candidate given another choice, and retired
+    route.approve(1, label="other", rules=[products.LATER])
+    assert route.sql("SELECT delivered::date::text FROM arrivals WHERE 'other' = ANY (approved_for)") == [(last,)]
+    route.retire("other")
+
+    route.end_jobs()
+    route.candidate("v3", image="production")                                # approved for nothing, and made current
+    owed("v3")
+    assert sorted(route.sql("SELECT label, file_set, delivered::date::text FROM admissions")) == sorted(
+        (label, f, d) for label in ("v2", "v3") for f, d in chosen.items())  # no other delivery, at any label
+
+
+def test_a_candidate_approved_with_no_rule_named_is_given_the_current_labels_choice_of_delivery(route, monkeypatch):
+    monkeypatch.setenv("RAPID_SOURCE_REVISION", IMAGE[2])
+    later = "2026-12-18"
+    route.arrive(1, program=5), route.arrive(1, later, products.LATER, "hold", program=5)
+    route.candidate(image="production")
+    route.approve(1, rules=[products.LATER])
+    route.move()
+    route.candidate("v3", image="production")
+    kept = route.approve(label="v3", dry=True, rules=["process"])            # the first delivery alone was asked for
+    assert kept["approved"] == 0 and kept["left"] == {products.OTHER: 1}
+    assert route.approve(label="v3", programs=[5]) == {"label": "v3", "run": route.record.candidate()["run"], "dry": False,
+                                                       "approved": 1, "already": 0, "left": {}}
+    assert route.sql("SELECT delivered::date::text FROM arrivals WHERE 'v3' = ANY (approved_for)") == [(later,)]
+    route.one_pass()
+    assert route.admitted("v3") == {stem(1): later}
 
 
 def test_an_image_of_several_copies_is_held_with_the_reason_where_the_labels_image_cannot_be_told_which(route):

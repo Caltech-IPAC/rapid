@@ -82,12 +82,20 @@ def test_the_documented_optional_keys_may_be_added(base):
 
 def test_a_stored_body_is_changed_only_by_the_keys_named_and_its_record_says_so(base):
     body, record = resolve(base, None, ["a.x=5"])
-    changed, now = override(body, record, ["a.x=6", "new.key=1"], {"new": {"key": 0}})
+    shipped = {"a": {"x": 0}, "new": {"key": 0}}
+    changed, now = override(body, record, ["a.x=6", "new.key=1"], shipped)
     assert changed == {**body, "a": {**body["a"], "x": 6}, "new": {"key": 1}}
     assert now["layers"][:-1] == record["layers"] and now["layers"][-1]["sets"] == ["a.x=6", "new.key=1"]
     assert now["settings_hash"] == body_hash(changed)
     with pytest.raises(LayerError, match="a.nothing"):
-        override(body, record, ["a.nothing=1"], {})
+        override(body, record, ["a.nothing=1"], shipped)
+
+
+def test_a_key_the_stored_body_has_and_the_shipped_base_lacks_is_refused(base):
+    body, record = resolve(base, None, ["a.x=5"])
+    assert "x" in body["a"]
+    with pytest.raises(LayerError, match="a.x"):
+        override(body, record, ["a.x=6"], {"a": {"y": 0}})
 
 
 def test_the_record_names_and_hashes_each_layer_given(tmp_path, base):
