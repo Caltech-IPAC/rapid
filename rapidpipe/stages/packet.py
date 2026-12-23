@@ -129,8 +129,9 @@ Per trigger, the packet (`dev`'s ``assemble_alert_for_source``):
   "did not run", with the reason in the manifest's ``packet.catalogs.<name>``
   beside the release, the cone, the rows held and (Gaia) the leaves and row
   groups read; the set still issues. ``refStarMatches``/``refGalaxyMatches``
-  from the reference mosaic catalog, likewise; ``ssMatches`` null (not run:
-  deferred by the plan).
+  from the reference mosaic catalog, likewise. ``ssMatches`` from `dev`'s
+  KONA (:func:`_ss_matches`), under ``ss_match``, and null the same way when
+  it cannot run.
 - ``reliability`` from ``sources.rb`` or ``xsources.rb`` (the difference job's real/bogus
   score, SFFT only), and on a scored trigger ``reliabilityThreshold`` and
   ``reliabilityVersion`` from ``[packet] rb_threshold`` and ``rb_version``
