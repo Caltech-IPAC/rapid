@@ -161,6 +161,7 @@ import time
 from typing import Any, Callable
 
 import fastavro
+import psycopg2.errors
 import psycopg2.extras
 from rapid_alert_packet import schema_id, wire
 
@@ -192,6 +193,10 @@ class PublishError(RuntimeError):
 
 class FlushStalled(RuntimeError):
     """The producer's flush did not finish: it is no longer draining."""
+
+
+class ClaimantFailed(PublishError):
+    """A cut-off send could not be finished with the set that claimed the image; names the claim's row."""
 
 
 def _query(conn, sql: str, params=()) -> list[dict]:
@@ -255,6 +260,69 @@ def late_sets(conn, run: int, settle_s: float = SETTLE_S) -> int:
                         " AND o.product = 'packets' AND o.job = j.id WHERE j.run = %s AND j.stage = 'packet'"
                         " AND j.kafka_published_at > j.ended + make_interval(secs => %s)",
                   (run, settle_s))[0]["n"]
+
+
+#: Why a claim's own packet set ``c.job`` can no longer be sent, as SQL over the claim ``c``; null when it can.
+_CANNOT_SEND = """CASE
+    WHEN NOT EXISTS (SELECT 1 FROM official x WHERE x.closed_at IS NULL AND x.product = 'packets' AND x.job = c.job)
+        THEN 'packet set ' || c.job || ', which holds the claim, is no longer official' END"""
+#: A claim ``c`` that was cut off: not completed, and older than the settle window (a claim given up is dated the epoch).
+_CUT_OFF = "c.sent_at IS NULL AND c.claimed_at < now() - make_interval(secs => %s)"
+#: The official packet sets of a run whose image its topic was not sent, each with the claim on the image, if any.
+_UNSENT_AT = f"""
+    SELECT j.id AS job, c.job AS claimant, c.file_set, c.topic, {_CUT_OFF} AS cut_off, {_CANNOT_SEND} AS cannot
+    FROM jobs j
+    JOIN runs r ON r.id = j.run
+    JOIN official o ON o.closed_at IS NULL AND o.product = 'packets' AND o.job = j.id
+    LEFT JOIN alert_sends c ON c.dataset = %s AND c.topic = %s AND c.file_set = {FILE_SET}
+    WHERE j.run = %s AND j.stage = 'packet' AND c.sent_at IS NULL
+    ORDER BY j.id"""
+#: The cut-off claims a label's own sets hold, on any topic: what is left of its sends when it names none.
+_CUT_OFF_OF = f"""
+    SELECT c.job AS claimant, c.file_set, c.topic, true AS cut_off, {_CANNOT_SEND} AS cannot
+    FROM alert_sends c WHERE c.label = %s AND {_CUT_OFF} ORDER BY c.topic, c.file_set"""
+
+
+def unsent(conn, run: int, settle_s: float = SETTLE_S) -> dict[str, Any]:
+    """What a person must know of a version label's sends, since no duty sends a set its job did not:
+    the label's ``topic`` (``"none"`` where its run's sets go nowhere, :func:`route`) and how many of
+    the run's official packet sets are ``unsent``, their image not held by the record as sent there
+    (every one of them, where there is no topic). Counted apart, of those: ``cut_off``, a claim on
+    the image not completed and older than ``settle_s``, which only a sweep finishes;
+    ``never_claimed``, where a topic is named, no sender having reached the image (the gate held
+    it, or it was made before the topic was named); and ``cannot_send``, a cut-off claim whose
+    own set can no longer be sent, being no longer official, so that
+    every later sender fails on it and the image is sent nothing until a person deletes that row
+    of ``alert_sends``: ``dead`` names the first five by ``file_set``, ``topic``, the claimant
+    ``set`` and ``why``. The rest of ``unsent`` are inside their send's window. With no topic,
+    ``cut_off`` and ``cannot_send`` are of the claims the label's own sets hold on any topic.
+
+    Where the database has no ``alert_sends`` table (an image ahead of its migration), ``unsent``
+    is words saying so and nothing is raised. What is not seen here: a claimant set that is
+    official and whose files are gone from the store; its sender's failure names the row.
+    """
+    where = route(conn, run, None)
+    topic = where["topic"]
+    out: dict[str, Any] = {"topic": topic or "none"}
+    try:
+        if topic:
+            rows = _query(conn, _UNSENT_AT, (settle_s, where["dataset"], topic, run))
+            out["unsent"] = len({r["job"] for r in rows})
+            out["never_claimed"] = sum(r["claimant"] is None for r in rows)
+            claims = list({(r["file_set"], r["topic"]): r for r in rows if r["cut_off"]}.values())
+        else:
+            out["unsent"] = _query(conn, "SELECT count(*) AS n FROM jobs j JOIN official o ON o.closed_at IS NULL"
+                                         " AND o.product = 'packets' AND o.job = j.id WHERE j.run = %s"
+                                         " AND j.stage = 'packet'", (run,))[0]["n"]
+            claims = _query(conn, _CUT_OFF_OF, (where["label"], settle_s)) if where["label"] else []
+    except psycopg2.errors.UndefinedTable:
+        conn.rollback()
+        return {**out, "unsent": "not counted: this database has no alert_sends table (database/2026-12-24-alert-sends.sql)"}
+    dead = [{"file_set": r["file_set"], "topic": r["topic"], "set": r["claimant"], "why": r["cannot"]} for r in claims if r["cannot"]]
+    out.update(cut_off=len(claims), cannot_send=len(dead))
+    if dead:
+        out["dead"] = dead[:5]
+    return out
 
 
 def official_sets(conn, dataset: str) -> list[int]:
@@ -461,7 +529,12 @@ def deliver(conn, job: int, producer: Any, topic: str | None, answer: dict | Non
     (``finished`` beside it when this call finished that set's cut-off send); ``claimed`` with
     the set whose sender still has the image. Only the first has sent ``job``. A flush that does
     not finish raises :class:`FlushStalled`, and a failed acknowledgement its own error, with
-    nothing completed or stamped and the claim given up (:func:`give_up`).
+    nothing completed or stamped and the claim given up (:func:`give_up`). When the set that
+    failed is another's, a cut-off claim's being finished, the error is :class:`ClaimantFailed`,
+    which names the claim's row: the claim is never taken from its set (a replacement sent after
+    a send that did reach the brokers would repeat the alerts under another identity), so a
+    claimant that can no longer be sent blocks its image until a person deletes that row, and
+    :func:`unsent` counts it.
     """
     image = set_image(conn, job)
     where = route(conn, image["run"], topic, copy=sender == "copy")
@@ -482,9 +555,16 @@ def deliver(conn, job: int, producer: Any, topic: str | None, answer: dict | Non
         result = _send(conn, sending, producer, where["topic"])
         complete(conn, where, image["file_set"], sending, result["partition"], result["first"], result["last"],
                  stamped=sender != "copy" and sending == job)
-    except BaseException:
+    except BaseException as error:
         give_up(conn, where, image["file_set"])
-        raise
+        if sending == job or not isinstance(error, Exception) or isinstance(error, FlushStalled):
+            raise
+        raise ClaimantFailed(
+            f"packet set {job}: {image['file_set']} on {where['topic']} is claimed by packet set {sending}, whose cut-off"
+            f" send could not be finished ({type(error).__name__}: {error}). The set that claimed is the one sent, so if"
+            f" it can no longer be sent (its files gone, or it is no longer official) nothing is sent for this image"
+            f" until a person deletes the claim: DELETE FROM alert_sends WHERE dataset = '{where['dataset']}' AND"
+            f" file_set = '{image['file_set']}' AND topic = '{where['topic']}' AND sent_at IS NULL") from error
     logger.info("packet set %d: %d packets, %d bytes acknowledged on %s in partition %s offsets %s..%s; %s",
                 sending, result["packets"], result["bytes"], where["topic"], result["partition"], result["first"],
                 result["last"], "a copy, not stamped" if sender == "copy" else "stamped" if sending == job

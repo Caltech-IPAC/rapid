@@ -204,3 +204,13 @@ def test_from_empty_stores_one_delivered_file_is_kept_recorded_and_masked_by_eac
     second, again = image("v2")
     assert again == source and {tuple(p) for p in np.argwhere(np.isnan(second))} == expected(4)
     assert kept.keys("l2/") == [key] and kept.get(key) == body
+
+
+def test_a_pass_counts_the_images_waiting_for_a_copy_their_labels_image_can_read_apart_from_those_waiting_on_a_reference(route):  # noqa: F811
+    route.arrive(1)
+    kept_as_asdf(route, 2)
+    route.one_pass()
+    route.duty.take_in(route.intakes("v1")[0][0])
+    did = route.one_pass()                               # the first image's reference is in work; the second cannot be read
+    assert did["states"]["waiting"] == 2
+    assert did["waiting_on"] == {"kept asdf": 1, "several copies": 0, "reference": 1}

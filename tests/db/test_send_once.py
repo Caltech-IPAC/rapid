@@ -16,6 +16,11 @@ messages are stand-ins, since what a message holds is the unit tests'. One test 
 6. a held set is unsent and unrecorded, and is sent once when the gate's answer changes;
 7. a send cut off after its claim is finished once, when its container has ended and not before;
    one cut off after the acknowledgements repeats its messages under the same identity.
+8. a pass of the products duty says the current label's topic or ``none`` and how many of its sets are
+   unsent, those cut off and those never claimed counted apart, and goes on where the record's table
+   is missing;
+9. a cut-off claim whose own set is no longer official is counted and named with its reason, is not
+   taken over, and its sender's failure names the row a person deletes.
 """
 
 from __future__ import annotations
@@ -319,3 +324,47 @@ def test_a_send_cut_off_after_its_acknowledgements_repeats_its_messages_under_th
     assert sets.sweep(run, producer)["sets"] == [job] and sets.sweep(run, producer)["sets"] == []
     assert producer.sent == [("scratch", job, sid) for sid in SIDS] * 2          # the one repeat, the same set and sids
     assert sets.record() == [("D", "x", "scratch", job, None, "sweep", True)] and sets.stamped() == {job}
+
+
+def test_a_pass_says_the_current_labels_topic_and_how_many_of_its_sets_are_unsent_cut_off_or_never_claimed(route, monkeypatch):  # noqa: F811
+    made, run = Sets(route.duty.connect), route.duty.run_id
+    sent, cut, sending, never = (made.packet_set(run, name, expid=n) for n, name in enumerate("abcd", 1))
+    assert route.one_pass()["sends"] == {"topic": "none", "unsent": 4, "cut_off": 0, "cannot_send": 0}    # a label that sends nothing
+
+    route.sql("UPDATE processing_versions SET topic = 'T' WHERE label = 'v1'")
+    where = publish_kafka.route(made.conn, run, None)
+    for job, name in ((sent, "a"), (cut, "b"), (sending, "c")):
+        assert publish_kafka.claim(made.conn, job, where, name, "job") == ("send", job)
+    publish_kafka.complete(made.conn, where, "a", sent, 0, 0, 1, stamped=True)
+    made.sql("UPDATE alert_sends SET claimed_at = now() - make_interval(secs => %s) WHERE file_set = 'b'", (publish_kafka.SETTLE_S + 1,))
+    assert route.one_pass()["sends"] == {"topic": "T", "unsent": 3, "never_claimed": 1, "cut_off": 1, "cannot_send": 0}
+
+    for name in ("_UNSENT_AT", "_CUT_OFF_OF"):          # a database the send record's migration has not reached
+        monkeypatch.setattr(publish_kafka, name, getattr(publish_kafka, name).replace("alert_sends", "no_such_table"))
+    did = route.one_pass()
+    assert did["label"] == "v1" and did["sends"]["topic"] == "T" and did["sends"]["unsent"].startswith("not counted")
+
+
+def test_a_dead_claim_whose_own_set_cannot_be_sent_is_counted_and_named_and_its_senders_failure_names_the_row_to_clear(sets, monkeypatch):
+    run, producer = sets.run("v1", label="v1", topic="T"), Producer()
+    dead = sets.packet_set(run, "x")
+    where = publish_kafka.route(sets.conn, run, None)
+    assert publish_kafka.claim(sets.conn, dead, where, "x", "job") == ("send", dead)     # and its container dies here
+    sets.sql("UPDATE alert_sends SET claimed_at = now() - make_interval(secs => %s)", (publish_kafka.SETTLE_S + 1,))
+    again = sets.packet_set(run, "x")                    # the image made again: the claimant is no longer official
+
+    def gone(conn, job):
+        if job == dead:
+            raise FileNotFoundError(f"packet set {job}'s index")
+        return []
+    monkeypatch.setattr(publish_kafka, "set_index", gone)
+    with pytest.raises(publish_kafka.PublishError, match="DELETE FROM alert_sends WHERE dataset = '' AND file_set = 'x' AND topic = 'T'"):
+        sets.sweep(run, producer)
+    assert producer.sent == [] and sets.record() == [("", "x", "T", dead, "v1", "sweep", False)]       # the claim is not taken over
+    assert publish_kafka.unsent(sets.conn, run) == {
+        "topic": "T", "unsent": 1, "never_claimed": 0, "cut_off": 1, "cannot_send": 1,
+        "dead": [{"file_set": "x", "topic": "T", "set": dead, "why": f"packet set {dead}, which holds the claim, is no longer official"}]}
+
+    sets.sql("DELETE FROM alert_sends WHERE dataset = '' AND file_set = 'x' AND topic = 'T' AND sent_at IS NULL")    # the person's act
+    assert sets.sweep(run, producer)["sets"] == [again] and producer.sets("T") == [again]
+    assert publish_kafka.unsent(sets.conn, run) == {"topic": "T", "unsent": 0, "never_claimed": 0, "cut_off": 0, "cannot_send": 0}

@@ -311,6 +311,25 @@ def test_a_chosen_redelivery_is_carried_from_label_to_label_and_each_label_owes_
         (label, f, d) for label in ("v2", "v3") for f, d in chosen.items())  # no other delivery, at any label
 
 
+def test_a_first_delivery_approved_and_since_held_is_carried_to_no_later_label_and_an_approved_later_delivery_still_is(route):
+    later = "2026-12-18"
+    route.arrive(1, program=5), route.arrive(2, program=5)
+    route.arrive(2, later, products.LATER, "hold", program=5)
+    route.candidate()
+    route.approve(1)                                                         # a first delivery, approved while marked process
+    route.approve(2, rules=[products.LATER])                                 # a later delivery, a person's choice
+    route.move()
+    route.sql("UPDATE arrivals SET mark = 'hold', rule = 'a-hold-written-since', marked_at = now()")   # a hold rule over all three
+    route.candidate("v3")
+    asked = route.approve(label="v3", dry=True, programs=[5])                # through the current label's choice
+    assert asked["approved"] == 1 and asked["left"] == {"held by a-hold-written-since": 2}
+    assert route.move("v3", dry=True)["unfinished"]["backlog"] == 1
+    route.move("v3")
+    assert route.sql("SELECT file_set, delivered::date::text FROM arrivals WHERE 'v3' = ANY (approved_for)") == [(stem(2), later)]
+    did = route.one_pass()
+    assert did["label"] == "v3" and did["backlog"] == 1 and route.admitted("v3") == {stem(2): later}
+
+
 def test_a_candidate_approved_with_no_rule_named_is_given_the_current_labels_choice_of_delivery(route, monkeypatch):
     monkeypatch.setenv("RAPID_SOURCE_REVISION", IMAGE[2])
     later = "2026-12-18"
