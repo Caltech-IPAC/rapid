@@ -24,7 +24,9 @@ The current marker is the ``processing_versions`` row with ``current_since`` set
 ``job_definition``, the Batch revision every job of the label runs on), the settings body (its
 run's ``settings`` and ``revision``) and the calibration inputs ("The calibration inputs"; its
 ``calibration`` also says which kept copies its image reads, "The copy a job reads"). A pass that finds no
-current label makes one, once every calibration input it names is there, from ``vpo-products.toml``: the dataset,
+current label makes one, once every calibration input it names is there, from ``vpo-products.toml`` and the
+environment's ``[first_label]`` (:mod:`rapidpipe.vpo.settings`; an environment with none has no first label
+made, and the pass says so under ``no_label``): the dataset,
 the run (the recipe over the shipped base, the intake reading the fetch duty's kept copies), its
 live binding and the label, made current. The revision chosen is the newest ACTIVE revision of
 the settings' ``job_definition`` whose image is the production definition's, so the version's
@@ -71,7 +73,7 @@ The store and the root
 (rehearsal-build, 2026-12-24.) A label's products are under one prefix of their own,
 ``s3://<the bucket of its store>/<label>/``, each job's under ``<run>/<stage>/<job>/<attempt>/`` there.
 The store is one of the four working ones (:data:`STORES`), chosen when the label is made and recorded in
-``processing_versions.store``: the first label's by ``vpo-products.toml``, a candidate's by ``vpo candidate
+``processing_versions.store``: the first label's by ``[first_label]``, a candidate's by ``vpo candidate
 --store``, which has no default, since rows hold full URLs and a label's files cannot move. The two
 ``flight`` stores are for flight inputs, the two ``other`` ones for injected or simulated inputs. A
 ``kept`` store is for a label meant to become current: nothing expires there and only an
@@ -169,7 +171,7 @@ The load case
 -------------
 (keep-current-load task 1, 2026-12-21; the plan's default 13.) The arrivals marked ``process`` by a
 rule whose name starts with ``[load_case] name`` (``load-case-1043`` and the rest in
-``vpo-arrivals.toml``) are the load case's: programs 1043 and 1087, the 14,073 frames the
+``dev``'s settings file) are the load case's: programs 1043 and 1087, the 14,073 frames the
 data-model rounds ran, processed to measure throughput and cost only. They are never admitted at
 the label's own run, so they never count as the current version's products of live data. They are
 worked at a label only where a person asked for it (``rapidpipe vpo approve LABEL --load-case``,
@@ -183,7 +185,7 @@ store and the root"), its admissions recorded under ``<label>/<name>``. Its boun
 own work, each because the load case is one delivered batch:
 
 - it is admitted only once its supply has settled: by the fetch duty's own record, nothing its
-  fetch selections (``<name>-...`` in ``vpo-fetch.toml``) take is left to keep but failing versions,
+  fetch selections (``<name>-...``) take is left to keep but failing versions,
   and every copy it kept for them is in the arrivals record; so every frame is in
   before any is admitted, and a reference is built from all of its field's frames;
 - while any admitted stem awaits its intake (none yet, or one in Batch), the planner is given only
@@ -362,6 +364,7 @@ from typing import Any, Callable, Iterator
 from rapidpipe.products import storage
 from rapidpipe.products.storage import BROKEN_READ_NAMES
 from rapidpipe.science import inputs, references
+from rapidpipe.vpo import settings as environments
 from rapidpipe.vpo.store import Store
 
 SETTINGS = Path(__file__).resolve().parents[1] / "settings" / "vpo-products.toml"
@@ -427,20 +430,15 @@ def check_place(label: str, store: str | None) -> None:
                          " '-', and neither l2 nor soc")
 
 
-def load_settings(path: Path = SETTINGS) -> dict:
-    """The duty's settings, refused when a bound is missing or under 1."""
-    body = tomllib.loads(Path(path).read_text())
+def load_settings(name: str | None = None) -> dict:
+    """The duty's settings with the first label of the environment's settings file, or of the one named;
+    refused when a bound is missing or under 1."""
+    body = tomllib.loads(SETTINGS.read_text()) | environments.load(name)["first_label"]
     for part, where in ((body, ""), (body.get("load_case"), "[load_case] ")):
         for key in ("admit_per_pass", "max_outstanding") if part is not None else ():
             if int(part.get(key, 0)) < 1:
-                raise ValueError(f"{path}: {where}{key} must be 1 or more")
+                raise ValueError(f"{SETTINGS}: {where}{key} must be 1 or more")
     return body
-
-
-def environment() -> str:
-    """The environment's name: the first component of ``RAPID_PARAMETER_PATH``, production's without it."""
-    from rapidpipe.products import parameters
-    return os.environ.get("RAPID_PARAMETER_PATH", "").strip("/").split("/")[0] or parameters.DEFAULT_ENVIRONMENT
 
 
 # --- what a pass decides, from its arguments alone -------------------------------------------------
@@ -609,6 +607,8 @@ def run(record: Any, planner: Any, settings: dict, dry: bool, now: datetime.date
     name = load["name"] if load else None
     version = record.current()
     if version is None:
+        if "label" not in settings:
+            return {"label": None, "no_label": "the environment's settings name no first label", **figures([], now)}
         try:
             made, awaits = planner.make(settings, dry), []
         except Awaited as missing:
@@ -1968,7 +1968,7 @@ def _connections(store: Store) -> tuple[dict, Callable, "Pipeline"]:
 
     def pipeline():
         return connect(application_name=WHO)
-    return settings, pipeline, Pipeline(pipeline, store, environment(), settings=settings)
+    return settings, pipeline, Pipeline(pipeline, store, environments.environment(), settings=settings)
 
 
 def _alone(store: Store, dry: bool, act: Callable[[Record, Pipeline, dict], dict]) -> dict | None:

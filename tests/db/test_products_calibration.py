@@ -35,7 +35,7 @@ from tests.unit.test_science_crds import SERVER, server  # noqa: F401 (server: a
 
 REVISION = "this-code"
 IMAGE, OLD_IMAGE = ("d:9", "sha256:" + "9" * 64, REVISION), ("d:1", "sha256:" + "1" * 64, "old-code")
-INSTALLED = products.load_settings()
+INSTALLED = products.load_settings("dev")
 NAME = INSTALLED["imports"]["psf_set"]
 PSFS, COPIES = INSTALLED["imports"]["psf_prefix"], INSTALLED["imports"]["catalogs"]
 SCAS = range(1, 19)
@@ -150,6 +150,7 @@ class World:
 def world(connect, tmp_path, monkeypatch):
     for name in ("RAPID_PARAMETER_PATH", "RAPID_DB_SECRET_ID", "RAPIDPIPE_BATCH_JOB_NAME_PREFIX"):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("RAPIDPIPE_VPO_SETTINGS", "dev")
     monkeypatch.setenv(references.BUCKET_VARIABLE, "catalogs")
     monkeypatch.setenv("RAPID_SOURCE_REVISION", REVISION)                     # the duty runs in the image it chooses
     s3 = FakeS3()

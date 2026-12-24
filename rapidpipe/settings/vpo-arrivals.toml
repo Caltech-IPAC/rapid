@@ -1,9 +1,14 @@
-# The arrivals duty's rules (rapidpipe/vpo/arrivals.py): every delivered L2
+# The arrivals duty's rules that every environment runs (rapidpipe/vpo/arrivals.py): every delivered L2
 # version is marked process or hold by the first rule below whose conditions
 # all hold, and the mark carries the rule's name and its date. The last rule has
 # no conditions, so it holds for every row the rules above it leave. A changed
 # rule (its conditions, its mark or its date) changes the marks of the rows it
 # now governs, and only those, each with a new marked_at.
+#
+# These are mechanical. A rule that chooses data is an environment's own, in
+# vpo/<name>.toml (rapidpipe/vpo/settings.py), and is read just before
+# first-version. One that marks process there says later_version = false and
+# not_kept = false, since the two rules that hold those come after it.
 #
 # A condition is a column with a list of accepted values (program, filter,
 # detector, exposure_type, and what the SOC made the version with,
@@ -26,53 +31,6 @@ mark = "hold"
 exposure_type_not = ["WFI_IMAGE"]
 
 [[rules]]
-# The load case (the plan's default 13; keep-current-load, 2026-12-21): programs 1043 and 1087, the
-# 14,073 frames the data-model rounds ran (round 4's 14,073 intakes, joined to the record by file
-# set: 1043 from 09-28 to 12-06, 11,772; 1087 on 10-10, 2,286, and WFI01 to WFI15 of its first
-# exposure on 10-09, 15), processed for throughput and cost only. Each rule takes a kept first
-# version only; the rest fall to the rules below (held by november-cut until kept, a later version
-# by first-version). The products duty takes what they mark at a run of their own, never at the
-# current label's (vpo-products.toml, [load_case]), and the names starting "load-case" say so.
-name = "load-case-1043"
-date = "2026-12-21"
-mark = "process"
-program = [1043]
-exposure_start_after = "2026-09-27T00:00:00"
-exposure_start_at_or_before = "2026-12-07T00:00:00"
-later_version = false
-not_kept = false
-
-[[rules]]
-name = "load-case-1087"
-date = "2026-12-21"
-mark = "process"
-program = [1087]
-exposure_start_after = "2026-10-10T00:00:00"
-exposure_start_at_or_before = "2026-10-11T00:00:00"
-later_version = false
-not_kept = false
-
-[[rules]]
-name = "load-case-1087-first"
-date = "2026-12-21"
-mark = "process"
-program = [1087]
-exposure_start_after = "2026-10-09T12:00:16"
-exposure_start_at_or_before = "2026-10-09T12:00:17"
-detector_not = [16, 17, 18]
-later_version = false
-not_kept = false
-
-[[rules]]
-# Hold everything taken before the end of the November dry-out pause, the
-# plan's default 10. No sky image starts inside the pause (2026-11-18 21:37 to
-# 11-28 18:55; only flats and darks of programs 1039 and 1063 do).
-name = "november-cut"
-date = "2026-12-19"
-mark = "hold"
-exposure_start_at_or_before = "2026-11-28T18:55:00"
-
-[[rules]]
 # Only a file set's first delivery is processed unasked: a later one waits for
 # a reprocess a person approves (the plan's default 11, requirement 5).
 name = "first-version"
@@ -82,24 +40,11 @@ later_version = true
 
 [[rules]]
 # An arrival RAPID has not kept cannot be processed; what is kept is the fetch
-# duty's selections (vpo-fetch.toml).
+# duty's selections (vpo/<name>.toml).
 name = "kept"
 date = "2026-12-20"
 mark = "hold"
 not_kept = true
-
-[[rules]]
-# The live set: the survey's deep-tier passes on XMM-LSS (program 1400) in F087
-# and F146, from the first on 2026-12-23 16:47 UTC, are processed as they
-# arrive. What is kept of them is the fetch duty's live selection; this rule
-# names their mark, which the last rule would otherwise give unnamed
-# (keep-current-admit task 2). No row of the record matched it when written.
-name = "live-set"
-date = "2026-12-21"
-mark = "process"
-program = [1400]
-filter = ["F087", "F146"]
-exposure_start_after = "2026-12-23T16:47:00"
 
 [[rules]]
 # What no rule above holds.

@@ -1,0 +1,28 @@
+# The trial of rehearsal-build (2026-12-24): the finished code taken once from nothing to finished products.
+# What each table may hold and how a file is chosen: rapidpipe/vpo/settings.py.
+
+[first_label]
+label = "rehearsal-trial-1"
+why = "the trial before the rehearsal: the science set, at rally-kepler's settings read from the trial's own kept copies"
+dataset = "rehearsal-trial"
+survey = "rehearsal-trial"
+store = "flight-expiring"
+
+[selections.science]
+# The science set: the ice characterization pointing at NGC 6811 in F158 since the pause, ending with
+# the field's last F158 visit, as dev's selection of this name, so that a later exposure of the
+# program does not join it.
+on = true
+program = [1043]
+optical_element = ["F158"]
+exposure_start_after = "2026-11-28T18:55:00"
+exposure_start_before = "2026-12-23T00:00:00"
+
+[[rules]]
+# Hold everything taken before the end of the November dry-out pause, the
+# plan's default 10. No sky image starts inside the pause (2026-11-18 21:37 to
+# 11-28 18:55; only flats and darks of programs 1039 and 1063 do).
+name = "november-cut"
+date = "2026-12-19"
+mark = "hold"
+exposure_start_at_or_before = "2026-11-28T18:55:00"

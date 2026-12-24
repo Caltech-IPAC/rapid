@@ -232,13 +232,14 @@ def test_a_dry_pass_changes_nothing():
 
 def test_the_shipped_settings_load():
     settings = products.load_settings()
+    assert "label" not in settings
     assert settings["admit_per_pass"] >= 1 and settings["max_outstanding"] >= 1
 
 
 def test_a_live_set_arrival_is_marked_process_by_its_named_rule_and_a_dry_pass_would_admit_it():
     import pandas as pd
 
-    tie, rules = arrivals.load_rules()
+    tie, rules = arrivals.load_rules(name="dev")
     live = pd.DataFrame([{"file_set": "r0140001061001001001_0001_wfi08", "program": 1400, "filter": "F146",
                           "detector": "WFI08", "exposure_type": "WFI_IMAGE",
                           "exposure_start": pd.Timestamp("2026-12-23T18:00:00"), "later_version": False,
@@ -281,7 +282,8 @@ def test_the_load_case_is_admitted_only_once_its_supply_has_settled_and_then_who
 class Supply:
     """The catalogue, the fetch duty's record and the real arrivals pass over them, for one load-case file set."""
 
-    def __init__(self, root):
+    def __init__(self, root, monkeypatch):
+        monkeypatch.setenv("RAPIDPIPE_VPO_SETTINGS", "dev")
         from tests.unit.test_vpo_arrivals import Memory
         self.store = Store(str(root / "soc"))
         self.record = Memory(self.store)
@@ -305,7 +307,7 @@ class Supply:
         def work(store, dry):
             if fails:
                 raise RuntimeError("the database is unreachable")
-            return arrivals.run(store, self.record, arrivals.load_rules(), dry, NOW.replace(tzinfo=None))
+            return arrivals.run(store, self.record, arrivals.load_rules(name="dev"), dry, NOW.replace(tzinfo=None))
         line = vpo.run_pass(self.store, dataclasses.replace(vpo.DUTIES["arrivals"], work=work))
         assert line["state"] == ("failed" if fails else "ok")
 
@@ -322,8 +324,8 @@ class Supply:
         return planner
 
 
-def test_the_supply_is_unsettled_while_a_kept_version_is_not_in_the_arrivals_record_failed_pass_or_not(tmp_path):
-    supply = Supply(tmp_path)
+def test_the_supply_is_unsettled_while_a_kept_version_is_not_in_the_arrivals_record_failed_pass_or_not(tmp_path, monkeypatch):
+    supply = Supply(tmp_path, monkeypatch)
     supply.lists([("2026-10-20T00:00:00", None)])
     supply.arrivals_pass()
     assert "to take" in supply.unsettled()
@@ -333,8 +335,8 @@ def test_the_supply_is_unsettled_while_a_kept_version_is_not_in_the_arrivals_rec
     assert "lacks 1 of its kept copies" in supply.unsettled()
 
 
-def test_the_supply_is_settled_once_the_records_agree_failed_pass_or_not_and_whatever_is_written_after(tmp_path):
-    supply = Supply(tmp_path)
+def test_the_supply_is_settled_once_the_records_agree_failed_pass_or_not_and_whatever_is_written_after(tmp_path, monkeypatch):
+    supply = Supply(tmp_path, monkeypatch)
     supply.lists([("2026-10-20T00:00:00", "20261020")])
     supply.arrivals_pass()
     assert supply.unsettled() is None
@@ -343,8 +345,8 @@ def test_the_supply_is_settled_once_the_records_agree_failed_pass_or_not_and_wha
     assert supply.unsettled() is None
 
 
-def test_a_version_still_to_fetch_first_seen_dated_or_not_leaves_the_supply_unsettled_and_the_lanes_after_it_worked(tmp_path):
-    supply = Supply(tmp_path)                           # one met at the catalogue's first poll, one after it
+def test_a_version_still_to_fetch_first_seen_dated_or_not_leaves_the_supply_unsettled_and_the_lanes_after_it_worked(tmp_path, monkeypatch):
+    supply = Supply(tmp_path, monkeypatch)                           # one met at the catalogue's first poll, one after it
     supply.lists([("2026-10-20T00:00:00", None), ("2026-10-21T00:00:00", None, "2026-12-22T09:00:00")])
     record = FakeRecord([arrival("load", rule="load-case-1043"), arrival("new", mark="hold", approved=("v2",))], V1)
     record.next = {"label": "v2", "run": 17}
@@ -359,8 +361,8 @@ def test_a_version_still_to_fetch_first_seen_dated_or_not_leaves_the_supply_unse
         assert lane["admitted"] == 0 and sum(lane["submitted"].values()) == 0
 
 
-def test_a_tied_delivery_shares_its_kept_copy_and_a_later_delivery_needs_its_own_in_the_arrivals_record(tmp_path):
-    supply = Supply(tmp_path)
+def test_a_tied_delivery_shares_its_kept_copy_and_a_later_delivery_needs_its_own_in_the_arrivals_record(tmp_path, monkeypatch):
+    supply = Supply(tmp_path, monkeypatch)
     tied = [("2026-10-20T00:00:00", "20261020"), ("2026-10-20T00:00:03", "20261020")]
     supply.lists(tied)
     supply.arrivals_pass()
@@ -385,7 +387,7 @@ def test_while_a_load_case_stem_awaits_its_intake_the_planner_is_given_only_thos
 def test_the_load_case_rules_mark_only_its_kept_first_versions_and_take_none_of_the_live_set():
     import pandas as pd
 
-    tie, rules = arrivals.load_rules()
+    tie, rules = arrivals.load_rules(name="dev")
 
     def row(name, program, start, detector=8, kept=True, later=False, filter="F146"):
         return {"file_set": name, "program": program, "filter": filter, "detector": detector,
@@ -412,7 +414,7 @@ def test_the_load_case_selections_take_its_frames_and_no_neighbour():
                       row("c", 1043, "2026-12-14T22:23:41"), row("d", 1087, "2026-10-10T00:09:51"),
                       row("e", 1087, "2026-10-09T13:54:49"), row("f", 1087, "2026-10-09T12:00:16.47", "WFI15"),
                       row("g", 1087, "2026-10-09T12:00:16.47", "WFI16")])
-    taken = set(fetch.select(E, fetch.load_selections()).fileSetName)
+    taken = set(fetch.select(E, fetch.load_selections("dev")).fileSetName)
     assert taken == {"a", "d", "f"}
 
 

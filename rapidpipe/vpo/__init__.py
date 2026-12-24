@@ -100,7 +100,7 @@ DUTIES = {d.name: d for d in (
     # fetch record is written a row a version, so a pass reads the copies kept so far and the next the rest.
     Duty("arrivals", "plan", "the record of every delivered L2 version the catalogue lists, one row each in the "
          "pipeline database's arrivals table, with its kept copy and its mark, process or hold, set by a named, "
-         "dated rule of vpo-arrivals.toml", 300, arrivals.work,
+         "dated rule of vpo-arrivals.toml or the environment's own", 300, arrivals.work,
          "the catalogue's L2 deliveries not yet in the record plus the recorded rows whose mark is to be set again "
          "(their kept copy appeared or their rule changed): what a dry pass would write, zero after a pass that "
          "worked; the oldest's age from its first sight"),
