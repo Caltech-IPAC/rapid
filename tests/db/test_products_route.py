@@ -44,6 +44,10 @@ class Pipeline(stuck.Pipeline):
     def unsettled(self, load, unrecorded):
         return None
 
+    def _bind(self, settings, body, record, was):
+        """What the copied body names stands: the stores are tests/db/test_products_calibration.py's."""
+        return body, record
+
     def _definition(self, settings, digest=None):
         return IMAGE
 
@@ -433,7 +437,7 @@ def test_a_candidates_run_may_be_named_to_retry_and_a_stopped_one_holds_up_nothi
 def test_from_an_empty_store_the_first_label_admits_a_candidate_follows_and_an_unchanged_pass_does_nothing(route):
     first, run = "a-first-label", route.record.current()["run"]
     route.sql("DELETE FROM processing_versions")
-    route.planner.make = lambda settings: {"label": settings["label"], "run": run, "why": "first", "job_definition": "d:1",
+    route.planner.make = lambda settings, dry: {"label": settings["label"], "run": run, "why": "first", "job_definition": "d:1",
                                            "image_digest": "sha256:0", "calibration": {}}
     settings = {**BOUNDS, "label": first}
     assert route.one_pass(settings)["label"] == first and route.labels() == {first: "current"}

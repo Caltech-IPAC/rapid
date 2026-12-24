@@ -95,7 +95,10 @@ def add_parser(subparsers: Any) -> None:
         "candidate", help="Make the candidate version beside the current one: a copy of it but for the image and settings named.",
         description="Make the candidate processing version: the current label's image, calibration inputs and run "
                     "(revision, settings body and layers, copied to the live run of dataset LABEL) under LABEL, "
-                    "but for --image and --set, what differs recorded with it. It is given no work: 'vpo approve' "
+                    "but for --image and --set, what differs recorded with it. Another calibration input is named "
+                    "by --set (calibration.area_index, calibration.psf_set.name and .prefix, calibration.gaia.version "
+                    "and .prefix; an empty area_index takes the newest); one that is not there, or a copied one whose "
+                    "contents changed, is refused. It is given no work: 'vpo approve' "
                     "does that. Refused while a candidate exists.")
     made.add_argument("label", help="The new label, a person's name for the version.")
     made.add_argument("--image", metavar="IMAGE", help="Another image: 'production', the production definition's, or a digest (sha256:...).")

@@ -11,6 +11,7 @@ name and its key argument, in order, so a test can assert on upload order
 
 from __future__ import annotations
 
+import hashlib
 from typing import Any
 
 
@@ -100,7 +101,8 @@ class FakeS3:
             page = matching[start:start + self.page_size]
 
         contents = [
-            {"Key": key, "Size": len(self._objects[(Bucket, key)])}
+            {"Key": key, "Size": len(self._objects[(Bucket, key)]),
+             "ETag": f'"{hashlib.md5(self._objects[(Bucket, key)]).hexdigest()}"'}
             for key in page
         ]
         response: dict[str, Any] = {"Contents": contents}

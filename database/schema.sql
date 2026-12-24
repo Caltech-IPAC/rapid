@@ -838,8 +838,9 @@ CREATE INDEX arrivals_exposure_start_idx ON arrivals (exposure_start);
 -- current label on an empty record (rapidpipe.vpo.products); people make the
 -- rest. A label binds the image (image_digest, and job_definition, the Batch
 -- revision every job of the label runs on), the settings (its run's body and
--- revision) and the calibration inputs (calibration: the CRDS context, the
--- pixel-area index and the PSF sets, as read when the label was made). topic
+-- revision) and the calibration inputs its jobs read, named in its run's
+-- settings when the label was made (calibration: the readable copy, the
+-- pixel-area index, the PSF sets and the catalogue copies). topic
 -- is the Kafka topic its run's packet sets are sent to, null for none: a
 -- candidate and a first label have none, and a person names one when the
 -- marker moves (rapidpipe vpo current LABEL --topic).

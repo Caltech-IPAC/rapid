@@ -23,17 +23,49 @@ The current version
 The current marker is the ``processing_versions`` row with ``current_since`` set and
 ``retired_at`` null. A label binds three things: the image (``image_digest``, and
 ``job_definition``, the Batch revision every job of the label runs on), the settings body (its
-run's ``settings`` and ``revision``) and the calibration inputs (``calibration``: the CRDS context
-the ``calibration`` duty last read, the area index the pixel-area lookup reads, the PSF sets
-imported, and whether an intake is told which kept copy to read). A pass that finds no current label makes one from ``vpo-products.toml``: the dataset,
+run's ``settings`` and ``revision``) and the calibration inputs ("The calibration inputs"; its
+``calibration`` also says whether an intake is told which kept copy to read). A pass that finds no
+current label makes one, once every calibration input it names is there, from ``vpo-products.toml``: the dataset,
 the run (the recipe over the shipped base, the intake reading the fetch duty's kept FITS), its
 live binding and the label, made current. The revision chosen is the newest ACTIVE revision of
 the settings' ``job_definition`` whose image is the production definition's, so the version's
 image is production's when it is made, and stays the label's after any later build or promotion.
 Each pass then finds or makes what the run's dataset needs before anything is admitted: the
 catalogs (one import job on Batch) and, for each filter an eligible arrival has, the science
-PSFs and the reference PSF set (imported in this process). Nothing is set up by hand, so a fresh
-start of the stores is a pass that makes them again.
+PSFs and the reference PSF set (imported in this process), those the label names. Nothing of the
+dataset is set up by hand, so a fresh start of the stores is a pass that makes them again.
+
+The calibration inputs
+----------------------
+(keep-current-calibration, 2026-12-24.) A label names every calibration input its jobs and its
+dataset's imports read, and they read those, never the newest or the installed: the pixel-area
+index, the PSF set, the reference PSF set and the copies of Gaia, NED and LVS
+(:mod:`rapidpipe.science.inputs`). The names are in its run's settings (``[calibration]``, frozen with
+the run and so its load case's too), which is what a job reads; the label's ``calibration`` is the
+readable copy, with ``crds_context``, the context the named index was written from.
+
+- The first label takes the store's newest index and the sets and copies ``vpo-products.toml`` names. While
+  one is not there no label is made, and a pass says which under ``awaits``. The index is written by
+  the ``calibration`` duty; the PSF sets and the catalogue copies are put there by a person.
+- A candidate copies the current label's. ``--set`` names another, by its keys in ``[calibration]``
+  (``area_index``, ``psf_set.name`` and ``.prefix``, ``gaia.version`` and ``.prefix``; the reference set's name
+  is ``difference.reference_psf_set``), an empty ``area_index`` asking for the newest. The digest is the
+  command's to take, never a person's. One that is not there is refused, naming it.
+- A PSF set or a copy is named by a prefix, which nothing fixes, so the label carries a digest of the
+  prefix's listing. A candidate that would copy a name whose contents changed is refused; an import
+  that meets one fails its job (``ChangedInput: ...``), and the pass goes on saying so under ``setup``,
+  admitting nothing more at the label, until the contents are put back or another label is made.
+  An intake whose named index is gone or changed fails, its image with it.
+- A label made before this names none. Its own older image reads what it always did; an import it
+  still needs is not made (``setup`` says so), and its cure is a candidate with a newer image, which
+  is given its inputs as a first label is.
+
+Not named: the solar-system copy (``ss``), the day's positions, written daily and meant to roll, and
+the CRDS context, which no job reads: a job takes each CRDS file by the name its L2 file or the index
+gives, and a name in CRDS is one content.
+
+An image built before this ignores the names. A candidate given one (``--image DIGEST``, to go back)
+reads the newest index whatever it names; each intake's manifest records the index it read.
 
 One pass
 --------
@@ -155,10 +187,11 @@ the processing goes one route, each step one command a person runs, with ``--why
 refused while a pass runs (:func:`only_pass`); who, when and why are added to the label's ``why``.
 
 1. ``rapidpipe vpo candidate LABEL`` makes it beside the current one (:func:`make_candidate`): the
-   current label's image, calibration inputs and run (its revision, settings body and layers, copied
-   to a run of its own, the live run of dataset ``LABEL``) under the new name, but for what is named:
+   current label's image and run (its revision, settings body, the calibration inputs among them, and
+   layers, copied to a run of its own, the live run of dataset ``LABEL``) under the new name, but for what is named:
    ``--image``, ``production`` (the production definition's) or a digest, and ``--set
-   TABLE.key=value``. What differs is written in the ``why`` of the label and its run. A ``--set``
+   TABLE.key=value``. What differs is written in the ``why`` of the label and its run, a calibration
+   input that differs as one line. A ``--set``
    is refused, naming the key and the image, unless the candidate's image reads the key
    (:func:`_override`): the key is in the settings base that image ships, which is known only for
    the image the command itself runs in, so ``--set`` goes with that image (``--image production``
@@ -250,7 +283,8 @@ it is ``waiting``, with that reason.
 
 ``--dry`` says what the pass would make, admit and submit, and changes nothing.
 
-``did``: ``label``, ``run``, ``setup`` (what is awaited, empty when ready), ``admitted`` (this
+``did``: ``label``, ``run`` (or, with no label yet, ``awaits``, the calibration inputs the first one
+waits for), ``setup`` (what is awaited, empty when ready), ``admitted`` (this
 pass), ``submitted`` (by stage), ``outstanding`` (jobs launched or running after it) and
 ``room``, ``recovered`` (when a cut-off pass left jobs), ``states`` (images by state),
 ``retried``, ``refused`` (resubmissions Batch refused, when there are any), ``failed_on`` (failed images, by whether their own job or their reference failed),
@@ -279,7 +313,9 @@ import tomllib
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+from rapidpipe.products import storage
 from rapidpipe.products.storage import BROKEN_READ_NAMES
+from rapidpipe.science import inputs, references
 from rapidpipe.vpo.store import Store
 
 SETTINGS = Path(__file__).resolve().parents[1] / "settings" / "vpo-products.toml"
@@ -309,6 +345,18 @@ LATER = "first-version"
 OTHER = "the current label was given another delivery of it, which is approved by --program or --file-set without --rule"
 #: The reason an image is not taken in while its label's image cannot be told which kept copy to read.
 SEVERAL = "several copies of it are kept and the label's image reads the newest, chosen or not: not taken in"
+
+
+#: The start of the ``refusal`` of an import that met an input other than the label named.
+CHANGED = f"{references.ChangedInput.__name__}: "
+
+
+class Awaited(ValueError):
+    """Calibration inputs a label would name are not there; ``inputs`` says which, a line each."""
+
+    def __init__(self, missing: list[str]):
+        super().__init__("not there to be named: " + "; ".join(missing))
+        self.inputs = missing
 
 
 def load_settings(path: Path = SETTINGS) -> dict:
@@ -486,11 +534,15 @@ def run(record: Any, planner: Any, settings: dict, dry: bool, now: datetime.date
     now = now or datetime.datetime.now(datetime.timezone.utc)
     version = record.current()
     if version is None:
-        if dry:
+        try:
+            made, awaits = planner.make(settings, dry), []
+        except Awaited as missing:
+            awaits = missing.inputs
+        if awaits or dry:
             load = settings.get("load_case")
             rows = record.eligible(settings["label"], (load["name"] if load else None, False))
-            return {"label": None, "would_make": settings["label"], **figures(rows, now)}
-        version = record.make_current(planner.make(settings))
+            return {"label": None, **({"awaits": awaits} if awaits else {"would_make": settings["label"]}), **figures(rows, now)}
+        version = record.make_current(made)
     label = version["label"]
     load = settings.get("load_case")
     name = load["name"] if load else None
@@ -964,6 +1016,8 @@ class Pipeline:
         with self.connect() as conn:
             if self._live(conn, name) is None:
                 revision, body, record = self._body(conn, version["run"])
+                if not inputs.named(body):
+                    raise ValueError(f"{version['label']} names no calibration inputs, so no run is made for it: make a new candidate")
                 body, record = layers.override(body, record, ["kafka.send=false"], {"kafka": {"send": True}})
                 self._copy(conn, (revision, body, record), name, f"{name}: the load case at {version['label']} (run"
                            f" {version['run']}'s revision and settings, sending nothing), throughput and cost only: {why}", who)
@@ -981,27 +1035,32 @@ class Pipeline:
 
     def copy_version(self, version: dict, label: str, why: str, who: str, dry: bool, image: str | None = None,
                      sets: tuple | list = ()) -> dict:
-        """``version``'s image, calibration inputs and run (:meth:`_copy`, the live run of dataset
-        ``label``) under ``label``, but for ``image`` (``production`` or a digest) and the settings
-        ``sets`` names, as the fields of a ``processing_versions`` row with what ``differs``; with
-        ``dry`` the run is not made and ``run`` is None. A run of dataset ``label`` left by a command
+        """``version``'s image and run (:meth:`_copy`, the live run of dataset ``label``), the
+        calibration inputs it names among its settings, under ``label``, but for ``image``
+        (``production`` or a digest) and the settings ``sets`` names, as the fields of a
+        ``processing_versions`` row with what ``differs``; with ``dry`` the run is not made and ``run`` is None. A run of dataset ``label`` left by a command
         that was cut off is used when it is the one asked for, and refused when it is not."""
         from rapidpipe.foundation import layers
-        definition, digest, calibration = version["job_definition"], version["image_digest"], dict(version["calibration"] or {})
+        definition, digest = version["job_definition"], version["image_digest"]
+        kept = {k: v for k, v in (version["calibration"] or {}).items() if k == "kept_copy"}
         run, differs = None, []
         with self.connect() as conn:
             revision, body, record = self._body(conn, version["run"])
             before = body
             if image:
                 definition, digest, revision = self._definition(load_settings(), None if image == "production" else image)
-                calibration.pop("kept_copy", None)
-                calibration |= _kept_copy(revision)
+                kept = _kept_copy(revision)
                 if digest != version["image_digest"]:
                     differs.append(f"image {version['image_digest'][:19]} ({version['job_definition']}) ->"
                                    f" {digest[:19]} ({definition}, revision {revision[:12]})")
+            was = inputs.named(before)
+            if not was and digest == version["image_digest"]:
+                raise ValueError(f"{version['label']} names no calibration inputs and its image reads none by name:"
+                                 " a candidate of it needs a newer --image")
             if sets:
                 body, record = _override(body, record, sets, revision, f"{digest[:19]} ({definition}, revision {revision[:12]})")
-                differs += layers.differences(before, body)
+            body, record = self._bind(load_settings(), body, record, was)
+            differs += _differences(before, body)
             why = f"{why} (a copy of {version['label']}, run {version['run']}; differs in: {'; '.join(differs) or 'nothing'})"
             if not dry:
                 found = self._live(conn, label)
@@ -1014,7 +1073,7 @@ class Pipeline:
                                      " settings: choose another label")
                 run = found["run"]
         return {"label": label, "run": run, "why": why, "job_definition": definition, "image_digest": digest,
-                "calibration": calibration, "differs": differs}
+                "calibration": {**self._note(body), **kept}, "differs": differs}
 
     def reconcile(self, version: dict) -> int:
         """Mark failed the run's jobs whose container ended without recording itself, as a pass does; how
@@ -1210,28 +1269,73 @@ class Pipeline:
                 return f"{d['jobDefinitionName']}:{d['revision']}", digest, env.get("RAPID_RELEASE_IDENTITY", "")
         raise ValueError(f"no ACTIVE revision of {self._name(settings['job_definition'])} runs the image {digest}")
 
-    def _calibration(self, settings: dict, run_settings: dict) -> dict:
-        import boto3
+    def _url(self, kind: str, prefix: str) -> str:
+        """Where the calibration input ``kind`` named by ``prefix`` is, in the environment's bucket for it."""
+        bucket = self._bucket("pipeline/s3/catalogs-bucket" if kind in inputs.CATALOGS else "pipeline/s3/inputs-bucket")
+        return f"s3://{bucket}/{prefix.strip('/')}/"
 
-        from rapidpipe.science import references
-        from rapidpipe.vpo import state
-        did = (state(self.store, "calibration").get("last") or {}).get("did") or {}
-        area = references.location(run_settings, "area")
-        bucket, _, prefix = area[5:].partition("/")
-        names = [o["Key"].rsplit("/", 1)[-1] for p in boto3.client("s3").get_paginator("list_objects_v2").paginate(
-            Bucket=bucket, Prefix=prefix + "/") for o in p.get("Contents", [])]
-        return {"crds_context": did.get("context"), "area_index": references.newest_index(names),
-                "psf_set": settings["imports"]["psf_set"], "reference_psf_set": settings["imports"]["reference_set"]}
+    def _bind(self, settings: dict, body: dict, record: dict | None, was: dict) -> tuple[dict, dict | None]:
+        """A label's settings ``body`` and its layers with every calibration input it needs named: one
+        ``body`` names already, else the store's newest index and what ``settings`` name. ``was``
+        is what the label it copies names. :class:`Awaited` when any is not there; a ``ValueError``
+        when a name copied no longer holds what it held."""
+        from rapidpipe.foundation import layers
+        entries, installed = inputs.named(body), settings["imports"]
+        sets, missing = [], []
+        for kind in inputs.needed(body):
+            entry = entries.get(kind)
+            if kind == "area_index":
+                store = references.location(body, "area")
+                held = references.names(store)
+                name = entry or references.newest_index(held)
+                if name not in held or not references.HASHED_INDEX.fullmatch(name):
+                    missing.append(f"area_index {entry or '(the newest)'}: not in {store}")
+                elif not entry:
+                    sets.append(f"calibration.area_index={json.dumps(name)}")
+                continue
+            if entry is None:
+                entry = ({"prefix": installed["psf_prefix"], **({"name": installed["psf_set"]} if kind == "psf_set" else {})}
+                         if kind not in inputs.CATALOGS else dict(installed["catalogs"][kind]))
+                sets += [f"calibration.{kind}.{key}={json.dumps(value)}" for key, value in entry.items()]
+            old, url = was.get(kind), self._url(kind, entry["prefix"])
+            if old and "name" in old and (old["name"] != entry["name"]) != (old["prefix"] != entry["prefix"]):
+                raise ValueError(f"calibration input {kind}: a set's name and prefix change together, and only one of"
+                                 f" {entry['name']!r} and {entry['prefix']!r} is new")
+            digest = inputs.digest(kind, url)
+            if digest is None:
+                missing.append(f"{kind} {entry.get('name') or entry.get('version') or ''}: nothing under {url}")
+            elif old and old["prefix"] == entry["prefix"] and old["digest"] != digest:
+                raise ValueError(f"calibration input {kind} {inputs.shown(old)}: what {url} holds changed since it was named;"
+                                 " put it back, or name another prefix")
+            elif digest != entry.get("digest"):
+                sets.append(f"calibration.{kind}.digest={json.dumps(digest)}")
+        if missing:
+            raise Awaited(missing)
+        return layers.override(body, record, sets, _base()) if sets else (body, record)
 
-    def make(self, settings: dict) -> dict:
-        """The dataset, the run and its live binding for the settings' label; the label's fields."""
+    def _note(self, body: dict) -> dict:
+        """The readable copy of the inputs a label's settings ``body`` names, with the CRDS context its index was written from."""
+        from rapidpipe.foundation.prefix import get
+        named = inputs.named(body)
+        if "area_index" not in named:
+            return named
+        index, _ = references.area_index(references.location(body, "area"), get, named["area_index"])
+        return {"crds_context": index.get("context"), **named}
+
+    def make(self, settings: dict, dry: bool = False) -> dict | None:
+        """The dataset, the run and its live binding for the settings' label; the label's fields.
+        :class:`Awaited` while a calibration input it would name is not there; with ``dry``, that is
+        all that is looked at."""
         from rapidpipe.foundation import bookkeeping, layers, official
         from rapidpipe.vpo import fetch
-        definition, digest, revision = self._definition(settings)
         base = SETTINGS.parent / "foundation-thin.toml"
         source = fetch._parent(self.store.root).rstrip("/") + "/l2/"
         sets = [*settings.get("sets", []), 'intake.reader="kept-fits"', f'intake.source_root="{source}"']
         body, record = layers.resolve(base, SETTINGS.parent / "recipes" / f"{settings['recipe']}.toml", sets)
+        body, record = self._bind(settings, body, record, {})
+        if dry:
+            return None
+        definition, digest, revision = self._definition(settings)
         why = f"{settings['label']}: {settings['why']} ({definition}, {digest[:19]})"
         with self.connect() as conn:
             if settings["dataset"] not in {d["name"] for d in bookkeeping.list_datasets(conn)}:
@@ -1240,7 +1344,7 @@ class Pipeline:
             official.change(conn, [{"open": {"survey": settings["survey"], "dataset": settings["dataset"], "run": run}}],
                             WHO, f"run {run} live: {why}")
         return {"label": settings["label"], "run": run, "why": settings["why"], "job_definition": definition,
-                "image_digest": digest, "calibration": {**self._calibration(settings, body), **_kept_copy(revision)}}
+                "image_digest": digest, "calibration": {**self._note(body), **_kept_copy(revision)}}
 
     def _snapshot(self, version: dict) -> Any:
         from rapidpipe.foundation import loop
@@ -1248,8 +1352,10 @@ class Pipeline:
             return loop.snapshot(conn, version["run"])
 
     def setup(self, version: dict, filters: list[str], dry: bool, settings: dict | None = None) -> list[str]:
-        """What the dataset still awaits before anything is admitted; makes what is missing unless ``dry``."""
+        """What the dataset still awaits before anything is admitted; makes what is missing unless
+        ``dry``, from the calibration inputs the label's run names (``ss`` alone from the settings)."""
         from rapidpipe.foundation import loop
+        from rapidpipe.science.catalogs.readers import CATALOG_KINDS
         settings = settings or load_settings()
         snap = self._snapshot(version)
         waits = []
@@ -1259,29 +1365,60 @@ class Pipeline:
             imports = [j for r in cur.fetchall()
                        if not loop.never_submitted(j := dict(zip(("id", "state", "scope", "refusal"), r)))]
             conn.commit()
-        wanted = [n for n in settings["imports"]["catalogs"] if snap.settings["packet"].get(f"{n}_match", False)]
+        named = inputs.named(snap.settings)
+
+        def refused(jobs: list[dict]) -> bool:
+            return any(j["state"] == "failed" and (j["refusal"] or "").startswith(CHANGED) for j in jobs)
+        wanted = [n for n in CATALOG_KINDS if snap.settings["packet"].get(f"{n}_match", False)]
         missing = [n for n in wanted if n not in snap.catalogs]
-        if missing:
+        if unnamed := [n for n in missing if n != "ss" and n not in named]:
+            waits.append(_unnamed(version, unnamed))
+        elif missing:
             catalog_jobs = [j for j in imports if set(j["scope"]) & set(missing)]
-            if any(j["state"] == "failed" for j in catalog_jobs) and not any(j["state"] in PENDING for j in catalog_jobs):
+            pending = any(j["state"] in PENDING for j in catalog_jobs)
+            changed = None
+            if not pending and refused(catalog_jobs[-1:]):
+                changed = self._changed(named, missing)
+            elif any(j["state"] == "failed" for j in catalog_jobs) and not pending:
                 raise RuntimeError(f"the catalogs import of run {version['run']} failed: "
                                    f"{[j.get('refusal') for j in catalog_jobs if j['state'] == 'failed'][-1]}")
-            if not any(j["state"] in PENDING for j in catalog_jobs) and not dry:
-                self._import_catalogs(version, settings, missing)
-            waits.append(f"catalogs {', '.join(missing)}")
+            if not pending and not changed and not dry:
+                self._import_catalogs(version, settings, {n: named[n] if n != "ss" else settings["imports"]["catalogs"]["ss"]
+                                                          for n in missing})
+            waits.append(f"catalogs {', '.join(missing)}" + (f": {changed}" if changed else ""))
         for band in filters:
             fid = loop._fid(band, snap.fids)
             lacking = [sca for sca in range(1, 19) if (fid, sca, "science", None) not in snap.psfs]
-            reference = settings["imports"]["reference_set"]
-            lacking_ref = [sca for sca in range(1, 19) if (fid, sca, "reference", reference) not in snap.psfs]
-            if (lacking or lacking_ref) and not dry:
-                self._import_psfs(version, settings, band, fid, lacking, lacking_ref)
+            reference = snap.settings["difference"].get("reference_psf_set", "")
+            lacking_ref = [sca for sca in range(1, 19) if reference and (fid, sca, "reference", reference) not in snap.psfs]
+            sets = [*(["psf_set"] if lacking else []), *(["reference_psf_set"] if lacking_ref else [])]
+            if unnamed := [n for n in sets if n not in named]:
+                waits.append(_unnamed(version, unnamed))
+                continue
+            changed = self._changed(named, sets) if sets and refused([j for j in imports if "psf" in j["scope"]]) else None
+            if sets and not changed and not dry:
+                try:
+                    self._import_psfs(version, settings, named, band, fid, lacking, lacking_ref)
+                except references.ChangedInput as exc:          # the job that met it is failed under it
+                    changed = str(exc)
                 snap = self._snapshot(version)
                 lacking = [s for s in lacking if (fid, s, "science", None) not in snap.psfs]
                 lacking_ref = [s for s in lacking_ref if (fid, s, "reference", reference) not in snap.psfs]
             if lacking or lacking_ref:
-                waits.append(f"{band} psfs: science {len(lacking)} and reference {len(lacking_ref)} of 18 SCAs not official")
+                waits.append(f"{band} psfs: science {len(lacking)} and reference {len(lacking_ref)} of 18 SCAs not official"
+                             + (f": {changed}" if changed else ""))
         return waits
+
+    def _changed(self, named: dict, kinds: list[str]) -> str | None:
+        """The first of the inputs ``kinds`` that is not what the label named, said; None when all are."""
+        for kind in kinds:
+            if kind in named:
+                entry = named[kind]
+                try:
+                    inputs.check(kind, entry.get("name") or entry.get("version"), self._url(kind, entry["prefix"]), entry["digest"])
+                except references.ChangedInput as exc:
+                    return str(exc)
+        return None
 
     def _submit(self, version: dict, settings: dict, root: str, item: dict) -> int:
         from rapidpipe import foundation
@@ -1301,44 +1438,48 @@ class Pipeline:
                       queue=spot or self._name(settings["queue"]), one_attempt=spot is not None,
                       name_suffix=name_suffix, client=self.batch, outputs_root=root)
 
-    def _import_catalogs(self, version: dict, settings: dict, names: list[str]) -> int:
+    def _import_catalogs(self, version: dict, settings: dict, copies: dict[str, dict]) -> int:
+        """One import job of the catalogue ``copies``, each a ``version``, a ``prefix`` and, for one the label names, its ``digest``."""
         bucket = self._bucket("pipeline/s3/catalogs-bucket")
-        scope = {n: {"version": c["version"], "prefix": f"s3://{bucket}/{c['prefix']}"}
-                 for n, c in settings["imports"]["catalogs"].items() if n in names}
+        scope = {n: {**c, "prefix": f"s3://{bucket}/{c['prefix']}"} for n, c in copies.items()}
         expects = [{"product": "catalogs", "key": {"dataset": version["dataset"], "name": n, "version": s["version"]},
                     "binding": None} for n, s in scope.items()]
         return self._submit(version, settings, self.outputs_root(settings, version),
                             {"stage": "import", "scope": scope, "inputs": [], "expects": expects})
 
-    def _import_psfs(self, version: dict, settings: dict, band: str, fid: int, science: list[int],
+    def _import_psfs(self, version: dict, settings: dict, named: dict, band: str, fid: int, science: list[int],
                      reference: list[int]) -> None:
-        """The filter's science PSFs and reference set from the inputs bucket, imported here, as
-        ``job local`` runs a job."""
-        import boto3
-
+        """The filter's science PSFs and reference set, those the label names, from the inputs bucket,
+        imported here, as ``job local`` runs a job. Each job compares its set with the label's digest
+        after the files are taken, so a file changed or gone (left out here) fails it by name."""
         from rapidpipe import foundation
         from rapidpipe.foundation.local import run_job
         from rapidpipe.stages import import_products
-        s3, bucket = boto3.client("s3"), self._bucket("pipeline/s3/inputs-bucket")
-        prefix, root = settings["imports"]["psf_prefix"].strip("/") + "/", self.outputs_root(settings, version)
+        s3, bucket, root = storage.s3_client(), self._bucket("pipeline/s3/inputs-bucket"), self.outputs_root(settings, version)
+        bound = {kind: {"input": kind, "name": named[kind]["name"], "prefix": self._url(kind, named[kind]["prefix"]),
+                        "digest": named[kind]["digest"]} for kind in ("psf_set", "reference_psf_set") if kind in named}
         with tempfile.TemporaryDirectory(prefix="rapidpipe-vpo-products-") as scratch:
-            for sub, names in ((f"phavg/{band}/", [f"sciimage_psf_phavg_fid{fid}_sca{s:02d}.fits" for s in science]),
-                               (f"oversampled/{band}/", [f"epsf_os3_{band.lower()}_sca{s:02d}.fits" for s in science]),
-                               (f"phavg_ref/{band}/", [f"refimage_psf_fid{fid}_sca{s:02d}.fits" for s in reference])):
+            for kind, sub, names in (("psf_set", f"phavg/{band}/", [f"sciimage_psf_phavg_fid{fid}_sca{s:02d}.fits" for s in science]),
+                                     ("psf_set", f"oversampled/{band}/", [f"epsf_os3_{band.lower()}_sca{s:02d}.fits" for s in science]),
+                                     ("reference_psf_set", f"phavg_ref/{band}/", [f"refimage_psf_fid{fid}_sca{s:02d}.fits" for s in reference])):
                 (Path(scratch) / sub).mkdir(parents=True, exist_ok=True)
                 for name in names:
-                    s3.download_file(bucket, prefix + sub + name, str(Path(scratch) / sub / name))
+                    try:
+                        s3.download_file(bucket, f"{named[kind]['prefix'].strip('/')}/{sub}{name}", str(Path(scratch) / sub / name))
+                    except Exception as exc:  # noqa: BLE001 - ClientError-shaped
+                        if not storage.is_not_found(exc):
+                            raise
             jobs = []
             for sca in science:
-                scope = {"source_dir": scratch, "psf": {"kind": "science", "psf_set": settings["imports"]["psf_set"],
+                scope = {"source_dir": scratch, "psf": {"kind": "science", "psf_set": named["psf_set"]["name"], "bound": bound["psf_set"],
                                                         "path": f"phavg/{band}/sciimage_psf_phavg_fid{fid}_sca{sca:02d}.fits",
                                                         "oversampled": f"oversampled/{band}/epsf_os3_{band.lower()}_sca{sca:02d}.fits"}}
                 jobs.append((scope, [{"product": "psfs", "key": {"dataset": version["dataset"], "fid": fid, "sca": sca,
                                                                   "kind": "science"}, "binding": None}]))
             if reference:
-                name = settings["imports"]["reference_set"]
+                name = named["reference_psf_set"]["name"]
                 scope = {"source_dir": str(Path(scratch) / f"phavg_ref/{band}"),
-                         "psf": {"kind": "reference", "psf_set": name, "dir": ".",
+                         "psf": {"kind": "reference", "psf_set": name, "dir": ".", "bound": bound["reference_psf_set"],
                                  "files": [f"refimage_psf_fid{fid}_sca{s:02d}.fits" for s in reference]}}
                 jobs.append((scope, [{"product": "psfs", "key": {"dataset": version["dataset"], "psf_set": name, "fid": fid,
                                                                   "sca": s, "kind": "reference"}, "binding": None}
@@ -1414,6 +1555,31 @@ def _cut(counts: list[int], room: int) -> list[int]:
     return out
 
 
+def _base() -> dict:
+    """The settings base this code ships."""
+    return tomllib.loads((SETTINGS.parent / "foundation-thin.toml").read_text())
+
+
+def _differences(before: dict, after: dict) -> list[str]:
+    """``layers.differences`` of two labels' settings, each calibration input that differs one line."""
+    from rapidpipe.foundation import layers
+    a, b = inputs.named(before), inputs.named(after)
+
+    def rest(body: dict) -> dict:
+        out = {k: v for k, v in body.items() if k != "calibration"}
+        if "reference_psf_set" in a or "reference_psf_set" in b:    # its name is said with the input
+            out["difference"] = {k: v for k, v in out.get("difference", {}).items() if k != "reference_psf_set"}
+        return out
+    return layers.differences(rest(before), rest(after)) + [
+        f"calibration input {kind}: {inputs.shown(a.get(kind))} -> {inputs.shown(b.get(kind))}"
+        for kind in ("area_index", *inputs.PARTS) if a.get(kind) != b.get(kind)]
+
+
+def _unnamed(version: dict, kinds: list[str]) -> str:
+    return (f"{version['label']} does not name its {', '.join(kinds)}, and none is read in its place:"
+            " make a new candidate (vpo candidate)")
+
+
 def _override(body: dict, record: dict | None, sets: tuple | list, revision: str, image: str) -> tuple[dict, dict]:
     """``layers.override`` of a candidate's settings body with ``sets``, each refused, naming its key
     and ``image`` (the candidate's, built from ``revision``), unless that image reads the key: it is in
@@ -1428,7 +1594,7 @@ def _override(body: dict, record: dict | None, sets: tuple | list, revision: str
                          f" {(own or 'unknown')[:12]}), so whether it reads a key cannot be told here: --set is taken only"
                          " with the image this command runs in (--image production, where the duties run production's)")
     try:
-        return layers.override(body, record, sets, tomllib.loads((SETTINGS.parent / "foundation-thin.toml").read_text()))
+        return layers.override(body, record, sets, _base())
     except layers.LayerError as refused:
         if "unknown settings key" not in str(refused):
             raise
