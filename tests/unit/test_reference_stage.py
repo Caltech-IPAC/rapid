@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import gzip
 import hashlib
 import json
 import re
@@ -213,7 +214,7 @@ def test_a_job_writes_its_four_tables_with_one_rfid_and_its_files(tmp_path, fram
     # and in the header alike.
     assert ref["infobits"] & 2**8 and ref["status"] == 0
     assert (header["INFOBITS"], header["STATUS"]) == (ref["infobits"], ref["status"])
-    assert header["BIT08"] == 8 and "BIT09" not in header
+    assert header["BIT08"] == 256 and "BIT09" not in header
     metrics = manifest["metrics"]
     assert {"gmin", "gmax", "coverage_lt1", "coverage_lt2", "coverage_lt3",
             "awaicgen_seconds"} <= set(metrics)
@@ -307,6 +308,24 @@ def test_a_reference_records_that_its_inputs_were_scaled_by_their_own_zptmag(tmp
     (ref,) = read(prefix, "refimages")
     assert fits.getheader(Path(ref["filename"].removeprefix("file://")))["ZPSOURCE"] == "header"
     assert json.loads((prefix / "manifest.json").read_text())["reference"]["zptmag_source"] == "header"
+
+
+def test_the_manifest_counts_the_frames_whose_uncertainty_is_their_err(tmp_path, frames):
+    """Decision reference-err-uncertainty: a frame with ERR gives awaicgen its ERR; the rest the model."""
+    prefix = run_reference(tmp_path, frames)
+    assert json.loads((prefix / "manifest.json").read_text())["reference"]["uncertainty_sources"] == {
+        "err": 0, "model": 3}
+
+    with fits.open(frames[1]) as hdul:
+        hdus = [hdu.copy() for hdu in hdul]
+    hdus.append(fits.ImageHDU(data=np.full(hdus[1].data.shape, 20.0, dtype=np.float32), name="ERR"))
+    raw = tmp_path / "with_err.fits"
+    fits.HDUList(hdus).writeto(raw)
+    frames[1].write_bytes(gzip.compress(raw.read_bytes(), mtime=0))
+    (tmp_path / "second").mkdir()
+    prefix = run_reference(tmp_path / "second", frames)
+    assert json.loads((prefix / "manifest.json").read_text())["reference"]["uncertainty_sources"] == {
+        "err": 1, "model": 2}
 
 
 def test_under_the_override_the_reference_reads_the_intake_table_and_grades_by_the_headers(

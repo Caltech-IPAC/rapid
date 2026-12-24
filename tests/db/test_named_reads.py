@@ -238,7 +238,7 @@ def test_set_alerts_makes_the_packet_stages_choice(connect, tmp_path):
         + [{**member, "xaid": 50, "field": 2, "xsid": 1}]}))   # xsid 1 in two objects, of two fields
 
     def source(r):
-        fitted = {k: packet.xsource_fields(r)[k] for k in ("fluxfit", "fluxerr", "apflux", "apfluxerr")}
+        fitted = {k: packet.xsource_fields(r)[k] for k in ("fluxfit", "fluxerr", "xapflux", "xapfluxerr")}
         return type("S", (), {"sid": r["xsid"], **fitted, "snr": property(Source.snr.fget)})()
 
     triggers = [source({**dict.fromkeys(XSOURCE_FIELDS), **r}) for r in rows[:-1]]

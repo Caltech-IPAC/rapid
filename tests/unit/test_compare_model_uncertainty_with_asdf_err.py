@@ -6,10 +6,11 @@ less var_flat when that is given; pixels with dq != 0 are not used; a
 COMPLETE flux step (data possibly in MJy/sr) is refused unless allowed,
 and any other status is accepted; the shipped settings give the
 intake stage's conversion parameters and the difference stage's
-saturation level and seed, and the flight overlay its DQ mask; GAIN and
-RDNOISE are written into the PRIMARY and SCI headers with valid checksums,
-the pixels and other HDUs untouched; a DN/s image's GAIN carries its
-e- per DN/s comment; datascale is half the 16th-to-84th percentile
+saturation level and seed, and the flight overlay its DQ mask; GAINEFF and
+RDNOIEFF are written into the PRIMARY and SCI headers, their units in the
+comments, with valid checksums, every GAIN and RDNOISE card removed and the
+pixels untouched; the gain arithmetic is rapidpipe.science.effective_gain's;
+datascale is half the 16th-to-84th percentile
 spread, about sigma for Gaussian values; the DQ selection excludes only
 pixels with a chosen bit set (all bits by default, keeping dq == 0), and
 its option parses all, integers, flag names and mixes of them.
@@ -119,40 +120,38 @@ def test_parameters_from_the_shipped_settings_and_flight_overlay():
     assert conversion["dq_mask_bits"] == flight["intake"]["dq_mask_bits"] != 0
 
 
-def test_gain_keywords_are_written_to_primary_and_sci(tmp_path):
+def test_effective_gain_keywords_replace_gain_in_primary_and_sci(tmp_path):
     from astropy.io import fits
 
     path = tmp_path / "l2.fits"
     sci = np.arange(12, dtype=np.float32).reshape(3, 4)
-    fits.HDUList([fits.PrimaryHDU(), fits.ImageHDU(sci, name="SCI"),
-                  fits.ImageHDU(sci, name="ERR")]).writeto(path, checksum=True)
+    primary = fits.PrimaryHDU()
+    primary.header["GAIN"] = 2.0
+    err = fits.ImageHDU(sci, name="ERR")
+    err.header["RDNOISE"] = 9.4
+    fits.HDUList([primary, fits.ImageHDU(sci, name="SCI"), err]).writeto(path, checksum=True)
 
-    script.add_gain_keywords(str(path), GAIN, READOUT_NOISE)
+    script.add_effective_gain_keywords(str(path), GAIN, READOUT_NOISE)
 
     with fits.open(path, checksum=True) as hdul:
         for hdu in (hdul[0], hdul["SCI"]):
-            assert hdu.header["GAIN"] == pytest.approx(GAIN)
-            assert hdu.header["RDNOISE"] == pytest.approx(READOUT_NOISE)
+            assert hdu.header["GAINEFF"] == pytest.approx(GAIN)
+            assert hdu.header.comments["GAINEFF"] == "[e-/DN] effective gain from L2 var_poisson"
+            assert hdu.header["RDNOIEFF"] == pytest.approx(READOUT_NOISE)
+            assert hdu.header.comments["RDNOIEFF"] == "[e-] effective readout noise from L2 err"
             assert hdu.verify_checksum() == 1
-        assert "GAIN" not in hdul["ERR"].header
+        for hdu in hdul:
+            assert "GAIN" not in hdu.header and "RDNOISE" not in hdu.header
+        assert "GAINEFF" not in hdul["ERR"].header and hdul["ERR"].verify_checksum() == 1
         np.testing.assert_array_equal(hdul["SCI"].data, sci)
 
 
-def test_gain_comment_states_e_per_dn_per_sec(tmp_path):
-    from astropy.io import fits
+def test_the_gain_arithmetic_is_the_pipelines():
+    from rapidpipe.science import effective_gain
 
-    path = tmp_path / "reformatted.fits"
-    fits.PrimaryHDU(np.ones((3, 3), dtype=np.float32)).writeto(path, checksum=True)
-
-    script.add_gain_keywords(str(path), GAIN * EXPTIME, READOUT_NOISE, extnames=("PRIMARY",),
-                             gain_comment=script.GAIN_DN_PER_SEC_COMMENT)
-
-    with fits.open(path, checksum=True) as hdul:
-        header = hdul[0].header
-        assert header["GAIN"] == pytest.approx(GAIN * EXPTIME)
-        assert header.comments["GAIN"] == "[e- per DN/s] effective gain x EXPTIME"
-        assert header["RDNOISE"] == pytest.approx(READOUT_NOISE)
-        assert hdul[0].verify_checksum() == 1
+    assert script.effective_gain_and_readout_noise_from_arrays is \
+        effective_gain.effective_gain_and_readout_noise_from_arrays
+    assert script.dq_keep is effective_gain.dq_keep
 
 
 def test_datascale_is_half_the_16_to_84_percentile_spread():

@@ -30,8 +30,13 @@
 Five things differ from `dev`:
 
 - A missing value is NaN in memory and null in ``xsources``, where `dev`
-  writes ``-999`` into its text catalog and its loader loads NULL. The
-  rows loaded are the same.
+  loads its text catalog's ``-999`` as NULL. The rows loaded are the same.
+  The published catalogs carry the columns as `dev`'s do
+  (:func:`append_catalog_columns`, ``-999`` where not computed, each
+  position's header naming its convention) and a Parquet copy (:func:`catalog_parquet`, null where not
+  computed; rapid_docs decision-sfft-catalog-extra-columns), its extra
+  positions, ``X_FIT``, ``Y_FIT``, ``X_DAO_PEAK`` and ``Y_DAO_PEAK``,
+  zero-based there, where `dev`'s are one-based.
 - The features reach the classifier at full precision, where `dev`
   reads them back from its text catalog (``.6f``), as for ``sources``
   (:mod:`.realbogus`).
@@ -50,6 +55,7 @@ Five things differ from `dev`:
 from __future__ import annotations
 
 import logging
+import re
 import warnings
 from pathlib import Path
 from typing import Any, Sequence
@@ -117,6 +123,44 @@ FIT_POSITION_COLUMNS = (("x_fit", "xfit"), ("y_fit", "yfit"))
 #: `dev`'s fill value for an extra column it could not compute (its ini's four
 #: ``fill_value`` keys, all -999.0), which its XSources loader loads as null.
 CATALOG_FILL_VALUE = -999.0
+
+#: The extra columns appended to a published SFFT SExtractor catalog, `dev`'s
+#: ``compute_extra_cols_sxtractor`` order under its shipped ``[EXTRA_CATALOG_COLS]``
+#: (rapid_docs decision-sfft-catalog-extra-columns): computed name, catalog name,
+#: integer-valued, its header description (`dev`'s ``extra_catalog_col_descriptions``).
+#: ``rb_score`` and ``rb_label`` are written only when the classifier scored the catalog.
+CATALOG_COLUMNS = (
+    ("sharpness", "SHARPNESS", False, "PhotUtils DAOStarFinder sharpness"),
+    ("roundness1", "ROUNDNESS1", False, "PhotUtils DAOStarFinder roundness from symmetry"),
+    ("roundness2", "ROUNDNESS2", False, "PhotUtils DAOStarFinder roundness from marginal fits"),
+    ("x_dao_peak", "X_DAO_PEAK", True, "Pixel x where DAOStarFinder columns measured (zero-based) [pixel]"),
+    ("y_dao_peak", "Y_DAO_PEAK", True, "Pixel y where DAOStarFinder columns measured (zero-based) [pixel]"),
+    ("dao_flags", "DAO_FLAGS", True, "Bad pixels in core for DAOStarFinder columns (bits)"),
+    ("flux_fit", "FLUX_FIT", False, "PhotUtils PSFPhotometry fitted flux"),
+    ("snr_fit", "SNR_FIT", False, "PhotUtils PSFPhotometry flux_fit / flux_err"),
+    ("reduced_chi2", "REDUCED_CHI2", False, "PhotUtils PSFPhotometry reduced chi-square of fit"),
+    ("n_pixels_fit", "N_PIXELS_FIT", True, "PhotUtils PSFPhotometry number of pixels fit"),
+    ("flags", "FLAGS_FIT", True, "PhotUtils PSFPhotometry bit flags"),
+    ("cfit", "CFIT", False, "PhotUtils PSFPhotometry central-pixel fit residual"),
+    ("x_fit", "X_FIT", False, "PhotUtils PSFPhotometry fitted x position (zero-based) [pixel]"),
+    ("y_fit", "Y_FIT", False, "PhotUtils PSFPhotometry fitted y position (zero-based) [pixel]"),
+    ("x_err", "X_ERR", False, "PhotUtils PSFPhotometry x position uncertainty [pixel]"),
+    ("y_err", "Y_ERR", False, "PhotUtils PSFPhotometry y position uncertainty [pixel]"),
+    ("sumrat", "SUMRAT", False, "Ratio sum(p)/sum(|p|) of median-filtered stamp on source"),
+    ("nneg", "NNEG", True, "Number of negative pixels in stamp on source"),
+    ("nbad", "NBAD", True, "Number of bad (NaN) pixels in stamp on source"),
+    ("rb_score", "RB_SCORE", False, "RuBR-AT real/bogus score in [0,1], 1 = real-like; fill if not scored"),
+    ("rb_label", "RB_LABEL", True, "RuBR-AT real/bogus label: 1 real, 0 bogus, -1 not scored"),
+)
+#: Each pixel position of a published SFFT SExtractor catalog and its convention, which its
+#: header line's description and its Parquet field's ``base`` metadata name: SExtractor's
+#: own one-based; the extra columns' zero-based, as in memory and as ``xsources``' ``xfit``
+#: and ``yfit``, where `dev`'s are one-based (rapid_docs decision-sfft-catalog-extra-columns).
+CATALOG_POSITION_BASES = {
+    **{name: "one" for name in ("X_IMAGE", "Y_IMAGE", "XWIN_IMAGE", "YWIN_IMAGE", "XPEAK_IMAGE", "YPEAK_IMAGE")},
+    "X_DAO_PEAK": "zero", "Y_DAO_PEAK": "zero", "X_FIT": "zero", "Y_FIT": "zero",
+}
+_HEADER_LINE = re.compile(r"(?P<lead>#\s*\d+\s+(?P<name>\S+)\s+)(?P<text>.*?)(?P<gap>\s+)(?P<unit>\[[^\]]*\])\s*$")
 
 
 def read_catalog(path: Path):
@@ -643,6 +687,122 @@ def catalog_extra_columns(catalog) -> dict[str, np.ndarray]:
     return out
 
 
+def catalog_columns(extra: dict[str, np.ndarray]) -> dict[str, tuple[np.ndarray, bool, str]]:
+    """The extra columns as a published SFFT SExtractor catalog holds them, in `dev`'s order.
+
+    Parameters
+    ----------
+    extra : dict of str to numpy.ndarray
+        :func:`extra_columns`' columns, with ``rb_score`` and ``rb_label`` when scored.
+
+    Returns
+    -------
+    dict of str to tuple
+        Catalog name to ``(values, integer-valued, description)``: the values
+        float, NaN where not computed, the positions zero-based; the rb columns
+        only when ``extra`` has them.
+    """
+    out = {}
+    for name, catalog_name, integer, description in CATALOG_COLUMNS:
+        if name not in extra:
+            if name in ("rb_score", "rb_label"):
+                continue
+            raise KeyError(f"extra column {name} was not computed")
+        values = np.asarray(extra[name], dtype=np.float64)
+        out[catalog_name] = (values, integer, description)
+    return out
+
+
+def append_catalog_columns(path: Path, extra: dict[str, np.ndarray]) -> list[str]:
+    """`dev`'s ``append_sxtractor_cols``: the extra columns appended to a SExtractor ``ASCII_HEAD`` catalog.
+
+    Each column gets a header line numbered on from the last column and a
+    value on every row, right-justified in 12 characters: real values
+    ``.6f``, integer ones without decimals, :data:`CATALOG_FILL_VALUE` where
+    not computed. Every pixel position's header line names its convention
+    (:data:`CATALOG_POSITION_BASES`): SExtractor's own gain ``(one-based)``
+    before their unit. The file is rewritten in place.
+
+    Parameters
+    ----------
+    path : pathlib.Path
+        The catalog, one row per source in ``extra``'s order.
+    extra : dict of str to numpy.ndarray
+        :func:`extra_columns`' columns, with ``rb_score`` and ``rb_label`` when scored.
+
+    Returns
+    -------
+    list of str
+        The catalog names appended.
+
+    Raises
+    ------
+    ValueError
+        A column the catalog already has, or one whose length is not the catalog's rows.
+    """
+    lines = Path(path).read_text().splitlines()
+    header = [line for line in lines if line.startswith("#")]
+    rows = [line for line in lines if line.strip() and not line.startswith("#")]
+    numbers = {fields[2].upper(): int(fields[1]) for fields in
+               (line.replace("#", "# ", 1).split() for line in header) if len(fields) > 2}
+    ncols = len(rows[0].split()) if rows else max(numbers.values(), default=0)
+    appended = catalog_columns(extra)
+    for name, (values, _, _) in appended.items():
+        if name in numbers:
+            raise ValueError(f"{path}: column {name} is already in the catalog")
+        if len(values) != len(rows):
+            raise ValueError(f"{path}: column {name} has {len(values)} values for {len(rows)} rows")
+    header = [_mark_base(line) for line in header]
+    for i, (name, (_, _, description)) in enumerate(appended.items()):
+        header.append(f"#{ncols + 1 + i:4d} {name:<22s} {description}")
+    for j in range(len(rows)):
+        for values, integer, _ in appended.values():
+            value = values[j] if np.isfinite(values[j]) else CATALOG_FILL_VALUE
+            rows[j] += " " + format(value, ".0f" if integer else ".6f").rjust(12)
+    Path(path).write_text("\n".join(header + rows) + "\n")
+    return list(appended)
+
+
+def _mark_base(line: str) -> str:
+    """A SExtractor header line of a one-based position with ``(one-based)`` before its unit, its width kept."""
+    match = _HEADER_LINE.match(line)
+    if match is None or CATALOG_POSITION_BASES.get(match["name"]) != "one" or "-based)" in match["text"]:
+        return line
+    text = f"{match['text']} (one-based)"
+    gap = " " * max(1, len(match["text"]) + len(match["gap"]) - len(text))
+    return f"{match['lead']}{text}{gap}{match['unit']}"
+
+
+def catalog_parquet(catalog, extra: dict[str, np.ndarray]):
+    """A published SFFT SExtractor catalog with its extra columns as a Parquet table.
+
+    Parameters
+    ----------
+    catalog : astropy.table.Table
+        The catalog as :func:`read_catalog` gives it, before its extra columns were appended.
+    extra : dict of str to numpy.ndarray
+        :func:`extra_columns`' columns, with ``rb_score`` and ``rb_label`` when scored.
+
+    Returns
+    -------
+    pyarrow.Table
+        SExtractor's columns under their names (a vector column one column per
+        element), then :func:`catalog_columns`' under theirs, integer ones as
+        ``int32``, a value not computed null; each pixel position's field
+        carries ``base`` metadata, ``one`` or ``zero`` (:data:`CATALOG_POSITION_BASES`).
+    """
+    import pyarrow as pa
+
+    table = {name: pa.array(np.asarray(catalog[name])) for name in catalog.colnames}
+    for name, (values, integer, _) in catalog_columns(extra).items():
+        missing = ~np.isfinite(values)
+        filled = np.where(missing, 0.0, values)
+        table[name] = pa.array(filled.astype(np.int32) if integer else filled, mask=missing)
+    out = pa.table(table)
+    return out.cast(pa.schema([field.with_metadata({"base": CATALOG_POSITION_BASES[field.name]})
+                               if field.name in CATALOG_POSITION_BASES else field for field in out.schema]))
+
+
 def xsource_rows(catalog, extra: dict[str, np.ndarray], *, isdiffpos: bool, key: dict, pid: int,
                  mjdobs: float, naxis1: int, naxis2: int,
                  thresholds: dict[str, float | None]) -> tuple[dict[str, np.ndarray], int]:
@@ -779,9 +939,9 @@ def database_rows(table, flags: int) -> dict:
 
 
 __all__: Sequence[str] = (
-    "CATALOG_FILL_VALUE", "DATABASE_COLUMNS", "EDGE_MARGIN", "EXTRA_COLUMNS", "FIT_POSITION_COLUMNS", "MOMENT_COLUMNS", "PHOTUTILS_COLUMNS", "POSITION_ERROR_COLUMNS",
-    "SEXTRACTOR_COLUMNS", "aperture_snr",
-    "catalog_extra_columns", "daofind_columns", "database_rows", "extra_columns", "fit_selection", "photutils_columns",
+    "CATALOG_COLUMNS", "CATALOG_FILL_VALUE", "CATALOG_POSITION_BASES", "DATABASE_COLUMNS", "EDGE_MARGIN", "EXTRA_COLUMNS", "FIT_POSITION_COLUMNS", "MOMENT_COLUMNS", "PHOTUTILS_COLUMNS", "POSITION_ERROR_COLUMNS",
+    "SEXTRACTOR_COLUMNS", "aperture_snr", "append_catalog_columns", "catalog_columns",
+    "catalog_extra_columns", "catalog_parquet", "daofind_columns", "database_rows", "extra_columns", "fit_selection", "photutils_columns",
     "positions_within_image", "prefilter", "prefilter_table", "rb_input", "read_catalog", "snap_to_daofind_peak", "threshold",
     "xsource_rows", "xsources_table",
 )

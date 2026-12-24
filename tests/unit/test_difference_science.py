@@ -138,6 +138,52 @@ def test_sextractor_command_follows_devs_option_order():
     assert sextractor.build_sextractor_command_line_args(d)[1] == "det.fits,in.fits"
 
 
+def test_a_named_flag_image_follows_devs_options_with_its_flag_type():
+    """Rapid_docs decision difference-dq-flags: dev's omitted pair, passed when FLAG_IMAGE names a file."""
+    d = _sex_dict()
+    d["sextractor_input_image"] = "in.fits"
+    assert d["sextractor_flag_image"] == sextractor.FLAG_IMAGE_PLACEHOLDER
+    d["sextractor_flag_image"] = "sci_dqflags.fits"
+    args = sextractor.build_sextractor_command_line_args(d)
+    assert args[-6:-4] == ["-INTERP_TYPE", d["sextractor_interp_type"]]
+    assert args[-4:] == ["-FLAG_IMAGE", "sci_dqflags.fits", "-FLAG_TYPE", "OR"]
+
+
+def _l2_with_dq(path, dq=None, shape=(6, 5)):
+    hdus = [fits.PrimaryHDU(), fits.ImageHDU(data=np.ones(shape, dtype=np.float32), name="SCI")]
+    if dq is not None:
+        hdus.append(fits.ImageHDU(data=np.asarray(dq, dtype=np.uint32), name="DQ"))
+    fits.HDUList(hdus).writeto(path)
+    return path
+
+
+def test_the_dq_flag_image_keeps_every_bit_as_int32_with_no_bzero_on_the_padded_grid(tmp_path):
+    dq = np.zeros((6, 5), dtype=np.uint32)
+    dq[1, 2] = 4                                # JUMP_DET
+    dq[3, 0] = np.uint32(1 << 31) | 1           # bit 31 and DO_NOT_USE
+    dq[5, 4] = np.uint32(0xFFFFFFFF)
+    path = _l2_with_dq(tmp_path / "l2.fits", dq)
+    assert fits.getheader(path, "DQ")["BZERO"] == 2 ** 31   # astropy's unsigned form, which SExtractor ignores
+
+    assert reformat.write_dq_flag_image(path, tmp_path / "flags.fits")
+    with fits.open(tmp_path / "flags.fits", checksum=True, do_not_scale_image_data=True) as hdul:
+        assert "BZERO" not in hdul[0].header and hdul[0].header["BITPIX"] == 32
+        assert hdul[0].header["DQSOURCE"] == "DQ"
+        raw = np.asarray(hdul[0].data)
+    assert raw.shape == (7, 6) and raw.dtype.kind == "i"
+    flags = raw.astype(np.int32).view(np.uint32)        # native order first: FITS data are big-endian
+    np.testing.assert_array_equal(flags[:6, :5], dq)
+    assert not flags[6, :].any() and not flags[:, 5].any()   # the padding row and column are 0
+
+
+def test_a_file_without_dq_gets_an_all_zero_flag_image(tmp_path):
+    path = _l2_with_dq(tmp_path / "l2.fits")
+    assert not reformat.write_dq_flag_image(path, tmp_path / "flags.fits")
+    with fits.open(tmp_path / "flags.fits") as hdul:
+        assert hdul[0].data.shape == (7, 6) and not hdul[0].data.any()
+        assert hdul[0].header["DQSOURCE"] == "none"
+
+
 def test_sextractor_command_needs_the_flag_keys_dev_reads():
     d = _sex_dict()
     d["sextractor_input_image"] = "in.fits"

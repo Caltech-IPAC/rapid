@@ -39,7 +39,14 @@ the science and every difference catalog take the science
 ``ZPTMAG`` as ``MAG_ZEROPOINT`` and the gain-match runs 0, the run's body unchanged;
 the SFFT image is coverage-masked; every bad input fails the
 job before a manifest is written; the shipped ``[difference]`` table is
-valid.
+valid. With intake's ``GAINEFF``, ``RDNOIEFF`` and ``ERR`` in the science
+file, the reformatted uncertainty image is the L2 err in DN/s, padded with
+its median, and every difference uncertainty takes its source variance and
+the effective gain times EXPTIME; without them, the simple model and
+``sca_gain``; either way the background-subtracted science image and every
+difference image carry ``GAINEFF`` [e- per DN/s] and ``RDNOIEFF`` [e-], their
+source in the comments, and no published image carries ``GAIN`` or
+``RDNOISE``.
 """
 
 from __future__ import annotations
@@ -64,11 +71,18 @@ from rapidpipe.science.alerts import forced
 from rapidpipe.science.alerts.cutouts import CUTOUT_FILES
 from rapidpipe.stages.packet import neighbour
 from rapidpipe.science.difference.tools import ToolFailed
+from rapidpipe.science.difference import xsources
 from rapidpipe.science.load.catalogs import source_set, sources_prefilter
 from rapidpipe.science.spatial import field_center, healpix_indexes, tessellation_field
 from rapidpipe.foundation.local import JobContext
 from tests.support.fakedifftools import (
+    EXPTIME,
+    GAIN_EFF,
+    NAXIS,
+    READ_NOISE_EFF,
+    SCIENCE_ERR_DN,
     SCIENCE_NAME,
+    TRANSIENT,
     ZPTMAG,
     FakePsfCatalog,
     FakeRbClassifier,
@@ -359,6 +373,7 @@ def test_the_job_publishes_the_kept_set_the_forced_inputs_plain_the_rest_gzipped
                for d in ("sfftdiffimage", "zogy_diffimage") for sign in ("", "_negative")}
     catalogs = {f"{d}_masked_psfcat{sign}.parquet"         # the published one and diagnostics
                 for d in ("sfftdiffimage", "zogy_diffimage") for sign in ("", "_negative")}
+    catalogs |= {"sfftdiffimage_masked.parquet", "sfftdiffimage_masked_negative.parquet"}  # SExtractor's, extras
     texts = {"bkg_subbed_science_image_scigainmatchsexcat.txt",
              "awaicgen_output_mosaic_image_resampled_refgainmatchsexcat.txt"}
     texts |= {f"{d}_masked{sign}.txt" for d in ("sfftdiffimage", "zogy_diffimage", "naive_diffimage")
@@ -659,7 +674,8 @@ def test_the_manifest_records_the_reference_psf_metrics(tmp_path, files, fakes, 
     recorded = manifest(run_difference(tmp_path, files))
     metrics = recorded["metrics"]
     assert {"refpsf_sigma_px", "refpsf_stars", "sci_psf_sigma_px", "psf_centroid_offset_x_px",
-            "psf_centroid_offset_y_px", "ref_sigma_px", "ref_sci_sigma_ratio", "noise_correlation",
+            "psf_centroid_offset_y_px", "psf_centroid_offset_radial_px", "ref_sigma_px",
+            "ref_sci_sigma_ratio", "noise_correlation",
             "usable_fraction", "n_candidates", "n_sources", "n_sources_snr_gt20",
             "refpsf_s", "pixel_columns_s", "gzip_s"} <= set(metrics)
     # Every metric is a number; one the job cannot make is absent (the fake finds no stars).
@@ -698,6 +714,59 @@ def test_sfft_and_naive_catalogs_take_their_detection_overrides(tmp_path, files,
         assert option(call, "-FILTER_NAME") == f"{cdf_dir()}/rapidSexDiffImageSfftFilter.conv"
     # dev 8f8ea43f: the negative SFFT catalog is named after its detection image.
     assert option(sfft_runs[1], "-CATALOG_NAME") == "sfftdiffimage_masked_negative.txt"
+
+
+def _difference_catalog_calls(runner):
+    return [c for c in runner.calls if c[0].endswith("sex")
+            and "rapidSexParamsDiffImage.inp" in c[c.index("-PARAMETERS_NAME") + 1]]
+
+
+def test_every_difference_catalog_takes_the_l2_dq_as_its_flag_image(tmp_path, fakes):
+    """Rapid_docs decision difference-dq-flags: one flag image, all six runs, the DQ bits in the catalogs."""
+    runner, _ = fakes
+    dq = np.zeros((NAXIS, NAXIS), dtype=np.uint32)
+    x, y = int(TRANSIENT[0]), int(TRANSIENT[1])
+    dq[y - 1:y + 2, x - 1:x + 2] = np.uint32(1 << 31) | 4     # bit 31 and JUMP_DET under the transient
+    prefix = run_difference(tmp_path, write_epoch(tmp_path / "inputs", dq=dq))
+    calls = _difference_catalog_calls(runner)
+    assert len(calls) == 6                                     # ZOGY, SFFT and naive, both signs
+    flag_image = SCIENCE_NAME.removesuffix(".gz").replace(".fits", "_dqflags.fits")
+    for call in calls:
+        assert call[call.index("-FLAG_IMAGE") + 1] == flag_image
+        assert call[call.index("-FLAG_TYPE") + 1] == "OR"
+    # The other SExtractor runs keep dev's omission.
+    assert all("-FLAG_IMAGE" not in c for c in runner.calls if c[0].endswith("sex") and c not in calls)
+    work = prefix / "diff"
+    assert not (work / flag_image).exists() and not (work / (flag_image + ".gz")).exists()
+    catalog = pq.read_table(work / "sfftdiffimage_masked.parquet").to_pydict()
+    flagged = [(f, n) for f, n, cx, cy in zip(catalog["IMAFLAGS_ISO"], catalog["NIMAFLAGS_ISO"],
+                                             catalog["X_IMAGE"], catalog["Y_IMAGE"])
+               if abs(cx - 1 - x) <= 1 and abs(cy - 1 - y) <= 1]
+    assert flagged == [(2 ** 31 + 4, 1)]
+    assert sum(f != 0 for f in catalog["IMAFLAGS_ISO"]) == 1
+    assert any(line.split()[catalog_column(work / "sfftdiffimage_masked.txt", "IMAFLAGS_ISO")] == "2147483652"
+               for line in (work / "sfftdiffimage_masked.txt").read_text().splitlines()
+               if not line.startswith("#"))
+
+
+def catalog_column(path: Path, name: str) -> int:
+    """The zero-based column of ``name`` in a SExtractor ASCII_HEAD catalog."""
+    for line in path.read_text().splitlines():
+        fields = line.split()
+        if line.startswith("#") and len(fields) > 2 and fields[2] == name:
+            return int(fields[1]) - 1
+    raise KeyError(name)
+
+
+def test_without_dq_the_flag_image_is_all_zero_and_every_catalog_is_made(tmp_path, files, fakes):
+    runner, _ = fakes
+    prefix = run_difference(tmp_path, files)
+    calls = _difference_catalog_calls(runner)
+    assert len(calls) == 6 and all("-FLAG_IMAGE" in c for c in calls)
+    (row,) = read(prefix, "diffimages")
+    assert not row["infobitssci"] & 63                         # no catalog-not-made bit
+    catalog = pq.read_table(prefix / "diff" / "sfftdiffimage_masked.parquet").to_pydict()
+    assert catalog["IMAFLAGS_ISO"] and not any(catalog["IMAFLAGS_ISO"]) and not any(catalog["NIMAFLAGS_ISO"])
 
 
 @pytest.mark.parametrize("differencers", [{}, {"zogy": {"run_zogy": False},
@@ -781,7 +850,7 @@ def test_the_pixel_columns_add_three_columns_and_change_nothing_else(tmp_path, f
         twin = after / "diff" / path.name
         if path.suffix == ".parquet":
             old, now = pq.read_table(path), pq.read_table(twin)
-            gained = new if path.name.startswith("sfft") else []
+            gained = new if path.name.startswith("sfft") and "psfcat" in path.name else []
             assert sorted(now.column_names) == sorted(old.column_names + gained), path.name
             assert now.select(old.column_names).equals(old), path.name
         elif path.suffix == ".txt":
@@ -846,6 +915,26 @@ def test_the_manifest_records_the_xsources_counts_the_gate_reads(tmp_path, files
         1 for x in xsources if x["isdiffpos"] and x["snrfit"] is not None and x["snrfit"] > 20)
 
 
+
+def test_the_published_sfft_sextractor_catalogs_carry_the_extra_columns_on_every_source(tmp_path, files, fakes):
+    """Both SFFT SExtractor catalogs gain dev's extra columns on every row, before the prefilter,
+    and each has a Parquet copy of the same rows (decision-sfft-catalog-extra-columns)."""
+    prefix = run_difference(tmp_path, files)
+    recorded, kept = manifest(prefix), read(prefix, "xsources")
+    names = [name for _, name, _, _ in xsources.CATALOG_COLUMNS]
+    for sign, suffix in (("positive", ""), ("negative", "_negative")):
+        catalog = xsources.read_catalog(prefix / "diff" / f"sfftdiffimage_masked{suffix}.txt")
+        table = pq.read_table(prefix / "diff" / f"sfftdiffimage_masked{suffix}.parquet")
+        written = names if "RB_SCORE" in catalog.colnames else names[:-2]   # rb only when scored
+        assert catalog.colnames[-len(written):] == written and table.column_names[-len(written):] == written
+        assert len(catalog) == table.num_rows == recorded["difference"]["xsources"]["read"][sign]
+        assert len(catalog) >= sum(1 for x in kept if x["isdiffpos"] == (sign == "positive"))
+        # The xsources' sumrat is the catalog's, by source number.
+        sumrat = dict(zip(table.column("NUMBER").to_pylist(), table.column("SUMRAT").to_pylist()))
+        for x in kept:
+            if x["isdiffpos"] == (sign == "positive") and x["sumrat"] is not None:
+                assert x["sumrat"] == pytest.approx(sumrat[x["num"]], rel=1e-6)
+
 def test_a_job_writes_dev_s_diffimmeta_row_with_the_gates_numbers(tmp_path, files, fakes):
     """diffimmeta carries dev's DiffImMeta columns from the job's gain match and both signs' SExtractor rows,
     of the image's field and that field's centre, and the gate's numbers from its metrics
@@ -873,6 +962,37 @@ def test_a_job_writes_dev_s_diffimmeta_row_with_the_gates_numbers(tmp_path, file
     assert (meta["core_fraction"], meta["ring_fraction"], meta["registration_px"]) == (None, None, None)
     for name in ("sciimage_gmedian", "sciimage_gdatascale", "sciimage_percentpixsat", "sciimage_fwhm"):
         assert meta[name] == pytest.approx(metrics[name], rel=1e-6), name
+    # The resampled reference's PSF measurement (decision-infobitssci-refpsf-bits).
+    for name in difference.REFPSF_NUMBERS:
+        if d["refpsf"]["measurement"][name] is None:
+            assert meta[name] is None and name not in metrics, name
+            continue
+        assert meta[name] == pytest.approx(d["refpsf"]["measurement"][name], rel=1e-6), name
+        assert meta[name] == pytest.approx(metrics[name], rel=1e-6), name
+    assert meta["refpsf_stars"] == 40
+    # The fake's measurement chose no stars, so no science star was measured.
+    assert (meta["sci_star_sigma_px"], meta["ref_sci_added_variance_px2"]) == (None, None)
+    assert meta["psf_centroid_offset_radial_px"] == pytest.approx(
+        np.hypot(meta["psf_centroid_offset_x_px"], meta["psf_centroid_offset_y_px"]), abs=1e-6)
+
+
+def test_refpsf_numbers_are_the_measurement_and_on_too_few_stars_the_count_that_passed():
+    from rapidpipe.science.difference.refpsf import ReferencePsf, TooFewStars
+
+    measured = ReferencePsf(stamp=np.ones((3, 3)) / 9, stars=38, detections=90, passed_cuts=38, sigma_px=1.08,
+                            centroid_px=(0.04, -0.01), star_sigma_px=1.1)
+    numbers = difference.refpsf_numbers(measured, (0.01, 0.03, 0.947), None)
+    assert set(numbers) == set(difference.REFPSF_NUMBERS)
+    assert (numbers["refpsf_stars"], numbers["refpsf_sigma_px"], numbers["ref_sigma_px"]) == (38, 1.08, 1.1)
+    assert numbers["sci_psf_sigma_px"] == 0.947
+    assert numbers["ref_sci_sigma_ratio"] == pytest.approx(1.1 / 0.947)
+    assert (numbers["psf_centroid_offset_x_px"], numbers["psf_centroid_offset_y_px"]) == pytest.approx((0.03, -0.04))
+    assert numbers["psf_centroid_offset_radial_px"] == pytest.approx(0.05)      # sqrt(0.03**2 + 0.04**2)
+    few = difference.refpsf_numbers(None, (0.0, 0.0, 0.947), TooFewStars(7))
+    assert few == {**dict.fromkeys(difference.REFPSF_NUMBERS), "refpsf_stars": 7, "sci_psf_sigma_px": 0.947}
+    other = difference.refpsf_numbers(None, (0.0, 0.0, 0.947), ValueError("centroid still off"))
+    assert other == {**dict.fromkeys(difference.REFPSF_NUMBERS), "sci_psf_sigma_px": 0.947}
+    assert difference.refpsf_numbers(measured, (0.0, 0.0, 0.0), None)["ref_sci_sigma_ratio"] is None
 
 
 def test_diffimmeta_row_takes_the_registration_offset_and_leaves_what_was_not_computed_null():
@@ -892,7 +1012,8 @@ def test_diffimmeta_row_takes_the_registration_offset_and_leaves_what_was_not_co
     assert all(bare[k] == [None] for k in ("n_xsources_read_positive", "n_xsources_prefiltered",
                                             "n_xsources_snr_gt20", "usable_fraction", "registration_px",
                                             "core_fraction", "ring_fraction", "sciimage_gmedian",
-                                            "sciimage_gdatascale", "sciimage_percentpixsat", "sciimage_fwhm"))
+                                            "sciimage_gdatascale", "sciimage_percentpixsat", "sciimage_fwhm",
+                                            *difference.REFPSF_NUMBERS))
     pa.table(row, schema=difference.DIFFIMMETA_SCHEMA)
     pa.table(bare, schema=difference.DIFFIMMETA_SCHEMA)
 
@@ -913,7 +1034,8 @@ def _grade_inputs(recorded: dict) -> dict:
         "usable_fraction", "registration_px", "n_xsources_read_positive", "n_xsources_snr_gt20",
         "core_fraction", "ring_fraction")},
         "sfft_n_pos_sxcat_sources": recorded["difference"]["sfft_source_counts"]["sextractor"]["positive"],
-        "refpsf_failed": recorded["difference"]["refpsf"]["measure_error"] is not None}
+        "refpsf_failed": recorded["difference"]["refpsf"]["measure_error"] is not None,
+        **recorded["difference"]["refpsf"]["measurement"]}
 
 
 def test_infobitssci_is_the_grade_of_the_jobs_numbers_and_is_written_in_the_published_header(
@@ -930,8 +1052,10 @@ def test_infobitssci_is_the_grade_of_the_jobs_numbers_and_is_written_in_the_publ
     published = prefix / "diff" / "sfftdiffimage_masked.fits"
     header = fits.getheader(published)
     assert (header["INFOBITS"], header["DBPID"], header["JOBID"]) == (row["infobitssci"], PID, 9)
-    assert [header[f"BIT{b:02d}VAL"] for b in range(18)] == [1 << b for b in range(18)]
+    assert [header[f"BIT{b:02d}VAL"] for b in range(22)] == [1 << b for b in range(22)]
     assert header.comments["BIT10VAL"] == "SCIIMG MAGLIM is < 22 mag"
+    assert header.comments["BIT21VAL"] == "RADIAL OFFSET REF-VS-SCI PSFS > 0.05"
+    assert list(header).index("BIT18VAL") == list(header).index("BIT17VAL") + 1
     assert list(header).index("BIT00VAL") == list(header).index("JOBID") + 1
     import hashlib
     assert row["checksum"] == hashlib.md5(published.read_bytes()).hexdigest()
@@ -946,6 +1070,58 @@ def test_the_runs_gate_thresholds_move_the_bits_and_the_header_comments(tmp_path
     header = fits.getheader(prefix / "diff" / "sfftdiffimage_masked.fits")
     assert header.comments["BIT06VAL"] == "SCIIMG GMEDIAN > 1e+06 DN/S"
     assert header.comments["BIT10VAL"] == "SCIIMG MAGLIM is < 5 mag"
+
+
+@pytest.mark.parametrize("gate_table, centroid, sci_star_sigma, bit", [
+    ({"refpsf_stars_min": 41}, (0.0, 0.0), None, 18),              # the fake builds from 40 stars
+    ({}, (0.0, 0.0), 1.33, 19),                                     # 1.37**2 - 1.33**2 = 0.108 px^2
+    ({}, (0.0, 0.0), 0.90, 20),                                     # 1.067 px^2
+    ({}, (0.0, 0.0), 1.25, None),                                   # 0.314 px^2, inside both
+    ({}, (0.03, 0.05), None, 21),                                   # 0.058 px off the science PSF's
+])
+def test_the_resampled_references_psf_sets_bits_18_to_21(tmp_path, files, fakes, refpsf, monkeypatch,
+                                                         gate_table, centroid, sci_star_sigma, bit):
+    body = settings()
+    body["gate"] = {"sciimage_gmedian_max": 1.0e6, "maglim_min": 5.0, "sfft_n_pos_sxcat_sources_min": 0,
+                    **gate_table}
+    refpsf.centroid = centroid
+    if sci_star_sigma is not None:      # the science image's stars, at the measurement's own
+        monkeypatch.setattr(difference.quality, "star_sigma", lambda image, stars: sci_star_sigma)
+    prefix = run_difference(tmp_path, files, body=body)
+    (row,) = read(prefix, "diffimages")
+    assert row["infobitssci"] == (0 if bit is None else 1 << bit)
+    (meta,) = read(prefix, "diffimmeta")
+    if bit == 21:
+        assert meta["psf_centroid_offset_radial_px"] > 0.05
+    if sci_star_sigma is not None:
+        assert meta["sci_star_sigma_px"] == pytest.approx(sci_star_sigma)
+        assert meta["ref_sci_added_variance_px2"] == pytest.approx(refpsf.sigma ** 2 - sci_star_sigma ** 2, rel=1e-5)
+        assert manifest(prefix)["metrics"]["ref_sci_added_variance_px2"] == pytest.approx(
+            refpsf.sigma ** 2 - sci_star_sigma ** 2)
+
+
+def test_under_science_the_added_variance_is_measured_at_the_measurements_own_stars(
+        tmp_path, files, fakes, refpsf, monkeypatch):
+    """The science image's stars are measured where the reference PSF's were chosen, not at the
+    catalog stars the residuals use when the measurement was not given to the differencers."""
+    body = settings()
+    body["difference"]["reference_psf"] = "science"
+    refpsf.stars_xy = np.array([[20.0, 20.0], [40.0, 30.0]])
+    monkeypatch.setattr(difference.quality, "star_sigma",
+                        lambda image, stars: 1.25 if stars is refpsf.stars_xy else 9.0)
+    prefix = run_difference(tmp_path, files, body=body)
+    (meta,) = read(prefix, "diffimmeta")
+    assert meta["sci_star_sigma_px"] == pytest.approx(1.25)
+    assert meta["ref_sci_added_variance_px2"] == pytest.approx(1.37 ** 2 - 1.25 ** 2, rel=1e-5)
+    assert "ref_sci_added_variance_px2" not in manifest(prefix)["metrics"]      # not used: not a metric
+
+
+def test_added_variance_is_the_difference_of_the_squares_and_null_without_either():
+    assert difference.added_variance({"ref_sigma_px": 1.100}, 0.952) == {
+        "sci_star_sigma_px": 0.952, "ref_sci_added_variance_px2": pytest.approx(0.303696)}
+    assert difference.added_variance({"ref_sigma_px": 1.1}, None) == {
+        "sci_star_sigma_px": None, "ref_sci_added_variance_px2": None}
+    assert difference.added_variance({"ref_sigma_px": None}, 0.95)["ref_sci_added_variance_px2"] is None
 
 
 @pytest.mark.parametrize("sign, catalog_name", [("positive", "sfftdiffimage_masked.txt"),
@@ -1022,6 +1198,11 @@ def test_measured_without_a_set_falls_back_to_the_science_psf_and_sets_bit_12(tm
     (row,) = read(prefix, "diffimages")
     assert row["infobitssci"] & (1 << 12)
     assert "refpsf_stars" not in manifest(prefix)["metrics"]
+    # Too few stars records the count that passed, so bit 18 comes with bit 12; another error records none.
+    (meta,) = read(prefix, "diffimmeta")
+    assert record["measurement"]["refpsf_stars"] == meta["refpsf_stars"] == (None if error else 7)
+    assert bool(row["infobitssci"] & (1 << 18)) == (error is None)
+    assert meta["sci_psf_sigma_px"] is not None and meta["psf_centroid_offset_radial_px"] is None
 
 
 @pytest.mark.parametrize("inputs, message", [
@@ -1105,6 +1286,10 @@ def test_reference_psf_science_gives_zogy_the_science_psf_for_both_and_measures_
     else:
         assert (record["measure_error"], record["measured_stars"]) == (None, stars)
         assert record["measured_sigma_px"] == refpsf.sigma and not row["infobitssci"] & (1 << 12)
+    # diffimmeta holds the measurement under every mode, though the differencers did not get it.
+    (meta,) = read(prefix, "diffimmeta")
+    assert meta["refpsf_stars"] == stars
+    assert (meta["ref_sigma_px"] is None) == (stars < 10)
 
 
 def test_reference_psf_science_takes_the_metrics_stars_from_the_reference_catalog(tmp_path):
@@ -1289,3 +1474,83 @@ def test_precomputed_without_a_set_or_an_unknown_mode_fails_the_settings_check()
     assert difference.psf_kinds(settings()["difference"]) == ["science"]
     assert difference.psf_kinds(set_body("science")["difference"]) == ["science"]
     assert difference.psf_kinds(set_body("measured")["difference"]) == ["reference", "science"]
+
+
+# ----------------------------------------------------------------------
+# The effective gain and the L2 err
+# ----------------------------------------------------------------------
+
+DIFFERENCE_IMAGES = ("sfftdiffimage_masked.fits", "sfftdiffimage_masked_negative.fits",
+                     "zogy_diffimage_masked.fits", "zogy_diffimage_masked_negative.fits",
+                     "naive_diffimage_masked.fits", "naive_diffimage_masked_negative.fits")
+
+
+def _recorded_uncertainties(monkeypatch) -> list[dict]:
+    calls = []
+    original = difference.uncertainty.compute_diffimage_uncertainty
+
+    def record(sca_gain, *args, science_err_filename=None, **kwargs):
+        calls.append({"gain": sca_gain, "output": Path(args[-1]).name,
+                      "err": None if science_err_filename is None else Path(science_err_filename).name})
+        return original(sca_gain, *args, science_err_filename=science_err_filename, **kwargs)
+
+    monkeypatch.setattr(difference.uncertainty, "compute_diffimage_uncertainty", record)
+    return calls
+
+
+def published(work, name: str):
+    """The difference job's file ``name``: plain for the forced step's inputs, else gzipped."""
+    return work / name if (work / name).is_file() else work / (name + ".gz")
+
+
+def test_with_the_l2_err_the_uncertainty_is_the_err_and_the_effective_gain_is_written(
+        tmp_path, fakes, monkeypatch):
+    calls = _recorded_uncertainties(monkeypatch)
+    work = run_difference(tmp_path, write_epoch(tmp_path / "inputs", err=True, gain_card=True)) / "diff"
+    science = SCIENCE_NAME.removesuffix(".fits.gz")
+    unc = fits.getdata(work / f"{science}_reformatted_unc.fits.gz")
+    assert unc.shape == (65, 65)
+    expected = SCIENCE_ERR_DN / EXPTIME
+    inner = np.delete(unc[:64, :64].ravel(), 10 * 64 + 20)       # the NaN pixel is repaired before ZOGY
+    np.testing.assert_allclose(inner, expected, rtol=1e-6)
+    np.testing.assert_allclose(unc[64, :], expected, rtol=1e-6)  # padded with the err's median
+    assert {c["output"] for c in calls} == {"zogy_diffimage_uncert_masked.fits",
+                                            "sfftdiffimage_uncert_masked.fits",
+                                            "naive_diffimage_uncert_masked.fits"}
+    for call in calls:
+        assert call["err"] == f"{science}_reformatted_unc.fits"
+        assert call["gain"] == pytest.approx(GAIN_EFF * EXPTIME)
+    for name in ("bkg_subbed_science_image.fits", *DIFFERENCE_IMAGES):
+        header = fits.getheader(published(work, name), 0)
+        assert header["GAINEFF"] == pytest.approx(GAIN_EFF * EXPTIME), name
+        assert header.comments["GAINEFF"] == "[e- per DN/s] effective gain x EXPTIME"
+        assert header["RDNOIEFF"] == pytest.approx(READ_NOISE_EFF)
+        assert header.comments["RDNOIEFF"] == "[e-] effective readout noise from L2 err"
+
+
+def test_without_the_l2_err_the_simple_model_and_the_settings_gain_are_used_and_written(
+        tmp_path, files, fakes, monkeypatch):
+    calls = _recorded_uncertainties(monkeypatch)
+    body = settings()
+    work = run_difference(tmp_path, files, body=body) / "diff"
+    sca_gain = float(body["difference"]["instrument"]["sca_gain"])
+    sca_readout_noise = float(body["difference"]["instrument"]["sca_readout_noise"])
+    assert calls and all(c["err"] is None and c["gain"] == pytest.approx(sca_gain * EXPTIME) for c in calls)
+    for name in ("bkg_subbed_science_image.fits", *DIFFERENCE_IMAGES):
+        header = fits.getheader(published(work, name), 0)
+        assert header["GAINEFF"] == pytest.approx(sca_gain * EXPTIME), name
+        assert header.comments["GAINEFF"] == "[e- per DN/s] [instrument] sca_gain x EXPTIME"
+        assert header["RDNOIEFF"] == pytest.approx(sca_readout_noise)
+        assert header.comments["RDNOIEFF"] == "[e-] [instrument] sca_readout_noise"
+
+
+@pytest.mark.parametrize("err", [True, False], ids=["err", "no err"])
+def test_no_published_image_carries_gain_or_rdnoise(tmp_path, fakes, err):
+    work = run_difference(tmp_path, write_epoch(tmp_path / "inputs", err=err, gain_card=True)) / "diff"
+    images = [p for p in work.iterdir() if p.name.endswith((".fits", ".fits.gz"))]
+    assert len(images) > 20
+    assert work / "bkg_subbed_science_image.fits" in images            # the forced step's plain inputs too
+    for path in images:
+        with fits.open(path) as hdul:
+            for hdu in hdul:
+                assert "GAIN" not in hdu.header and "RDNOISE" not in hdu.header, path.name

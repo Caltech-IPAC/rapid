@@ -112,7 +112,7 @@ def test_a_metric_not_computed_is_recorded_as_null_so_the_manifest_is_strict_jso
 
 def test_the_header_cards_are_the_unreserved_bits_with_thresholds():
     cards = infobits.infobit_cards(DEFINITIONS, PARAMS)
-    assert [bit for _, bit, _ in cards] == [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 16]
+    assert [value for _, value, _ in cards] == [2**bit for bit in (0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 16)]
     assert dict((k, c) for k, _, c in cards)["BIT02"] == \
         "PERCENT OF BAD/SATURATED PIXELS is > 65.0%"
     assert "90TH PCTILE" in dict((k, c) for k, _, c in cards)["BIT04"]

@@ -1,5 +1,5 @@
 # ported-from: alerts/produce.py, alerts/providers.py, alerts/forced_phot.py @ 82bbca68
-"""``packet``: one difference image's alert packets, schema 00.07, from named inputs.
+"""``packet``: one difference image's alert packets, schema 00.12, from named inputs.
 
 Foundation plan v5, Part 2: a new port of `dev`'s ``alerts/`` package. It
 runs as ``rapidpipe job local --stage packet`` under
@@ -130,8 +130,9 @@ Per trigger, the packet (`dev`'s ``assemble_alert_for_source``):
   "did not run", with the reason in the manifest's ``packet.catalogs.<name>``
   beside the release, the cone, the rows held and (Gaia) the leaves and row
   groups read; the set still issues. ``refStarMatches``/``refGalaxyMatches``
-  from the reference mosaic catalog, likewise; ``ssMatches`` null (not run:
-  deferred by the plan).
+  from the reference mosaic catalog, likewise. ``ssMatches`` from `dev`'s
+  KONA (:func:`_ss_matches`), under ``ss_match``, and null the same way when
+  it cannot run.
 - ``reliability`` from ``sources.rb`` or ``xsources.rb`` (the difference job's real/bogus
   score, SFFT only), and on a scored trigger ``reliabilityThreshold`` and
   ``reliabilityVersion`` from ``[packet] rb_threshold`` and ``rb_version``
@@ -139,6 +140,15 @@ Per trigger, the packet (`dev`'s ``assemble_alert_for_source``):
 - three cutouts, ``(2 stamp_half_width + 1)`` pixels square from the
   difference image, the background-subtracted science image and the
   resampled gain-matched reference beside it, off-chip pixels zero.
+- the trigger's forced photometry on those three images at its ``x``,
+  ``y`` (new, not `dev`'s; rapid_docs decision-trigger-forced-photometry,
+  :func:`measure_triggers`): ``apFlux`` on the difference, ``scienceFlux``
+  and ``scienceApFlux`` on the science image, ``refFlux`` and
+  ``refApFlux`` on the reference (none when the run subtracts no
+  background from it), with their errors and flags, each aperture
+  ``[packet] aperture_diameter_px`` across and aperture-corrected from its
+  image's PSF; measured on the trigger alone and stored nowhere, so null
+  on every ``prvDiaSources`` entry.
 
 A difference image's neighbours (its PSF, uncertainty, science image and
 template) are read under the names its difference job published
@@ -162,8 +172,9 @@ read in part (:func:`_stage_part`): its header, then only the rows within
 grid NaN and so masked, which leaves every value the fit and the error
 read the file's own (round 4 task 1: 1.452 s an image against 2.838 read
 whole and gzipped, every ``forced.parquet`` equal byte for byte). The
-trigger's three cutout images
-are fetched to disk by the read and kept. A gzipped file on disk is
+trigger's three cutout images, their uncertainty images and PSFs
+(:func:`trigger_files`) are fetched whole to disk by the read and kept. A
+gzipped file on disk is
 decompressed once (:func:`_plain`), to a plain file beside its staged copy,
 or in the download cache for a ``file://`` product, which is never changed;
 forced photometry and the cutouts then read the plain file, so the
@@ -187,18 +198,22 @@ The manifest's ``metrics``: ``n_packets``, the set's packets, and
 above 20 (``n_packets_bright_footprint`` was retired with the sources
 path: an xsource's flags are the fit's, never that bit); and the job's seconds by
 step, wall clock: ``packet_read_s``, the reads (:func:`_read`: the one
-transaction and the trigger's cutout images fetched);
+transaction and the trigger's files fetched);
 ``packet_forced_s``, the window's files fetched and the forced photometry
 measured on them;
 ``packet_matching_s``, the catalog and reference-catalog matches;
 ``packet_cutouts_s``, the trigger's three images read and every stamp cut;
+``packet_trigger_photometry_s``, the trigger photometry on those images;
 ``packet_calibration_s``, the fluxes converted to nJy and the pixel area
 maps loaded;
 ``packet_assembly_s``, the packets built and written, the stamps' seconds
-excluded. The last five are the ``packet`` summary's ``timing_s``.
+excluded. The last six are the ``packet`` summary's ``timing_s``, and its
+``trigger_photometry`` records what was measured, the aperture's
+diameter and each image's aperture correction.
 
 The packets' fluxes are in nJy (new, not `dev`'s; rapid_docs
-``decision-fluxes-in-njy``): each source and forced row is calibrated by
+``decision-fluxes-in-njy``): each source and forced row, and the trigger
+photometry (all three of its images on the science image's scale), is calibrated by
 the zero point and the pixel area map of its own image's ``l2files`` row
 (:func:`calibrate_fluxes`), each distinct map loaded once
 (:func:`area_map_loader`), before assembly, so the object's flux statistics
@@ -491,8 +506,13 @@ def xsource_fields(row: dict) -> dict:
     fitted (``fluxfit`` or ``snrfit`` null or not finite, or ``snrfit``
     0) has all three null: psfFlux is never the aperture's (00.10; 00.09
     sent ``FLUX_APER_1`` and ``FLUXERR_APER_1`` with flags 0, Emily,
-    2026-12-08). ``apflux``, ``apfluxerr`` are always the 3 px aperture;
-    ``xfit``, ``yfit`` are ``XWIN_IMAGE``, ``YWIN_IMAGE`` made zero-based.
+    2026-12-08). ``xapflux``, ``xapfluxerr`` are always the 3 px
+    aperture, kept to rank a trigger with no fit and not sent (``apflux``
+    is the trigger's forced aperture, :func:`measure_triggers`);
+    ``x``, ``y`` are ``XWIN_IMAGE``, ``YWIN_IMAGE`` made zero-based, the
+    position ``ra``, ``dec`` give. The PSF fit's centroid is not read: the
+    database's ``xsources`` has none, only the set's ``xsources.parquet``
+    (todo item 7: the alert's position once the fits are bounded).
     ``elongation`` is ``AWIN_IMAGE / BWIN_IMAGE`` (new, not `dev`'s), null
     without both widths. ``xerr``, ``yerr`` are the square roots of
     ``ERRX2WIN_IMAGE``, ``ERRY2WIN_IMAGE`` and ``raerr``, ``decerr`` are
@@ -524,7 +544,8 @@ def xsource_fields(row: dict) -> dict:
     out.update(xerr=xerr, yerr=yerr, raerr=raerr, decerr=decerr)
     # TODO: evaluate arcsec^2 on the sky's axes (rapid_docs decision-second-moments)
     out.update(ixx=_finite(out.pop("x2win")), iyy=_finite(out.pop("y2win")), ixy=_finite(out.pop("xywin")))
-    out.update(xfit=float(x) - 1.0, yfit=float(y) - 1.0, apflux=fluxap, apfluxerr=fluxerrap,
+    out.update(x=float(x) - 1.0, y=float(y) - 1.0,
+               xapflux=fluxap, xapfluxerr=fluxerrap,
                fluxfit=fluxfit if fitted else None,
                fluxerr=fluxfit / snrfit if fitted else None,
                flags=int(flagsfit or 0) if fitted else None,
@@ -743,8 +764,10 @@ def cap_triggers(triggers: list[Source], max_alerts: int) -> tuple[list[Source],
     `dev` ranks by signed S/N with a missing one last; here the absolute
     value, so a negative source (``isdiffpos`` false, once the source set
     carries them) ranks by its strength. A trigger without a PSF fit ranks
-    by its aperture S/N, as it did when 00.09 sent the aperture as its
-    psfFlux; a missing S/N still ranks last.
+    by its stored SExtractor aperture S/N (``xapflux``), as it did when
+    00.09 sent the aperture as its psfFlux; a missing S/N still ranks last.
+    The cap comes before the trigger photometry, so only kept triggers are
+    measured.
     """
     if max_alerts < 0 or len(triggers) <= max_alerts:
         return triggers, 0
@@ -752,7 +775,7 @@ def cap_triggers(triggers: list[Source], max_alerts: int) -> tuple[list[Source],
     def snr(s: Source) -> float | None:
         if s.snr is not None:
             return s.snr
-        return s.apflux / s.apfluxerr if s.apflux is not None and s.apfluxerr else None
+        return s.xapflux / s.xapfluxerr if s.xapflux is not None and s.xapfluxerr else None
 
     ranked = sorted(triggers, key=lambda s: (snr(s) is None, -abs(snr(s) or 0.0)))
     kept = {s.sid for s in ranked[:max_alerts]}
@@ -946,9 +969,6 @@ def _read(job: JobContext) -> Read:
             plain = diff.rsplit("/", 1)[-1].removesuffix(".gz")
             uncert = fp.DIFF_UNCERT_BASENAMES.get(plain)
             published = None if d.get("published") is None else frozenset(d["published"])
-            if (d["expid"], d["sca"], d["fid"]) == (key["expid"], key["sca"], key["fid"]):
-                for url in cutout_files(diff, published):   # the cutouts' three images, fetched now and kept
-                    get(url)
             images.append(WindowImage(
                 pid=d["pid"], rid=d["rid"], expid=d["expid"], sca=d["sca"], fid=d["fid"],
                 band=d["filter"], mjdobs=d["mjdobs"],
@@ -966,6 +986,11 @@ def _read(job: JobContext) -> Read:
                 published=published,
                 exptime=d["exptime"], mjdmid=d["mjdmid"], zptmag=d["zptmag"],
                 pixel_area_map=d["pixel_area_map"]))
+            if (d["expid"], d["sca"], d["fid"]) == (key["expid"], key["sca"], key["fid"]):
+                # the cutouts' three images and what the trigger photometry measures them with,
+                # fetched now and kept
+                for url in trigger_files(images[-1]).urls():
+                    get(url)
 
         reuse, reused_sets = reuse_read(cur, job.settings["packet"], fields, aids,
                                         [i.pid for i in images], sorted({d["job"] for d in chosen}))
@@ -1419,6 +1444,58 @@ def cutout_files(diff: str, published: frozenset[str] | None = None) -> list[str
     return [diff, *(_beside_url(diff, CUTOUT_FILES[k], published) for k in ("sci", "ref"))]
 
 
+#: The gain-matched reference's uncertainty image beside the difference image, the template
+#: cutout's (``CUTOUT_FILES["ref"]``) uncertainty: the difference stage's resampled reference
+#: uncertainty scaled by ``scalefacref``.
+REF_UNCERT_NAME = "awaicgen_output_mosaic_uncert_image_resampled_gainmatched.fits"
+
+#: The reference PSF the differencers got, beside the difference image (the difference stage's
+#: ``REFERENCE_PSF_NAME``; a stage module imports no other stage).
+REF_PSF_NAME = "refimage_psf.fits"
+
+
+@dataclasses.dataclass(frozen=True)
+class TriggerFiles:
+    """The URLs the trigger photometry measures on (:func:`measure_triggers`).
+
+    Each is beside the trigger's difference image but ``sci_psf``, its
+    psfs row's file, None when it has none (no science PSF fit, the
+    science aperture corrected by ``diff_psf``).
+    """
+    diff: str
+    diff_uncert: str
+    diff_psf: str
+    sci: str
+    sci_uncert: str
+    sci_psf: str | None
+    ref: str
+    ref_uncert: str
+    ref_psf: str
+
+    def urls(self) -> list[str]:
+        """Every URL, each once."""
+        return list(dict.fromkeys(u for u in dataclasses.astuple(self) if u is not None))
+
+
+def trigger_files(image: WindowImage) -> TriggerFiles:
+    """The trigger image's :class:`TriggerFiles`.
+
+    The science image's uncertainty is named after its L2 file, as the
+    difference stage names it (``<L2 name>_reformatted_unc.fits``).
+    """
+    if image.diff_uncert is None or image.l2 is None:
+        raise ValueError(f"the trigger's difference image {image.diff} has no "
+                         f"{'uncertainty image' if image.l2 else 'L2 file'} to measure with")
+    diff, sci, ref = cutout_files(image.diff, image.published)
+    l2_name = image.l2.rsplit("/", 1)[-1].removesuffix(".gz")
+    return TriggerFiles(diff=diff, diff_uncert=image.diff_uncert, diff_psf=image.diff_psf,
+                        sci=sci, sci_uncert=_beside_url(image.diff, l2_name.replace(".fits", "_reformatted_unc.fits"),
+                                                                 image.published),
+                        sci_psf=image.sci_psf,
+                        ref=ref, ref_uncert=_beside_url(image.diff, REF_UNCERT_NAME, image.published),
+                        ref_psf=_beside_url(image.diff, REF_PSF_NAME, image.published))
+
+
 def _files(image: WindowImage) -> list[str]:
     """The URLs of the files ``image`` is measured on, each once."""
     urls = [image.diff, image.diff_psf, image.diff_uncert]
@@ -1580,6 +1657,114 @@ def _measure_image(image: WindowImage, todo: list[fp.Position], local: dict[str,
     return list(merged.values())
 
 
+#: The trigger photometry's fluxes and errors (:func:`measure_triggers`), DN/s until
+#: :func:`calibrate_fluxes`: the difference, science and reference images are all on the
+#: science image's grid and flux scale, so the trigger's zero point and area factor calibrate each.
+TRIGGER_FLUXES = ("apflux", "apfluxerr", "science_flux", "science_fluxerr", "science_apflux",
+                  "science_apfluxerr", "ref_flux", "ref_fluxerr", "ref_apflux", "ref_apfluxerr")
+
+
+def measure_triggers(triggers: list[Source], files: TriggerFiles, diameter: float,
+                     reference_background: bool = True) -> dict:
+    """The triggers' forced photometry at their ``x``, ``y``, set on each in place, instrumental.
+
+    New, not `dev`'s (rapid_docs decision-trigger-forced-photometry). One
+    image at a time, each with its published uncertainty image, every
+    trigger at once:
+
+    - the positive difference image: the aperture (``apflux``; signed
+      sci - ref, so a negative source's is negative), corrected by the
+      difference PSF; ``psfFlux`` stays the stored fit;
+    - the background-subtracted science image: the PSF fit with the
+      science PSF (``science_flux``), none when the image has no psfs
+      row, and the aperture (``science_apflux``), corrected by the science
+      PSF, else the difference PSF;
+    - the gain-matched reference: the PSF fit and the aperture with the
+      reference PSF the differencers got (``ref_flux``, ``ref_apflux``),
+      none when ``reference_background`` is False (the run subtracted no
+      background from the reference).
+
+    Positions are SExtractor's (TODO, alerts-v01.00 to-do item 7: the PSF
+    fit's ``xfit``, ``yfit`` once the difference fits are bounded). The
+    fluxes stay DN/s, :func:`calibrate_fluxes` takes them to nJy; a
+    non-finite one is None, its flag set. Each aperture flux is multiplied
+    by its PSF's :func:`~rapidpipe.science.alerts.forced.aperture_correction`.
+
+    Parameters
+    ----------
+    triggers : list of Source
+        The kept triggers, on the image ``files`` holds.
+    files : TriggerFiles
+        Their image's files, fetched (:func:`trigger_files`).
+    diameter : float
+        ``[packet] aperture_diameter_px``.
+    reference_background : bool, optional
+        Whether the run subtracted the reference's background
+        (:func:`reference_background_subtracted`).
+
+    Returns
+    -------
+    dict
+        The manifest's ``trigger_photometry``: what was measured, the
+        diameter and each image's aperture correction.
+    """
+    summary = {"triggers": len(triggers), "aperture_diameter_px": float(diameter),
+               "science_psf_fit": files.sci_psf is not None, "reference": bool(reference_background),
+               "aperture_corrections": {}}
+    if not triggers:
+        return summary
+    x = np.array([s.x for s in triggers], dtype=float) + 1.0       # 1-based, as fp takes them
+    y = np.array([s.y for s in triggers], dtype=float) + 1.0
+
+    def path(url: str) -> Path:
+        return _plain(_local(url))
+
+    def aperture(kind: str, image: fp.ChipImage, psf_url: str):
+        correction = fp.aperture_correction(*fp.psf_stamp(path(psf_url)), diameter)
+        summary["aperture_corrections"][kind] = round(correction, 6)
+        flux, fluxerr, flags = fp.apphot(image.data, image.error, image.mask, x, y, diameter)
+        return flux * correction, fluxerr * correction, flags
+
+    def put(prefix: str, measured) -> None:
+        flux_name, err_name, flags_name = prefix
+        for source, flux, err, flags in zip(triggers, *measured):
+            setattr(source, flux_name, _finite(flux))
+            setattr(source, err_name, _finite(err))
+            setattr(source, flags_name, int(flags))
+
+    image = fp.open_image(path(files.diff), path(files.diff_uncert))
+    put(("apflux", "apfluxerr", "ap_flags"), aperture("difference", image, files.diff_psf))
+    del image
+
+    image = fp.open_image(path(files.sci), path(files.sci_uncert))
+    if files.sci_psf is not None:
+        put(("science_flux", "science_fluxerr", "science_psf_flags"),
+            fp.psfphot(image.data, image.error, image.mask, fp.load_psf(path(files.sci_psf)), x, y))
+    put(("science_apflux", "science_apfluxerr", "science_ap_flags"),
+        aperture("science", image, files.sci_psf or files.diff_psf))
+    del image
+
+    if reference_background:
+        image = fp.open_image(path(files.ref), path(files.ref_uncert))
+        put(("ref_flux", "ref_fluxerr", "ref_psf_flags"),
+            fp.psfphot(image.data, image.error, image.mask, fp.load_psf(path(files.ref_psf)), x, y))
+        put(("ref_apflux", "ref_apfluxerr", "ref_ap_flags"), aperture("reference", image, files.ref_psf))
+        del image
+    logger.info("trigger photometry: %d triggers, aperture %.2f px, corrections %s%s", len(triggers),
+                diameter, summary["aperture_corrections"],
+                "" if reference_background else "; reference not measured, its background not subtracted")
+    return summary
+
+
+def reference_background_subtracted(settings: dict) -> bool:
+    """Whether the run's difference jobs subtract the reference's background: SWarp's
+    ``SUBTRACT_BACK`` (``[difference.swarp] swarp_subtract_back`` not "N") or bkgest
+    (``[difference.bkgest] subtract_from_reference``), as the difference stage decides."""
+    difference = settings["difference"]
+    return (difference["swarp"]["swarp_subtract_back"].strip().upper() != "N"
+            or bool(difference["bkgest"]["subtract_from_reference"]))
+
+
 def _forced_phot(row: dict, exptime: float | None, zptmag: float | None = None,
                  factor: float | None = None) -> ForcedPhot:
     """The forced record of a ``forced`` row, its fluxes in nJy, with its image's exposure time.
@@ -1610,8 +1795,10 @@ def calibrate_fluxes(read: Read, forced_rows: list[dict],
     Every flux a packet carries is calibrated by its own image's zero point
     and pixel area map (rapid_docs ``decision-fluxes-in-njy``). The
     triggers and their objects' members, each once: ``fluxfit``,
-    ``fluxerr``, ``apflux`` and ``apfluxerr`` become nJy and
-    ``pixel_area_factor`` the map's value at (``xfit``, ``yfit``), so the
+    ``fluxerr`` and the trigger photometry's fluxes (:data:`TRIGGER_FLUXES`,
+    measured on the trigger's own image, so its zero point and factor
+    apply to all three of its images) become nJy and
+    ``pixel_area_factor`` the map's value at (``x``, ``y``), so the
     object statistics computed from them at assembly are calibrated too. A
     source whose image has no zero point gets null fluxes. Call it once
     per :class:`Read`.
@@ -1644,10 +1831,10 @@ def calibrate_fluxes(read: Read, forced_rows: list[dict],
     for members in read.members.values():
         for _, member in members:
             sources.setdefault(id(member), member)
-    positions = {("source", key): (s.pixel_area_map, s.xfit, s.yfit) for key, s in sources.items()}
+    positions = {("source", key): (s.pixel_area_map, s.x, s.y) for key, s in sources.items()}
     for row in forced_rows:
         image = image_of.get(row["rid"])
-        # a forced row's x and y are 1-based (FITS); a source's xfit and yfit are zero-based
+        # a forced row's x and y are 1-based (FITS); a source's x and y are zero-based
         positions["forced", row["forced_id"]] = (image.pixel_area_map if image else None,
                                                  row["x"] - 1.0, row["y"] - 1.0)
     had: dict[str, bool] = {}
@@ -1671,7 +1858,9 @@ def calibrate_fluxes(read: Read, forced_rows: list[dict],
         scale = calibration.njy_per_dn_s(s.zptmag)
         no_zero_point += scale is None
         s.pixel_area_factor = factors.get(("source", key))
-        for name in ("fluxfit", "fluxerr", "apflux", "apfluxerr"):
+        # the trigger photometry's are None on every source but the triggers; xapflux, xapfluxerr
+        # stay instrumental, read only as their ratio
+        for name in ("fluxfit", "fluxerr", *TRIGGER_FLUXES):
             setattr(s, name, calibration.calibrate(getattr(s, name), scale, s.pixel_area_factor))
     forced = {row["forced_id"]: (getattr(image_of.get(row["rid"]), "zptmag", None),
                                  factors.get(("forced", row["forced_id"]))) for row in forced_rows}
@@ -1874,7 +2063,8 @@ def run(job: JobContext) -> None:
         summary = write_set(read, job.settings["packet"], job.path, job.prefix, job.dataset,
                             sync_seed=f"{job.job}/{job.attempt}",
                             reliability=reliability(job.settings),
-                            load_map=area_map_loader(job.settings))
+                            load_map=area_map_loader(job.settings),
+                            reference_background=reference_background_subtracted(job.settings))
     with step("manifest"):
         job.write_manifest(packet_outputs(job.settings["packet"]),
                            packet=summary, reads=read.reads,
@@ -1914,16 +2104,21 @@ def reliability(settings: dict) -> tuple[float, str]:
 
 def write_set(read: Read, settings: dict, path: Path, prefix: str, dataset: str,
               sync_seed: str, reliability: tuple[float | None, str | None] = (None, None),
-              load_map: Callable[[str], np.ndarray | None] = lambda name: None) -> dict:
+              load_map: Callable[[str], np.ndarray | None] = lambda name: None,
+              reference_background: bool = True) -> dict:
     """Build the packet set from what was read; write its files under ``path``.
 
     ``prefix`` is ``path``'s URL, recorded in the index. ``reliability`` is
     stamped on every scored trigger (:func:`reliability`). ``load_map``
     gives a pixel area map by its CRDS name (:func:`area_map_loader`; the
-    default loads none, so fluxes are calibrated by zero point alone). Returns the
+    default loads none, so fluxes are calibrated by zero point alone).
+    ``reference_background`` says whether the run subtracted the
+    reference's background (:func:`reference_background_subtracted`): the
+    trigger photometry measures the reference only then. Returns the
     manifest's ``packet`` summary: counts, the Avro size and the timing.
     """
     trigger_mjd = read.trigger_image.mjdobs
+    files = trigger_files(read.trigger_image)
     time_proc = float(Time.now().mjd)  # one timeProcessedMjd for the set
     timing = {}
 
@@ -1935,7 +2130,7 @@ def write_set(read: Read, settings: dict, path: Path, prefix: str, dataset: str,
         aids = sorted({read.aid_of[s.sid] for s in read.triggers})
         positions = [fp.Position(aid, *read.objects[aid][:2]) for aid in aids]
         forced_rows, measured = measure_forced(window, positions, read.reuse, time_proc,
-                                               keep=frozenset(cutout_files(read.trigger_image.diff, read.trigger_image.published)))
+                                               keep=frozenset(files.urls()))
         for row in forced_rows:                      # filed under its object's field, as reused rows are
             row["field"] = read.field_of[row["aid"]]
         forced_rows.sort(key=lambda r: (r["aid"], r["mjdobs"], r["rid"]))
@@ -1973,6 +2168,14 @@ def write_set(read: Read, settings: dict, path: Path, prefix: str, dataset: str,
     timing["cutouts_s"] = time.perf_counter() - t0
 
     t0 = time.perf_counter()
+    with step("trigger_photometry"):  # before the calibration, which takes these to nJy
+        # a run's body from before the key has none: the shipped diameter
+        trigger_photometry = measure_triggers(read.triggers, files,
+                                              float(settings.get("aperture_diameter_px", 6.0)),
+                                              reference_background=reference_background)
+    timing["trigger_photometry_s"] = time.perf_counter() - t0
+
+    t0 = time.perf_counter()
     with step("calibration"):  # every flux a packet carries to nJy; the forced rows stay instrumental
         forced_calibration, calibrated = calibrate_fluxes(read, forced_rows, load_map)
     timing["calibration_s"] = time.perf_counter() - t0
@@ -2007,7 +2210,7 @@ def write_set(read: Read, settings: dict, path: Path, prefix: str, dataset: str,
                                    ncoverage=read.coverage.get(aid))
                 c0 = time.perf_counter()
                 with step("cutouts"):
-                    cutouts = Cutouts(**{kind: extract_stamp(pixels, source.xfit + 1.0, source.yfit + 1.0,
+                    cutouts = Cutouts(**{kind: extract_stamp(pixels, source.x + 1.0, source.y + 1.0,
                                                              header=header, half_width=half)
                                          for kind, (pixels, header) in stamps.items()})
                 cutout_s += time.perf_counter() - c0
@@ -2081,6 +2284,7 @@ def write_set(read: Read, settings: dict, path: Path, prefix: str, dataset: str,
             "forced_rows": len(forced_rows),
             "forced_measured": measured, "forced_reused": len(forced_rows) - measured,
             "forced_in_database": forced_in_database(settings),
+            "trigger_photometry": trigger_photometry,
             "calibration": calibrated,
             **{f"{kind}_matches": sum(len(m) for m in matches[kind] if m) for kind in CATALOG_KINDS},
             "catalogs": records,

@@ -19,7 +19,8 @@ and ``ZPSOURCE`` after ``MAGZP``, which zero point scaled the inputs
 (``header``, each frame's ``ZPTMAG``, or ``nominal``, the per-filter table
 under commissioning's ``use_nominal_zptmag``, 8a4a172d).
 A reference selected by coverage also carries ``COVFRAC``, ``COVDEPTH``
-and ``COVTARG`` after the ``BITnn`` cards.
+and ``COVTARG`` after the ``BITnn`` cards. No ``GAIN`` or ``RDNOISE`` card
+is kept (:mod:`rapidpipe.science.effective_gain`).
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from typing import Any
 import numpy as np
 from astropy.io import fits
 
+from rapidpipe.science.effective_gain import remove_gain_keywords
 from rapidpipe.science.reference.infobits import format_infobits_comment
 
 STAGE_NAME = "reference"
@@ -115,6 +117,7 @@ def add_keywords_to_reference_image_header(reference_image_filename: str | Path,
 
     for keyword, value, comment in stamp_cards(values):
         hdr[keyword] = value if comment is None else (value, comment)
+    remove_gain_keywords(hdr)
 
     new_hdu = fits.PrimaryHDU(header=hdr, data=np_data.astype(np.float32))
     new_hdu.writeto(reference_image_filename, overwrite=True, checksum=True)
