@@ -1,20 +1,16 @@
-"""The fetch duty: RAPID's own copy of delivered L2, one unmasked FITS for each delivered version.
-
-(Written before the code, from the measurements of the card vpo-fetch's first task, 2026-12-20;
-the code follows in the same module.)
+"""The fetch duty: RAPID's own copy of delivered L2, the SOC's ASDF file unchanged for each delivered version.
 
 What it keeps
 -------------
-For every L2 version the catalogue duty has recorded and a selection takes, one FITS file made
-by the pipeline's own converter (:func:`rapidpipe.science.intake.asdf_to_fits` with
-``dq_mask_bits = 0`` and no ghost box) and gzipped at level 1 with a zero gzip time. Nothing is
-masked, shifted or offset: masking happens where an image is read. Every array of the L2 file is
-kept as an image HDU: ``SCI`` (the L2 DN/s times ``EXPTIME``), ``ERR``, ``VAR_POISSON``, ``CHISQ``,
-``DUMO``, ``DQ``, ``DQ2``, ``AMP33``, the reference-pixel borders and their DQ, and
-``JUMP_INDICES``. Every scalar of ``meta`` becomes a primary card. What the conversion drops is
-the gWCS, replaced by its FITS-SIP fit to fifth order within 0.1 px, and the metadata with no
-scalar form (arrays, and lists longer than eight). The SOC's ASDF file is not kept. The duty
-decides nothing about processing.
+For every L2 version the catalogue duty has recorded and a selection takes, the file the archive
+serves, byte for byte: nothing is converted, masked or recompressed, so the copy's MD5 is the
+archive's own ``content-md5``. Conversion to FITS and masking happen in each processing version's
+intake job, so a better conversion is an ordinary reprocess. The SOC replaces files in place: what
+is not kept cannot be fetched again. The duty decides nothing about processing.
+
+Until 2026-12-24 the duty kept RAPID's own unmasked FITS conversion, gzipped (``.fits.gz``), and
+not the ASDF. Those copies stay as they are: a version kept as FITS is kept, and is not fetched
+again as ASDF. A later delivery of its file set is another version, kept as ASDF beside it.
 
 The source and what ties a download to a version
 ------------------------------------------------
@@ -52,14 +48,14 @@ When the check fails:
 
 The key layout of a kept copy
 -----------------------------
-``<store bucket>/l2/<file set>/<the file's own file_date, digits only>.fits.gz``, for example
-``l2/r0104306003001005001_0001_wfi08_f158/20261215T055156091.fits.gz``. The bucket is the duty
+``<store bucket>/l2/<file set>/<the file's own file_date, digits only>.asdf``, for example
+``l2/r0104306003001005001_0001_wfi08_f158/20261215T055156091.asdf``. The bucket is the duty
 store's own (``RAPIDPIPE_VPO_ROOT``, ``s3://<kept bucket>/soc/``), and ``l2/`` sits beside
 ``soc/``, so the deployment supplies nothing new. Keys are named by the file's own date, so two
 catalogue rows of one delivery share one object, and a redelivery gets a new key. Every write is
 put-once (``If-None-Match: *``). Each object's S3 metadata carries its record's identity:
-``sha256`` and ``bytes`` (of the stored bytes), the source's ``content-md5``, stamp and
-``file_date``, and the converter's commit. The kept copies' root is the duty store's parent, so
+``sha256`` and ``bytes`` (of the stored bytes), and the source's ``content-md5``, stamp and
+``file_date``. The kept copies' root is the duty store's parent, so
 a store under a scratch prefix keeps its copies under that prefix too (the rehearsal's way).
 
 The record
@@ -71,13 +67,14 @@ has taken that a pass has tried, and it is rewritten at the end of each pass and
 - the catalogue's version key: ``fileSetName``, ``filedate``, ``productLevel``;
 - ``selections``: the names that took it;
 - ``state``: ``kept``, ``missing`` or ``failed``;
-- ``reason``: for ``missing`` and ``failed``;
+- ``reason``: for ``missing`` and ``failed``, the check that failed or what went wrong at the last try;
 - ``attempts``, ``first_tried``, ``last_tried``;
 - for a kept copy: ``key``, ``bytes``, ``sha256`` (of the stored bytes), ``confirmed``;
 - from the source: ``source_bucket``, ``source_key``, ``source_bytes``, ``source_etag``,
   ``source_md5``, ``source_stamp``, ``source_file_date``;
-- ``fetched_at``, ``kept_at``, ``converter`` (``RAPID_RELEASE_IDENTITY``, the commit);
-- ``download_s``, ``convert_s``, ``upload_s``.
+- ``fetched_at``, ``kept_at``, ``download_s``, ``upload_s``.
+
+For an ASDF copy ``bytes`` equals ``source_bytes`` and the stored bytes' MD5 is ``source_md5``.
 
 The selections
 --------------
@@ -122,17 +119,14 @@ A pass, in order
    ``sha256``, and its metadata's source ``file_date`` against the catalogue row by the tie above. If it passes, it is recorded ``kept``; if not, it
    is reported as a conflict in the pass line and left as it is, and its file set is not tried
    in that pass. Nothing is rewritten.
-4. Work off the rest, oldest ``first_seen`` first, ``WORKERS`` (12) at once (4 until
-   2026-12-21: at 4 the load case's 13,857 versions took 960 an hour, 14 hours; at 12 on ``dev``'s
-   admin host, an m8a.4xlarge, conversion and gzip, 5.4 s of a version's 9.9, keep about 7 of
-   its 16 cores busy and the workers' 700 MiB each hold 8.2 of its 61 GiB). Each version goes through: the redirect, the
-   download with its MD5, the tie, the conversion, gzip, SHA-256, a put-once write, and its
+4. Work off the rest, oldest ``first_seen`` first, ``WORKERS`` (12) at once. Each version goes
+   through: the redirect, the download with its MD5, the tie, SHA-256, a put-once write, and its
    record row. A failure is recorded with its reason and holds no other version. A refusal or a
    throttle from the archive (403 or 429 on the door, 503 SlowDown) stops the pass and is
    reported, not retried within it.
-5. Stop taking new versions after ``MAX_VERSIONS`` (3,000) or once ``STOP_AFTER`` (2,700 s, three
+5. Stop taking new versions after ``MAX_VERSIONS`` (4,000) or once ``STOP_AFTER`` (2,700 s, three
    quarters of the hour) has passed, and let those in hand finish. So no pass outlives its
-   interval.
+   interval. "Where it runs" has the timing these are set from.
 6. Write the record, then return the line's ``did``: ``kept``, ``missing``, ``failed`` (versions
    now failing), ``conflicts``, ``taken`` (this pass), ``backlog`` and ``oldest_hours``. A second
    pass with nothing changed reads, finds nothing outstanding, writes nothing and returns zeros.
@@ -150,20 +144,21 @@ Where it runs, and why
 ----------------------
 In the duty's own pass on the admin host, inside the pipeline image as every duty runs. The rule:
 the pass must keep at least 800 versions an hour, which is twice the live set's estimated 400 an
-hour (45,000 detector images in 112 hours). On ``dev``'s admin host, 16 versions of the science set (8
-from each bucket), 4 at once, took 46.6 s, which is 1,235 an hour. One version, single file: the
-download takes 2.3 s from the open bucket and 3.8 s from the private one, the conversion 1.0 s,
-gzip 4.5 s and the upload 1.9 s, at a peak of 700 MiB. Conversion as Batch jobs is not needed at
-this rate.
+hour (45,000 detector images in 112 hours). On ``dev``'s admin host (m8a.4xlarge, 16 vCPU, 61 GiB),
+50 versions, 42 from the private bucket and 8 from the open one, 12 at once, took 32.3 s on
+2026-12-24, which is 5,579 an hour; converting, 360 versions at 4 at once were kept at 1,201 an
+hour. A version's download took 4.2 s from the private bucket and 2.6 s from the open one, and its
+upload 2.0 s. The pass's peak was 4.5 GiB of memory over the idle host, 411 MiB in the largest
+process, and 2.4 GiB of local disk. So 12 workers stay: they give seven times the rule's rate and
+ask no more of the archive than before. 4,000 versions take about 2,580 s at that rate, inside
+``STOP_AFTER``, which stops a slower pass.
 """
 
 from __future__ import annotations
 
 import datetime
-import gzip
 import hashlib
 import io
-import os
 import re
 import shutil
 import tempfile
@@ -181,20 +176,21 @@ from rapidpipe.vpo.store import Store
 DOOR = "https://mast.stsci.edu/search/roman/api/v0.1/retrieve_product?product_name={}_cal.asdf"
 AGENT = {"User-Agent": "rapid-vpo-fetch"}
 SETTINGS = Path(__file__).resolve().parents[1] / "settings" / "vpo-fetch.toml"
-BASE = Path(__file__).resolve().parents[1] / "settings" / "foundation-thin.toml"
 TIE_SECONDS = 10.0
 WORKERS = 12
-MAX_VERSIONS = 3000
+MAX_VERSIONS = 4000
 STOP_AFTER = 2700.0
 RECORD_EVERY = 40
 #: The archive's answers that stop a pass: a refusal or a throttle, reported and not retried within it.
 REFUSED = (403, 429, 503)
+#: The kinds of kept copy: the SOC's ASDF, and RAPID's FITS conversion of it, kept before 2026-12-24's change.
+KINDS = (".asdf", ".fits.gz")
 VERSION = ["fileSetName", "filedate", "productLevel"]
 RECORD = VERSION + [
     "selections", "state", "reason", "attempts", "first_tried", "last_tried",
     "key", "bytes", "sha256", "confirmed",
     "source_bucket", "source_key", "source_bytes", "source_etag", "source_md5", "source_stamp", "source_file_date",
-    "fetched_at", "kept_at", "converter", "download_s", "convert_s", "upload_s",
+    "fetched_at", "kept_at", "download_s", "upload_s",
 ]
 
 
@@ -371,15 +367,15 @@ def run(store: Store, kept: Store, selections: dict[str, dict], dry: bool, now: 
 
 
 def _pool(workers: int) -> Executor:
-    """The workers: one process per version, so a conversion's memory goes back when it ends."""
-    return ProcessPoolExecutor(workers, max_tasks_per_child=1)
+    return ProcessPoolExecutor(workers)
 
 
 def _apply(record: dict[tuple, dict], task: dict, result: dict, did: dict) -> None:
     key = (task["name"], task["filedate"], task["level"])
     before = record.get(key) or {}
     also = result.pop("also", None)
-    record[key] = {**{c: None for c in RECORD}, **{c: before.get(c) for c in RECORD if c in before}, **result,
+    record[key] = {**{c: None for c in RECORD}, **{c: before.get(c) for c in RECORD if c in before},
+                   "reason": None, **result,
                    "fileSetName": task["name"], "filedate": task["filedate"], "productLevel": task["level"],
                    "selections": task["selections"], "attempts": int(before.get("attempts") or 0) + 1,
                    "first_tried": before.get("first_tried") or result.get("last_tried") or _stamp(),
@@ -407,7 +403,7 @@ def reconcile(kept: Store, O: Any, record: dict[tuple, dict], did: dict) -> int:
     recorded = 0
     for key in kept.keys("l2/"):
         name = key.split("/")[1] if key.count("/") == 2 else None
-        if name not in sets or key in known or not key.endswith(".fits.gz"):
+        if name not in sets or key in known or not key.endswith(KINDS):
             continue
         head, body = kept.head(key), kept.get(key) or b""
         meta = (head or {}).get("metadata") or {}
@@ -429,7 +425,7 @@ def reconcile(kept: Store, O: Any, record: dict[tuple, dict], did: dict) -> int:
                 "reason": "found kept with no record; checked against its own metadata", "attempts": 0,
                 "key": key, "bytes": len(body), "sha256": meta["sha256"], "confirmed": True,
                 "source_md5": meta.get("source-md5"), "source_stamp": meta.get("source-stamp"),
-                "source_file_date": meta["source-file-date"], "converter": meta.get("converter"),
+                "source_file_date": meta["source-file-date"],
                 "first_tried": _stamp(), "last_tried": _stamp()}
             did["kept"] += 1
             recorded += 1
@@ -485,22 +481,8 @@ def identify(path: Path) -> tuple[str, str]:
         return str(meta["filename"]), str(Time(meta["file_date"]).isot)
 
 
-def convert(source: Path, fits: Path) -> None:
-    """The pipeline's own conversion, masking nothing: no DQ mask, no ghost box, no shift, no offset."""
-    from rapidpipe.science.intake import asdf_to_fits
-
-    intake = tomllib.loads(BASE.read_text())["intake"]
-    asdf_to_fits(str(source), str(fits), sip_degree=int(intake["sip_degree"]),
-                 sip_max_pix_error=float(intake["sip_max_pix_error"]), nominal_zptmag=intake["nominal_zptmag"],
-                 swname="rapidpipe vpo fetch", swvers=_converter(), created=_stamp(), dq_mask_bits=0)
-
-
-def _converter() -> str:
-    return os.environ.get("RAPID_SOURCE_REVISION") or "unknown"
-
-
 def keep_version(task: dict) -> dict:
-    """One version, in a worker: download, the tie, and when it ties, conversion and a put-once copy.
+    """One version, in a worker: download, the tie, and when it ties, a put-once copy.
     Returns its record's fields; a refusal raises :class:`Refused`; any other failure is a reason."""
     import pandas as pd
 
@@ -519,16 +501,16 @@ def keep_version(task: dict) -> dict:
         if filename != f"{task['name']}_cal.asdf":
             return {**result, "state": "failed", "reason": f"the file calls itself {filename}"}
         lag = (pd.Timestamp(task["filedate"]) - pd.Timestamp(own)).total_seconds()
+        same = task["kept"].get(result["source_md5"])  # these bytes' own copy, of either kind
         if lag < 0:  # replaced at source: never filled with the later bytes
             result.update(state="missing", reason=f"replaced at source by the file of {own}")
-            if not any(0 <= (pd.Timestamp(d) - pd.Timestamp(own)).total_seconds() <= TIE_SECONDS for d in task["others"]):
+            if not same and not any(0 <= (pd.Timestamp(d) - pd.Timestamp(own)).total_seconds() <= TIE_SECONDS for d in task["others"]):
                 result["also"] = {**source, "source_file_date": own, **_keep(task, work_dir, result, confirmed=False)}
             return result
+        if same:
+            older = {"reason": "the archive serves an older delivery whose bytes are kept"} if lag > TIE_SECONDS else {}
+            return {**result, **same, **older, "confirmed": True, "state": "kept"}
         if lag > TIE_SECONDS:
-            same = task["kept"].get(result["source_md5"])
-            if same:
-                return {**result, **same, "confirmed": True, "state": "kept",
-                        "reason": "the archive serves an older delivery whose bytes are kept"}
             return {**result, "state": "failed", "reason": f"the archive is behind the catalogue: it serves the file of {own}"}
         return {**result, **_keep(task, work_dir, result, confirmed=True), "state": "kept"}
     except Refused:
@@ -542,29 +524,23 @@ def keep_version(task: dict) -> dict:
 
 
 def _keep(task: dict, work_dir: Path, source: dict, confirmed: bool) -> dict:
-    """Convert, gzip and write put-once under the file's own date; an object already there with the
+    """Write the downloaded bytes put-once under the file's own date; an object already there with the
     same source bytes is taken as this copy, one with other bytes is a conflict and is left."""
     kept = Store(task["root"])
     own = source["source_file_date"]
-    key = f"l2/{task['name']}/{own.replace('-', '').replace(':', '').replace('.', '')}.fits.gz"
+    key = f"l2/{task['name']}/{own.replace('-', '').replace(':', '').replace('.', '')}.asdf"
     there = kept.head(key)
     if there is None:
-        began = time.monotonic()
-        convert(work_dir / f"{task['name']}_cal.asdf", work_dir / "kept.fits")  # its own name, which the conversion's cards carry
-        with open(work_dir / "kept.fits", "rb") as fits, gzip.GzipFile(work_dir / "kept.fits.gz", "wb", compresslevel=1, mtime=0) as out:
-            shutil.copyfileobj(fits, out, 16 << 20)
-        body = (work_dir / "kept.fits.gz").read_bytes()
+        body = (work_dir / f"{task['name']}_cal.asdf").read_bytes()
         sha = hashlib.sha256(body).hexdigest()
-        converted = time.monotonic()
         metadata = {"sha256": sha, "bytes": str(len(body)), "source-md5": source["source_md5"],
-                    "source-stamp": source.get("source_stamp") or "", "source-file-date": own, "converter": _converter()}
+                    "source-stamp": source.get("source_stamp") or "", "source-file-date": own}
+        began = time.monotonic()
         if kept.put_new(key, body, metadata):
             return {"key": key, "bytes": len(body), "sha256": sha, "confirmed": confirmed, "kept_at": _stamp(),
-                    "converter": _converter(), "convert_s": round(converted - began, 2),
-                    "upload_s": round(time.monotonic() - converted, 2)}
+                    "upload_s": round(time.monotonic() - began, 2)}
         there = kept.head(key)
     meta = there["metadata"]
     if meta.get("source-md5", "").upper() != source["source_md5"].upper():
         raise _Conflict(f"conflict: {key} holds other bytes (source MD5 {meta.get('source-md5')})")
-    return {"key": key, "bytes": there["bytes"], "sha256": meta.get("sha256"), "confirmed": confirmed,
-            "converter": meta.get("converter")}
+    return {"key": key, "bytes": there["bytes"], "sha256": meta.get("sha256"), "confirmed": confirmed}
