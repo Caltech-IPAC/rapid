@@ -81,7 +81,7 @@ DUTIES = {d.name: d for d in (
          "for each exposure and detector, every version seen", 3600, catalogue.work,
          "none: each pass copies what the site and the search say at that moment, so nothing is known to be "
          "outstanding between passes; how current the catalogue is, is its freshness"),
-    Duty("fetch", "supply", "RAPID's own copy of delivered L2: one unmasked FITS for each version the catalogue lists "
+    Duty("fetch", "supply", "RAPID's own copy of delivered L2: the SOC's ASDF, unchanged, for each version the catalogue lists "
          "and a selection takes, kept put-once beside the catalogue's store and recorded", 3600, fetch.work,
          "the versions the selections take that are neither kept nor missing at source, failing ones included; "
          "the oldest's age from when the catalogue first saw it"),

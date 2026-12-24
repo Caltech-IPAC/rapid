@@ -1,4 +1,4 @@
-"""The fetch duty (``rapidpipe.vpo.fetch``) on a faked archive, converter and store."""
+"""The fetch duty (``rapidpipe.vpo.fetch``) on a faked archive and a directory store."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ import pytest
 from rapidpipe import vpo
 from rapidpipe.cli import main as cli
 from rapidpipe.exitcodes import ExitCode
-from rapidpipe.vpo import fetch
+from rapidpipe.vpo import arrivals, fetch
 from rapidpipe.vpo.store import Store
 
 NOW = datetime.datetime(2026, 12, 20, 12, 0, 0)
@@ -40,6 +40,7 @@ class Archive:
     def __init__(self):
         self.serves: dict[str, str] = {}
         self.failing: set[str] = set()
+        self.damaged: set[str] = set()
         self.refusing = False
         self.downloads: list[str] = []
 
@@ -53,17 +54,16 @@ class Archive:
         Path(path).write_bytes(body)
         md5 = hashlib.md5(body).hexdigest().upper()
         return {"source_bucket": "archive", "source_key": f"l2/{name}_cal.asdf", "source_bytes": len(body),
-                "source_etag": md5, "source_md5": md5, "source_stamp": self.serves[name], "md5_ok": True}
+                "source_etag": md5, "source_md5": md5, "source_stamp": self.serves[name], "md5_ok": name not in self.damaged}
 
 
 @pytest.fixture
 def world(tmp_path, monkeypatch):
-    """A duty store under ``soc/`` with its kept copies beside it, and a faked archive and converter."""
+    """A duty store under ``soc/`` with its kept copies beside it, and a faked archive."""
     archive = Archive()
     monkeypatch.setattr(fetch, "download", archive.download)
     monkeypatch.setattr(fetch, "identify", lambda p: tuple(
         (lambda n, d: (f"{n}_cal.asdf", d))(*Path(p).read_text().split("|"))))
-    monkeypatch.setattr(fetch, "convert", lambda src, out: Path(out).write_bytes(b"FITS " + Path(src).read_bytes()))
     monkeypatch.setattr(fetch, "_pool", lambda workers: ThreadPoolExecutor(workers))
     monkeypatch.setattr(fetch, "_utcnow", lambda: NOW)
     monkeypatch.setattr(fetch, "load_selections", lambda: SCIENCE)
@@ -113,7 +113,7 @@ def test_a_version_replaced_at_source_is_recorded_missing_and_never_filled_with_
     record = pd.read_parquet(io.BytesIO(store.get("tables/fetch.parquet")))
     old = record[record["filedate"] == pd.Timestamp("2026-12-15T05:51:57.558")].iloc[0]
     assert old["state"] == "missing" and pd.isna(old["key"])
-    assert list(kept.keys("l2/")) == ["l2/a/20261221T020000000.fits.gz"]
+    assert list(kept.keys("l2/")) == ["l2/a/20261221T020000000.asdf"]
 
 
 def test_a_paused_duty_does_no_work(world):
@@ -169,19 +169,104 @@ def test_a_refusal_stops_the_pass_and_leaves_the_versions_outstanding(world):
     assert _pass(world)["kept"] == 1
 
 
-def test_a_kept_object_with_no_record_is_recorded_and_not_rewritten_and_a_bad_one_is_a_conflict(world):
+def _record(store):
+    return pd.read_parquet(io.BytesIO(store.get("tables/fetch.parquet")))
+
+
+def _keep_as_fits(kept, name, own, source_md5="X"):
+    """A copy as the duty kept it before it kept the ASDF: RAPID's gzipped FITS, under the same layout."""
+    body = f"FITS {name}|{own}".encode()
+    key = f"l2/{name}/{own.replace('-', '').replace(':', '').replace('.', '')}.fits.gz"
+    kept.put_new(key, body, {"sha256": hashlib.sha256(body).hexdigest(), "bytes": str(len(body)),
+                             "source-md5": source_md5, "source-file-date": own, "converter": "c"})
+    return key
+
+
+def test_the_kept_bytes_are_the_archives_and_the_record_carries_their_md5_and_size(world):
+    store, kept, archive = world
+    archive.serves = {"a": "2026-12-15T05:51:56.091"}
+    _catalogue(store, [_row("a", "2026-12-15T05:51:57.558")])
+    _pass(world)
+    row = _record(store).iloc[0]
+    body = kept.get(row["key"])
+    assert row["key"] == "l2/a/20261215T055156091.asdf"
+    assert hashlib.md5(body).hexdigest().upper() == row["source_md5"]
+    assert len(body) == row["bytes"] == row["source_bytes"]
+
+
+@pytest.mark.parametrize("check, says", [("md5", "MD5"), ("name", "calls itself other_cal.asdf"), ("date", "behind the catalogue")])
+def test_a_download_that_fails_a_check_is_not_kept_and_its_version_records_the_check(world, monkeypatch, check, says):
+    store, kept, archive = world
+    archive.serves = {"a": "2026-12-15T05:51:56.091"}
+    _catalogue(store, [_row("a", "2026-12-15T05:51:57.558" if check != "date" else "2026-12-15T06:51:57.558")])
+    honest = fetch.identify
+    if check == "md5":
+        archive.damaged = {"a"}
+    if check == "name":
+        monkeypatch.setattr(fetch, "identify", lambda p: ("other_cal.asdf", honest(p)[1]))
+    assert _pass(world)["backlog"] == 1
+    row = _record(store).iloc[0]
+    assert (row["fileSetName"], row["state"]) == ("a", "failed") and says in row["reason"]
+    assert kept.keys("l2/") == []
+    archive.damaged, archive.serves = set(), {"a": "2026-12-15T06:51:56.091" if check == "date" else archive.serves["a"]}
+    monkeypatch.setattr(fetch, "identify", honest)
+    assert _pass(world)["kept"] == 1
+    assert _record(store).iloc[0]["reason"] is None             # kept now: the old failure explains nothing
+
+
+@pytest.mark.parametrize("recorded", [True, False])
+def test_a_version_kept_as_fits_is_not_kept_again_as_asdf(world, recorded):
+    store, kept, archive = world
+    own = "2026-12-15T05:51:56.091"
+    archive.serves = {"a": own}
+    key = _keep_as_fits(kept, "a", own, hashlib.md5(f"a|{own}".encode()).hexdigest().upper())
+    rows = [_row("a", "2026-12-15T05:51:57.558")]
+    _catalogue(store, rows)
+    _pass(world)                                               # recorded from the object itself, not downloaded
+    assert archive.downloads == []
+    if recorded:                                               # the catalogue then lists the same delivery a second time
+        _catalogue(store, [*rows, _row("a", "2026-12-15T05:51:57.900")])
+        _pass(world)
+    assert kept.keys("l2/") == [key] and set(_record(store)["key"]) == {key}
+    assert _pass(world)["backlog"] == 0
+
+
+def test_a_store_of_both_kinds_gives_each_arrival_its_own_copy_and_a_second_delivery_is_held(world):
+    from tests.unit.test_vpo_arrivals import Memory
+
+    store, kept, archive = world
+    first = _keep_as_fits(kept, "a", "2026-12-15T05:51:56.091")
+    seen = {"exposure_type": "WFI_IMAGE", "detector": "WFI08"}
+    rows = [_row("a", "2026-12-15T05:51:57.558") | seen, _row("b", "2026-12-15T05:52:11.000") | seen]
+    _catalogue(store, rows)
+    archive.serves = {"b": "2026-12-15T05:52:10.000"}
+    _pass(world)
+    record = Memory()
+    arrivals.run(store, record, arrivals.load_rules(), False, NOW)
+    archive.serves["a"] = "2026-12-21T02:00:00.000"            # the SOC delivers a again
+    _catalogue(store, [*rows, _row("a", "2026-12-21T02:00:01.000", first_seen="2026-12-21T03:00:00") | seen])
+    _pass(world)
+    arrivals.run(store, record, arrivals.load_rules(), False, NOW)
+    marks = {r.kept_url.removeprefix(kept.root + "/"): (r.mark, r.rule) for r in record.frame.itertuples()}
+    assert marks == {first: ("process", "process"), "l2/b/20261215T055210000.asdf": ("process", "process"),
+                     "l2/a/20261221T020000000.asdf": ("hold", "first-version")}
+
+
+@pytest.mark.parametrize("kind", [".asdf", ".fits.gz"])
+def test_a_kept_object_with_no_record_is_recorded_and_not_rewritten_and_a_bad_one_is_a_conflict(world, kind):
     store, kept, archive = world
     archive.serves = {"a": "2026-12-15T05:51:56.091", "b": "2026-12-15T05:52:10.000"}
     _catalogue(store, [_row("a", "2026-12-15T05:51:57.558"), _row("b", "2026-12-15T05:52:11.000")])
     body = b"a copy kept by a pass that ended before its record"
     meta = {"sha256": hashlib.sha256(body).hexdigest(), "bytes": str(len(body)), "source-md5": "X",
             "source-file-date": "2026-12-15T05:51:56.091"}
-    kept.put_new("l2/a/20261215T055156091.fits.gz", body, meta)
-    kept.put_new("l2/b/20261215T055210000.fits.gz", b"damaged", {**meta, "source-file-date": "2026-12-15T05:52:10.000"})
+    good, bad = f"l2/a/20261215T055156091{kind}", f"l2/b/20261215T055210000{kind}"
+    kept.put_new(good, body, meta)
+    kept.put_new(bad, b"damaged", {**meta, "source-file-date": "2026-12-15T05:52:10.000"})
     did = _pass(world)
-    assert did["conflicts"] == 1 and did["conflict_keys"] == ["l2/b/20261215T055210000.fits.gz"]
-    assert "a" not in archive.downloads and kept.get("l2/a/20261215T055156091.fits.gz") == body
-    assert kept.get("l2/b/20261215T055210000.fits.gz") == b"damaged"
+    assert did["conflicts"] == 1 and did["conflict_keys"] == [bad]
+    assert "a" not in archive.downloads and kept.get(good) == body
+    assert kept.get(bad) == b"damaged"
     assert did["backlog"] == 1  # b stays outstanding: its key holds other bytes, left as they are
 
 
