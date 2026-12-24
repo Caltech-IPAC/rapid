@@ -7,6 +7,7 @@ planner and snapshot. The candidate's dataset is given its science PSF as the du
 
 from __future__ import annotations
 
+import contextlib
 import json
 
 import pytest
@@ -57,7 +58,13 @@ class Route:
 
     def __init__(self, duty):  # noqa: F811
         self.duty, self.record, self.sql = duty, duty.record, duty.sql
-        self.planner = Pipeline(duty.connect, Store("/nonexistent"), "test", batch=duty.batch)
+
+        @contextlib.contextmanager
+        def closing():
+            """A connection closed with its block, as the duty's are: a pass opens several."""
+            with contextlib.closing(duty.connect()) as conn:
+                yield conn
+        self.planner = Pipeline(closing, Store("/nonexistent"), "test", batch=duty.batch)
         self.planner.world = duty.world
 
     def one_pass(self, bounds: dict = BOUNDS, dry: bool = False) -> dict:
