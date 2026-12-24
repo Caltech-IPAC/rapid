@@ -136,6 +136,9 @@ class FakePlanner:
     def references(self, version, held):
         return {"official": 0, "held": 0, "failed": 0}
 
+    def sends(self, version):
+        return {"topic": "none", "unsent": 0, "cut_off": 0, "cannot_send": 0}
+
 
 def test_a_second_pass_with_nothing_changed_admits_and_submits_nothing():
     record, planner = FakeRecord([arrival("a"), arrival("b")]), FakePlanner()

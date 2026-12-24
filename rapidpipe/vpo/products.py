@@ -130,6 +130,10 @@ reports ``retried``, each with its ``cause`` and earlier ``tries``.
 - a resubmission Batch refuses (:class:`Refused`) does not fail the duty's pass: the pass names it
   under ``refused`` and goes on, the job's other try spent and its image failed under Batch's
   words, a person's ``vpo retry RUN --job N`` still open. To a person's command it is an error.
+  After the first refusal the pass resubmits nothing more, in that lane or a later one
+  (keep-current-trim, 2026-12-24): the other jobs owed a try keep it and stay in the backlog for
+  the next pass, so one spell of refusals costs one job its try. The pass's other work, admission,
+  new submissions and the record, goes on in every lane.
 
 A pass that was cut off
 -----------------------
@@ -242,6 +246,17 @@ boundary keeps the once, by its record ``alert_sends``.
   what a topic was sent before, and sending starts when a person names the topic.
 - The load case's run sends nothing by any path, a copy included: its settings body is the
   label's but for ``[kafka] send = false``.
+- No duty sends a set its own job did not: a failed or cut-off send, a set the gate let go later
+  and every set made before a topic was named wait for a person's sweep. So each pass says, under
+  ``sends`` and so in ``vpo status``, the current label's ``topic`` (``none`` for none) and how
+  many of its official packet sets are ``unsent`` there, counting apart those ``cut_off`` (claimed,
+  not completed, and past the send's settle window), those ``never_claimed`` (where a topic is
+  named) and those that ``cannot_send`` (a cut-off claim whose own set is no longer official,
+  which blocks the image until a person deletes the row named), with the first
+  five such rows and their reasons (keep-current-trim, 2026-12-24;
+  :func:`rapidpipe.foundation.publish_kafka.unsent`). A label that sends nothing therefore shows
+  ``topic=none`` and its whole count. A database without the record's table makes ``unsent`` say
+  so; the pass goes on.
 
 The approval
 ------------
@@ -259,10 +274,14 @@ or admitted at the label is refused, whole.
 set (:func:`one_delivery`): the one a person approved for it; else the one chosen for the label that
 was current when it was made; else the first. The choice is the label's name in the delivery's
 ``approved_for``, and it is carried there: when the marker moves, the new label's name is written on
-each held delivery approved for the old one whose file set has none approved for the new
+each held later delivery approved for the old one whose file set has none approved for the new
 (:meth:`Record.carry`, before the move, finished or not), so a later delivery once chosen stays
 chosen through every version after, and a retired candidate's choice, never the current label's, is
-carried nowhere. A candidate follows the same rule before the move: approved by ``--program`` or
+carried nowhere. Only a later delivery is carried (:data:`HELD_LATER`; keep-current-trim,
+2026-12-24): its approval is a person's decision to process it, which a hold rule written
+afterwards does not undo. A first delivery needed no approval, so one approved while marked
+``process`` and held since keeps its place at the label it was approved for alone: a hold rule
+written after an approval applies to every later label, and no candidate is given it. A candidate follows the same rule before the move: approved by ``--program`` or
 ``--file-set`` with no ``--rule``, it is given the current label's held choice of a file set in place
 of the first. A later delivery nobody approved stays held.
 
@@ -296,6 +315,9 @@ reason (:func:`unreadable`), and a candidate with a newer image takes it in.
 waits for), ``setup`` (what is awaited, empty when ready), ``admitted`` (this
 pass), ``submitted`` (by stage), ``outstanding`` (jobs launched or running after it) and
 ``room``, ``recovered`` (when a cut-off pass left jobs), ``states`` (images by state),
+``waiting_on`` (the waiting images by what they wait for: ``reference``, or a copy the label's image cannot
+read, ``kept asdf`` or ``several copies``, which only a label with a newer image ends), ``sends`` (the current
+label's alerts: "The topic"),
 ``retried``, ``refused`` (resubmissions Batch refused, when there are any), ``failed_on`` (failed images, by whether their own job or their reference failed),
 ``not_retried`` (failed images nothing will retry),
 ``references`` (official, held, refused, failed), ``hours`` (first sight to
@@ -350,6 +372,12 @@ class Refused(RuntimeError):
 LISTED = (120, 7 * 86400)
 #: The rule of ``vpo-arrivals.toml`` that holds a file set's later deliveries, which a person may approve.
 LATER = "first-version"
+#: An arrival ``a`` that is held and is not its file set's first delivery (the earliest first sight, then
+#: delivery, as the ``arrivals`` duty has it): the only kind a label's choice is carried by. A first
+#: delivery needed no approval to be processed, so a hold written after one was given ends it at the
+#: next label; a later delivery's approval is a person's decision and stands over a later hold.
+HELD_LATER = ("(a.mark <> 'process' AND EXISTS (SELECT 1 FROM arrivals f WHERE f.file_set = a.file_set"
+              " AND (f.first_seen, f.delivered) < (a.first_seen, a.delivered)))")
 #: Why a first delivery is not approved: the candidate follows the current label's choice.
 OTHER = "the current label was given another delivery of it, which is approved by --program or --file-set without --rule"
 #: The reason an image is not taken in while its label's image cannot be told which kept copy to read.
@@ -416,20 +444,26 @@ def choose(rows: list[dict], admitted: set[tuple], label: str, bound: int) -> li
 
 def one_delivery(rows: list[dict], label: str, carrying: str | None = None) -> list[dict]:
     """Of the arrivals ``rows``, each file set's chosen delivery at ``label`` and no other: the one
-    admitted under it; else the one approved for it; else, with ``carrying``, the held one approved
-    for that label, which a label made current takes from the one it follows
-    (:meth:`Record.carry`); else the first, the one marked ``process``. See "The approval"."""
-    def rank(row: dict) -> int:
+    admitted under it; else the one approved for it; else, with ``carrying``, the held later
+    delivery (``held_later``, :data:`HELD_LATER`) approved for that label, which a label made
+    current takes from the one it follows (:meth:`Record.carry`); else the first, the one marked
+    ``process``. A row that is none of these, a first delivery approved for ``carrying`` and since
+    held, is nobody's choice and is left out. See "The approval"."""
+    def rank(row: dict) -> int | None:
         approved = row.get("approved_for") or []
         if row.get("admitted_at"):
             return 0
         if label in approved:
             return 1
-        return 2 if carrying in approved and row["mark"] != "process" else 3
+        if carrying in approved and row.get("held_later"):
+            return 2
+        return 3 if row["mark"] == "process" else None
+    ranked = [(rank(r), r) for r in rows]
     best: dict[str, int] = {}
-    for row in rows:
-        best[row["file_set"]] = min(best.get(row["file_set"], 3), rank(row))
-    return [r for r in rows if rank(r) == best[r["file_set"]]]
+    for at, row in ranked:
+        if at is not None:
+            best[row["file_set"]] = min(best.get(row["file_set"], 3), at)
+    return [r for at, r in ranked if at is not None and at == best[r["file_set"]]]
 
 
 def states(admitted: list[str], jobs: list[dict], l2: dict, refs: dict, held: dict) -> dict[str, tuple]:
@@ -515,7 +549,9 @@ def _spread(values: list[float]) -> dict:
 
 
 def figures(rows: list[dict], now: datetime.datetime, owed: frozenset[str] = frozenset()) -> dict:
-    """``states``, ``failed_on`` (the failed ones, by whose job failed), ``not_retried`` (the failed
+    """``states``, ``waiting_on`` (the waiting ones by what for, read from each one's recorded reason:
+    a copy its label's image cannot read, :data:`ASDF_KEPT` or :data:`SEVERAL`, else its field's
+    reference), ``failed_on`` (the failed ones, by whose job failed), ``not_retried`` (the failed
     ones not in ``owed``, the file sets whose failed job is still to be tried again), ``hours``,
     ``backlog`` and ``oldest_hours`` from the eligible arrivals, each with ``first_seen`` and, once
     admitted, ``admitted_at``, ``state``, ``reason`` and ``finished_at``."""
@@ -528,7 +564,10 @@ def figures(rows: list[dict], now: datetime.datetime, owed: frozenset[str] = fro
     counts = {s: sum(1 for r in rows if r.get("state") == s) for s in STATES}
     counts["not admitted"] = sum(1 for r in rows if r.get("state") is None)
     on_reference = sum(1 for r in rows if r.get("state") == "failed" and (r.get("reason") or "").startswith(ON_REFERENCE))
+    waits = [r.get("reason") for r in rows if r.get("state") == "waiting"]
     return {"states": counts,
+            "waiting_on": {"kept asdf": waits.count(ASDF_KEPT), "several copies": waits.count(SEVERAL),
+                           "reference": len(waits) - waits.count(ASDF_KEPT) - waits.count(SEVERAL)},
             "failed_on": {"own job": counts["failed"] - on_reference, "reference": on_reference},
             "not_retried": sum(map(lost, rows)),
             "hours": {"sight_to_products": _spread([h(r["finished_at"], r["first_seen"]) for r in done]),
@@ -557,8 +596,10 @@ def run(record: Any, planner: Any, settings: dict, dry: bool, now: datetime.date
     label = version["label"]
     load = settings.get("load_case")
     name = load["name"] if load else None
+    refused: list[dict] = []             # the resubmissions Batch refused in this pass, every lane's
     did: dict[str, Any] = {"label": label, "run": version["run"],
-                           **_lane(record, planner, version, label, (name, False), settings, dry, now)}
+                           **_lane(record, planner, version, label, (name, False), settings, dry, now, refused=refused)}
+    did["sends"] = planner.sends(version)
     candidate = record.candidate()
     out = _shared(planner, load, version, candidate)
 
@@ -570,7 +611,7 @@ def run(record: Any, planner: Any, settings: dict, dry: bool, now: datetime.date
             out[mine] = lane["outstanding"]
         return lane
     if load:
-        did["load_case"] = worked("load_case", load_case(record, planner, version, load, dry, now, busy("load_case")))
+        did["load_case"] = worked("load_case", load_case(record, planner, version, load, dry, now, busy("load_case"), refused))
     if candidate is not None:
         did["candidate"] = {"label": candidate["label"], "run": candidate["run"]}
         if candidate.get("stopped"):
@@ -578,9 +619,10 @@ def run(record: Any, planner: Any, settings: dict, dry: bool, now: datetime.date
         elif approved_only(record.eligible(candidate["label"], (name, False)), candidate["label"]):
             did["candidate"].update(worked("candidate", _lane(
                 record, planner, candidate, candidate["label"], (name, False), load or settings, dry, now, whole=True,
-                busy=busy("candidate"), approved=True)))
+                busy=busy("candidate"), approved=True, refused=refused)))
         if load:
-            did["candidate"]["load_case"] = load_case(record, planner, candidate, load, dry, now, busy("candidate/load_case"))
+            did["candidate"]["load_case"] = load_case(record, planner, candidate, load, dry, now,
+                                                      busy("candidate/load_case"), refused)
     return did
 
 
@@ -617,9 +659,10 @@ def unreadable(record: Any, version: dict, rows: list[dict], stems: list[str]) -
 
 
 def load_case(record: Any, planner: Any, version: dict, load: dict, dry: bool, now: datetime.datetime,
-              busy: int = 0) -> dict:
+              busy: int = 0, refused: list[dict] | None = None) -> dict:
     """The load case's work in a pass at ``version``'s label, ``busy`` of its ceiling taken by the
-    other lanes under it (:func:`_shared`): see the module's text, "The load case" and "The candidate"."""
+    other lanes under it (:func:`_shared`), ``refused`` the pass's (:func:`_lane`): see the module's
+    text, "The load case" and "The candidate"."""
     key = f"{version['label']}/{load['name']}"
     rows = record.eligible(key, (load["name"], True))
     out: dict[str, Any] = {"admissions": key, "run": None}
@@ -634,18 +677,23 @@ def load_case(record: Any, planner: Any, version: dict, load: dict, dry: bool, n
     waiting = any(not r.get("admitted_at") for r in rows)
     out["supply"] = (planner.unsettled(load, record.unrecorded) if waiting else None) or "settled"
     return {**out, **_lane(record, planner, lane, key, (load["name"], True), load, dry, now,
-                           admit=out["supply"] == "settled", whole=True, busy=busy)}
+                           admit=out["supply"] == "settled", whole=True, busy=busy, refused=refused)}
 
 
 def _lane(record: Any, planner: Any, version: dict, key: str, rules: tuple, bounds: dict, dry: bool,
-          now: datetime.datetime, admit: bool = True, whole: bool = False, busy: int = 0, approved: bool = False) -> dict:
+          now: datetime.datetime, admit: bool = True, whole: bool = False, busy: int = 0, approved: bool = False,
+          refused: list[dict] | None = None) -> dict:
     """Admit, submit and record one lane of a pass: the arrivals ``record.eligible(key, rules)``
     gives, admitted under ``key`` at ``version``'s run within ``bounds`` (``admit_per_pass``,
     ``max_outstanding``, ``busy`` of it taken elsewhere); nothing admitted unless ``admit``, and only
     the approved with ``approved`` (a candidate's own work); with ``whole`` (a batch: that work, or
     the load case), the planner is given only the admitted stems that await their intake while any
-    does, and the room under ``max_outstanding`` replaces the run's per-pass limit."""
+    does, and the room under ``max_outstanding`` replaces the run's per-pass limit. ``refused`` is
+    the pass's list of resubmissions Batch refused, the earlier lanes' in it and this lane's added:
+    after the first no lane resubmits anything more ("A failed job")."""
     did: dict[str, Any] = {}
+    refused = [] if refused is None else refused
+    before = len(refused)
     recovered = planner.recover(version, dry)
     if recovered:
         did["recovered"] = recovered
@@ -686,15 +734,14 @@ def _lane(record: Any, planner: Any, version: dict, key: str, rules: tuple, boun
         found = planner.states(version, stems, counts.get("held", []))
         return {f: ("waiting", barred[f], None, None) if f in unread and v[0] == "admitted" else v for f, v in found.items()}
     found = look()
-    refused: list[dict] = []
     did["retried"], left = _retry(planner, version, key, rows, found, room - sum(did["submitted"].values()), dry,
                                   barred=barred, refused=refused)
-    if refused:
-        did["refused"] = refused
+    if refused[before:]:
+        did["refused"] = refused[before:]
     did["outstanding"] += len(did["retried"])
     owed = frozenset(f for f, v in found.items() if v[3] in left["owed"])
     if not dry:
-        if did["retried"] or refused:
+        if did["retried"] or refused[before:]:
             found = look()
         record.update(key, {f: v[:3] for f, v in found.items()}, now)
         rows = eligible()
@@ -719,8 +766,10 @@ def _retry(planner: Any, version: dict, key: str, rows: list[dict], found: dict[
     ``key``, ``found`` their states and ``barred`` those whose intake is never repeated, with the
     reason (:func:`unreadable`). Returns those submitted (those that would be, with ``dry``)
     and the rest as ``{"owed": ids still to be tried, "why": {id: the reason not}}``. A resubmission
-    Batch refuses (:class:`Refused`) is added to ``refused`` where a list is given, the duty's; without
-    one, a person's command, it is raised."""
+    Batch refuses (:class:`Refused`) is added to ``refused`` where a list is given, the duty's, and
+    while that list holds any, from this lane or an earlier one of the pass, nothing more is
+    resubmitted: the jobs left are still owed, their try unspent. Without a list, a person's
+    command, the refusal is raised."""
     waiting: dict[int, set[str]] = {}
     for stem, state in found.items():
         if state[3] is not None:
@@ -751,6 +800,9 @@ def _retry(planner: Any, version: dict, key: str, rows: list[dict], found: dict[
             why[n] = "it has had its other try"
         elif len(done) >= room:
             why[n] = "no room under the ceiling on outstanding jobs"
+            owed.add(n)
+        elif refused:                           # one spell of refusals spends one job's try, not every owed job's
+            why[n] = "Batch refused a resubmission earlier in this pass: left, its try unspent, for the next"
             owed.add(n)
         else:
             try:
@@ -872,17 +924,18 @@ class Record:
         self.record.commit()
 
     def given(self, label: str) -> dict[str, datetime.datetime]:
-        """The held deliveries approved for ``label``, by file set: where its choice is not the first."""
+        """The held later deliveries approved for ``label`` (:data:`HELD_LATER`), by file set: where its
+        choice is not the first."""
         return {r["file_set"]: r["delivered"] for r in self._rows(
-            "SELECT file_set, delivered FROM arrivals WHERE %s = ANY (approved_for) AND mark <> 'process'", (label,), self.record)}
+            f"SELECT file_set, delivered FROM arrivals a WHERE %s = ANY (approved_for) AND {HELD_LATER}", (label,), self.record)}
 
     def carry(self, old: str, new: str) -> int:
         """Give ``new`` the choices of ``old``: its name written into the ``approved_for`` of each held
-        delivery approved for ``old`` whose file set has none approved for ``new``; how many. Run
-        again, it writes nothing."""
+        later delivery (:data:`HELD_LATER`) approved for ``old`` whose file set has none approved for
+        ``new``; how many. Run again, it writes nothing."""
         with self.record.cursor() as cur:
             cur.execute("UPDATE arrivals a SET approved_for = array_append(a.approved_for, %(new)s)"
-                        " WHERE %(old)s = ANY (a.approved_for) AND a.mark <> 'process' AND NOT EXISTS (SELECT 1"
+                        f" WHERE %(old)s = ANY (a.approved_for) AND {HELD_LATER} AND NOT EXISTS (SELECT 1"
                         " FROM arrivals b WHERE b.file_set = a.file_set AND %(new)s = ANY (b.approved_for))",
                         {"old": old, "new": new})
             written = cur.rowcount
@@ -913,11 +966,12 @@ class Record:
             where, params = "(mark = 'process' AND NOT starts_with(rule, %s)) OR approved_for && %s::text[]", (prefix, names)
         else:
             where, params = "mark = 'process' OR approved_for && %s::text[]", (names,)
-        rows = self._rows(f"SELECT {columns} FROM arrivals WHERE {where}", params, self.record)
+        rows = self._rows(f"SELECT {columns}, {HELD_LATER} AS held_later FROM arrivals a WHERE {where}", params, self.record)
         seen = {(r["file_set"], r["delivered"]) for r in rows}
         rest = sorted({f for f, d in made if (f, d) not in seen})
         if rest:
-            rows += [r for r in self._rows(f"SELECT {columns} FROM arrivals WHERE file_set = ANY (%s)", (rest,), self.record)
+            rows += [r for r in self._rows(f"SELECT {columns}, {HELD_LATER} AS held_later FROM arrivals a WHERE file_set = ANY (%s)",
+                                           (rest,), self.record)
                      if (r["file_set"], r["delivered"]) in made]
         return one_delivery([{**r, **made.get((r["file_set"], r["delivered"]), {})} for r in rows], label, carrying)
 
@@ -1096,7 +1150,8 @@ class Pipeline:
                                      " settings: choose another label")
                 run = found["run"]
         return {"label": label, "run": run, "why": why, "job_definition": definition, "image_digest": digest,
-                "calibration": {**self._note(body), **kept}, "differs": differs}
+                "calibration": {**self._note(body), **kept}, "differs": differs,
+                **_fits_only(kept, revision if image else None, version["label"])}
 
     @staticmethod
     def _noted(conn: Any, digest: str) -> dict[str, str]:
@@ -1523,6 +1578,13 @@ class Pipeline:
                     job = foundation.create_job(conn, version["run"], "import", scope, [], expects)
                 run_job(self.connect, job, root, import_products.run)
 
+    def sends(self, version: dict) -> dict:
+        """What became of the label's packet sets at the send boundary
+        (:func:`rapidpipe.foundation.publish_kafka.unsent`); see the module's text, "The topic"."""
+        from rapidpipe.foundation import publish_kafka
+        with self.connect() as conn:
+            return publish_kafka.unsent(conn, version["run"])
+
     def outstanding(self, version: dict) -> int:
         with self.connect() as conn, conn.cursor() as cur:
             cur.execute("SELECT count(*) FROM jobs WHERE run = %s AND state IN ('launched', 'running')", (version["run"],))
@@ -1642,6 +1704,22 @@ def _kept_copy(revision: str) -> dict[str, str]:
     return {"kept_copy": "either"} if own and own == revision else {}
 
 
+def _fits_only(kept: dict[str, str], revision: str | None, copied: str) -> dict[str, str]:
+    """``{"reads": words}`` for a label whose note ``kept`` does not say its image reads either kind of
+    kept copy: that it will read only FITS copies, and why. ``revision`` is its image's when the
+    command named an image, else None and the note is the one copied from the label ``copied``."""
+    if kept.get("kept_copy") == "either":
+        return {}
+    own = os.environ.get("RAPID_SOURCE_REVISION")
+    why = (f"its image is built from revision {revision[:12] or 'unknown'}, not the one this command runs in"
+           f" ({(own or 'unknown')[:12]}), so it is not known here to read the SOC's ASDF, and"
+           + (" an earlier label with that image says it reads the copy named" if kept else " no earlier label with that image says more")
+           if revision is not None else f"{copied}, which it copies with its image, is noted so")
+    return {"reads": f"only FITS copies: {why}. An arrival kept as the SOC's ASDF will wait under this label"
+                     + ("" if kept else ", and so will a file set with more than one kept copy")
+                     + "; a candidate made by a command that runs in the label's own image reads either kind"}
+
+
 #: ``[intake] reader`` for the kept copies: by an image that reads either kind, and by any other.
 KEPT_READERS = ("kept", "kept-fits")
 
@@ -1671,7 +1749,7 @@ def make_candidate(record: Any, planner: Any, label: str, why: str, who: str, dr
     made = version if dry else record.make_candidate(version, who)
     return {"candidate": label, "copy_of": current["label"], "run": made["run"], "dry": dry,
             "job_definition": made["job_definition"], "image_digest": made["image_digest"],
-            "differs": version.get("differs", [])}
+            "differs": version.get("differs", []), **({"reads": version["reads"]} if version.get("reads") else {})}
 
 
 def _candidate(record: Any, label: str) -> dict:

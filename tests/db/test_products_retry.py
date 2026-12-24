@@ -114,6 +114,36 @@ def test_a_resubmission_batch_refuses_is_named_by_the_pass_which_works_its_later
     assert retried(by_hand(duty, job)) == [job] and len(duty.batch.of(job)) == 2       # a person can still submit it
 
 
+def test_after_one_refused_resubmission_a_pass_resubmits_nothing_more_the_rest_keep_their_try_and_every_lane_is_worked(
+        duty, monkeypatch):  # noqa: F811
+    duty.arrive(1, 2)
+    duty.one_pass()
+    first, second = (job for job, *_ in duty.jobs("intake"))
+    for job in (first, second):
+        duty.end(job, BROKEN)
+        duty.age(job)
+    version = duty.record.current()
+    duty.record.make_candidate({**version, "label": "v2", "why": "test", "run": duty.world.run("a candidate", SETTINGS)}, "test")
+    duty.arrive(3)
+    duty.sql("UPDATE arrivals SET mark = 'hold', approved_for = '{v2}' WHERE file_set = %s", (stem(3),))
+    duty.arrive(4)
+    taken, asked = duty.batch.submit_job, []
+
+    def refuse_again(**request):                        # Batch takes a first submission and refuses a second
+        if request["jobName"].endswith(loop.RERUN_SUFFIX):
+            asked.append(request["jobName"])
+            raise RuntimeError("Batch: no")
+        return taken(**request)
+    with monkeypatch.context() as patched:
+        patched.setattr(duty.batch, "submit_job", refuse_again)
+        did = duty.one_pass()
+    assert len(asked) == 1 and [r["job"] for r in did["refused"]] == [first] and retried(did) == []
+    assert did["not_retried"] == 1 and did["backlog"] == 2                  # the second is still owed, with the new arrival
+    assert did["admitted"] == 1 and did["submitted"]["intake"] == 1         # the lane's other work
+    assert did["candidate"]["admitted"] == 1 and did["candidate"]["submitted"]["intake"] == 1     # and the lane after it
+    assert retried(duty.one_pass()) == [second] and len(duty.batch.of(second)) == 2               # its try was not spent
+
+
 @pytest.mark.parametrize("told", [True, False], ids=["Batch's record says whose it is", "it does not"])
 def test_a_retry_whose_pass_died_after_batch_took_it_counts_as_the_one_and_is_never_doubled(duty, told):  # noqa: F811
     job = fail(duty)
