@@ -306,8 +306,8 @@ def test_a_file_is_known_by_the_name_and_date_it_records_not_its_local_name(tmp_
     assert fetch.identify(path) == ("r0001_cal.asdf", "2026-12-15T05:51:56.091")
 
 
-def test_the_shipped_science_selection_ends_with_its_last_visit_and_still_takes_a_later_delivery_inside_it():
-    science = {"science": fetch.load_selections()["science"]}
+def test_devs_science_selection_ends_with_its_last_visit_and_still_takes_a_later_delivery_inside_it():
+    science = {"science": fetch.load_selections("dev")["science"]}
     E = pd.DataFrame([_row("last-visit", "2026-12-23T01:00:00", start="2026-12-22T23:01:00"),
                       _row("at-the-end", "2026-12-23T02:00:00", start="2026-12-23T00:00:00"),
                       _row("after", "2026-12-30T02:00:00", start="2026-12-29T22:59:00"),

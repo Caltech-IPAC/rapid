@@ -7,7 +7,8 @@ condition, last pass, next due time, backlog (``n/a`` for a duty that keeps none
 up to date and prints its recorded state; ``vpo run DUTY [--dry]`` makes one pass and prints its
 line (``vpo run catalogue --full`` asks the archive for every row, as one pass a day does by itself); ``vpo pause DUTY --why TEXT`` and ``vpo resume DUTY`` record or lift a pause (a group's name
 stands for its duties). Their store is ``--root`` or ``RAPIDPIPE_VPO_ROOT``, a directory or an
-S3 prefix. ``run`` exits 0 for a pass that is ok, paused or dry and 1 for one that failed.
+S3 prefix. What an environment keeps, marks and labels is its settings file, or the one
+``RAPIDPIPE_VPO_SETTINGS`` names (``rapidpipe.vpo.settings``); ``show`` prints which. ``run`` exits 0 for a pass that is ok, paused or dry and 1 for one that failed.
 A new version of the processing goes one route (``rapidpipe.vpo.products``, "The candidate"), each
 step with ``--why TEXT`` and ``[--dry]``, one line of JSON, and exit 65 when refused:
 ``vpo candidate LABEL --store STORE [--image production|DIGEST] [--set TABLE.key=value ...]`` makes the candidate
@@ -49,6 +50,7 @@ import psycopg2
 from rapidpipe.db.connection import ConnectionUnavailable, connect
 from rapidpipe.exitcodes import CommandExit, ExitCode
 from rapidpipe.vpo import DUTIES, GROUPS, STAMP, _now, due, health, next_due, pause, resume, run_pass, state
+from rapidpipe.vpo.settings import chosen
 from rapidpipe.vpo.store import Store
 
 
@@ -222,7 +224,7 @@ def duties(args: argparse.Namespace) -> int:
         duty = DUTIES[args.duty]
         print(json.dumps({"duty": duty.name, "group": duty.group, "keeps": duty.keeps, "backlog": duty.backlog,
                           "every": duty.every, "at": duty.at, "next_due": next_due(store, duty),
-                          "store": store.root, **state(store, duty.name)}, indent=1))
+                          "store": store.root, "settings": path.stem if (path := chosen()) else None, **state(store, duty.name)}, indent=1))
         return int(ExitCode.SUCCESS)
     if args.verb in ("pause", "resume"):
         for name in _named(args.duty):

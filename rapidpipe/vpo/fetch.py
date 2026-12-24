@@ -81,7 +81,7 @@ For an ASDF copy ``bytes`` equals ``source_bytes`` and the stored bytes' MD5 is 
 
 The selections
 --------------
-``rapidpipe/settings/vpo-fetch.toml`` (shipped with the package, beside the pipeline's settings),
+The environment's own (:mod:`rapidpipe.vpo.settings`; an environment that names none keeps nothing),
 one table for each named selection under ``[selections]``:
 
 - ``on``: true or false;
@@ -92,13 +92,14 @@ one table for each named selection under ``[selections]``:
 
 Every selection takes only rows with L2 (``l2``). A version is taken when any selection that is
 on matches it, and it is taken once. A selection with no conditions takes every L2 version, so
-taking everything is a change of this file, not of code. The first two::
+taking everything is a change of that file, not of code. Two of ``dev``'s::
 
     [selections.science]       # the ice characterization pointing at NGC 6811, F158, since the pause
     on = true
     program = [1043]
     optical_element = ["F158"]
     exposure_start_after = "2026-11-28T18:55:00"
+    exposure_start_before = "2026-12-23T00:00:00"
 
     [selections.live]          # the survey's first deep-tier XMM-LSS passes, F087 and F146
     on = true
@@ -167,7 +168,6 @@ import re
 import shutil
 import tempfile
 import time
-import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -175,11 +175,11 @@ from concurrent.futures import FIRST_COMPLETED, Executor, ProcessPoolExecutor, w
 from pathlib import Path
 from typing import Any
 
+from rapidpipe.vpo import settings
 from rapidpipe.vpo.store import Store
 
 DOOR = "https://mast.stsci.edu/search/roman/api/v0.1/retrieve_product?product_name={}_cal.asdf"
 AGENT = {"User-Agent": "rapid-vpo-fetch"}
-SETTINGS = Path(__file__).resolve().parents[1] / "settings" / "vpo-fetch.toml"
 TIE_SECONDS = 10.0
 WORKERS = 12
 MAX_VERSIONS = 4000
@@ -213,8 +213,9 @@ def _stamp() -> str:
     return _utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def load_selections(path: Path = SETTINGS) -> dict[str, dict]:
-    return tomllib.loads(Path(path).read_text())["selections"]
+def load_selections(name: str | None = None) -> dict[str, dict]:
+    """The selections of the environment's settings file, or of the one named: none where it has no file."""
+    return settings.load(name)["selections"]
 
 
 def select(E: Any, selections: dict[str, dict]) -> Any:
@@ -287,7 +288,7 @@ def outstanding(S: Any, record: dict[tuple, dict]) -> Any:
     """The selected versions neither kept nor recorded missing at source, oldest first."""
     done = {k for k, r in record.items() if r["state"] in ("kept", "missing")}
     keys = [_key(*v) for v in S[VERSION].itertuples(index=False)]
-    return S[[k not in done for k in keys]]
+    return S.loc[[k not in done for k in keys]]            # .loc: with nothing selected, a bare [] is a list of no columns
 
 
 def figure(O: Any, record: dict[tuple, dict], now: datetime.datetime, first: datetime.datetime | None) -> dict:

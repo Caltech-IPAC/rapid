@@ -41,7 +41,7 @@ def test_a_pass_reads_back_what_it_wrote_and_sets_a_mark_again_by_update(conn, t
     store = Store(str(tmp_path / "soc"))
     store.put("poll/20261220T040337Z.json", b"{}")
     _catalogue(conn, [("a", "2026-12-14T11:00:00.123456", None), ("b", "2026-12-14T11:05:00", "2026-12-20T05:00:00")])
-    record, rules = Counting(conn), arrivals.load_rules()
+    record, rules = Counting(conn), arrivals.load_rules(name="dev")
     assert arrivals.run(store, record, rules, False, NOW)["added"] == 2
     assert arrivals.run(store, record, rules, True, NOW)["backlog"] == 0   # read back as written
     assert arrivals.run(store, record, rules, False, NOW)["added"] == 0 and record.writes == 1

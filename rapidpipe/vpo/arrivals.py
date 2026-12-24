@@ -37,7 +37,11 @@ labels a person approved this delivery for (``rapidpipe vpo approve``); ``record
 
 The mark
 --------
-The rules are ordered, named and dated entries in ``vpo-arrivals.toml``. The first rule whose
+The rules are ordered, named and dated entries: the mechanical ones every environment runs, in
+``vpo-arrivals.toml``, and the environment's own choices of data (:mod:`rapidpipe.vpo.settings`), read
+between ``not-sky-imaging`` and ``first-version``. An own rule that marks ``process`` must say
+``later_version = false`` and ``not_kept = false``, since it comes before the rules that hold those.
+The first rule whose
 conditions all hold sets the mark, ``process`` or ``hold``, with the rule's name and its date, and
 the last rule has no conditions, so every row is marked. The conditions read the record's own
 columns, ``later_version``, whether a copy is kept, and two values read from the catalogue's record
@@ -102,11 +106,13 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
-from rapidpipe.vpo import fetch
+from rapidpipe.vpo import fetch, settings
 from rapidpipe.vpo.store import Store
 
 SETTINGS = Path(__file__).resolve().parents[1] / "settings" / "vpo-arrivals.toml"
 MARKS = ("process", "hold")
+#: The shipped rule an environment's own rules are read just before.
+BEFORE = "first-version"
 #: What the catalogue's record says of a delivery that a rule may name and this record does not keep.
 MADE_BY = ("calibration_software_version", "crds_context")
 #: What a rule may name with a list of accepted (or, with ``_not``, refused) values.
@@ -119,11 +125,18 @@ COLUMNS = ["file_set", "delivered", "catalogue_rows", "program", "filter", "dete
 CHANGES = ["file_set", "delivered", "catalogue_rows", "kept_url", "mark", "rule", "rule_date", "marked_at"]
 
 
-def load_rules(path: Path = SETTINGS) -> tuple[float, list[dict]]:
-    """``(tie_seconds, rules)`` from the rules file, refused unless every rule is well formed and the
-    last holds for every row."""
+def load_rules(path: Path = SETTINGS, name: str | None = None) -> tuple[float, list[dict]]:
+    """``(tie_seconds, rules)`` from the rules file, with the rules of the environment's settings file (or
+    of the one named) before :data:`BEFORE`; refused unless every rule is well formed, an own rule takes
+    only kept first versions where it marks ``process``, and the last holds for every row."""
     body = tomllib.loads(Path(path).read_text())
-    rules = body.get("rules") or []
+    rules, own = body.get("rules") or [], settings.load(name)["rules"]
+    for rule in own:
+        if rule.get("mark") == "process" and (rule.get("later_version"), rule.get("not_kept")) != (False, False):
+            raise ValueError(f"rule {rule.get('name')} marks process: it must say later_version = false and not_kept = false")
+    if own:
+        at = [r.get("name") for r in rules].index(BEFORE)
+        rules = [*rules[:at], *own, *rules[at:]]
     if not rules:
         raise ValueError(f"{path}: no rules")
     known = {"name", "date", "mark", *LISTED, *(f"{c}_not" for c in LISTED), *FLAGS, *TIMES}

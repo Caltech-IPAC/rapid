@@ -1,19 +1,13 @@
-# The products duty's settings (rapidpipe.vpo.products): the version of the processing it makes
-# current when the record has none, and the bounds of one pass. No location is written here: a
+# The products duty's settings (rapidpipe.vpo.products): how it makes the first version of
+# the processing, and the bounds of one pass. No location is written here: a
 # bucket comes from the environment's parameter named below, a Batch name from the environment's
 # name ("{env}", the first component of RAPID_PARAMETER_PATH), and the kept copies' root from the
 # duties' store.
 
-# The version the duty makes current on an empty record (keep-current-admit, 2026-12-21). A label
-# is a person's name for one version; another version is a candidate made beside it (vpo candidate).
-label = "keep-current-1"
-why = "the first version of keep-current: every arrival marked process, at rally-kepler's settings read from the kept copies"
-dataset = "keep-current"
-survey = "keep-current"
-# The store its products go to, under "<label>/": flight-kept, flight-expiring, other-kept or
-# other-expiring, recorded on the label (rapidpipe.vpo.products, "The store and the root"). The bucket
-# is the environment's parameter pipeline/s3/<store>-bucket.
-store = "flight-kept"
+# The version the duty makes current on an empty record, its name, dataset and store, is the environment's own:
+# [first_label] of vpo/<name>.toml (rapidpipe/vpo/settings.py). With none, no label is made. What follows
+# is how any first label is made.
+
 # rapidpipe/settings/recipes/<recipe>.toml over the shipped base, then these overrides. The
 # intake's reader and source root are the duty's own (the kept copies) and are added by it.
 # max_submissions_per_pass = max_outstanding, so one pass takes in everything it admits and the
@@ -35,7 +29,7 @@ admit_per_pass = 400
 max_outstanding = 500
 
 # The load case (keep-current-load, 2026-12-21; the plan's default 13): the arrivals marked process
-# by a rule named "<name>-..." in vpo-arrivals.toml, programs 1043 and 1087, 14,073 frames, run for
+# by a rule named "<name>-..." in the environment's file, programs 1043 and 1087, 14,073 frames, run for
 # throughput and cost only and never counted as the label's products of live data. Worked at a label
 # only where a person asked for it (vpo approve LABEL --load-case), they are
 # admitted at a run of their own for the label (dataset "<name>-<label>", the label run's revision
