@@ -1,10 +1,11 @@
-"""The fetch duty (``rapidpipe.vpo.fetch``) on a faked archive and a directory store."""
+"""The fetch duty (``rapidpipe.vpo.fetch``) on a faked archive, a directory store and in-memory records."""
 
 from __future__ import annotations
 
+import copy
+import dataclasses
 import datetime
 import hashlib
-import io
 import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -17,6 +18,7 @@ from rapidpipe.cli import main as cli
 from rapidpipe.exitcodes import ExitCode
 from rapidpipe.vpo import arrivals, fetch
 from rapidpipe.vpo.store import Store
+from tests.support.vpo import Fetched, Versions, lists
 
 NOW = datetime.datetime(2026, 12, 20, 12, 0, 0)
 SCIENCE = {"science": {"on": True, "program": [1043], "optical_element": ["F158"], "exposure_start_after": "2026-11-28T18:55:00"}}
@@ -28,10 +30,7 @@ def _row(name, filedate, start="2026-12-14T10:00:00", program=1043, element="F15
             "first_seen": pd.Timestamp(first_seen) if first_seen else pd.NaT, "l2": "2" in level}
 
 
-def _catalogue(store, rows):
-    buffer = io.BytesIO()
-    pd.DataFrame(rows).to_parquet(buffer, index=False)
-    store.put("tables/exposures.parquet", buffer.getvalue())
+_catalogue = lists
 
 
 class Archive:
@@ -68,12 +67,15 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(fetch, "_utcnow", lambda: NOW)
     monkeypatch.setattr(fetch, "load_selections", lambda: SCIENCE)
     store = Store(str(tmp_path / "soc"))
-    return store, Store(str(tmp_path)), archive
+    store.saved = Fetched()
+    world = store, Store(str(tmp_path)), archive
+    monkeypatch.setitem(vpo.DUTIES, "fetch", dataclasses.replace(vpo.DUTIES["fetch"], work=lambda store, dry: _pass(world, dry)))
+    return world
 
 
-def _pass(world):
+def _pass(world, dry=False):
     store, kept, _ = world
-    return fetch.run(store, kept, SCIENCE, dry=False)
+    return fetch.run(store, kept, SCIENCE, dry=dry, E=Versions(store).read(), saved=store.saved)
 
 
 def _objects(kept):
@@ -85,10 +87,11 @@ def test_a_second_pass_with_nothing_changed_does_nothing(world):
     archive.serves = {"a": "2026-12-15T05:51:56.091", "b": "2026-12-15T05:52:10.000"}
     _catalogue(store, [_row("a", "2026-12-15T05:51:57.558"), _row("b", "2026-12-15T05:52:11.000")])
     assert _pass(world)["kept"] == 2
-    record, objects, downloads = store.get("tables/fetch.parquet"), _objects(kept), len(archive.downloads)
+    record, writes, objects, downloads = copy.deepcopy(store.saved.rows), store.saved.writes, _objects(kept), len(archive.downloads)
     did = _pass(world)
     assert (did["taken"], did["kept"], did["backlog"]) == (0, 0, 0)
-    assert store.get("tables/fetch.parquet") == record and _objects(kept) == objects and len(archive.downloads) == downloads
+    assert store.saved.rows == record and store.saved.writes == writes       # nothing written
+    assert _objects(kept) == objects and len(archive.downloads) == downloads
 
 
 def test_a_new_version_of_a_kept_file_set_is_kept_beside_the_first_and_overwrites_nothing(world):
@@ -110,7 +113,7 @@ def test_a_version_replaced_at_source_is_recorded_missing_and_never_filled_with_
     _catalogue(store, [_row("a", "2026-12-15T05:51:57.558"), _row("a", "2026-12-21T02:00:01.000")])
     did = _pass(world)
     assert (did["kept"], did["missing"], did["backlog"]) == (1, 1, 0)
-    record = pd.read_parquet(io.BytesIO(store.get("tables/fetch.parquet")))
+    record = store.saved.frame()
     old = record[record["filedate"] == pd.Timestamp("2026-12-15T05:51:57.558")].iloc[0]
     assert old["state"] == "missing" and pd.isna(old["key"])
     assert list(kept.keys("l2/")) == ["l2/a/20261221T020000000.asdf"]
@@ -122,7 +125,7 @@ def test_a_paused_duty_does_no_work(world):
     _catalogue(store, [_row("a", "2026-12-15T05:51:57.558")])
     vpo.pause(store, "fetch", "ben", "testing")
     assert vpo.run_pass(store, vpo.DUTIES["fetch"])["state"] == "paused"
-    assert archive.downloads == [] and kept.keys("l2/") == [] and store.get("tables/fetch.parquet") is None
+    assert archive.downloads == [] and kept.keys("l2/") == [] and store.saved.rows == {}
 
 
 def test_a_selection_takes_what_it_says_and_nothing_else():
@@ -170,7 +173,7 @@ def test_a_refusal_stops_the_pass_and_leaves_the_versions_outstanding(world):
 
 
 def _record(store):
-    return pd.read_parquet(io.BytesIO(store.get("tables/fetch.parquet")))
+    return store.saved.frame()
 
 
 def _keep_as_fits(kept, name, own, source_md5="X"):
@@ -241,7 +244,7 @@ def test_a_store_of_both_kinds_gives_each_arrival_its_own_copy_and_a_second_deli
     _catalogue(store, rows)
     archive.serves = {"b": "2026-12-15T05:52:10.000"}
     _pass(world)
-    record = Memory()
+    record = Memory(store)
     arrivals.run(store, record, arrivals.load_rules(), False, NOW)
     archive.serves["a"] = "2026-12-21T02:00:00.000"            # the SOC delivers a again
     _catalogue(store, [*rows, _row("a", "2026-12-21T02:00:01.000", first_seen="2026-12-21T03:00:00") | seen])

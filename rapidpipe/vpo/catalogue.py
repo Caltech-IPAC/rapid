@@ -10,7 +10,9 @@ This module is the pipeline's only caller of ``www.stsci.edu/roman-program-info`
 ``mast.stsci.edu``'s search. It runs where the deployment runs duties (the admin host), never in
 a Batch job, and only when the duty's pass is made: importing it contacts nothing.
 
-Then it rebuilds three tables from them. Layout under the store::
+Then it records the versions with L2 it has not seen in the database, table ``catalogue_l2``,
+which is what the other duties work from, and rebuilds three tables in the store, which no duty
+reads. Layout under the store::
 
     site/program/<program>/<sha>.html      a program page
     site/segments/<program>/<sha>.html     its segment table, .xml beside it
@@ -26,6 +28,20 @@ site stamps on it), so a page or APT file is written once for each distinct cont
 the UTC time the poll began. Pages, APT files and poll records are never overwritten; the three
 tables are replaced by each pass.
 
+The record the duties read (keep-current-trim, 2026-12-24) is ``catalogue_l2`` in the pipeline
+database (the one :func:`rapidpipe.db.connection.connect` reaches): one row for each version seen
+that has L2, keyed by file set, ``filedate`` and levels, with :data:`L2`'s columns, those a fetch
+selection or an arrivals rule reads. A pass inserts the poll's L2 rows that are not there, stamped
+``first_seen`` with the poll, and changes no row. Into an empty table it puts a baseline: every row
+of the search is asked for, not the window's alone, and none is stamped, since when RAPID first saw
+it is not known. So a database started afresh is filled by the next pass.
+
+The three tables in the store are for people and for tools outside the pipeline
+(``exposures.parquet`` is what the planning repository's plots read); ``exposures.parquet`` holds
+the whole search row of every version, with or without L2, and a pass adds to the one it wrote
+last. No duty or command reads any of them, but ``rapidpipe vpo fill``, which fills the database
+once from the tables a store already has.
+
 A page the site does not serve does not stop the pass. Each page is asked for once a pass, the next
 pass being the retry, and no page is asked for once :data:`SITE_LIMIT` seconds have gone, so with
 the whole site down the search is still asked in full. The poll's record lists the pages that
@@ -39,7 +55,7 @@ and MAST's rows for exposures begun in the last :data:`WINDOW_DAYS` days, since 
 its exposure by up to 43 hours. The first pass against an empty store looks for every program id
 in :data:`FIRST_RANGE` and reads every row. A poll lists every program it was to ask for but those
 the site said it does not have, the ones it did not finish asking for first, so the next pass
-begins with them. The exposures table keeps the rows it had and adds
+begins with them. In the store, the exposures table keeps the rows it had and adds
 each search row not already in it by file set, ``filedate`` and levels, stamped ``first_seen``
 with the poll that found it (empty for the first pass's rows, a baseline). ``current`` marks the
 newest version of each file set; ``l2_hours`` is the L2 file's date less the end of the exposure,
@@ -96,6 +112,11 @@ ABSENT = b"isn&#x27;t available via this interface"
 #: content (seen 2026-12-20); left out of the hash, kept in the stored bytes.
 REPORT_TIME = re.compile(rb"<h5>[^<]* 20\d\d</h5>|<reportTime>[^<]*</reportTime>")
 VERSION = ["fileSetName", "filedate", "productLevel"]
+#: The columns of ``catalogue_l2``, under the search's names: the version, its first sight, and what
+#: a fetch selection or an arrivals rule may read.
+L2 = VERSION + ["first_seen", "program", "pass", "optical_element", "detector", "exposure_type", "exposure_start_time"]
+_TABLE = ("file_set, filedate, product_level, first_seen, program, pass, optical_element, detector, exposure_type,"
+          " exposure_start_time")
 
 
 def _now() -> datetime.datetime:
@@ -185,20 +206,83 @@ def newest_poll(store: Store) -> dict | None:
     return json.loads(store.get(keys[-1])) if keys else None
 
 
-def plan(store: Store, now: datetime.datetime) -> dict:
-    """What the next pass would ask for: the programs, and the search's extra conditions."""
+class Versions:
+    """The table ``catalogue_l2`` on one connection: the L2 versions the catalogue has seen. The
+    caller commits."""
+
+    def __init__(self, conn: Any):
+        self.conn = conn
+
+    def empty(self) -> bool:
+        with self.conn.cursor() as cur:
+            cur.execute("SELECT NOT EXISTS (SELECT 1 FROM catalogue_l2)")
+            none = cur.fetchone()[0]
+        self.conn.commit()                 # no transaction is left open across the poll
+        return none
+
+    def read(self) -> Any:
+        """Every row, as a frame of :data:`L2`'s columns and ``l2``, true on each."""
+        with self.conn.cursor() as cur:
+            cur.execute(f"SELECT {_TABLE} FROM catalogue_l2")
+            return as_frame(cur.fetchall())
+
+    def add(self, rows: Any, replace: bool = False) -> int:
+        """Insert the versions of ``rows`` (:data:`L2`'s columns) that are not there; how many. With
+        ``replace``, a version that is there takes ``rows``' ``first_seen`` (the one-time fill)."""
+        from psycopg2.extras import execute_values
+
+        values = as_values(rows)
+        if not values:
+            return 0
+        clash = "UPDATE SET first_seen = EXCLUDED.first_seen" if replace else "NOTHING"
+        with self.conn.cursor() as cur:
+            return len(execute_values(
+                cur, f"INSERT INTO catalogue_l2 ({_TABLE}) VALUES %s ON CONFLICT (file_set, filedate, product_level)"
+                     f" DO {clash} RETURNING 1", values, page_size=5000, fetch=True))
+
+
+def as_frame(rows: list) -> Any:
+    """Rows of :data:`L2`'s columns as the frame the duties read: times as times, ``l2`` true."""
+    import pandas as pd
+
+    E = pd.DataFrame(rows, columns=L2)
+    for column in ("filedate", "first_seen", "exposure_start_time"):
+        E[column] = pd.to_datetime(E[column]).astype("datetime64[us]")
+    for column in ("program", "pass"):
+        E[column] = pd.to_numeric(E[column], errors="coerce").astype("Int64")
+    return E.assign(l2=True)
+
+
+def as_values(rows: Any) -> list[tuple]:
+    """A frame's versions as the database takes them: each once, no NaT, NaN or numpy scalar."""
+    import pandas as pd
+
+    def cell(v: Any) -> Any:
+        if v is None or (not isinstance(v, str) and pd.isna(v)):
+            return None
+        if isinstance(v, pd.Timestamp):
+            return v.to_pydatetime()
+        return v.item() if hasattr(v, "item") else v
+    frame = as_frame(rows.reindex(columns=L2).to_numpy().tolist()).drop_duplicates(VERSION)
+    frame["productLevel"] = frame["productLevel"].astype(str)
+    return [tuple(cell(v) for v in row) for row in frame[L2].itertuples(index=False, name=None)]
+
+
+def plan(store: Store, now: datetime.datetime, whole: bool = False) -> dict:
+    """What the next pass would ask for: the programs, and the search's extra conditions, none with
+    ``whole`` (every row: the record is empty)."""
     last = newest_poll(store)
     if last is None:
         return {"first": True, "programs": list(FIRST_RANGE), "conditions": []}
     since = (now - datetime.timedelta(days=WINDOW_DAYS)).strftime("%Y-%m-%dT%H:%M:%S")
     seen = {p for part in last["mast"] for p in part.get("programs", [])}
     return {"first": False, "programs": last["programs"] + sorted(seen - set(last["programs"])),
-            "conditions": [{"exposure_start_time": ">=" + since}]}
+            "conditions": [] if whole else [{"exposure_start_time": ">=" + since}]}
 
 
-def poll(store: Store, now: datetime.datetime) -> dict:
+def poll(store: Store, now: datetime.datetime, whole: bool = False) -> dict:
     """Fetch and store what :func:`plan` names; the poll's record, which is also stored."""
-    last, asked = newest_poll(store), plan(store, now)
+    last, asked = newest_poll(store), plan(store, now, whole)
     name = now.strftime("%Y%m%dT%H%M%SZ")
     with ThreadPoolExecutor(THREADS) as pool:
         until = time.monotonic() + SITE_LIMIT
@@ -273,8 +357,18 @@ def site_tables(store: Store, record: dict) -> tuple[Any, Any]:
     return P, S
 
 
-def tables(store: Store, record: dict) -> dict:
-    """Rebuild the three tables from ``record``'s poll; the counts, with the new versions found."""
+def _versions(frame: Any) -> list[tuple]:
+    """Each row's version, its date as a time: as text a column is formatted alike, with fractions of
+    a second or without, so the same date could read differently in two tables (seen 2026-12-24)."""
+    import pandas as pd
+
+    return [(name, None if pd.isna(date) else date, level) for name, date, level
+            in zip(frame["fileSetName"], frame["filedate"], frame["productLevel"].astype(str))]
+
+
+def tables(store: Store, record: dict, versions: Any, baseline: bool) -> dict:
+    """Record the poll's L2 versions in ``versions`` (unstamped with ``baseline``) and rebuild the
+    store's three tables from ``record``'s poll; the counts, with the new versions found."""
     import pandas as pd
 
     P, S = site_tables(store, record)
@@ -283,14 +377,16 @@ def tables(store: Store, record: dict) -> dict:
     new = pd.DataFrame(rows, columns=None if rows else COLUMNS).drop(columns=["search_key", "includedLevels"], errors="ignore")
     for column in ("filedate", "exposure_start_time", "exposure_end_time", "visit_start_time"):
         new[column] = pd.to_datetime(new[column].str.slice(0, 26), format="ISO8601")
+    seen = pd.NaT if baseline else pd.Timestamp(datetime.datetime.strptime(name, "%Y%m%dT%H%M%SZ"))
+    new_l2 = versions.add(new[new["productLevel"].fillna("").str.contains("2")].assign(first_seen=seen))
     had = store.get("tables/exposures.parquet")
     if had is None:
         E, added = new.assign(first_seen=pd.NaT), 0
     else:
         old = pd.read_parquet(io.BytesIO(had))
         old = old[[c for c in old.columns if c in new.columns or c == "first_seen"]]
-        seen = set(map(tuple, old[VERSION].astype(str).itertuples(index=False)))
-        new = new[[tuple(v) not in seen for v in new[VERSION].astype(str).itertuples(index=False)]].copy()
+        seen = set(_versions(old))
+        new = new[[v not in seen for v in _versions(new)]].copy()
         new["first_seen"] = pd.Timestamp(datetime.datetime.strptime(name, "%Y%m%dT%H%M%SZ"))
         E, added = pd.concat([old, new], ignore_index=True), len(new)
     E = E.sort_values(["fileSetName", "filedate"]).reset_index(drop=True)
@@ -304,17 +400,28 @@ def tables(store: Store, record: dict) -> dict:
         store.put(f"tables/{table}.parquet", buffer.getvalue())
     newest = E["exposure_start_time"].max()
     return {"programs": len(P), "segments": len(S), "file_sets": int(E["current"].sum()), "with_l2": int((E["l2"] & E["current"]).sum()),
-            "new_versions": added, "newest_exposure": None if pd.isna(newest) else newest.isoformat(timespec="seconds")}
+            "new_versions": added, "new_l2": new_l2, "newest_exposure": None if pd.isna(newest) else newest.isoformat(timespec="seconds")}
 
 
 def work(store: Store, dry: bool) -> dict:
-    """One pass of the duty: poll, then rebuild the tables. ``dry`` says what would be asked and fetches nothing."""
-    now = _now()
+    """One pass of the duty (the VPO's ``work``), on the pipeline database."""
+    from rapidpipe.db.connection import connect
+
+    with connect(application_name="rapidpipe-vpo-catalogue") as conn:
+        did = run(store, Versions(conn), dry)
+        conn.commit()
+        return did
+
+
+def run(store: Store, versions: Any, dry: bool) -> dict:
+    """One pass against ``versions`` (a :class:`Versions`, or a test's stand-in): poll, record the L2
+    versions, then rebuild the store's tables. ``dry`` says what would be asked and fetches nothing."""
+    now, whole = _now(), versions.empty()
     if dry:
-        asked = plan(store, now)
+        asked = plan(store, now, whole)
         return {"would_poll_programs": len(asked["programs"]), "first": asked["first"], "search": asked["conditions"] or "every row"}
-    record = poll(store, now)
-    did = tables(store, record)
+    record = poll(store, now, whole)
+    did = tables(store, record, versions, whole)
     did["pages_new"] = sum(1 for k in record["site"] if k["new"])
     did["pages_failed"], did["pages_unasked"] = len(record["failed"]), len(record["unasked"])
     if record["failed"]:

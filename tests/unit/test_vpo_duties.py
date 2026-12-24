@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import datetime
 import json
 
@@ -12,6 +13,16 @@ from rapidpipe.cli import main as cli
 from rapidpipe.exitcodes import ExitCode
 from rapidpipe.vpo import catalogue
 from rapidpipe.vpo.store import Store
+from tests.support.vpo import Versions
+
+
+@pytest.fixture(autouse=True)
+def catalogue_in_memory(monkeypatch):
+    """The catalogue duty's pass on an in-memory record of L2 versions: these tests have no database."""
+    def work(store, dry):
+        return catalogue.run(store, Versions(store), dry)
+    monkeypatch.setattr(catalogue, "work", work)
+    monkeypatch.setitem(vpo.DUTIES, "catalogue", dataclasses.replace(vpo.DUTIES["catalogue"], work=work))
 
 
 def _duty(work):
@@ -185,15 +196,22 @@ def test_a_second_pass_with_nothing_changed_stores_no_new_page_or_version(tmp_pa
 def test_a_file_set_that_gains_l2_is_a_new_version_stamped_with_the_poll_that_saw_it(tmp_path, soc):
     import pandas as pd
 
+    old_name = "r1_0001_wfi01_f158"
+
     store = Store(str(tmp_path))
-    catalogue.work(store, dry=False)
-    soc.rows = [_row("r1_0001_wfi01_f158", "1, 2", "2026-12-17T10:49:30.5280000")]
+    had = _row("r1_0002_wfi01_f158", "1, 2", "2026-12-17T10:50:00.0000000")
+    soc.rows = [*soc.rows, had]
+    assert catalogue.work(store, dry=False)["new_l2"] == 1                # the record's baseline: the one with L2
+    soc.rows = [_row("r1_0001_wfi01_f158", "1, 2", "2026-12-17T10:49:30.5280000"), had]
     did = catalogue.work(store, dry=False)
-    assert (did["new_versions"], did["file_sets"], did["with_l2"]) == (1, 1, 1)
+    assert (did["new_versions"], did["new_l2"], did["file_sets"], did["with_l2"]) == (1, 1, 2, 2)
     table = pd.read_parquet(tmp_path / "tables" / "exposures.parquet")
-    old, new = table[~table.current].iloc[0], table[table.current].iloc[0]
+    old, new = table[~table.current].iloc[0], table[table.current & (table.fileSetName == old_name)].iloc[0]
     assert pd.isna(old.first_seen) and not pd.isna(new.first_seen)
     assert new.l2_hours == pytest.approx(9.94, abs=0.01) and pd.isna(old.l2_hours)
+    recorded = Versions(store).read().set_index("fileSetName")["first_seen"]    # what the other duties read
+    assert pd.isna(recorded[had["fileSetName"]]) and recorded[old_name] == pd.Timestamp("2026-12-20T01:00:00")
+    assert catalogue.work(store, dry=False)["new_l2"] == 0 and len(Versions(store).read()) == 2
 
 
 def test_a_dry_pass_fetches_nothing(tmp_path, monkeypatch):

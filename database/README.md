@@ -128,7 +128,12 @@ the pipeline imports.
   then `2026-12-24-alert-sends.sql` (the column `processing_versions.topic`,
   where a version label's alerts go, and the table `alert_sends`, the record
   that keeps an image's alerts to one send a topic; it only adds, is safe under
-  the image before it, and is applied nowhere yet).
+  the image before it, and is applied nowhere yet),
+  then `2026-12-24-catalogue-l2-fetches.sql` (the tables `catalogue_l2`, the
+  L2 versions the duty `catalogue` has seen, and `fetches`, the duty `fetch`'s
+  record, in place of the two Parquet tables the duties read in their store;
+  it only adds, goes to the database that holds `arrivals`, is followed once
+  by `rapidpipe vpo fill`, and is applied nowhere yet).
   No dated file brings an existing database to the reduced tables above
   (`xsources`, `packets`, `job_inputs`, no `external`) or to the tables divided
   by sky: round 2 of the data

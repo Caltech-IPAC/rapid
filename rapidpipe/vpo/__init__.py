@@ -44,7 +44,7 @@ Six duties are built. Four are in ``supply``: ``catalogue``; ``fetch``, which wo
 catalogue records; and the two daily duties that took over the jobs ``ingest-ss`` and
 ``sync-crds``, ``solar-system`` and ``calibration``. Two are in ``plan``: ``arrivals``, the record
 of every delivered version with its mark, process or hold, which works off what ``catalogue`` and
-``fetch`` record and keeps its rows in the pipeline database; and ``products``, which works off
+``fetch`` record; and ``products``, which works off
 that record and takes each arrival marked process to finished products at the current version
 through the pipeline's planner. A daily duty is due at its hour, and
 a duty first seen is due at its next hour, not at once, so the first pass after a changeover is
@@ -97,7 +97,7 @@ DUTIES = {d.name: d for d in (
          "copy); their age is not known, since CRDS records no time a file joined a context", calibration.AT),
     # arrivals every 300 s, as products: a kept copy waited 40 minutes on average for an hourly pass
     # (keep-current-replay, 2026-12-22), and a pass takes 4 s. It may run while a fetch pass does: the
-    # fetch record is replaced whole, so a pass reads the copies kept so far and the next the rest.
+    # fetch record is written a row a version, so a pass reads the copies kept so far and the next the rest.
     Duty("arrivals", "plan", "the record of every delivered L2 version the catalogue lists, one row each in the "
          "pipeline database's arrivals table, with its kept copy and its mark, process or hold, set by a named, "
          "dated rule of vpo-arrivals.toml", 300, arrivals.work,

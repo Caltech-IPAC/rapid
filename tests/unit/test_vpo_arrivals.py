@@ -1,9 +1,8 @@
-"""The arrivals duty (``rapidpipe.vpo.arrivals``) on a directory store and an in-memory record."""
+"""The arrivals duty (``rapidpipe.vpo.arrivals``) on a directory store and in-memory records."""
 
 from __future__ import annotations
 
 import datetime
-import io
 from pathlib import Path
 
 import pandas as pd
@@ -12,6 +11,7 @@ import pytest
 from rapidpipe import vpo
 from rapidpipe.vpo import arrivals
 from rapidpipe.vpo.store import Store
+from tests.support.vpo import Fetched, Versions, lists
 
 NOW = datetime.datetime(2026, 12, 21, 12, 0, 0)
 RULES = """
@@ -44,11 +44,19 @@ mark = "process"
 
 
 class Memory:
-    """The record's stand-in: a frame, read whole, written by insert and update, counting writes."""
+    """The record's stand-in: a frame, read whole, written by insert and update, counting writes;
+    what it reads of the catalogue's record and the fetch duty's is what ``store`` was given."""
 
-    def __init__(self):
+    def __init__(self, store):
         self.frame = arrivals._empty_record()
         self.writes = 0
+        self.store = store
+
+    def listed(self):
+        return Versions(self.store).read()
+
+    def kept(self):
+        return getattr(self.store, "saved", Fetched()).kept()
 
     def read(self):
         return self.frame.copy()
@@ -76,16 +84,17 @@ def _row(name, filedate, first_seen=None, start="2026-12-14T10:00:00", kind="WFI
 
 
 def _put(store, table, rows):
-    buffer = io.BytesIO()
-    pd.DataFrame(rows).to_parquet(buffer, index=False)
-    store.put(f"tables/{table}.parquet", buffer.getvalue())
+    """The catalogue's record holds ``rows``."""
+    assert table == "exposures"
+    lists(store, rows)
 
 
 def _kept(store, rows):
-    """The fetch duty's record: each given catalogue row kept."""
-    _put(store, "fetch", [{"fileSetName": r["fileSetName"], "filedate": r["filedate"], "productLevel": r["productLevel"],
-                           "state": "kept", "key": f"l2/{r['fileSetName']}/{r['filedate']:%Y%m%dT%H%M%S}.fits.gz"}
-                          for r in rows])
+    """The fetch duty's record: each given catalogue row kept, and no other."""
+    store.saved = Fetched()
+    store.saved.write([{"fileSetName": r["fileSetName"], "filedate": r["filedate"], "productLevel": r["productLevel"],
+                        "state": "kept", "key": f"l2/{r['fileSetName']}/{r['filedate']:%Y%m%dT%H%M%S}.fits.gz"}
+                       for r in rows])
 
 
 @pytest.fixture
@@ -94,7 +103,7 @@ def world(tmp_path):
     rules.write_text(RULES)
     store = Store(str(tmp_path / "soc"))
     store.put("poll/20261220T040337Z.json", b"{}")
-    record = Memory()
+    record = Memory(store)
 
     def run(dry=False, rules_text=None):
         if rules_text is not None:

@@ -60,9 +60,12 @@ a store under a scratch prefix keeps its copies under that prefix too (the rehea
 
 The record
 ----------
-``tables/fetch.parquet`` in the duty store. It is one row for each catalogue version a selection
-has taken that a pass has tried, and it is rewritten at the end of each pass and every
-``RECORD_EVERY`` versions. Its columns:
+The table ``fetches`` in the pipeline database (the one :func:`rapidpipe.db.connection.connect`
+reaches; until 2026-12-24 ``tables/fetch.parquet`` in the duty store, which nothing reads now but
+``rapidpipe vpo fill``). It is one row for each catalogue version a selection has taken that a pass
+has tried, and a row is written, and committed, as its version ends. Nothing else is built on it:
+RAPID's kept copy is temporary, and the table goes with the duty. Its columns, under the names
+the duty uses (the table's key is ``file_set``, ``filedate``, ``product_level``):
 
 - the catalogue's version key: ``fileSetName``, ``filedate``, ``productLevel``;
 - ``selections``: the names that took it;
@@ -82,7 +85,8 @@ The selections
 one table for each named selection under ``[selections]``:
 
 - ``on``: true or false;
-- any catalogue column with a list of accepted values (any of);
+- a column of the catalogue's record (``catalogue_l2``: ``program``, ``pass``, ``optical_element``,
+  ``detector``, ``exposure_type``) with a list of accepted values (any of);
 - ``exposure_start_after`` and ``exposure_start_before`` (UTC, exclusive).
 
 Every selection takes only rows with L2 (``l2``). A version is taken when any selection that is
@@ -110,8 +114,8 @@ well.
 
 A pass, in order
 ----------------
-1. Read the catalogue's ``tables/exposures.parquet`` and this duty's record. With the duty
-   paused, nothing (the VPO's machinery).
+1. Read the catalogue's record (``catalogue_l2``) and this duty's. With the duty paused,
+   nothing (the VPO's machinery).
 2. The outstanding versions: those the selections take, less those recorded ``kept`` or
    ``missing``. A ``failed`` version is outstanding, and no number of failures retires it.
 3. Reconcile: list ``l2/<file set>/`` for each outstanding file set. A kept object with no record
@@ -127,7 +131,7 @@ A pass, in order
 5. Stop taking new versions after ``MAX_VERSIONS`` (4,000) or once ``STOP_AFTER`` (2,700 s, three
    quarters of the hour) has passed, and let those in hand finish. So no pass outlives its
    interval. "Where it runs" has the timing these are set from.
-6. Write the record, then return the line's ``did``: ``kept``, ``missing``, ``failed`` (versions
+6. Return the line's ``did``: ``kept``, ``missing``, ``failed`` (versions
    now failing), ``conflicts``, ``taken`` (this pass), ``backlog`` and ``oldest_hours``. A second
    pass with nothing changed reads, finds nothing outstanding, writes nothing and returns zeros.
 
@@ -158,7 +162,6 @@ from __future__ import annotations
 
 import datetime
 import hashlib
-import io
 import re
 import shutil
 import tempfile
@@ -180,7 +183,6 @@ TIE_SECONDS = 10.0
 WORKERS = 12
 MAX_VERSIONS = 4000
 STOP_AFTER = 2700.0
-RECORD_EVERY = 40
 #: The archive's answers that stop a pass: a refusal or a throttle, reported and not retried within it.
 REFUSED = (403, 429, 503)
 #: The kinds of kept copy: the SOC's ASDF, and RAPID's FITS conversion of it, kept before 2026-12-24's change.
@@ -230,6 +232,8 @@ def select(E: Any, selections: dict[str, dict]) -> Any:
                 match &= E["exposure_start_time"] > pd.Timestamp(value)
             elif column == "exposure_start_before":
                 match &= E["exposure_start_time"] < pd.Timestamp(value)
+            elif column not in E:
+                raise ValueError(f"selection {name}: {column} is not a column of the catalogue's record")
             else:
                 match &= E[column].isin(value)
         names[match] = (names[match] + "," + name).str.lstrip(",")
@@ -242,27 +246,34 @@ def _key(name: str, filedate: Any, level: Any) -> tuple[str, str, str]:
     return name, pd.Timestamp(filedate).isoformat(), str(level)
 
 
-def read_record(store: Store) -> dict[tuple, dict]:
-    import pandas as pd
-
-    raw = store.get("tables/fetch.parquet")
-    if raw is None:
-        return {}
-    rows = pd.read_parquet(io.BytesIO(raw)).astype(object).where(lambda f: f.notna(), None).to_dict("records")
-    return {_key(r["fileSetName"], r["filedate"], r["productLevel"]): r for r in rows}
+_TABLE = ["file_set", "filedate", "product_level"] + RECORD[3:]
 
 
-def write_record(store: Store, record: dict[tuple, dict]) -> None:
-    import pandas as pd
+class Record:
+    """The table ``fetches`` on one connection: read whole, by version; each write commits."""
 
-    frame = pd.DataFrame(list(record.values()), columns=RECORD)
-    frame["filedate"] = pd.to_datetime(frame["filedate"], format="ISO8601")
-    for column in ("attempts", "bytes", "source_bytes"):
-        frame[column] = pd.to_numeric(frame[column]).astype("Int64")
-    frame["confirmed"] = frame["confirmed"].astype("boolean")
-    buffer = io.BytesIO()
-    frame.sort_values(VERSION).to_parquet(buffer, index=False)
-    store.put("tables/fetch.parquet", buffer.getvalue())
+    def __init__(self, conn: Any):
+        self.conn = conn
+
+    def read(self) -> dict[tuple, dict]:
+        with self.conn.cursor() as cur:
+            cur.execute(f"SELECT {', '.join(_TABLE)} FROM fetches")
+            rows = [dict(zip(RECORD, r)) for r in cur.fetchall()]
+        self.conn.commit()                 # no transaction is left open across the downloads
+        return {_key(r["fileSetName"], r["filedate"], r["productLevel"]): r for r in rows}
+
+    def write(self, rows: list[dict]) -> None:
+        """Insert each row, or replace the one of its version."""
+        from psycopg2.extras import execute_values
+
+        if not rows:
+            return
+        with self.conn.cursor() as cur:
+            execute_values(cur, f"INSERT INTO fetches ({', '.join(_TABLE)}) VALUES %s"
+                                " ON CONFLICT (file_set, filedate, product_level) DO UPDATE SET "
+                                + ", ".join(f"{c} = EXCLUDED.{c}" for c in _TABLE[3:]),
+                           [tuple(r.get(c) for c in RECORD) for r in rows], page_size=1000)
+        self.conn.commit()
 
 
 def first_poll(store: Store) -> datetime.datetime | None:
@@ -297,19 +308,25 @@ def _parent(root: str) -> str:
 
 
 def work(store: Store, dry: bool) -> dict:
-    """One pass of the duty (the VPO's ``work``): see the module's text."""
-    return run(store, Store(_parent(store.root)), load_selections(), dry)
+    """One pass of the duty (the VPO's ``work``), on the pipeline database: see the module's text."""
+    from rapidpipe.db.connection import connect
+    from rapidpipe.vpo import catalogue
+
+    with connect(application_name="rapidpipe-vpo-fetch") as conn:
+        E = catalogue.Versions(conn).read()
+        return run(store, Store(_parent(store.root)), load_selections(), dry, E=E, saved=Record(conn))
 
 
-def run(store: Store, kept: Store, selections: dict[str, dict], dry: bool, now: datetime.datetime | None = None) -> dict:
+def run(store: Store, kept: Store, selections: dict[str, dict], dry: bool, now: datetime.datetime | None = None,
+        *, E: Any, saved: Any) -> dict:
+    """One pass over ``E``, the catalogue's L2 versions (:meth:`rapidpipe.vpo.catalogue.Versions.read`),
+    against ``saved`` (a :class:`Record`, or a test's stand-in with ``read`` and ``write``)."""
     import pandas as pd
 
     started = time.monotonic()
-    raw = store.get("tables/exposures.parquet")
-    if raw is None:
-        raise RuntimeError("no catalogue yet: the store has no tables/exposures.parquet")
-    E = pd.read_parquet(io.BytesIO(raw))
-    S, record = select(E, selections), read_record(store)
+    if E.empty:
+        raise RuntimeError("no catalogue yet: its record lists no L2 version")
+    S, record = select(E, selections), saved.read()
     now, first = now or _utcnow(), first_poll(store)
     O = outstanding(S, record)
     if dry:
@@ -318,7 +335,9 @@ def run(store: Store, kept: Store, selections: dict[str, dict], dry: bool, now: 
                 "switched_off": sorted(n for n, c in selections.items() if not c.get("on", False)),
                 "would_take": min(len(O), MAX_VERSIONS), **figure(O, record, now, first)}
     did: dict[str, Any] = {"taken": 0, "kept": 0, "missing": 0, "conflicts": 0}
-    changed = reconcile(kept, O, record, did)
+    before = dict(record)
+    reconcile(kept, O, record, did)
+    saved.write([r for k, r in record.items() if before.get(k) is not r])
     O = outstanding(S, record).assign(_seen=lambda f: f["first_seen"].fillna(first or now)).sort_values(["_seen", "fileSetName"])
     dates = E[E["l2"].astype(bool)].groupby("fileSetName")["filedate"].agg(lambda s: [pd.Timestamp(d).isoformat() for d in s])
     kept_by_set: dict[str, list[dict]] = {}
@@ -354,12 +373,7 @@ def run(store: Store, kept: Store, selections: dict[str, dict], dry: bool, now: 
                     result = {"state": "failed", "reason": f"refused: {exc}"}
                 except Exception as exc:  # a worker that died; the version stays outstanding
                     result = {"state": "failed", "reason": f"{type(exc).__name__}: {exc}"[:300]}
-                _apply(record, task, result, did)
-                changed += 1
-                if changed % RECORD_EVERY == 0:
-                    write_record(store, record)
-    if changed:
-        write_record(store, record)
+                saved.write(_apply(record, task, result, did))
     did.update(figure(outstanding(S, record), record, now, first))
     if refused:
         raise Refused(f"{refused}; the pass stopped after {did['taken']} versions, backlog {did['backlog']}")
@@ -370,7 +384,8 @@ def _pool(workers: int) -> Executor:
     return ProcessPoolExecutor(workers)
 
 
-def _apply(record: dict[tuple, dict], task: dict, result: dict, did: dict) -> None:
+def _apply(record: dict[tuple, dict], task: dict, result: dict, did: dict) -> list[dict]:
+    """``result`` as ``task``'s version's row of ``record``; the rows written, one or two."""
     key = (task["name"], task["filedate"], task["level"])
     before = record.get(key) or {}
     also = result.pop("also", None)
@@ -391,11 +406,13 @@ def _apply(record: dict[tuple, dict], task: dict, result: dict, did: dict) -> No
             **{c: None for c in RECORD}, **also, "fileSetName": task["name"], "filedate": also["source_file_date"],
             "productLevel": "", "selections": task["selections"], "state": "kept", "attempts": 1,
             "first_tried": record[key]["last_tried"], "last_tried": record[key]["last_tried"]}
+        return [record[key], record[_key(task["name"], also["source_file_date"], "")]]
+    return [record[key]]
 
 
 def reconcile(kept: Store, O: Any, record: dict[tuple, dict], did: dict) -> int:
     """Kept objects of outstanding file sets with no record: checked against their own metadata and
-    recorded, or reported as conflicts and left. Nothing is rewritten. The rows recorded."""
+    recorded in ``record``, or reported as conflicts and left. Nothing is rewritten. How many recorded."""
     import pandas as pd
 
     sets = set(O["fileSetName"])

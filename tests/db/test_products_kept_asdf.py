@@ -26,7 +26,7 @@ from astropy.time import Time
 
 from rapidpipe.foundation.local import run_job
 from rapidpipe.stages import intake
-from rapidpipe.vpo import arrivals, fetch, products
+from rapidpipe.vpo import arrivals, catalogue, fetch, products
 from rapidpipe.vpo.store import Store
 from tests.db import test_products_stuck as stuck
 from tests.db.test_products_calibration import IMAGE, OLD_IMAGE, World, world  # noqa: F401 (world: a fixture)
@@ -160,15 +160,15 @@ def test_from_empty_stores_one_delivered_file_is_kept_recorded_and_masked_by_eac
     Metadata(world.s3)
     world.fill()
     duties, kept = Store("s3://kept/vpo"), Store("s3://kept/")
-    table = io.BytesIO()
-    pd.DataFrame([{"fileSetName": FILE_SET, "filedate": pd.Timestamp("2026-12-15T05:51:57.558"), "productLevel": "1, 2, 4",
-                   "program": 342, "pass": 1, "optical_element": "F184", "detector": "WFI08", "exposure_type": "WFI_IMAGE",
-                   "exposure_start_time": pd.Timestamp("2026-12-14T10:00:00"), "first_seen": pd.Timestamp("2026-12-15T06:00:00"),
-                   "l2": True}]).to_parquet(table, index=False)
-    duties.put("tables/exposures.parquet", table.getvalue())
-
-    did = fetch.run(duties, kept, SELECTIONS, False)
-    assert did["kept"] == 1, [r["reason"] for r in fetch.read_record(duties).values()]
+    with world.connect() as conn:                    # what a catalogue pass records of the one delivery
+        catalogue.Versions(conn).add(pd.DataFrame([{
+            "fileSetName": FILE_SET, "filedate": pd.Timestamp("2026-12-15T05:51:57.558"), "productLevel": "1, 2, 4",
+            "program": 342, "pass": 1, "optical_element": "F184", "detector": "WFI08", "exposure_type": "WFI_IMAGE",
+            "exposure_start_time": pd.Timestamp("2026-12-14T10:00:00"), "first_seen": pd.Timestamp("2026-12-15T06:00:00")}]))
+        conn.commit()
+        record = fetch.Record(conn)
+        did = fetch.run(duties, kept, SELECTIONS, False, E=catalogue.Versions(conn).read(), saved=record)
+        assert did["kept"] == 1, [r["reason"] for r in record.read().values()]
     (key,) = kept.keys("l2/")
     assert key == f"l2/{FILE_SET}/20261215T055156091.asdf" and kept.get(key) == body
     with world.connect() as conn:
