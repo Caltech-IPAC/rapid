@@ -916,6 +916,8 @@ CREATE TABLE catalogue_l2 (
     detector text,
     exposure_type text,
     exposure_start_time timestamp,                   -- UTC
+    calibration_software_version text,               -- the SOC's software that made this version
+    crds_context text,                               -- and the CRDS context it used
     PRIMARY KEY (file_set, filedate, product_level)
 );
 

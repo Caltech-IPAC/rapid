@@ -19,8 +19,8 @@ from tests.support.vpo import Versions
 @pytest.fixture(autouse=True)
 def catalogue_in_memory(monkeypatch):
     """The catalogue duty's pass on an in-memory record of L2 versions: these tests have no database."""
-    def work(store, dry):
-        return catalogue.run(store, Versions(store), dry)
+    def work(store, dry, full=False):
+        return catalogue.run(store, Versions(store), dry, full)
     monkeypatch.setattr(catalogue, "work", work)
     monkeypatch.setitem(vpo.DUTIES, "catalogue", dataclasses.replace(vpo.DUTIES["catalogue"], work=work))
 
@@ -212,6 +212,24 @@ def test_a_file_set_that_gains_l2_is_a_new_version_stamped_with_the_poll_that_sa
     recorded = Versions(store).read().set_index("fileSetName")["first_seen"]    # what the other duties read
     assert pd.isna(recorded[had["fileSetName"]]) and recorded[old_name] == pd.Timestamp("2026-12-20T01:00:00")
     assert catalogue.work(store, dry=False)["new_l2"] == 0 and len(Versions(store).read()) == 2
+
+
+def test_the_first_pass_at_or_after_the_daily_time_asks_for_every_row_and_one_by_hand_counts(tmp_path, soc, monkeypatch, capsys):
+    root, store = str(tmp_path), Store(str(tmp_path))
+    monkeypatch.setattr("rapidpipe.cli.vpo._store", lambda args: store)     # one store, on which the stand-in record lives
+    soc.rows = [_row("r1_0002_wfi01_f158", "1, 2", "2026-12-17T10:50:00.0000000")]      # so the record is not empty after a pass
+
+    def at(day, hour, *flags):
+        monkeypatch.setattr(catalogue, "_now", lambda: datetime.datetime(2026, 12, day, hour, tzinfo=datetime.timezone.utc))
+        assert cli.main(["vpo", "run", "catalogue", "--root", root, *flags]) == ExitCode.SUCCESS
+        return json.loads(capsys.readouterr().out)["did"]["full"]
+
+    monkeypatch.setattr(catalogue, "FULL_AT", "09:20")
+    assert [at(20, 4), at(20, 9), at(20, 10), at(20, 11), at(21, 9), at(21, 10)] == [True, False, True, False, False, True]
+    assert [at(22, 9), at(22, 9, "--full"), at(22, 10), at(22, 11, "--full"), at(22, 12)] == [False, True, True, True, False]
+    searched = catalogue.newest_poll(store)["mast"][0]["conditions"]
+    assert any("exposure_start_time" in c for c in searched)                          # the last pass: the window's
+    assert cli.main(["vpo", "run", "fetch", "--full", "--root", root]) == ExitCode.USAGE
 
 
 def test_a_dry_pass_fetches_nothing(tmp_path, monkeypatch):

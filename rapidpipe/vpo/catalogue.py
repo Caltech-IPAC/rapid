@@ -34,7 +34,9 @@ that has L2, keyed by file set, ``filedate`` and levels, with :data:`L2`'s colum
 selection or an arrivals rule reads. A pass inserts the poll's L2 rows that are not there, stamped
 ``first_seen`` with the poll, and changes no row. Into an empty table it puts a baseline: every row
 of the search is asked for, not the window's alone, and none is stamped, since when RAPID first saw
-it is not known. So a database started afresh is filled by the next pass.
+it is not known. So a database started afresh is filled by the next pass. Each row carries the two
+values by which the SOC's reprocessings differ, ``calibration_software_version`` and
+``crds_context``, as the search gave them; a row recorded before the table had the two has neither.
 
 The three tables in the store are for people and for tools outside the pipeline
 (``exposures.parquet`` is what the planning repository's plots read); ``exposures.parquet`` holds
@@ -52,7 +54,12 @@ it fails or ends early the pass fails and no poll is recorded.
 
 A pass polls the programs the last poll listed (and any program MAST's rows name that it did not),
 and MAST's rows for exposures begun in the last :data:`WINDOW_DAYS` days, since L2 has followed
-its exposure by up to 43 hours. The first pass against an empty store looks for every program id
+its exposure by up to 43 hours. A window misses the SOC's reprocessing of older exposures, so once a
+day, in the first pass at or after :data:`FULL_AT`, a pass is full: it asks for every row, and
+records and stamps those it had not seen, as any pass does. ``rapidpipe vpo run catalogue --full``
+makes one by hand, which after that time counts as the day's. A poll's record names the last full poll up to it
+(``full``), so a full pass that fails is made again by the next pass. ``dev``'s of 2026-12-20 read
+499,086 rows, 64 MiB of pages, inside a pass of 26 minutes. The first pass against an empty store looks for every program id
 in :data:`FIRST_RANGE` and reads every row. A poll lists every program it was to ask for but those
 the site said it does not have, the ones it did not finish asking for first, so the next pass
 begins with them. In the store, the exposures table keeps the rows it had and adds
@@ -95,6 +102,8 @@ SITE_TIMEOUT = 120
 #: How many failed pages a pass's line names; the poll's record has them all.
 NAMED = 20
 WINDOW_DAYS = 4
+#: HH:MM UTC, the duty's second due time: the first pass at or after it each day asks for every row.
+FULL_AT = "09:20"
 FIRST_RANGE = range(1000, 2101)
 #: The search columns asked for; the search adds ArchiveFileID and s_region itself.
 COLUMNS = [
@@ -114,9 +123,9 @@ REPORT_TIME = re.compile(rb"<h5>[^<]* 20\d\d</h5>|<reportTime>[^<]*</reportTime>
 VERSION = ["fileSetName", "filedate", "productLevel"]
 #: The columns of ``catalogue_l2``, under the search's names: the version, its first sight, and what
 #: a fetch selection or an arrivals rule may read.
-L2 = VERSION + ["first_seen", "program", "pass", "optical_element", "detector", "exposure_type", "exposure_start_time"]
-_TABLE = ("file_set, filedate, product_level, first_seen, program, pass, optical_element, detector, exposure_type,"
-          " exposure_start_time")
+L2 = VERSION + ["first_seen", "program", "pass", "optical_element", "detector", "exposure_type", "exposure_start_time",
+                "calibration_software_version", "crds_context"]
+_TABLE = ", ".join(["file_set", "filedate", "product_level"] + L2[3:])
 
 
 def _now() -> datetime.datetime:
@@ -268,16 +277,24 @@ def as_values(rows: Any) -> list[tuple]:
     return [tuple(cell(v) for v in row) for row in frame[L2].itertuples(index=False, name=None)]
 
 
+def full_due(last: dict | None, now: datetime.datetime) -> bool:
+    """Whether no full poll has begun since :data:`FULL_AT` last came round; ``last`` is the newest poll."""
+    hour, minute = map(int, FULL_AT.split(":"))
+    slot = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    slot -= datetime.timedelta(days=slot > now)
+    return ((last or {}).get("full") or "") < slot.strftime("%Y%m%dT%H%M%SZ")
+
+
 def plan(store: Store, now: datetime.datetime, whole: bool = False) -> dict:
-    """What the next pass would ask for: the programs, and the search's extra conditions, none with
-    ``whole`` (every row: the record is empty)."""
+    """What the next pass would ask for: the programs, and the search's extra conditions, none when it
+    asks for every row: with ``whole``, in a store with no poll, and when the day's full pass is due."""
     last = newest_poll(store)
     if last is None:
         return {"first": True, "programs": list(FIRST_RANGE), "conditions": []}
     since = (now - datetime.timedelta(days=WINDOW_DAYS)).strftime("%Y-%m-%dT%H:%M:%S")
     seen = {p for part in last["mast"] for p in part.get("programs", [])}
     return {"first": False, "programs": last["programs"] + sorted(seen - set(last["programs"])),
-            "conditions": [] if whole else [{"exposure_start_time": ">=" + since}]}
+            "conditions": [] if whole or full_due(last, now) else [{"exposure_start_time": ">=" + since}]}
 
 
 def poll(store: Store, now: datetime.datetime, whole: bool = False) -> dict:
@@ -296,6 +313,7 @@ def poll(store: Store, now: datetime.datetime, whole: bool = False) -> dict:
     got.sort(key=lambda g: not g["unasked"])  # stable: those not finished keep their order, before the rest
     record = {"poll": name, "began": now.isoformat(timespec="seconds"),
               "ended": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+              "full": (last or {}).get("full") if asked["conditions"] else name,
               "programs": [g["program"] for g in got], "failed": failed, "unasked": unasked,
               "site": [k for g in got for k in g["kept"]] + _carried(last, failed + unasked), "mast": parts}
     store.put_new(f"poll/{name}.json", json.dumps(record, indent=1).encode())
@@ -403,25 +421,27 @@ def tables(store: Store, record: dict, versions: Any, baseline: bool) -> dict:
             "new_versions": added, "new_l2": new_l2, "newest_exposure": None if pd.isna(newest) else newest.isoformat(timespec="seconds")}
 
 
-def work(store: Store, dry: bool) -> dict:
+def work(store: Store, dry: bool, full: bool = False) -> dict:
     """One pass of the duty (the VPO's ``work``), on the pipeline database."""
     from rapidpipe.db.connection import connect
 
     with connect(application_name="rapidpipe-vpo-catalogue") as conn:
-        did = run(store, Versions(conn), dry)
+        did = run(store, Versions(conn), dry, full)
         conn.commit()
         return did
 
 
-def run(store: Store, versions: Any, dry: bool) -> dict:
+def run(store: Store, versions: Any, dry: bool, full: bool = False) -> dict:
     """One pass against ``versions`` (a :class:`Versions`, or a test's stand-in): poll, record the L2
-    versions, then rebuild the store's tables. ``dry`` says what would be asked and fetches nothing."""
-    now, whole = _now(), versions.empty()
+    versions, then rebuild the store's tables. ``full`` asks for every row, due or not. ``dry`` says
+    what would be asked and fetches nothing."""
+    now, baseline = _now(), versions.empty()
     if dry:
-        asked = plan(store, now, whole)
+        asked = plan(store, now, baseline or full)
         return {"would_poll_programs": len(asked["programs"]), "first": asked["first"], "search": asked["conditions"] or "every row"}
-    record = poll(store, now, whole)
-    did = tables(store, record, versions, whole)
+    record = poll(store, now, baseline or full)
+    did = tables(store, record, versions, baseline)
+    did["full"] = record["full"] == record["poll"]
     did["pages_new"] = sum(1 for k in record["site"] if k["new"])
     did["pages_failed"], did["pages_unasked"] = len(record["failed"]), len(record["unasked"])
     if record["failed"]:

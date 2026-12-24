@@ -5,7 +5,7 @@ the environment's groups (``--groups`` or ``RAPIDPIPE_VPO_GROUPS``, a comma list
 to start now, those needing attention (three intervals without a pass that worked) and those paused. ``vpo status`` lists every duty with its
 condition, last pass, next due time, backlog (``n/a`` for a duty that keeps none) and freshness; ``vpo show DUTY`` says what one keeps
 up to date and prints its recorded state; ``vpo run DUTY [--dry]`` makes one pass and prints its
-line; ``vpo pause DUTY --why TEXT`` and ``vpo resume DUTY`` record or lift a pause (a group's name
+line (``vpo run catalogue --full`` asks the archive for every row, as one pass a day does by itself); ``vpo pause DUTY --why TEXT`` and ``vpo resume DUTY`` record or lift a pause (a group's name
 stands for its duties). Their store is ``--root`` or ``RAPIDPIPE_VPO_ROOT``, a directory or an
 S3 prefix. ``run`` exits 0 for a pass that is ok, paused or dry and 1 for one that failed.
 A new version of the processing goes one route (``rapidpipe.vpo.products``, "The candidate"), each
@@ -77,6 +77,8 @@ def add_parser(subparsers: Any) -> None:
                     "--hold the command exits 69 before its first pass: admission is not built.")
     run.add_argument("duty", nargs="?", choices=sorted(DUTIES), help="Make one pass of this duty and print its line.")
     run.add_argument("--dry", action="store_true", help="With a duty: say what the pass would do and change nothing.")
+    run.add_argument("--full", action="store_true",
+                     help="With catalogue: ask the archive for every row, not the last days' alone, as one pass a day does by itself.")
     run.add_argument("--root", help="With a duty: the duties' store (default RAPIDPIPE_VPO_ROOT).")
     for verb, text in (("status", "List every duty: group, state, last pass, next due time, backlog, freshness and what its last pass did."),
                        ("show", "Say what a duty keeps up to date and print its recorded state as JSON."),
@@ -227,7 +229,7 @@ def duties(args: argparse.Namespace) -> int:
             pause(store, name, getpass.getuser(), args.why) if args.verb == "pause" else resume(store, name)
             print(f"{name}: {'paused' if args.verb == 'pause' else 'resumed'}")
         return int(ExitCode.SUCCESS)
-    line = run_pass(store, DUTIES[args.duty], dry=args.dry)
+    line = run_pass(store, DUTIES[args.duty], dry=args.dry, **({"full": True} if args.full else {}))
     print(json.dumps(line, sort_keys=True), flush=True)
     return int(ExitCode.FAILURE if line["state"] == "failed" else ExitCode.SUCCESS)
 
@@ -260,6 +262,8 @@ def command(args: argparse.Namespace) -> int:
         return int(ExitCode.SUCCESS)
     if verb in ("candidate", "approve", "current", "retire", "retry"):
         return on_products(args)
+    if verb == "run" and args.full and args.duty != "catalogue":
+        raise CommandExit(int(ExitCode.USAGE), "--full is the catalogue duty's: rapidpipe vpo run catalogue --full")
     if verb in ("status", "show", "pause", "resume", "due") or (verb == "run" and args.duty):
         return duties(args)
     if verb != "run":

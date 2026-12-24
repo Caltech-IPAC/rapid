@@ -23,7 +23,8 @@ def _listed(name, filedate, seen=None, start="2026-12-14T10:00:00", level=LEVEL)
     """A row of ``tables/exposures.parquet`` as the catalogue wrote it, with columns no duty reads."""
     return {"fileSetName": name, "filedate": pd.Timestamp(filedate), "productLevel": level, "program": 1043, "pass": 6,
             "optical_element": "F158", "detector": "WFI08", "exposure_type": "WFI_IMAGE",
-            "exposure_start_time": pd.Timestamp(start), "ra": 295.1, "s_region": "POLYGON",
+            "exposure_start_time": pd.Timestamp(start), "calibration_software_version": "1.2.0",
+            "crds_context": "roman_0050.pmap", "ra": 295.1, "s_region": "POLYGON",
             "first_seen": pd.Timestamp(seen) if seen else pd.NaT, "current": True, "l2": "2" in level}
 
 
@@ -74,7 +75,7 @@ def test_the_fill_carries_every_row_and_the_arrivals_record_reads_the_same_after
         got = record.listed().sort_values(fetch.VERSION).reset_index(drop=True)
         want = pd.DataFrame(listed[:4]).sort_values(fetch.VERSION).reset_index(drop=True)
         for column in ("fileSetName", "filedate", "productLevel", "first_seen", "program", "pass", "optical_element",
-                       "detector", "exposure_type", "exposure_start_time"):
+                       "detector", "exposure_type", "exposure_start_time", "calibration_software_version", "crds_context"):
             assert list(got[column].astype(object).where(got[column].notna(), None)) \
                 == list(want[column].astype(object).where(want[column].notna(), None)), column
         saved = fetch.Record(conn).read()
