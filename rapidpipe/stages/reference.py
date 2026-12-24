@@ -119,6 +119,11 @@ Departures from `dev` (reference page):
   run's ``[intake.nominal_zptmag]`` table instead of its header's, and the
   stamp's ``ZPSOURCE`` and the manifest's ``zptmag_source`` say
   ``nominal``; ``zptmag_rms`` still reads the header values.
+- A frame whose file has an ``ERR`` HDU gives awaicgen its ``ERR`` in
+  DN/s, scaled as the frame is, as its uncertainty image, where `dev`
+  always takes the simple model; the manifest's ``uncertainty_sources``
+  counts the frames of each (rapid_docs decision
+  reference-err-uncertainty).
 - Every frame is scaled to surface brightness per mosaic pixel, with
   ``ZPTMAG``'s pixel area taken out (its WCS pixel area, or under the
   nominal ZPTMAG ``[awaicgen] nominal_pixel_area``), and awaicgen runs
@@ -951,6 +956,8 @@ def run(job: JobContext) -> None:
         prep.write_list_files(scratch, awaicgen_dict, prepared, checked.max_frames)
         zprefimg = prepared[-1].zprefimg
         zptmag_source = "nominal" if checked.use_nominal_zptmag else "header"
+        uncertainty_sources = {source: sum(p.uncertainty_source == source for p in prepared)
+                               for source in ("err", "model")}
 
         args = awaicgen.build_awaicgen_command_line_args(awaicgen_dict, paths["awaicgen"])
         started = time.monotonic()
@@ -1105,6 +1112,7 @@ def run(job: JobContext) -> None:
         reference={"rfid": rfid, "ra_center": ra_center, "dec_center": dec_center,
                    "jd_start": jdstart, "jd_end": jdend, "total_exptime": total_exptime,
                    "zero_point": zprefimg, "zptmag_source": zptmag_source,
+                   "uncertainty_sources": uncertainty_sources,
                    **measurements.to_dict(),
                    "fwhmmedpix": fwhm.fwhmmedpix, "fwhmminpix": fwhm.fwhmminpix,
                    "fwhmmaxpix": fwhm.fwhmmaxpix, "nsexcatsources": fwhm.nsexcatsources,

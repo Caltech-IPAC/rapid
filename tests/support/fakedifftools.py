@@ -136,8 +136,14 @@ EPOCH_FILES = {
 }
 
 
+#: The synthetic L2 ERR (DN) and the effective gain [e-/DN] and readout noise [e-] intake would have written.
+SCIENCE_ERR_DN = 7.0
+GAIN_EFF, READ_NOISE_EFF = 1.7, 4.6
+
+
 def write_epoch(directory: Path, *, seed: int = 20260922, magzp: float | None = 17.0,
-                vanished: bool = False) -> dict[str, Path]:
+                vanished: bool = False, err: bool = False, gain_card: bool = False,
+                dq: np.ndarray | None = None) -> dict[str, Path]:
     """Write one synthetic epoch's input files under ``directory``.
 
     Parameters
@@ -151,6 +157,15 @@ def write_epoch(directory: Path, *, seed: int = 20260922, magzp: float | None = 
     vanished : bool
         Add :data:`VANISHED` to the reference image only, a source the
         negative difference image detects.
+    err : bool
+        Give the science file intake's ``ERR`` HDU (:data:`SCIENCE_ERR_DN`,
+        one pixel NaN) and ``GAINEFF`` and ``RDNOIEFF`` (:data:`GAIN_EFF`,
+        :data:`READ_NOISE_EFF`) in its primary header.
+    gain_card : bool
+        Give the science file's primary and SCI headers a ``GAIN`` and an
+        ``RDNOISE`` card, which the stage must remove.
+    dq : numpy.ndarray or None
+        Give the science file intake's ``DQ`` HDU, these uint32 pixel flags.
 
     Returns
     -------
@@ -172,8 +187,19 @@ def write_epoch(directory: Path, *, seed: int = 20260922, magzp: float | None = 
     sci_header["ZPTMAG"] = ZPTMAG
     sci_header["SCA_NUM"] = 7
     sci_header["FILTER"] = "F184"
-    raw = fits.HDUList([fits.PrimaryHDU(), fits.ImageHDU(data=sci.astype(np.float32),
-                                                         header=sci_header)])
+    primary = fits.PrimaryHDU()
+    hdus = [primary, fits.ImageHDU(data=sci.astype(np.float32), header=sci_header)]
+    if gain_card:
+        for hdu in hdus:
+            hdu.header["GAIN"], hdu.header["RDNOISE"] = 2.0, 9.4
+    if err:
+        primary.header["GAINEFF"], primary.header["RDNOIEFF"] = GAIN_EFF, READ_NOISE_EFF
+        err_dn = np.full((NAXIS, NAXIS), SCIENCE_ERR_DN, dtype=np.float32)
+        err_dn[10, 20] = np.nan
+        hdus.append(fits.ImageHDU(data=err_dn, name="ERR"))
+    if dq is not None:
+        hdus.append(fits.ImageHDU(data=np.asarray(dq, dtype=np.uint32), name="DQ"))
+    raw = fits.HDUList(hdus)
     raw.writeto(paths["science"].with_suffix(""))
     paths["science"].write_bytes(gzip.compress(paths["science"].with_suffix("").read_bytes(), mtime=0))
     paths["science"].with_suffix("").unlink()
@@ -330,12 +356,22 @@ class FakeToolRunner:
         detection = images[0]
         data, _ = _read(cwd / detection)
         params = _params(_option(args, "-PARAMETERS_NAME"))
+        # As SExtractor: IMAFLAGS_ISO asked for with no flag image exits 1 ("cannot open flag.fits").
+        flags = None
+        if "-FLAG_IMAGE" in args:
+            flags = fits.getdata(cwd / _option(args, "-FLAG_IMAGE")).astype(np.int32).view(np.uint32)
+        elif "IMAFLAGS_ISO" in params:
+            raise ToolFailed("sex", 1, "cannot open flag.fits")
         # SExtractor's ASCII_HEAD: a vector (FLUX_APER(1) ... FLUX_APER(6)) has one header
         # line, at its first element, under its bare name.
         lines = [f"#{i + 1:4d} {p.split('(')[0]}\n" for i, p in enumerate(params)
                  if "(" not in p or p.endswith("(1)")]
         for x, y, flux in _peaks(data):
-            lines.append(" ".join(_catalog_row(p, x, y, flux) for p in params) + "\n")
+            # The isophote is the peak pixel alone: its flag is IMAFLAGS_ISO.
+            flag = int(flags[y, x]) if flags is not None else 0
+            lines.append(" ".join(str(flag) if p == "IMAFLAGS_ISO" else str(int(flag != 0))
+                                  if p == "NIMAFLAGS_ISO" else _catalog_row(p, x, y, flux)
+                                  for p in params) + "\n")
         (cwd / _option(args, "-CATALOG_NAME")).write_text("".join(lines))
 
     def _swarp(self, args, cwd: Path) -> None:
@@ -409,11 +445,17 @@ class FakePsfCatalog:
 class FakeReferencePsf:
     """Stands in for ``refpsf.measure``: a 61 x 61 Gaussian of ``sigma``, ``stars`` too few, or ``error``.
 
+    ``centroid`` is the measured stamp's centroid off its central pixel, as reported.
+
     Records each call's image shape, usable count and science PSF shape.
     """
 
-    sigma: float = 1.1
+    #: Run 17's widening over the fixture's science PSF (sigma 1.184): ratio 1.157, as 1.100 / 0.952.
+    sigma: float = 1.37
     stars: int = 40
+    centroid: tuple[float, float] = (0.0, 0.0)
+    #: The chosen stars' positions, ``(x, y)`` rows; none by default, so nothing downstream measures stars.
+    stars_xy: np.ndarray = field(default_factory=lambda: np.empty((0, 2)))
     calls: list[dict[str, Any]] = field(default_factory=list)
     #: Raised by every call when set: a measurement error other than too few stars.
     error: Exception | None = None
@@ -427,8 +469,8 @@ class FakeReferencePsf:
             raise TooFewStars(self.stars)
         stamp = _gaussian(61, 30, 30, self.sigma)
         return ReferencePsf(stamp=stamp / stamp.sum(), stars=self.stars, detections=2 * self.stars,
-                            passed_cuts=self.stars, sigma_px=self.sigma, centroid_px=(0.0, 0.0),
-                            star_sigma_px=self.sigma)
+                            passed_cuts=self.stars, sigma_px=self.sigma, centroid_px=self.centroid,
+                            star_sigma_px=self.sigma, stars_xy=self.stars_xy)
 
 
 def _write_psfcat_parquet(path: Path, peaks) -> None:

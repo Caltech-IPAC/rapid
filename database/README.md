@@ -103,7 +103,10 @@ the pipeline imports.
   recreated with them), then `2026-12-07-xsources-xfit.sql` (`xfit` and
   `yfit`, the PSF fit's centroid, added to `xsources` and every child,
   `awinworld` and `bwinworld` dropped from both, and `xsources_official`
-  recreated), then `2026-12-09-job-inputs-product-index.sql` (the index
+  recreated), then `2026-12-08-diffimmeta-refpsf.sql` (ten nullable
+  columns of the resampled reference's PSF measurement on `diffimmeta`,
+  and `diffimmeta_official` recreated with them), then
+  `2026-12-09-job-inputs-product-index.sql` (the index
   `job_inputs (job, kind, product)`, built with a SHARE lock that holds
   every write to `job_inputs` until it commits, and `job_inputs_job_idx
   (job, kind)`, its prefix, dropped under a brief ACCESS EXCLUSIVE lock, so
@@ -125,6 +128,9 @@ the pipeline imports.
   the image, its job definition and the calibration inputs a label binds,
   and the table `admissions`, the duty `products`' record of each admitted
   arrival's state and times; it only adds, and is applied to `dev` alone so far),
+  then `2026-12-21-l2files-effective-gain.sql` (`gain_eff` and
+  `read_noise_eff`, two nullable columns on `l2files`, which intake writes;
+  existing rows stay null; it only adds),
   then `2026-12-24-alert-sends.sql` (the column `processing_versions.topic`,
   where a version label's alerts go, and the table `alert_sends`, the record
   that keeps an image's alerts to one send a topic; it only adds, is safe under

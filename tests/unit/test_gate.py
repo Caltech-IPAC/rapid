@@ -1,16 +1,19 @@
 """The quality gate: a difference's ``infobitssci`` graded, and the packet set judged on it.
 
-Contracts (decision-infobitssci-gate): ``grade`` sets bits 6 to 17, each
+Contracts (decision-infobitssci-gate, decision-infobitssci-refpsf-bits):
+``grade`` sets bits 6 to 21, each
 when its number is beyond its ``[gate]`` threshold and sent just inside it,
 none for a number the job could not compute, never bits 0 to 5; bits 13 to
 17 are the five checks the gate made before, so the shipped mask holds
-exactly them, every bound applying from a run's first epoch and reading no
+exactly them and not 18 to 21, the resampled reference's PSF, every bound applying from a run's first epoch and reading no
 other job (decision-gate-xsources-fraction); ``judge`` holds a set when
 ``infobitssci & fatal_infobitssci_bit_mask`` is nonzero and names each fatal
 bit, a run's own mask moving the answer; a retired key in an older run body
 is ignored; the defaults are the shipped ``[gate]`` table's; ``decide``
 reads the set's difference job through its ``sources`` input and that job's
-``diffimages.infobitssci`` alone.
+``diffimages.infobitssci`` alone; the header cards are ``cdf/infobitssci.txt``'s,
+each key its threshold, the file held line for line to ``INFOBITSSCI_BITS``, and a
+line whose value is not ``2**nn`` or that names no ``[gate]`` key is refused.
 """
 
 from __future__ import annotations
@@ -23,12 +26,15 @@ import pytest
 from rapidpipe.foundation import gate
 from rapidpipe.products.diffimage import INFOBITSSCI_BITS, infobitssci_cards
 
-SHIPPED = Path(__file__).resolve().parents[2] / "rapidpipe" / "settings" / "foundation-thin.toml"
+ROOT = Path(__file__).resolve().parents[2]
+SHIPPED = ROOT / "rapidpipe" / "settings" / "foundation-thin.toml"
+DEFINITIONS = ROOT / "cdf" / "infobitssci.txt"
 HEALTHY = {"sciimage_gmedian": 0.4, "sciimage_gdatascale": 0.05, "sciimage_percentpixsat": 0.1,
            "sciimage_fwhm": 0.3, "sciimage_maglim": 25.0, "sfft_n_pos_sxcat_sources": 4000,
            "refpsf_failed": False, "usable_fraction": 0.9994, "registration_px": 0.123,
            "n_xsources_read_positive": 400.0, "n_xsources_snr_gt20": 19.0,
-           "core_fraction": 0.006, "ring_fraction": -0.002}
+           "core_fraction": 0.006, "ring_fraction": -0.002, "refpsf_stars": 40,
+           "ref_sci_added_variance_px2": 0.30, "psf_centroid_offset_radial_px": 0.012}
 
 
 @pytest.mark.parametrize("bit, metric, inside, beyond", [
@@ -44,6 +50,10 @@ HEALTHY = {"sciimage_gmedian": 0.4, "sciimage_gdatascale": 0.05, "sciimage_perce
     (15, "n_xsources_snr_gt20", 128.0, 129.0),       # 0.32 of the 400 rows read
     (16, "core_fraction", -0.025, -0.0251),
     (17, "ring_fraction", 0.015, 0.0151),
+    (18, "refpsf_stars", 20, 19),
+    (19, "ref_sci_added_variance_px2", 0.15, 0.1499),          # LANCZOS3 on run 17's mosaic: 0.13
+    (20, "ref_sci_added_variance_px2", 0.50, 0.5001),
+    (21, "psf_centroid_offset_radial_px", 0.05, 0.0501),
 ])
 def test_each_bit_is_clear_inside_its_threshold_and_set_beyond(bit, metric, inside, beyond):
     assert gate.grade({**HEALTHY, metric: inside}) == 0
@@ -66,12 +76,14 @@ def test_a_number_the_job_could_not_compute_sets_no_bit():
     assert gate.grade({"n_xsources_read_positive": 500.0}) == 0
 
 
-def test_grade_sets_only_bits_6_to_17_and_the_shipped_mask_is_bits_13_to_17():
+def test_grade_sets_only_bits_6_to_21_and_the_shipped_mask_is_bits_13_to_17():
     worst = {**HEALTHY, "sciimage_gmedian": 9.0, "sciimage_gdatascale": 9.0, "sciimage_percentpixsat": 90.0,
              "sciimage_fwhm": 9.0, "sciimage_maglim": 10.0, "sfft_n_pos_sxcat_sources": 1,
              "refpsf_failed": True, "usable_fraction": 0.1, "registration_px": 2.0,
-             "n_xsources_snr_gt20": 400.0, "core_fraction": 0.5, "ring_fraction": 0.5}
-    assert gate.grade(worst) == sum(1 << bit for bit in range(6, 18))
+             "n_xsources_snr_gt20": 400.0, "core_fraction": 0.5, "ring_fraction": 0.5,
+             "refpsf_stars": 3, "ref_sci_added_variance_px2": 0.0, "psf_centroid_offset_radial_px": 1.0}
+    assert gate.grade(worst) == sum(1 << bit for bit in range(6, 20)) | 1 << 21     # 19 or 20, not both
+    assert gate.grade({**worst, "ref_sci_added_variance_px2": 0.9}) == sum(1 << bit for bit in range(6, 22)) - (1 << 19)
     assert gate.DEFAULTS["fatal_infobitssci_bit_mask"] == 253952 == sum(1 << bit for bit in range(13, 18))
 
 
@@ -101,12 +113,43 @@ def test_the_defaults_are_the_shipped_gate_table():
 
 def test_every_threshold_a_bit_names_is_a_gate_key_and_its_card_fits():
     assert {key for _, key in INFOBITSSCI_BITS.values() if key} <= set(gate.DEFAULTS)
-    cards = infobitssci_cards(gate.DEFAULTS)
-    assert [c[0] for c in cards] == [f"BIT{bit:02d}VAL" for bit in range(18)]
+    cards = infobitssci_cards(DEFINITIONS, gate.DEFAULTS)
+    assert [c[0] for c in cards] == [f"BIT{bit:02d}VAL" for bit in range(22)]
     assert cards[6] == ("BIT06VAL", 64, "SCIIMG GMEDIAN > 1 DN/S")
     assert cards[14] == ("BIT14VAL", 16384, "SFFTDIFFIMG REGISTRATION OFFSET > 0.25 pix")
     assert cards[1][2] == "ZOGY NEG SXCATALOG NOT MADE"
+    assert cards[18:] == [("BIT18VAL", 262144, "RESAMP REFIMG PSF NSTARS < 20"),
+                          ("BIT19VAL", 524288, "RESAMP REFIMG PSF ADDED VARIANCE < 0.15 pix^2"),
+                          ("BIT20VAL", 1048576, "RESAMP REFIMG PSF ADDED VARIANCE > 0.5 pix^2"),
+                          ("BIT21VAL", 2097152, "RADIAL OFFSET REF-VS-SCI PSFS > 0.05")]
     assert all(10 + 20 + 3 + len(comment) <= 80 for _, _, comment in cards)
+
+
+
+def test_the_cdf_definitions_file_lists_every_bit_with_its_gate_key():
+    lines = DEFINITIONS.read_text().splitlines()
+    assert len(lines) == 32
+    for bit, line in enumerate(lines):
+        text, key = INFOBITSSCI_BITS.get(bit, ("RESERVED FOR FUTURE USE", None))
+        assert line == f"BIT{bit:02d}   = {2**bit:20d} / {text.replace('{}', key) if key else text}"
+
+
+@pytest.mark.parametrize("line, problem", [
+    ("BIT06   =                    6 / SCIIMG GMEDIAN > sciimage_gmedian_max DN/S", "not BITnn = 2**nn"),
+    ("BIT06   =                   64 / SCIIMG GMEDIAN > gmedian_ceiling DN/S", "'gmedian_ceiling' is not a [gate] key"),
+])
+def test_a_definitions_line_with_another_value_or_an_unknown_key_is_refused(tmp_path, line, problem):
+    definitions = tmp_path / "infobitssci.txt"
+    definitions.write_text(line + "\nBIT22   =              4194304 / RESERVED FOR FUTURE USE\n")
+    with pytest.raises(ValueError, match=problem.replace("[", r"\[").replace("*", r"\*")):
+        infobitssci_cards(definitions, gate.DEFAULTS)
+
+
+def test_the_cards_follow_the_file_not_the_code_table(tmp_path):
+    definitions = tmp_path / "infobitssci.txt"
+    definitions.write_text("BIT14   =                16384 / REGISTRATION > registration_max_px PIX\n\n")
+    assert infobitssci_cards(definitions, {"registration_max_px": 0.3}) == [
+        ("BIT14VAL", 16384, "REGISTRATION > 0.3 PIX")]
 
 
 class Cursor:

@@ -90,7 +90,7 @@ def test_mjd_to_jd():
 
 
 def _frame(path: Path, data: np.ndarray, *, exptime=140.0, zptmag=26.84, mjd=61679.086,
-           filt="W146", gz=True, pixel_scale=0.11) -> str:
+           filt="W146", gz=True, pixel_scale=0.11, err=None) -> str:
     sci = fits.ImageHDU(data=data, name="SCI")
     sci.header["CTYPE1"], sci.header["CTYPE2"] = "RA---TAN", "DEC--TAN"
     sci.header["CRVAL1"], sci.header["CRVAL2"] = 150.0, 2.0
@@ -101,7 +101,8 @@ def _frame(path: Path, data: np.ndarray, *, exptime=140.0, zptmag=26.84, mjd=616
     sci.header["MJD-OBS"] = mjd
     sci.header["FILTER"] = filt
     raw = path.with_suffix("") if gz else path
-    fits.HDUList([fits.PrimaryHDU(), sci]).writeto(raw)
+    hdus = [fits.PrimaryHDU(), sci] + ([fits.ImageHDU(data=err, name="ERR")] if err is not None else [])
+    fits.HDUList(hdus).writeto(raw)
     if gz:
         path.write_bytes(gzip.compress(raw.read_bytes()))
         raw.unlink()
@@ -114,7 +115,7 @@ def _area_factor(path: Path) -> float:
     return ((0.11 / 3600.0) * (0.11 / 3600.0)) / abs(hdr["CD1_1"] * hdr["CD2_2"] - hdr["CD1_2"] * hdr["CD2_1"])
 
 
-def test_reformat_frame_matches_devs_formulas(tmp_path):
+def test_reformat_frame_matches_devs_formulas_with_the_read_noise_in_electrons(tmp_path):
     rng = np.random.default_rng(1)
     data = rng.normal(1000.0, 50.0, size=(16, 12)).astype(np.float32)
     data[3, 4] = -200.0  # a negative pixel: dev takes |data_norm|
@@ -129,13 +130,15 @@ def test_reformat_frame_matches_devs_formulas(tmp_path):
     scale = 10 ** (0.4 * (zp - zptmag)) * area_factor
     norm = np.array(data) / exptime
     expected = norm * scale
-    expected_unc = (np.sqrt(np.abs(norm) * exptime / gain + rn ** 2) / exptime) * scale
+    # The read noise in electrons, its variance over gain**2 in DN**2 (dev's difference stage, d5ea8844).
+    expected_unc = (np.sqrt(np.abs(norm) * exptime / gain + rn ** 2 / gain ** 2) / exptime) * scale
 
     assert result.reformatted == "frame_a_reformatted.fits"
     assert result.reformatted_unc == "frame_a_reformatted_unc.fits"
     assert result.flux_scale_factor == scale
     assert result.zprefimg == zp and result.exptime == exptime
     assert result.jd == 61679.086 + 2400000.5
+    assert result.uncertainty_source == "model"  # no ERR HDU
     with fits.open(tmp_path / result.reformatted, checksum=True) as hdul:
         assert len(hdul) == 1
         assert hdul[0].header["BUNIT"] == "DN/s"
@@ -147,6 +150,29 @@ def test_reformat_frame_matches_devs_formulas(tmp_path):
     # The delivered and unzipped files are gone, as dev removes them.
     assert not (tmp_path / "frame_a.fits").exists()
     assert not (tmp_path / "frame_a.fits.gz").exists()
+
+
+def test_reformat_frame_takes_the_uncertainty_from_err_when_the_file_has_one(tmp_path):
+    """Decision reference-err-uncertainty: ERR (DN) over EXPTIME, times the frame's scale, NaN kept."""
+    rng = np.random.default_rng(2)
+    data = rng.normal(1000.0, 50.0, size=(16, 12)).astype(np.float32)
+    err = rng.uniform(5.0, 40.0, size=data.shape).astype(np.float32)
+    data[5, 6] = err[5, 6] = np.nan  # a pixel intake masked
+    name = _frame(tmp_path / "frame_e.fits.gz", data, err=err)
+
+    result = prep.reformat_frame(tmp_path, name, AWAICGEN, 2.0, 9.4)
+
+    expected_unc = (err / 140.0) * result.flux_scale_factor
+    assert result.uncertainty_source == "err"
+    with fits.open(tmp_path / result.reformatted_unc, checksum=True) as hdul:
+        assert len(hdul) == 1
+        assert hdul[0].header["BUNIT"] == "DN/s"
+        np.testing.assert_array_equal(hdul[0].data, expected_unc)
+        assert np.isnan(hdul[0].data[5, 6])
+        assert np.count_nonzero(np.isnan(hdul[0].data)) == 1
+    # Neither the gain nor the read noise enters: other values give the same image.
+    other = prep.reformat_frame(tmp_path, _frame(tmp_path / "frame_f.fits.gz", data, err=err), AWAICGEN, 1.0, 20.0)
+    np.testing.assert_array_equal(fits.getdata(tmp_path / other.reformatted_unc), expected_unc)
 
 
 def test_reformat_frame_takes_an_unzipped_frame(tmp_path):
@@ -427,3 +453,21 @@ def test_stamp_writes_devs_keywords_without_fid_plus_the_foundations(tmp_path):
     assert (hdr["BIT04"], hdr["BIT08"]) == (4, 8)
     assert hdr["ZPSOURCE"] == "header"
     assert "CHECKSUM" in hdr and "DATASUM" in hdr
+
+
+def test_no_gain_or_gaineff_reaches_a_reformatted_frame_and_no_gain_the_stamped_reference(tmp_path):
+    name = _frame(tmp_path / "frame_g.fits", np.ones((4, 4), dtype=np.float32), gz=False)
+    with fits.open(tmp_path / name, mode="update") as hdul:
+        hdul[1].header["GAIN"], hdul[1].header["RDNOISE"] = 2.0, 9.4
+        hdul[1].header["GAINEFF"], hdul[1].header["RDNOIEFF"] = 1.7, 4.6
+    result = prep.reformat_frame(tmp_path, name, AWAICGEN, 2.0, 9.4)
+    for output in (result.reformatted, result.reformatted_unc):
+        hdr = fits.getheader(tmp_path / output, 0)
+        assert not {"GAIN", "RDNOISE", "GAINEFF", "RDNOIEFF"} & set(hdr) and hdr["EXPTIME"] == 140.0
+
+    path = tmp_path / "image.fits"
+    fits.PrimaryHDU(np.ones((3, 4)), fits.Header({"GAIN": 0.0, "RDNOISE": 9.4})).writeto(path)
+    header.add_keywords_to_reference_image_header(path, _values())
+    with fits.open(path, checksum=True) as hdul:
+        assert "GAIN" not in hdul[0].header and "RDNOISE" not in hdul[0].header
+        assert hdul[0].verify_checksum() == 1

@@ -56,8 +56,10 @@ class Source:
     mjdobs: float
     ra: float
     dec: float
-    xfit: float
-    yfit: float
+    # the detection's position, zero-based pixels on the difference image: an xsource's SExtractor
+    # XWIN_IMAGE, YWIN_IMAGE less one, the position its ra, dec give (alert x, y)
+    x: float
+    y: float
     band: str
     aid: int | None = None        # associated object; set once known
     # the source set's job (an xsource row's ``job``, read as ``source_job``): with ``sid`` the
@@ -95,16 +97,37 @@ class Source:
     # over BWIN_IMAGE); 1 is round. None for a source without them
     elongation: float | None = None
     peak: float | None = None
-    # aperture flux and its error (new, not dev's: an xsource's FLUX_APER_1
-    # and FLUXERR_APER_1, rapid_docs decision-packets-from-xsources; None for a source)
+    # SExtractor's 3 px aperture flux and its error, stored (an xsource's FLUX_APER_1 and
+    # FLUXERR_APER_1, rapid_docs decision-packets-from-xsources): ranks a trigger with no PSF
+    # fit under [packet] max_alerts; not sent (decision-trigger-forced-photometry)
+    xapflux: float | None = None
+    xapfluxerr: float | None = None
+    # The trigger's forced photometry at (x, y), measured by the packet stage and stored
+    # nowhere, so None on every other detection (rapid_docs decision-trigger-forced-photometry).
+    # TODO (rapid_docs open question): store it, so prvDiaSources carry it too.
+    # apflux on the positive difference image, signed sci - ref; the rest on the science and
+    # the gain-matched reference images. Aperture fluxes are aperture-corrected.
     apflux: float | None = None
     apfluxerr: float | None = None
+    ap_flags: int | None = None
+    science_flux: float | None = None
+    science_fluxerr: float | None = None
+    science_psf_flags: int | None = None
+    science_apflux: float | None = None
+    science_apfluxerr: float | None = None
+    science_ap_flags: int | None = None
+    ref_flux: float | None = None
+    ref_fluxerr: float | None = None
+    ref_psf_flags: int | None = None
+    ref_apflux: float | None = None
+    ref_apfluxerr: float | None = None
+    ref_ap_flags: int | None = None
     exptime: float | None = None
     # its image's stored mid-time, l2files.mjdmid (decision-exposure-midpoint); None: not stored
     mjdmid: float | None = None
     # the nJy calibration (new, not dev's; rapid_docs decision-fluxes-in-njy): the image's AB
     # zero point and its pixel area map's CRDS name, read from its l2files row, and the map's
-    # value at (xfit, yfit), set when the fluxes are calibrated; None where there is none
+    # value at (x, y), set when the fluxes are calibrated; None where there is none
     zptmag: float | None = None
     pixel_area_map: str | None = None
     pixel_area_factor: float | None = None
@@ -139,11 +162,18 @@ class Source:
     rb_version: str | None = None
 
     # fields filled after construction (association, assembly stamping,
-    # KONA, the nJy calibration, the reference's dates) or, as source_job, read
-    # under another name than the column's; a strict read does not require them
+    # KONA, the nJy calibration, the reference's dates, the trigger's forced
+    # photometry) or, as source_job, read under another name than the column's;
+    # a strict read does not require them
+    TRIGGER_PHOTOMETRY = frozenset({
+        "apflux", "apfluxerr", "ap_flags",
+        "science_flux", "science_fluxerr", "science_psf_flags",
+        "science_apflux", "science_apfluxerr", "science_ap_flags",
+        "ref_flux", "ref_fluxerr", "ref_psf_flags",
+        "ref_apflux", "ref_apfluxerr", "ref_ap_flags"})
     FILLED_LATER = frozenset({"aid", "source_job", "time_proc", "is_ss_candidate",
                               "rb_threshold", "rb_version", "pixel_area_factor",
-                              "first_ref_mjd", "last_ref_mjd"})
+                              "first_ref_mjd", "last_ref_mjd"}) | TRIGGER_PHOTOMETRY
 
     @property
     def snr(self) -> float | None:

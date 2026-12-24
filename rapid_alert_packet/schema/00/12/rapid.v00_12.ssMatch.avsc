@@ -1,0 +1,57 @@
+{
+    "namespace": "rapid.v00_12",
+    "name": "ssMatch",
+    "doc": "Known solar system object predicted near the triggering source",
+    "version": "00.12",
+    "type": "record",
+    "fields": [
+        {
+            "name": "designation",
+            "type": "string",
+            "doc": "MPC designation of the solar system object"
+        },
+        {
+            "name": "ra",
+            "type": "double",
+            "doc": "Predicted right ascension of the object at midpointMjd; ICRS [deg]"
+        },
+        {
+            "name": "dec",
+            "type": "double",
+            "doc": "Predicted declination of the object at midpointMjd; ICRS [deg]"
+        },
+        {
+            "name": "sep",
+            "type": "float",
+            "doc": "Angular separation from the triggering source position [arcsec]"
+        },
+        {
+            "name": "pa",
+            "type": "float",
+            "doc": "Position angle from the triggering source to the object, East of North [deg]"
+        },
+        {
+            "name": "predVMag",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Predicted V-band magnitude from MPC H/G (null=no catalogued H) [mag]"
+        },
+        {
+            "name": "normSep",
+            "type": "float",
+            "doc": "Separation in units of the orbit-uncertainty match ellipse (<=1 inside)"
+        },
+        {
+            "name": "sigmaAlong",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "1-sigma orbit position uncertainty along the object's motion (null=no catalogued uncertainty) [arcsec]"
+        }
+    ]
+}
