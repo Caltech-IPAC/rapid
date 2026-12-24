@@ -86,8 +86,7 @@ One pass
 4. Record each admitted image's state (:func:`states`): ``admitted`` (no job yet), ``working``
    (a job of its chain in work, or its next job not yet submitted), ``waiting`` (no reference for
    its field and filter, with the reason: not yet planned, in work, held by the planner, or
-   refused for its coverage, the job and its count of frames named), ``finished`` (its packet set made: published, sent or held, since ``dev`` sends
-   nothing) with ``finished_at``, the packet job's end, or ``failed`` with the refusal of its own job or
+   refused for its coverage, the job and its count of frames named), ``finished`` (its packet set made: published, sent or held) with ``finished_at``, the packet job's end, or ``failed`` with the refusal of its own job or
    of its field's reference (one failed for any cause but coverage, which no later frame cures). A
    row is written only when its state, reason or end changed.
 
@@ -577,6 +576,8 @@ def run(record: Any, planner: Any, settings: dict, dry: bool, now: datetime.date
     """One pass against ``record`` (the record's tables: :class:`Record`, or a test's stand-in) and
     ``planner`` (the pipeline: :class:`Pipeline`, or a test's): see the module's text."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
+    load = settings.get("load_case")
+    name = load["name"] if load else None
     version = record.current()
     if version is None:
         try:
@@ -584,16 +585,13 @@ def run(record: Any, planner: Any, settings: dict, dry: bool, now: datetime.date
         except Awaited as missing:
             awaits = missing.inputs
         if awaits or dry:
-            load = settings.get("load_case")
-            rows = record.eligible(settings["label"], (load["name"] if load else None, False))
+            rows = record.eligible(settings["label"], (name, False))
             return {"label": None, **({"awaits": awaits} if awaits else {"would_make": settings["label"]}), **figures(rows, now)}
         version = record.make_current(made)
     label = version["label"]
-    load = settings.get("load_case")
-    name = load["name"] if load else None
     refused: list[dict] = []             # the resubmissions Batch refused in this pass, every lane's
     did: dict[str, Any] = {"label": label, "run": version["run"],
-                           **_lane(record, planner, version, label, (name, False), settings, dry, now, refused=refused)}
+                           **_lane(record, planner, version, label, (name, False), settings, dry, now, refused)}
     did["sends"] = planner.sends(version)
     candidate = record.candidate()
     out = _shared(planner, load, version, candidate)
@@ -613,8 +611,8 @@ def run(record: Any, planner: Any, settings: dict, dry: bool, now: datetime.date
             did["candidate"]["stopped"] = str(candidate["stopped"])
         elif approved_only(record.eligible(candidate["label"], (name, False)), candidate["label"]):
             did["candidate"].update(worked("candidate", _lane(
-                record, planner, candidate, candidate["label"], (name, False), load or settings, dry, now, whole=True,
-                busy=busy("candidate"), approved=True, refused=refused)))
+                record, planner, candidate, candidate["label"], (name, False), load or settings, dry, now, refused,
+                whole=True, busy=busy("candidate"), approved=True)))
         if load:
             did["candidate"]["load_case"] = load_case(record, planner, candidate, load, dry, now,
                                                       busy("candidate/load_case"), refused)
@@ -654,7 +652,7 @@ def unreadable(record: Any, version: dict, rows: list[dict], stems: list[str]) -
 
 
 def load_case(record: Any, planner: Any, version: dict, load: dict, dry: bool, now: datetime.datetime,
-              busy: int = 0, refused: list[dict] | None = None) -> dict:
+              busy: int, refused: list[dict]) -> dict:
     """The load case's work in a pass at ``version``'s label, ``busy`` of its ceiling taken by the
     other lanes under it (:func:`_shared`), ``refused`` the pass's (:func:`_lane`): see the module's
     text, "The load case" and "The candidate"."""
@@ -671,13 +669,13 @@ def load_case(record: Any, planner: Any, version: dict, load: dict, dry: bool, n
         return {**out, "stopped": str(lane["stopped"]), **figures(rows, now)}
     waiting = any(not r.get("admitted_at") for r in rows)
     out["supply"] = (planner.unsettled(load, record.unrecorded) if waiting else None) or "settled"
-    return {**out, **_lane(record, planner, lane, key, (load["name"], True), load, dry, now,
-                           admit=out["supply"] == "settled", whole=True, busy=busy, refused=refused)}
+    return {**out, **_lane(record, planner, lane, key, (load["name"], True), load, dry, now, refused,
+                           admit=out["supply"] == "settled", whole=True, busy=busy)}
 
 
 def _lane(record: Any, planner: Any, version: dict, key: str, rules: tuple, bounds: dict, dry: bool,
-          now: datetime.datetime, admit: bool = True, whole: bool = False, busy: int = 0, approved: bool = False,
-          refused: list[dict] | None = None) -> dict:
+          now: datetime.datetime, refused: list[dict], admit: bool = True, whole: bool = False, busy: int = 0,
+          approved: bool = False) -> dict:
     """Admit, submit and record one lane of a pass: the arrivals ``record.eligible(key, rules)``
     gives, admitted under ``key`` at ``version``'s run within ``bounds`` (``admit_per_pass``,
     ``max_outstanding``, ``busy`` of it taken elsewhere); nothing admitted unless ``admit``, and only
@@ -687,7 +685,6 @@ def _lane(record: Any, planner: Any, version: dict, key: str, rules: tuple, boun
     the pass's list of resubmissions Batch refused, the earlier lanes' in it and this lane's added:
     after the first no lane resubmits anything more ("A failed job")."""
     did: dict[str, Any] = {}
-    refused = [] if refused is None else refused
     before = len(refused)
     recovered = planner.recover(version, dry)
     if recovered:
@@ -887,7 +884,7 @@ class Record:
         ``old`` and make ``new`` current, its alerts going to ``topic`` (None: nowhere), in one
         transaction: all of it or none. How many choices were carried."""
         try:
-            carried = self.carry(old, new, commit=False)
+            carried = self.carry(old, new)
         except BaseException:
             self.conn.rollback()
             raise
@@ -930,20 +927,17 @@ class Record:
         return {r["file_set"]: r["delivered"] for r in self._rows(
             f"SELECT file_set, delivered FROM arrivals a WHERE %s = ANY (approved_for) AND {HELD_LATER}", (label,))}
 
-    def carry(self, old: str, new: str, commit: bool = True) -> int:
+    def carry(self, old: str, new: str) -> int:
         """Give ``new`` the choices of ``old``: its name written into the ``approved_for`` of each held
         later delivery (:data:`HELD_LATER`) approved for ``old`` whose file set has none approved for
-        ``new``; how many. Run again, it writes nothing. Without ``commit`` it is left in the
-        caller's transaction (:meth:`move`)."""
+        ``new``; how many. Run again, it writes nothing. It is left in the caller's transaction
+        (:meth:`move`)."""
         with self.conn.cursor() as cur:
             cur.execute("UPDATE arrivals a SET approved_for = array_append(a.approved_for, %(new)s)"
                         f" WHERE %(old)s = ANY (a.approved_for) AND {HELD_LATER} AND NOT EXISTS (SELECT 1"
                         " FROM arrivals b WHERE b.file_set = a.file_set AND %(new)s = ANY (b.approved_for))",
                         {"old": old, "new": new})
-            written = cur.rowcount
-        if commit:
-            self.conn.commit()
-        return written
+            return cur.rowcount
 
     def several_kept(self, file_sets: list[str]) -> set[str]:
         """Of ``file_sets``, those with more than one kept copy."""
@@ -1033,9 +1027,14 @@ class Pipeline:
     """The pipeline as the pass uses it: :func:`rapidpipe.foundation.loop.run_pass` on Batch, the
     run's jobs and products as the planner's snapshot reads them, and the dataset's imports."""
 
-    def __init__(self, connect: Callable[[], Any], store: Store, env: str, batch: Any = None):
+    def __init__(self, connect: Callable[[], Any], store: Store, env: str, batch: Any = None, settings: dict | None = None):
         self.connect, self.store, self.env = connect, store, env
-        self._batch = batch
+        self._batch, self._settings = batch, settings
+
+    @property
+    def settings(self) -> dict:
+        """The duty's settings: those given (a pass's or a command's, read once), else the shipped file's."""
+        return load_settings() if self._settings is None else self._settings
 
     @property
     def batch(self) -> Any:
@@ -1124,7 +1123,7 @@ class Pipeline:
             revision, body, record = self._body(conn, version["run"])
             before = body
             if image:
-                definition, digest, revision = self._definition(load_settings(), None if image == "production" else image)
+                definition, digest, revision = self._definition(self.settings, None if image == "production" else image)
                 kept = _kept_copy(revision) or self._noted(conn, digest)
                 if (body.get("intake") or {}).get("reader") in KEPT_READERS:      # the reader is the image's
                     body, record = _with_reader(body, record, kept)
@@ -1137,7 +1136,7 @@ class Pipeline:
                                  " a candidate of it needs a newer --image")
             if sets:
                 body, record = _override(body, record, sets, revision, f"{digest[:19]} ({definition}, revision {revision[:12]})")
-            body, record = self._bind(load_settings(), body, record, was)
+            body, record = self._bind(self.settings, body, record, was)
             differs += _differences(before, body)
             why = f"{why} (a copy of {version['label']}, run {version['run']}; differs in: {'; '.join(differs) or 'nothing'})"
             if not dry:
@@ -1200,7 +1199,7 @@ class Pipeline:
         with self.connect() as conn:
             return catalogue.Versions(conn).read(), fetch.Record(conn).read()
 
-    def recover(self, version: dict, dry: bool, settings: dict | None = None) -> dict[str, list[int]]:
+    def recover(self, version: dict, dry: bool) -> dict[str, list[int]]:
         """The run's jobs with no Batch job id that have not ended, or that a container ended, each settled (only said, with ``dry``); see the
         module's text, "A pass that was cut off". The jobs by what was found: ``never_submitted``,
         ``found`` (Batch holds it: its id is recorded, and it is read as any job), ``unknown`` and
@@ -1229,7 +1228,7 @@ class Pipeline:
             elif age < LISTED[0]:
                 verdict = "too_new"
             else:
-                held, sure = self._find(version, job, stage, launched, settings)
+                held, sure = self._find(version, job, stage, launched)
                 if held:
                     verdict, batch_id, queue = "found", held["jobId"], held["jobQueue"].rsplit("/", 1)[-1]
                     submitted = datetime.datetime.fromtimestamp(held["createdAt"] / 1000, datetime.timezone.utc)
@@ -1257,13 +1256,12 @@ class Pipeline:
                 conn.commit()
         return did
 
-    def _find(self, version: dict, job: int, stage: str, launched: datetime.datetime,
-              settings: dict | None = None) -> tuple[dict | None, bool]:
+    def _find(self, version: dict, job: int, stage: str, launched: datetime.datetime) -> tuple[dict | None, bool]:
         """The Batch job of a row that names none (:func:`rapidpipe.launch.find`)."""
         from rapidpipe import launch
         given = launch.job_environment(version["settings"])
         spot = launch.spot(version["settings"])
-        queues = [self._name((settings or load_settings())["queue"]), *([spot["queue"]] if spot else [])]
+        queues = [self._name(self.settings["queue"]), *([spot["queue"]] if spot else [])]
         return launch.find(job, stage, launched, queues=queues, database=given.get("PGDATABASE"), client=self.batch)
 
     def job_rows(self, version: dict, ids: list[int]) -> list[dict]:
@@ -1305,10 +1303,7 @@ class Pipeline:
         """Of the planner's snapshot ``jobs``, the failed intakes of ``stems`` the pass's retry is still
         to submit (:func:`_retry`'s rule for them): each its stem's latest, failed for a passing cause,
         with no try beyond its first."""
-        from rapidpipe.foundation.loop import never_submitted
-        latest = {j["scope"]["file"]: j for j in sorted(jobs, key=lambda j: j["id"])
-                  if j["stage"] == "intake" and not never_submitted(j)}
-        asked = [j["id"] for stem, j in latest.items()
+        asked = [j["id"] for stem, j in _intakes(jobs).items()
                  if stem in stems and j["state"] == "failed" and PASSING.match(j.get("refusal") or "")]
         return {r["job"] for r in self.job_rows(version, asked) if r["tries"] < EXTRA_TRIES} if asked else set()
 
@@ -1319,7 +1314,7 @@ class Pipeline:
         failed again by ``launch.submit`` and its try spent."""
         from rapidpipe.foundation import attempts, loop
         from rapidpipe.foundation.local import failure_reason
-        settings = load_settings()
+        settings = self.settings
         root = self.outputs_root(settings, version)
         with self.connect() as conn:
             with conn.cursor() as cur:
@@ -1336,11 +1331,9 @@ class Pipeline:
 
     def awaiting_intake(self, version: dict, stems: list[str]) -> list[str]:
         """Of ``stems``, those with no intake job of the run yet or one in Batch; one never submitted is none."""
-        from rapidpipe.foundation.loop import never_submitted
         snap = self._snapshot(version)
-        latest = {j["scope"]["file"]: j["state"] for j in sorted(snap.jobs, key=lambda j: j["id"])
-                  if j["stage"] == "intake" and not never_submitted(j)}
-        return [s for s in stems if s not in snap.published_stems and latest.get(s) in (None, *PENDING)]
+        latest = _intakes(snap.jobs)
+        return [s for s in stems if s not in snap.published_stems and (s not in latest or latest[s]["state"] in PENDING)]
 
     def _definition(self, settings: dict, digest: str | None = None) -> tuple[str, str, str]:
         """``(name:revision, digest, source revision)``: the newest ACTIVE revision of the settings'
@@ -1443,12 +1436,12 @@ class Pipeline:
         with self.connect() as conn:
             return loop.snapshot(conn, version["run"])
 
-    def setup(self, version: dict, filters: list[str], dry: bool, settings: dict | None = None) -> list[str]:
+    def setup(self, version: dict, filters: list[str], dry: bool) -> list[str]:
         """What the dataset still awaits before anything is admitted; makes what is missing unless
         ``dry``, from the calibration inputs the label's run names (``ss`` alone from the settings)."""
         from rapidpipe.foundation import loop
         from rapidpipe.science.catalogs.readers import CATALOG_KINDS
-        settings = settings or load_settings()
+        settings = self.settings
         snap = self._snapshot(version)
         waits = []
         with self.connect() as conn, conn.cursor() as cur:   # the snapshot holds the planner's stages, not imports
@@ -1595,20 +1588,16 @@ class Pipeline:
             conn.commit()
         return n
 
-    def _selection(self, stems: list[str]) -> Any:
-        from rapidpipe.foundation import loop
-        return loop.Selection.parse(reader="kept", stems=stems)
-
     def submit(self, version: dict, stems: list[str], room: int, max_intake: int, dry: bool,
                own_bound: bool = False, sources: dict[str, str] | None = None,
-               owed: Callable[[list[dict]], set[int]] | None = None, settings: dict | None = None) -> dict:
+               owed: Callable[[list[dict]], set[int]] | None = None) -> dict:
         """The planner's pass over ``stems``, at most ``room`` submissions (in place of the run's
         per-pass limit with ``own_bound``, else under it), nothing rerun; its counts. An intake's scope
         names the copy ``sources`` gives for its stem. ``owed`` is ``loop.run_pass``'s: the failed
         jobs the pass will itself submit again, planned around as pending."""
         from rapidpipe.foundation import loop
-        settings = settings or load_settings()
-        selection = self._selection(stems)
+        settings = self.settings
+        selection = loop.Selection.parse(reader="kept", stems=stems)
         if dry:
             plan = loop.dry_run(self.connect, version["run"], selection, stems, max_intake,
                                 max_submissions=room, own_bound=own_bound, owed=owed)
@@ -1643,6 +1632,13 @@ class Pipeline:
         refused = sum(coverage_refused(j) for j in left)
         return {"official": len(snap.refs), "held": len(held), "refused": refused,
                 "failed": sum(j["state"] == "failed" or bool(j["state"] == "published" and j["refusal"]) for j in left) - refused}
+
+
+def _intakes(jobs: list[dict]) -> dict[str, dict]:
+    """Of a run's ``jobs``, each stem's latest intake; one never submitted (``loop.never_submitted``) is none."""
+    from rapidpipe.foundation.loop import never_submitted
+    return {j["scope"]["file"]: j for j in sorted(jobs, key=lambda j: j["id"])
+            if j["stage"] == "intake" and not never_submitted(j)}
 
 
 def _cut(counts: list[int], room: int) -> list[int]:
@@ -1938,38 +1934,31 @@ def _connections(store: Store) -> tuple[dict, Callable, "Pipeline"]:
     settings = load_settings()
 
     def pipeline():
-        return connect(application_name="rapidpipe-vpo-products")
-    planner = Pipeline(pipeline, store, environment())
-    planner.setup = _with(planner.setup, settings)          # the pass's settings, read once
-    planner.submit = _with(planner.submit, settings)
-    planner.recover = _with(planner.recover, settings)
-    return settings, pipeline, planner
+        return connect(application_name=WHO)
+    return settings, pipeline, Pipeline(pipeline, store, environment(), settings=settings)
+
+
+def _alone(store: Store, dry: bool, act: Callable[[Record, Pipeline, dict], dict]) -> dict | None:
+    """``act(record, planner, settings)`` as the one pass on the environment's record (:func:`only_pass`;
+    ``dry`` takes no lock), its answer as JSON holds it; None, nothing done, when another holds the lock."""
+    settings, pipeline, planner = _connections(store)
+    with contextlib.nullcontext(True) if dry else only_pass(pipeline) as mine:
+        if not mine:
+            return None
+        with pipeline() as conn:
+            return json.loads(json.dumps(act(Record(conn), planner, settings), default=str))
 
 
 def work(store: Store, dry: bool) -> dict:
     """One pass of the duty (the VPO's ``work``): see the module's text."""
-    settings, pipeline, planner = _connections(store)
-    with contextlib.nullcontext(True) if dry else only_pass(pipeline) as mine:
-        if not mine:
-            return {"nothing_done": "another products pass is running"}
-        with pipeline() as conn:
-            did = run(Record(conn), planner, settings, dry)
-            conn.rollback() if dry else conn.commit()
-    return json.loads(json.dumps(did, default=str))
+    did = _alone(store, dry, lambda record, planner, settings: run(record, planner, settings, dry))
+    return {"nothing_done": "another products pass is running"} if did is None else did
 
 
 def command(store: Store, dry: bool, act: Callable[[Record, Pipeline, dict], dict]) -> dict:
     """A person's command on the environment's record, ``act(record, planner, settings)``, never beside a pass."""
-    settings, pipeline, planner = _connections(store)
-    with contextlib.nullcontext(True) if dry else only_pass(pipeline) as mine:
-        if not mine:
-            raise ValueError("a products pass is running: ask again when it has ended")
-        with pipeline() as conn:
-            did = act(Record(conn), planner, settings)
-    return json.loads(json.dumps(did, default=str))
+    did = _alone(store, dry, act)
+    if did is None:
+        raise ValueError("a products pass is running: ask again when it has ended")
+    return did
 
-
-def _with(method: Callable, settings: dict) -> Callable:
-    def call(*args):
-        return method(*args, settings=settings)
-    return call
