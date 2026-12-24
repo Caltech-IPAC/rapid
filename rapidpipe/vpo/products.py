@@ -24,9 +24,9 @@ The current marker is the ``processing_versions`` row with ``current_since`` set
 ``retired_at`` null. A label binds three things: the image (``image_digest``, and
 ``job_definition``, the Batch revision every job of the label runs on), the settings body (its
 run's ``settings`` and ``revision``) and the calibration inputs ("The calibration inputs"; its
-``calibration`` also says whether an intake is told which kept copy to read). A pass that finds no
+``calibration`` also says which kept copies its image reads, "The copy a job reads"). A pass that finds no
 current label makes one, once every calibration input it names is there, from ``vpo-products.toml``: the dataset,
-the run (the recipe over the shipped base, the intake reading the fetch duty's kept FITS), its
+the run (the recipe over the shipped base, the intake reading the fetch duty's kept copies), its
 live binding and the label, made current. The revision chosen is the newest ACTIVE revision of
 the settings' ``job_definition`` whose image is the production definition's, so the version's
 image is production's when it is made, and stays the label's after any later build or promotion.
@@ -272,10 +272,19 @@ and the same command run again completes it.
 
 **The copy a job reads.** A file set with a later delivery has more than one kept copy. An intake's
 scope names the one chosen (``source``, the arrival's ``kept_url``) where the label's image reads
-it; whether it does is on the label (``calibration``'s ``kept_copy``, ``named``), set when the label
-is made with the image of the code that makes it, and unset for any other. Under an image that is
-not known to, which reads the newest, an image of several kept copies not yet taken in is not:
-it is ``waiting``, with that reason.
+it. What it reads is on the label, ``calibration``'s ``kept_copy``:
+
+- ``either``: the copy named, of either kind, the SOC's ASDF or RAPID's older FITS conversion
+  (keep-current-asdf, 2026-12-24). Written when the label is made with the image of the code that
+  makes it, its run's ``[intake] reader`` then ``kept``;
+- ``named``: the copy named, FITS alone: a label made before that;
+- nothing: not known to read by name, so the newest, FITS alone.
+
+A label made with another image (``--image DIGEST``, to go back) takes what an earlier label with
+that image says, and nothing where none does; the reader is then ``kept-fits`` unless it is ``either``.
+An arrival not yet taken in whose copy the label's image cannot read, an ASDF where it reads FITS
+alone, or several copies where it reads the newest, gets no intake job: it is ``waiting``, with that
+reason (:func:`unreadable`), and a candidate with a newer image takes it in.
 
 ``did["load_case"]`` holds its ``admissions`` key, ``run``, ``supply`` (``settled`` or why not),
 ``stopped`` when it is, and the same figures as the label's; or, not asked for at the label,
@@ -345,6 +354,8 @@ LATER = "first-version"
 OTHER = "the current label was given another delivery of it, which is approved by --program or --file-set without --rule"
 #: The reason an image is not taken in while its label's image cannot be told which kept copy to read.
 SEVERAL = "several copies of it are kept and the label's image reads the newest, chosen or not: not taken in"
+#: The reason while its label's image reads only the older FITS copies and the copy kept is the SOC's ASDF.
+ASDF_KEPT = "its kept copy is the SOC's ASDF and the label's image reads only FITS copies: not taken in"
 
 
 #: The start of the ``refusal`` of an import that met an input other than the label named.
@@ -592,7 +603,17 @@ def approved_only(rows: list[dict], label: str) -> list[dict]:
 
 def names_copy(version: dict) -> bool:
     """Whether the label's image reads the kept copy an intake's scope names: see "The approval"."""
-    return (version.get("calibration") or {}).get("kept_copy") == "named"
+    return (version.get("calibration") or {}).get("kept_copy") in ("named", "either")
+
+
+def unreadable(record: Any, version: dict, rows: list[dict], stems: list[str]) -> dict[str, str]:
+    """Of ``stems``, those whose chosen copy the label's image cannot read, or cannot be told to, each
+    with the reason; ``rows`` are the lane's arrivals, one delivery a file set. See "The approval"."""
+    barred = {} if names_copy(version) else dict.fromkeys(record.several_kept(stems), SEVERAL)
+    if (version.get("calibration") or {}).get("kept_copy") != "either":
+        asdf = {r["file_set"] for r in rows if (r.get("kept_url") or "").endswith(".asdf")}
+        barred |= dict.fromkeys(asdf & set(stems), ASDF_KEPT)
+    return barred
 
 
 def load_case(record: Any, planner: Any, version: dict, load: dict, dry: bool, now: datetime.datetime,
@@ -643,15 +664,15 @@ def _lane(record: Any, planner: Any, version: dict, key: str, rules: tuple, boun
             record.admit(key, new, now)
     did["admitted"] = len(new)
     stems = sorted({r["file_set"] for r in rows if r.get("admitted_at")} | {r["file_set"] for r in new})
-    several = set() if names_copy(version) else record.several_kept(stems)
-    unread = several & set(planner.awaiting_intake(version, sorted(several)) if several else ())
+    barred = unreadable(record, version, rows, stems)
+    unread = set(planner.awaiting_intake(version, sorted(barred)) if barred else ())
     ready = [s for s in stems if s not in unread]
     asked = (planner.awaiting_intake(version, ready) or ready) if whole and ready else ready
     sources = {r["file_set"]: r["kept_url"] for r in [*(r for r in rows if r.get("admitted_at")), *new]
                if r.get("kept_url")} if names_copy(version) else {}
     outstanding = planner.outstanding(version)
     room = max(0, int(bounds["max_outstanding"]) - outstanding - busy)
-    again = (_wanted(rows, key) & set(stems)) - several
+    again = (_wanted(rows, key) & set(stems)) - set(barred)
 
     def to_retry(jobs: list[dict]) -> set[int]:
         return planner.owed(version, jobs, again)
@@ -663,11 +684,11 @@ def _lane(record: Any, planner: Any, version: dict, key: str, rules: tuple, boun
 
     def look() -> dict[str, tuple]:
         found = planner.states(version, stems, counts.get("held", []))
-        return {f: ("waiting", SEVERAL, None, None) if f in unread and v[0] == "admitted" else v for f, v in found.items()}
+        return {f: ("waiting", barred[f], None, None) if f in unread and v[0] == "admitted" else v for f, v in found.items()}
     found = look()
     refused: list[dict] = []
     did["retried"], left = _retry(planner, version, key, rows, found, room - sum(did["submitted"].values()), dry,
-                                  several=several, refused=refused)
+                                  barred=barred, refused=refused)
     if refused:
         did["refused"] = refused
     did["outstanding"] += len(did["retried"])
@@ -691,12 +712,12 @@ def _wanted(rows: list[dict], key: str) -> set[str]:
 
 
 def _retry(planner: Any, version: dict, key: str, rows: list[dict], found: dict[str, tuple], room: int, dry: bool,
-           named: list[int] | None = None, several: set[str] | frozenset = frozenset(),
+           named: list[int] | None = None, barred: dict[str, str] | None = None,
            refused: list[dict] | None = None) -> tuple[list[dict], dict]:
     """Submit again the failed jobs of ``version``'s run that are owed it, at most ``room``, or
     those of ``named``: see the module's text, "A failed job". ``rows`` are the lane's arrivals under
-    ``key``, ``found`` their states and ``several`` those whose intake could read another copy than
-    the one chosen, never repeated. Returns those submitted (those that would be, with ``dry``)
+    ``key``, ``found`` their states and ``barred`` those whose intake is never repeated, with the
+    reason (:func:`unreadable`). Returns those submitted (those that would be, with ``dry``)
     and the rest as ``{"owed": ids still to be tried, "why": {id: the reason not}}``. A resubmission
     Batch refuses (:class:`Refused`) is added to ``refused`` where a list is given, the duty's; without
     one, a person's command, it is raised."""
@@ -719,8 +740,8 @@ def _retry(planner: Any, version: dict, key: str, rows: list[dict], found: dict[
             why[n] = "no unfinished image waits on it"
         elif not waiting[n] & wanted:
             why[n] = "its image is no longer marked process"
-        elif job["stage"] == "intake" and waiting[n] & several:
-            why[n] = SEVERAL
+        elif job["stage"] == "intake" and (held := waiting[n] & set(barred or {})):
+            why[n] = barred[min(held)]
         elif n in active:                       # Batch's own repeat of an exit 75, or an end not yet known
             why[n] = "Batch has not ended it"
             owed.add(n)
@@ -1049,7 +1070,9 @@ class Pipeline:
             before = body
             if image:
                 definition, digest, revision = self._definition(load_settings(), None if image == "production" else image)
-                kept = _kept_copy(revision)
+                kept = _kept_copy(revision) or self._noted(conn, digest)
+                if (body.get("intake") or {}).get("reader") in KEPT_READERS:      # the reader is the image's
+                    body, record = _with_reader(body, record, kept)
                 if digest != version["image_digest"]:
                     differs.append(f"image {version['image_digest'][:19]} ({version['job_definition']}) ->"
                                    f" {digest[:19]} ({definition}, revision {revision[:12]})")
@@ -1074,6 +1097,15 @@ class Pipeline:
                 run = found["run"]
         return {"label": label, "run": run, "why": why, "job_definition": definition, "image_digest": digest,
                 "calibration": {**self._note(body), **kept}, "differs": differs}
+
+    @staticmethod
+    def _noted(conn: Any, digest: str) -> dict[str, str]:
+        """The ``kept_copy`` an earlier label with the image ``digest`` has on it, as a label's; empty when none has."""
+        with conn.cursor() as cur:
+            cur.execute("SELECT calibration ->> 'kept_copy' FROM processing_versions WHERE image_digest = %s"
+                        " AND calibration ->> 'kept_copy' IS NOT NULL ORDER BY made_at DESC LIMIT 1", (digest,))
+            row = cur.fetchone()
+        return {"kept_copy": row[0]} if row else {}
 
     def reconcile(self, version: dict) -> int:
         """Mark failed the run's jobs whose container ended without recording itself, as a pass does; how
@@ -1330,12 +1362,14 @@ class Pipeline:
         from rapidpipe.vpo import fetch
         base = SETTINGS.parent / "foundation-thin.toml"
         source = fetch._parent(self.store.root).rstrip("/") + "/l2/"
-        sets = [*settings.get("sets", []), 'intake.reader="kept-fits"', f'intake.source_root="{source}"']
+        sets = [*settings.get("sets", []), f'intake.source_root="{source}"']
         body, record = layers.resolve(base, SETTINGS.parent / "recipes" / f"{settings['recipe']}.toml", sets)
         body, record = self._bind(settings, body, record, {})
         if dry:
             return None
         definition, digest, revision = self._definition(settings)
+        kept = _kept_copy(revision)
+        body, record = _with_reader(body, record, kept)
         why = f"{settings['label']}: {settings['why']} ({definition}, {digest[:19]})"
         with self.connect() as conn:
             if settings["dataset"] not in {d["name"] for d in bookkeeping.list_datasets(conn)}:
@@ -1344,7 +1378,7 @@ class Pipeline:
             official.change(conn, [{"open": {"survey": settings["survey"], "dataset": settings["dataset"], "run": run}}],
                             WHO, f"run {run} live: {why}")
         return {"label": settings["label"], "run": run, "why": settings["why"], "job_definition": definition,
-                "image_digest": digest, "calibration": {**self._note(body), **_kept_copy(revision)}}
+                "image_digest": digest, "calibration": {**self._note(body), **kept}}
 
     def _snapshot(self, version: dict) -> Any:
         from rapidpipe.foundation import loop
@@ -1498,7 +1532,7 @@ class Pipeline:
 
     def _selection(self, stems: list[str]) -> Any:
         from rapidpipe.foundation import loop
-        return loop.Selection.parse(reader="kept-fits", stems=stems)
+        return loop.Selection.parse(reader="kept", stems=stems)
 
     def submit(self, version: dict, stems: list[str], room: int, max_intake: int, dry: bool,
                own_bound: bool = False, sources: dict[str, str] | None = None,
@@ -1602,10 +1636,23 @@ def _override(body: dict, record: dict | None, sets: tuple | list, revision: str
 
 
 def _kept_copy(revision: str) -> dict[str, str]:
-    """``{"kept_copy": "named"}`` for an image built from this code's own revision, which reads the kept
-    copy its scope names; nothing for any other, of which it is not known."""
+    """``{"kept_copy": "either"}`` for an image built from this code's own revision, which reads the kept
+    copy its scope names, of either kind; nothing for any other, of which it is not known."""
     own = os.environ.get("RAPID_SOURCE_REVISION")
-    return {"kept_copy": "named"} if own and own == revision else {}
+    return {"kept_copy": "either"} if own and own == revision else {}
+
+
+#: ``[intake] reader`` for the kept copies: by an image that reads either kind, and by any other.
+KEPT_READERS = ("kept", "kept-fits")
+
+
+def _with_reader(body: dict, record: dict | None, kept: dict[str, str]) -> tuple[dict, dict | None]:
+    """A label's settings ``body`` and its layers with the kept copies' reader its image has, by ``kept`` (its note)."""
+    from rapidpipe.foundation import layers
+    reader = KEPT_READERS[kept.get("kept_copy") != "either"]
+    if (body.get("intake") or {}).get("reader") == reader:
+        return body, record
+    return layers.override(body, record, [f'intake.reader="{reader}"'], _base())
 
 
 def make_candidate(record: Any, planner: Any, label: str, why: str, who: str, dry: bool, image: str | None = None,
@@ -1727,7 +1774,9 @@ def _end(record: Any, planner: Any, settings: dict, version: dict, current: bool
     for lane, key, rules, _ in lanes:
         was = {r["file_set"]: r["state"] for r in record.eligible(key, rules) if r.get("admitted_at")}
         found = planner.states(lane, sorted(was), [])
-        record.update(key, {f: v[:3] for f, v in found.items() if v[0] != was[f]}, datetime.datetime.now(datetime.timezone.utc))
+        # one never taken in keeps its recorded reason: "waiting" for a copy its image cannot read
+        changed = {f: v[:3] for f, v in found.items() if v[0] != was[f] and (was[f], v[0]) != ("waiting", "admitted")}
+        record.update(key, changed, datetime.datetime.now(datetime.timezone.utc))
     return jobs
 
 
@@ -1796,7 +1845,7 @@ def retry_run(record: Any, planner: Any, settings: dict, run: int, named: list[i
     found = planner.states(version, stems, [])
     busy = sum(planner.outstanding(v) for v, _, _, b in lanes if b is bounds)       # those under one ceiling
     done, left = _retry(planner, version, key, rows, found, int(bounds["max_outstanding"]) - busy, dry, named,
-                        set() if names_copy(version) else record.several_kept(stems))
+                        unreadable(record, version, rows, stems))
     reasons = list(left["why"].values())
     return {"run": run, "dry": dry, "retried": done, "left": (
         [{"job": n, "why": w} for n, w in left["why"].items()] if named else {w: reasons.count(w) for w in sorted(set(reasons))})}

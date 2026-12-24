@@ -68,16 +68,19 @@ files, the SOC simulation as `dev`'s converter wrote it (fake sources and
 `dev`'s TAN-SIP WCS), ``<source_root><stem>_cal_lite.fits.gz`` with the SOC
 stem, by the same module: the key and the name are the SOC reader's, the
 observation identifiers the stem's.
-``kept-fits`` reads the ``fetch`` duty's kept copy of a SOC L2 file
+``kept`` reads the ``fetch`` duty's kept copy of a SOC L2 file
 (:mod:`rapidpipe.vpo.fetch`): the one the job's scope names (``source``, its URL, which the
 ``products`` duty gives), else the newest under ``<source_root><stem>/``
 (each kept version is keyed by the file's own date, so the last key is the
-newest delivery), with the SOC stem and checks: it is the ASDF's own
-conversion with nothing masked, so
-:func:`rapidpipe.science.intake.kept_to_fits` sets the run's maker cards
-and applies the DQ mask and the ghost box as the ASDF conversion does, and
-the products are the ASDF's (vpo-fetch task 4: six flight frames, every
-byte equal). It cannot re-derive the WCS: ``rederive_wcs`` needs the ASDF.
+newest delivery), with the SOC stem and checks. What the copy is decides how
+it is read (:func:`kept_convert`): the SOC's ASDF (``.asdf``, unchanged) as
+``soc-l2`` reads it, so the products are those of the SOC's own file; RAPID's
+unmasked conversion of it (``.fits.gz``, kept before 2026-12-24) by
+:func:`rapidpipe.science.intake.kept_to_fits`, which sets the run's maker cards
+and applies the DQ mask and the ghost box as the ASDF conversion does
+(vpo-fetch task 4: six flight frames, every byte equal) and cannot re-derive
+the WCS: ``rederive_wcs`` needs the ASDF. ``kept-fits`` is the same reader
+under its earlier name, which the settings of older runs carry.
 
 ``[intake] dq_mask_bits`` is commissioning #238's DQ mask (0, the base,
 masks nothing; flight's overlay sets 34671619, SATURATED included): the conversion sets ``SCI``, ``ERR`` and
@@ -173,6 +176,9 @@ STEM = re.compile(r"r(?P<program>\d{5})(?P<execution_plan>\d{2})(?P<pass>\d{3})(
 #: The filters table's fids by RAPID filter name (schema.sql).
 FIDS = {"F184": 1, "H158": 2, "J129": 3, "K213": 4, "R062": 5, "Y106": 6, "Z087": 7, "W146": 8}
 
+#: The readers of the ``fetch`` duty's kept copies: one reader, and its name before it read ASDF copies.
+KEPT_READERS = ("kept", "kept-fits")
+
 #: Rows of a converted file are good: the conversion finished.
 STATUS_GOOD = 1
 
@@ -225,7 +231,7 @@ def run(job: JobContext) -> None:
         mark = now
 
     source = settings["source_root"].rstrip("/") + "/" + READERS[reader]["source_key"](stem)
-    if reader == "kept-fits":
+    if reader in KEPT_READERS:
         source = job.scope.get("source") or newest(source, unsigned=bool(settings["unsigned"]))
     asdf_path = get(source, unsigned=bool(settings["unsigned"]))
     lap("fetch")
@@ -321,6 +327,20 @@ def run(job: JobContext) -> None:
     log.info("intake %s: %s", stem, timings)
 
 
+def kept_convert(kept_path: Path, fits_path: Path, **conversion) -> dict:
+    """A kept copy as the intake's FITS file, by what the copy is: the SOC's ASDF through the SOC
+    file's own conversion, RAPID's older FITS conversion through ``kept_to_fits``.
+
+    An ASDF copy is keyed by its file date. It is opened here under the SOC's name, ``fits_path``'s
+    with ``.asdf``, since the conversion writes the name it opens (``ORIGFILE``, ``meta filename``).
+    """
+    if kept_path.suffix != ".asdf":
+        return kept_to_fits(kept_path, fits_path, **conversion)
+    named = fits_path.with_suffix(".asdf")
+    named.symlink_to(kept_path.resolve())
+    return asdf_to_fits(named, fits_path, **conversion)
+
+
 #: Each ``[intake] reader``: its stem parser (the identifiers checked against the file's own), the
 #: file's path under the source root and its conversion. The exposure's name is the loop's
 #: :func:`~rapidpipe.foundation.loop.stem_ids`, one branch per reader, and its id the scope's.
@@ -334,16 +354,20 @@ READERS = {
                   "convert": intake_rimtimsim.lite_to_fits},
     "socsims-lite": {"parse_stem": parse_stem, "source_key": intake_rimtimsim.source_key,
                      "convert": intake_rimtimsim.lite_to_fits},
-    "kept-fits": {"parse_stem": parse_stem, "source_key": lambda stem: stem + "/", "convert": kept_to_fits},
+    **dict.fromkeys(KEPT_READERS, {"parse_stem": parse_stem, "source_key": lambda stem: stem + "/",
+                                   "convert": kept_convert}),
 }
 
 #: The readers of a SOC L2 file, the ASDF or its kept copy: the file's own identifiers, guide window and
 #: detector and start time are in either.
-SOC_READERS = ("soc-l2", "kept-fits")
+SOC_READERS = ("soc-l2", *KEPT_READERS)
 
 
 def ref_file(path: Path, reftype: str) -> str:
-    """The CRDS reference of ``reftype`` the L2 file names, without the ``crds://`` scheme."""
+    """The CRDS reference of ``reftype`` the L2 file (or its kept FITS conversion) names, without the
+    ``crds://`` scheme."""
+    if path.name.endswith((".fits", ".fits.gz")):
+        return PurePosixPath(str(fits.getheader(path, 0)[f"HIERARCH meta ref_file {reftype}"])).name
     with asdf.open(path, lazy_load=True, memmap=False) as af:
         return PurePosixPath(str(af["roman"]["meta"]["ref_file"][reftype])).name
 
@@ -369,7 +393,7 @@ def pixel_area_map(asdf_path: Path, settings: dict) -> tuple[str | None, dict]:
     Parameters
     ----------
     asdf_path : pathlib.Path
-        The L2 ASDF file, or its kept copy (``.fits.gz``), whose primary carries the same leaves.
+        The L2 ASDF file, or its kept FITS conversion (``.fits.gz``), whose primary carries the same leaves.
     settings : dict
         The run's settings.
 
@@ -381,7 +405,7 @@ def pixel_area_map(asdf_path: Path, settings: dict) -> tuple[str | None, dict]:
         when unresolved), with ``index`` the index's URL when one was
         read and ``unresolved`` the reason when no name was found.
     """
-    if asdf_path.name.endswith((".fits", ".fits.gz")):     # a kept copy: the same leaves, as cards
+    if asdf_path.name.endswith((".fits", ".fits.gz")):     # a kept conversion: the same leaves, as cards
         primary = fits.getheader(asdf_path, 0)
         named = PurePosixPath(str(primary.get("HIERARCH meta ref_file area", ""))).name
         detector = str(primary["HIERARCH meta instrument detector"])

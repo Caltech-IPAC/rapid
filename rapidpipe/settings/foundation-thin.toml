@@ -35,9 +35,11 @@ unsigned = false
 # (rapidpipe.science.intake_openuniverse), or "rimtimsim", RimTimSim's
 # `<stem>.fits.gz` as dev's converter made them (rapidpipe.science.intake_rimtimsim),
 # or "socsims-lite", the same converter's socsims files, `<SOC stem>_cal_lite.fits.gz`,
-# or "kept-fits", the fetch duty's kept copy of a SOC L2 file, the newest
-# `<SOC stem>/<file date>.fits.gz` under the source root (rapidpipe.vpo.fetch):
-# the same products as its ASDF (vpo-fetch task 4), no rederive_wcs.
+# or "kept", the fetch duty's kept copy of a SOC L2 file, the one the job names
+# or the newest `<SOC stem>/<file date>.asdf` (the SOC's file, unchanged) or
+# `.fits.gz` (RAPID's older conversion of it, no rederive_wcs) under the source
+# root (rapidpipe.vpo.fetch), read by what it is: the products are the SOC file's.
+# "kept-fits" is that reader's earlier name.
 reader = "soc-l2"
 # dev's ingestL2Files.py: SIPDISTORTIONDEGREE's default, to_fits_sip's
 # max_pix_error, L2GZIPLEVEL's default (PR 291).
