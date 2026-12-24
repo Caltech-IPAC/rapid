@@ -1,9 +1,10 @@
 # What the VPO's fetch duty keeps (rapidpipe/vpo/fetch.py): named selections of
 # the catalogue's L2 versions. A version is kept when any selection that is on
 # matches it, and once. A condition is a column of the catalogue's record
-# (program, pass, optical_element, detector, exposure_type) with a list of
-# accepted values, or exposure_start_after / exposure_start_before (UTC,
-# exclusive). A selection with no conditions takes every L2 version.
+# (program, pass, optical_element, detector, exposure_type,
+# calibration_software_version, crds_context) with a list of accepted values, or
+# exposure_start_after / exposure_start_before (UTC, exclusive). A selection
+# with no conditions takes every L2 version.
 
 [selections.science]
 # The ice characterization pointing at NGC 6811 in F158, since the pause that

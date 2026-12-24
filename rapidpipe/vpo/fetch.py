@@ -86,7 +86,8 @@ one table for each named selection under ``[selections]``:
 
 - ``on``: true or false;
 - a column of the catalogue's record (``catalogue_l2``: ``program``, ``pass``, ``optical_element``,
-  ``detector``, ``exposure_type``) with a list of accepted values (any of);
+  ``detector``, ``exposure_type``, ``calibration_software_version``, ``crds_context``) with a list
+  of accepted values (any of);
 - ``exposure_start_after`` and ``exposure_start_before`` (UTC, exclusive).
 
 Every selection takes only rows with L2 (``l2``). A version is taken when any selection that is

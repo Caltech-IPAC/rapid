@@ -40,7 +40,9 @@ The mark
 The rules are ordered, named and dated entries in ``vpo-arrivals.toml``. The first rule whose
 conditions all hold sets the mark, ``process`` or ``hold``, with the rule's name and its date, and
 the last rule has no conditions, so every row is marked. The conditions read the record's own
-columns, ``later_version`` and whether a copy is kept.
+columns, ``later_version``, whether a copy is kept, and two values read from the catalogue's record
+at each pass and not kept here: ``calibration_software_version`` and ``crds_context``. A delivery
+the catalogue lists without them, or no longer lists, matches no value a rule accepts.
 
 **The first-version rule.** A file set's first version is the delivery with the earliest
 ``first_seen``, ties broken by ``delivered``. It does not depend on the order a pass meets rows or
@@ -105,8 +107,10 @@ from rapidpipe.vpo.store import Store
 
 SETTINGS = Path(__file__).resolve().parents[1] / "settings" / "vpo-arrivals.toml"
 MARKS = ("process", "hold")
-#: Record columns a rule may name with a list of accepted (or, with ``_not``, refused) values.
-LISTED = ("program", "filter", "detector", "exposure_type")
+#: What the catalogue's record says of a delivery that a rule may name and this record does not keep.
+MADE_BY = ("calibration_software_version", "crds_context")
+#: What a rule may name with a list of accepted (or, with ``_not``, refused) values.
+LISTED = ("program", "filter", "detector", "exposure_type", *MADE_BY)
 FLAGS = ("later_version", "not_kept")
 TIMES = ("exposure_start_at_or_before", "exposure_start_after")
 COLUMNS = ["file_set", "delivered", "catalogue_rows", "program", "filter", "detector", "exposure_type",
@@ -226,15 +230,17 @@ def reckon(E: Any, fetched: Any, R: Any, tie: float, rules: list[dict], first: A
 
     L = deliveries(_l2(E, fetched, first, kept_root), R, tie)
     G = L.groupby(["fileSetName", "delivered"], sort=False)
-    met = G.agg(rows=("filedate", "size"), kept=("kept_url", "first"), new=("new", "first")).reset_index()
+    met = G.agg(rows=("filedate", "size"), kept=("kept_url", "first"), new=("new", "first"),
+                **{c: (c, "first") for c in MADE_BY}).reset_index()
     start = L[~L.duplicated(["fileSetName", "delivered"])]  # each delivery's first row met: the one that started a new one
     new = met[met["new"]].merge(start, on=["fileSetName", "delivered"], suffixes=("", "_start"))
     N = pd.DataFrame({
         "file_set": new["fileSetName"], "delivered": new["delivered"], "catalogue_rows": new["rows"],
         "program": new["program"], "filter": new["optical_element"], "detector": new["detector_number"],
         "exposure_type": new["exposure_type"], "exposure_start": new["exposure_start_time"],
-        "first_seen": new["seen"], "baseline": new["baseline"], "kept_url": new["kept"]})
-    old = R.merge(met[~met["new"]].rename(columns={"fileSetName": "file_set"})[["file_set", "delivered", "rows", "kept"]],
+        "first_seen": new["seen"], "baseline": new["baseline"], "kept_url": new["kept"], **{c: new[c] for c in MADE_BY}})
+    old = R.merge(met[~met["new"]].rename(columns={"fileSetName": "file_set"})[
+        ["file_set", "delivered", "rows", "kept", *MADE_BY]],
                   on=["file_set", "delivered"], how="left")
     old["was_rows"], old["was_kept"] = old["catalogue_rows"], old["kept_url"]
     old["catalogue_rows"] = old[["catalogue_rows", "rows"]].max(axis=1).astype(int)

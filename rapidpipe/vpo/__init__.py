@@ -78,7 +78,7 @@ class Duty:
 
 DUTIES = {d.name: d for d in (
     Duty("catalogue", "supply", "what the SOC says exists: every program, segment and APT file of its site, and MAST's row "
-         "for each exposure and detector, every version seen", 3600, catalogue.work,
+         "for each exposure and detector, every version seen; once a day it asks for every row, not the last days' alone", 3600, catalogue.work,
          "none: each pass copies what the site and the search say at that moment, so nothing is known to be "
          "outstanding between passes; how current the catalogue is, is its freshness"),
     Duty("fetch", "supply", "RAPID's own copy of delivered L2: the SOC's ASDF, unchanged, for each version the catalogue lists "
@@ -198,8 +198,8 @@ def resume(store: Store, name: str) -> None:
     _record(store, name, pause=None)
 
 
-def run_pass(store: Store, duty: Duty, dry: bool = False) -> dict:
-    """One pass of ``duty``: its line. A pass that worked or failed is recorded as the duty's last; a
+def run_pass(store: Store, duty: Duty, dry: bool = False, **how: Any) -> dict:
+    """One pass of ``duty``: its line. ``how`` goes to its work (``full``, the catalogue's). A pass that worked or failed is recorded as the duty's last; a
     dry or paused pass is not, so the last work done stays on show while a duty is paused."""
     started, line = time.monotonic(), {"duty": duty.name, "at": _now()}
     paused = state(store, duty.name)["pause"]
@@ -207,7 +207,7 @@ def run_pass(store: Store, duty: Duty, dry: bool = False) -> dict:
         line.update(state="paused", paused=paused)
     else:
         try:
-            line.update(state="dry" if dry else "ok", did=duty.work(store, dry))
+            line.update(state="dry" if dry else "ok", did=duty.work(store, dry, **how))
         except Exception as exc:  # a pass reports its failure; the command's exit status tells the deployment
             line.update(state="failed", error=(str(exc).strip() or type(exc).__name__).splitlines()[0])
     line["seconds"] = round(time.monotonic() - started, 1)

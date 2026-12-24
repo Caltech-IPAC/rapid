@@ -5,10 +5,12 @@
 # rule (its conditions, its mark or its date) changes the marks of the rows it
 # now governs, and only those, each with a new marked_at.
 #
-# A condition is a record column with a list of accepted values (program,
-# filter, detector, exposure_type), the same with _not for refused values,
-# exposure_start_at_or_before or exposure_start_after (UTC), later_version =
-# true (not the file set's first delivery) or not_kept = true (no kept copy).
+# A condition is a column with a list of accepted values (program, filter,
+# detector, exposure_type, and what the SOC made the version with,
+# calibration_software_version and crds_context), the same with _not for refused
+# values, exposure_start_at_or_before or exposure_start_after (UTC),
+# later_version = true (not the file set's first delivery) or not_kept = true
+# (no kept copy).
 
 # Catalogue rows of one file set this many seconds apart or closer are one
 # delivery: the fetch duty's TIE_SECONDS. In 28 file sets one delivery has two

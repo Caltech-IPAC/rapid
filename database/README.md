@@ -140,6 +140,10 @@ the pipeline imports.
   record, in place of the two Parquet tables the duties read in their store;
   it only adds, goes to the database that holds `arrivals`, is followed once
   by `rapidpipe vpo fill`, and is applied nowhere yet),
+  then `2026-12-24-catalogue-l2-made-by.sql` (the columns
+  `calibration_software_version` and `crds_context` of `catalogue_l2`, what the
+  SOC made each version with; it only adds, rows already there stay null, and
+  is applied nowhere yet),
   then `2026-12-24-version-store.sql` (the column `processing_versions.store`,
   the store a version label's products are in; it only adds, goes to the
   database that holds `processing_versions`, and is applied nowhere yet).
