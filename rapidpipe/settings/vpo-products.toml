@@ -10,6 +10,10 @@ label = "keep-current-1"
 why = "the first version of keep-current: every arrival marked process, at rally-kepler's settings read from the kept copies"
 dataset = "keep-current"
 survey = "keep-current"
+# The store its products go to, under "<label>/": flight-kept, flight-expiring, other-kept or
+# other-expiring, recorded on the label (rapidpipe.vpo.products, "The store and the root"). The bucket
+# is the environment's parameter pipeline/s3/<store>-bucket.
+store = "flight-kept"
 # rapidpipe/settings/recipes/<recipe>.toml over the shipped base, then these overrides. The
 # intake's reader and source root are the duty's own (the kept copies) and are added by it.
 # max_submissions_per_pass = max_outstanding, so one pass takes in everything it admits and the
@@ -19,14 +23,10 @@ sets = ["batch.max_submissions_per_pass=500"]
 
 # The Batch job definition whose image is the version's: the newest ACTIVE revision of this name
 # whose image digest is the production definition's, recorded on the label and used for every job
-# it makes. This is the scratch definition, since its job role writes the bucket below; the
-# production definition's writes a bucket no parameter names. Digest and revision never change
-# for a label.
+# it makes. This is the scratch definition. Digest and revision never change for a label.
 job_definition = "{env}-pipeline"
 production_definition = "{env}-pipeline-production"
 queue = "{env}-queue-prompt"
-outputs_parameter = "scratch/s3/products-bucket"
-outputs_prefix = "rapidpipe/keep-current"
 
 # One pass admits at most admit_per_pass arrivals, and the run never has more than
 # max_outstanding Batch jobs launched or running: a pass submits at most the difference, every
@@ -39,7 +39,7 @@ max_outstanding = 500
 # throughput and cost only and never counted as the label's products of live data. Worked at a label
 # only where a person asked for it (vpo approve LABEL --load-case), they are
 # admitted at a run of their own for the label (dataset "<name>-<label>", the label run's revision
-# and settings), products under outputs_prefix, admissions under "<label>/<name>"; see
+# and settings), products under "<name>-<label>/" in store, admissions under "<label>/<name>"; see
 # rapidpipe.vpo.products, "The load case". Its bounds are its own: admit_per_pass takes the whole
 # batch in one pass; max_outstanding is dev's room after live work, read 2026-12-21: dev-ce-prompt
 # allows 20,000 vCPU, the account's on-demand standard quota is 20,000 vCPU shared with
@@ -51,7 +51,7 @@ max_outstanding = 500
 # candidate's load case and its approved arrivals share this ceiling with the current label's load case.
 [load_case]
 name = "load-case"
-outputs_prefix = "rapidpipe/load-case"
+store = "flight-expiring"
 admit_per_pass = 15000
 max_outstanding = 2000
 

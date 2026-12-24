@@ -14,7 +14,7 @@ SEEN = datetime.datetime(2026, 12, 20, 4, 0, tzinfo=datetime.timezone.utc)
 SETTINGS = {"label": "v1", "admit_per_pass": 10, "max_outstanding": 500}
 
 
-LOAD = {"name": "load-case", "outputs_prefix": "load", "admit_per_pass": 100, "max_outstanding": 50}
+LOAD = {"name": "load-case", "store": "flight-expiring", "admit_per_pass": 100, "max_outstanding": 50}
 WITH_LOAD = {**SETTINGS, "load_case": LOAD}
 
 
@@ -429,7 +429,7 @@ def test_the_load_cases_room_replaces_its_runs_per_pass_limit_and_the_labels_own
 def test_the_load_case_is_counted_and_not_worked_at_a_label_nobody_asked_for_it_at():
     record, planner = FakeRecord([*V2_LOAD, arrival("live")], dict(CURRENT)), FakePlanner()
     planner.LANES = {}
-    products.make_candidate(record, planner, "v2", "why", "ben", dry=False)
+    products.make_candidate(record, planner, "v2", "flight-kept", "why", "ben", dry=False)
     did = products.run(record, planner, WITH_LOAD, dry=False, now=NOW)
     for part in (did, did["candidate"]):
         assert part["load_case"]["images"] == 3 and part["load_case"]["not_asked"] == "not asked for at this label"
@@ -449,7 +449,7 @@ def test_a_candidate_is_given_the_approved_alone_after_the_current_labels_work_a
 
 def test_a_candidate_made_by_one_command_has_the_load_case_admitted_at_its_own_run_while_the_label_admits_live():
     record, planner = FakeRecord([*V2_LOAD, arrival("live", seen=30)], dict(CURRENT)), FakePlanner()
-    made = products.make_candidate(record, planner, "v2", "a second label", "ben", dry=False)
+    made = products.make_candidate(record, planner, "v2", "flight-kept", "a second label", "ben", dry=False)
     did = products.run(record, planner, WITH_LOAD, dry=False, now=NOW)
     assert made["copy_of"] == "v1" and record.candidate()["image_digest"] == CURRENT["image_digest"]
     assert record.under("v2/load-case") == {"l0", "l1", "l2"} and record.under("v1") == {"live"}
@@ -483,10 +483,10 @@ def test_a_candidate_is_refused_without_a_current_label_beside_another_candidate
     planner = FakePlanner()
     for record, label in ((FakeRecord([]), "v2"), (FakeRecord([], dict(CURRENT)), "v1")):
         with pytest.raises(ValueError):
-            products.make_candidate(record, planner, label, "why", "ben", dry=False)
+            products.make_candidate(record, planner, label, "flight-kept", "why", "ben", dry=False)
     record = FakeRecord([], dict(CURRENT))
-    products.make_candidate(record, planner, "v2", "why", "ben", dry=False)
+    products.make_candidate(record, planner, "v2", "flight-kept", "why", "ben", dry=False)
     with pytest.raises(ValueError):
-        products.make_candidate(record, planner, "v3", "why", "ben", dry=False)
+        products.make_candidate(record, planner, "v3", "flight-kept", "why", "ben", dry=False)
     dry = FakeRecord([], dict(CURRENT))
-    assert products.make_candidate(dry, planner, "v2", "why", "ben", dry=True)["run"] is None and dry.candidate() is None
+    assert products.make_candidate(dry, planner, "v2", "flight-kept", "why", "ben", dry=True)["run"] is None and dry.candidate() is None

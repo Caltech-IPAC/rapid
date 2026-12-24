@@ -7,6 +7,7 @@ planner and snapshot. The candidate's dataset is given its science PSF as the du
 
 from __future__ import annotations
 
+import contextlib
 import json
 
 import pytest
@@ -17,7 +18,7 @@ from tests.db import test_products_stuck as stuck
 from tests.db.proof.fixture import CURRENT
 from tests.db.test_products_stuck import FID, SCA, duty, stem  # noqa: F401 (duty: a fixture)
 
-LOAD = {"name": "load-case", "outputs_prefix": "load", "admit_per_pass": 100, "max_outstanding": 50}
+LOAD = {"name": "load-case", "store": "flight-expiring", "admit_per_pass": 100, "max_outstanding": 50}
 BOUNDS = {**stuck.BOUNDS, "load_case": LOAD}
 IMAGE = ("d:2", "sha256:" + "b" * 64, "new-revision")
 
@@ -57,14 +58,20 @@ class Route:
 
     def __init__(self, duty):  # noqa: F811
         self.duty, self.record, self.sql = duty, duty.record, duty.sql
-        self.planner = Pipeline(duty.connect, Store("/nonexistent"), "test", batch=duty.batch)
+
+        @contextlib.contextmanager
+        def closing():
+            """A connection closed with its block, as the duty's are: a pass opens several."""
+            with contextlib.closing(duty.connect()) as conn:
+                yield conn
+        self.planner = Pipeline(closing, Store("/nonexistent"), "test", batch=duty.batch)
         self.planner.world = duty.world
 
     def one_pass(self, bounds: dict = BOUNDS, dry: bool = False) -> dict:
         return products.run(self.record, self.planner, bounds, dry=dry)
 
-    def candidate(self, label: str = "v2", dry: bool = False, **named) -> dict:
-        return products.make_candidate(self.record, self.planner, label, "a test", "ben", dry, **named)
+    def candidate(self, label: str = "v2", dry: bool = False, store: str = "flight-kept", **named) -> dict:
+        return products.make_candidate(self.record, self.planner, label, store, "a test", "ben", dry, **named)
 
     def approve(self, *numbers: int, label: str = "v2", dry: bool = False, **by) -> dict:
         return products.approve_arrivals(self.record, self.planner, BOUNDS, label, "a test", "ben", dry,
@@ -161,6 +168,31 @@ def test_a_set_is_refused_naming_its_key_and_the_image_unless_the_candidates_ima
     monkeypatch.setenv("RAPID_SOURCE_REVISION", IMAGE[2])
     assert "intake.jump_grow: (absent) -> 1" in route.candidate(image="production", sets=[new])["differs"]
     assert body(route, "v2")[0]["intake"] == {"jump_grow": 1}
+
+
+def test_each_labels_jobs_write_under_its_own_name_in_its_own_store_and_the_load_cases_in_flight_expiring(route):
+    route.arrive(1), route.arrive(2, rule="load-case-9")
+    route.one_pass()
+    wrote = {}
+
+    def roots(run: int) -> set[str]:
+        return {e["value"] for job, in route.sql("SELECT id FROM jobs WHERE run = %s", (run,)) for b in route.duty.batch.of(job)
+                for e in b["container"]["environment"] if e["name"] == "RAPIDPIPE_OUTPUTS_ROOT"}
+    wrote["v1"] = roots(route.record.current()["run"])
+    for store in products.STORES:
+        label = f"in-{store}"
+        route.candidate(label, store=store)
+        products.approve_arrivals(route.record, route.planner, BOUNDS, label, "a test", "ben", False,
+                                  file_sets=[stem(1)], load_case=True)
+        did = route.one_pass()["candidate"]
+        wrote[label], wrote[f"load-case-{label}"] = roots(did["run"]), roots(did["load_case"]["run"])
+        route.end_jobs()
+        route.retire(label)
+    assert wrote == {"v1": {"s3://flight-kept/v1"}, **{f"in-{s}": {f"s3://{s}/in-{s}"} for s in products.STORES},
+                     **{f"load-case-in-{s}": {f"s3://flight-expiring/load-case-in-{s}"} for s in products.STORES}}
+    for label, store in (("v1/under", "flight-kept"), ("l2", "flight-kept"), ("v3", "archive")):
+        with pytest.raises(ValueError):                 # under another's root, among the SOC's copies, in no working store
+            route.candidate(label, store=store)
 
 
 def test_a_candidate_whose_command_was_cut_off_is_completed_by_the_same_command_and_by_no_other(route, monkeypatch):
@@ -476,7 +508,7 @@ def test_from_an_empty_store_the_first_label_admits_a_candidate_follows_and_an_u
     first, run = "a-first-label", route.record.current()["run"]
     route.sql("DELETE FROM processing_versions")
     route.planner.make = lambda settings, dry: {"label": settings["label"], "run": run, "why": "first", "job_definition": "d:1",
-                                           "image_digest": "sha256:0", "calibration": {}}
+                                           "image_digest": "sha256:0", "calibration": {}, "store": "flight-kept"}
     settings = {**BOUNDS, "label": first}
     assert route.one_pass(settings)["label"] == first and route.labels() == {first: "current"}
     route.arrive(1), route.arrive(2, rule="load-case-9")
