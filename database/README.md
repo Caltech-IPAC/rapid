@@ -124,7 +124,11 @@ the pipeline imports.
   then `2026-12-21-admissions.sql` (three columns of `processing_versions`,
   the image, its job definition and the calibration inputs a label binds,
   and the table `admissions`, the duty `products`' record of each admitted
-  arrival's state and times; it only adds, and is applied to `dev` alone so far).
+  arrival's state and times; it only adds, and is applied to `dev` alone so far),
+  then `2026-12-24-alert-sends.sql` (the column `processing_versions.topic`,
+  where a version label's alerts go, and the table `alert_sends`, the record
+  that keeps an image's alerts to one send a topic; it only adds, is safe under
+  the image before it, and is applied nowhere yet).
   No dated file brings an existing database to the reduced tables above
   (`xsources`, `packets`, `job_inputs`, no `external`) or to the tables divided
   by sky: round 2 of the data

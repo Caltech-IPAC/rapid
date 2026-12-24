@@ -394,7 +394,7 @@ def test_the_marker_does_not_move_while_the_old_label_has_a_job_or_when_a_label_
         route.move()
     route.duty.batch.of(job)[0]["status"] = "FAILED"
     with pytest.raises(ValueError):
-        route.record.move("v1", "nobody", "a test")                          # its second statement finds no candidate
+        route.record.move("v1", "nobody", "a test", None)                        # its second statement finds no candidate
     assert route.labels() == {"v1": "current", "v2": "candidate"}
 
 

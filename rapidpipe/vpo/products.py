@@ -188,6 +188,28 @@ given all of it, so a candidate made current goes on to what it was not approved
 ``did["candidate"]`` holds its ``label`` and ``run``, the figures of its own work as the current
 label's (``states``, ``hours``, ``backlog``, ``oldest_hours`` and the rest), and ``load_case``.
 
+The topic
+---------
+(keep-current-send-once, 2026-12-24.) An image's alerts go to a given Kafka topic once, whichever
+version makes them, and each label names its topic or none: ``processing_versions.topic``, which
+the one send boundary reads for every packet set of the label's run
+(:func:`rapidpipe.foundation.publish_kafka.route`), in place of the run's ``[kafka]`` topic. The
+boundary keeps the once, by its record ``alert_sends``.
+
+- A candidate has no topic, so it sends nothing while under test; a person may copy its sets to a
+  topic they name (``rapidpipe publish --dataset LABEL --topic T``).
+- ``rapidpipe vpo current LABEL`` gives the label the topic of the label it replaces, ``--topic T``
+  another and ``--topic none`` none; ``--dry`` shows it. An image the old label sent to that topic
+  is not sent again by the new one; an arrival after the move is sent once. A new topic is sent
+  every image the label has, once, by a sweep of its run (``rapidpipe publish --run N``): the
+  packet sets made before the move were not sent when they were made.
+- The same command on the label that is current already changes its topic alone.
+- The first label, which a pass makes where there is none, has no topic: the record of sends is
+  the pipeline database's and is emptied with it, so after a fresh start nothing here remembers
+  what a topic was sent before, and sending starts when a person names the topic.
+- The load case's run sends nothing by any path, a copy included: its settings body is the
+  label's but for ``[kafka] send = false``.
+
 The approval
 ------------
 ``rapidpipe vpo approve LABEL`` takes arrivals by ``--rule``, ``--program`` and ``--file-set`` (all
@@ -693,7 +715,7 @@ class Record:
         return found
 
     def _version(self, current: bool) -> dict | None:
-        found = self._rows("SELECT v.label, v.run, v.job_definition, v.image_digest, v.calibration, r.dataset,"
+        found = self._rows("SELECT v.label, v.run, v.job_definition, v.image_digest, v.calibration, v.topic, r.dataset,"
                            " r.survey, r.settings, r.stopped FROM processing_versions v JOIN runs r ON r.id = v.run"
                            f" WHERE v.current_since IS {'NOT ' if current else ''}NULL AND v.retired_at IS NULL")
         return found[0] if found else None
@@ -741,12 +763,18 @@ class Record:
         """Add a line to the label's ``why``."""
         self._write(("UPDATE processing_versions SET why = why || E'\\n' || %s WHERE label = %s", (text, label)))
 
-    def move(self, old: str, new: str, text: str) -> None:
-        """Close the current label ``old`` and make the candidate ``new`` current, in one transaction."""
+    def move(self, old: str, new: str, text: str, topic: str | None) -> None:
+        """Close the current label ``old`` and make the candidate ``new`` current, its alerts going to
+        ``topic`` (None: nowhere), in one transaction."""
         self._write(("UPDATE processing_versions SET retired_at = now(), why = why || E'\\n' || %s"
                      " WHERE label = %s AND current_since IS NOT NULL AND retired_at IS NULL", (text, old)),
-                    ("UPDATE processing_versions SET current_since = now(), why = why || E'\\n' || %s"
-                     " WHERE label = %s AND current_since IS NULL AND retired_at IS NULL", (text, new)))
+                    ("UPDATE processing_versions SET current_since = now(), topic = %s, why = why || E'\\n' || %s"
+                     " WHERE label = %s AND current_since IS NULL AND retired_at IS NULL", (topic, text, new)))
+
+    def send_to(self, label: str, topic: str | None, text: str) -> None:
+        """Give the current label ``label`` the topic ``topic`` (None: nowhere)."""
+        self._write(("UPDATE processing_versions SET topic = %s, why = why || E'\\n' || %s"
+                     " WHERE label = %s AND current_since IS NOT NULL AND retired_at IS NULL", (topic, text, label)))
 
     def retire(self, label: str, text: str) -> None:
         """Close the candidate ``label``."""
@@ -929,12 +957,16 @@ class Pipeline:
         official.change(conn, [{"open": {"survey": name, "dataset": name, "run": made}}], who, f"run {made} live: {why}")
 
     def ask(self, version: dict, load: dict, why: str, who: str) -> None:
-        """Make the load case's run for ``version``'s label (:meth:`_copy` of the label's), if there is none."""
+        """Make the load case's run for ``version``'s label (:meth:`_copy` of the label's, but that its
+        ``[kafka] send`` is false: its sets go to no topic), if there is none."""
+        from rapidpipe.foundation import layers
         name = f"{load['name']}-{version['label']}"
         with self.connect() as conn:
             if self._live(conn, name) is None:
-                self._copy(conn, self._body(conn, version["run"]), name, f"{name}: the load case at {version['label']} (run"
-                           f" {version['run']}'s revision and settings), throughput and cost only: {why}", who)
+                revision, body, record = self._body(conn, version["run"])
+                body, record = layers.override(body, record, ["kafka.send=false"], {"kafka": {"send": True}})
+                self._copy(conn, (revision, body, record), name, f"{name}: the load case at {version['label']} (run"
+                           f" {version['run']}'s revision and settings, sending nothing), throughput and cost only: {why}", who)
 
     def lane(self, version: dict, load: dict) -> dict | None:
         """The load case's run for ``version``'s label, as a version: the live run of dataset
@@ -1533,26 +1565,42 @@ def _end(record: Any, planner: Any, settings: dict, version: dict, current: bool
     return jobs
 
 
-def move_current(record: Any, planner: Any, settings: dict, label: str, why: str, who: str, dry: bool) -> dict:
+#: What ``--topic`` takes for no topic.
+NO_TOPIC = "none"
+
+
+def move_current(record: Any, planner: Any, settings: dict, label: str, why: str, who: str, dry: bool,
+                 topic: str | None = None) -> dict:
     """The current marker moved to the candidate ``label`` and the old label closed: see the module's
     text, "The candidate". ``unfinished`` is what the label owes and has not finished, which the next
-    passes work: by ``states``, ``backlog`` in all, ``not_retried`` the failed left as they are."""
-    version, old = _candidate(record, label), record.current()
+    passes work: by ``states``, ``backlog`` in all, ``not_retried`` the failed left as they are.
+    ``topic`` is where the label's alerts go ("The topic"): unnamed, the old label's; :data:`NO_TOPIC`,
+    nowhere. For the label that is current already, ``topic`` alone is changed, and must be named."""
+    old = record.current()
     if old is None:
         raise ValueError("there is no current label")
+    to = old.get("topic") if topic is None else None if topic == NO_TOPIC else topic
+    if old["label"] == label:
+        if topic is None:
+            raise ValueError(f"{label} is the current label already: name --topic to change where its alerts go")
+        if not dry and to != old.get("topic"):
+            record.send_to(label, to, _said(f"its alerts go to {to or 'no topic'}, not {old.get('topic') or 'no topic'}", who, why))
+        return {"current": label, "run": old["run"], "topic": to, "topic_was": old.get("topic"), "dry": dry}
+    version = _candidate(record, label)
     jobs = _end(record, planner, settings, old, True, dry)
     load = settings.get("load_case")
     name = load["name"] if load else None
     owed = figures(record.eligible(label, (name, False), old["label"]), datetime.datetime.now(datetime.timezone.utc))
-    out = {"current": label, "run": version["run"], "retired": old["label"], "dry": dry, "jobs_of_retired": jobs,
-           "unfinished": {k: owed[k] for k in ("states", "backlog", "not_retried")}}
+    out = {"current": label, "run": version["run"], "topic": to, "retired": old["label"], "dry": dry,
+           "jobs_of_retired": jobs, "unfinished": {k: owed[k] for k in ("states", "backlog", "not_retried")}}
     if load:
         rows, lane = record.eligible(f"{label}/{name}", (name, True)), planner.lane(version, load)
         out["load_case"] = {"images": len(rows), "not_asked": "not asked for at this label"} if lane is None else {
             "images": len(rows), "run": lane["run"], "finished": sum(r.get("state") == "finished" for r in rows)}
     if not dry:
         record.carry(old["label"], label)       # first: a command cut here has moved nothing, and run again completes it
-        record.move(old["label"], label, _said(f"the current marker moved from {old['label']} to {label}", who, why))
+        record.move(old["label"], label, _said(f"the current marker moved from {old['label']} to {label}, its alerts"
+                                               f" going to {to or 'no topic'}", who, why), to)
     return out
 
 
