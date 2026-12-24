@@ -283,7 +283,8 @@ class Supply:
 
     def __init__(self, root):
         from tests.unit.test_vpo_arrivals import Memory
-        self.store, self.record = Store(str(root / "soc")), Memory()
+        self.store = Store(str(root / "soc"))
+        self.record = Memory(self.store)
         self.store.put("poll/20261220T040337Z.json", b"{}")
 
     def lists(self, rows: list[tuple]) -> None:
@@ -291,14 +292,14 @@ class Supply:
         for a version the catalogue met after its first poll, when it first saw it."""
         import pandas as pd
 
-        from rapidpipe.vpo import fetch
+        from tests.support.vpo import Fetched
         from tests.unit.test_vpo_arrivals import _put, _row
         listed = [_row("a", filedate, *seen, start="2026-10-18T08:35:24") for filedate, _, *seen in rows]
         _put(self.store, "exposures", listed)
-        fetch.write_record(self.store, {
-            fetch._key("a", r["filedate"], r["productLevel"]): {
-                "fileSetName": "a", "filedate": pd.Timestamp(r["filedate"]).isoformat(), "productLevel": r["productLevel"],
-                "state": "kept", "key": f"l2/a/{own}.fits.gz"} for r, (_, own, *_) in zip(listed, rows) if own})
+        self.store.saved = Fetched()
+        self.store.saved.write([{
+            "fileSetName": "a", "filedate": pd.Timestamp(r["filedate"]).isoformat(), "productLevel": r["productLevel"],
+            "state": "kept", "key": f"l2/a/{own}.fits.gz"} for r, (_, own, *_) in zip(listed, rows) if own])
 
     def arrivals_pass(self, fails: bool = False) -> None:
         def work(store, dry):
@@ -311,7 +312,14 @@ class Supply:
     def unsettled(self) -> str | None:
         def unrecorded(urls):
             return [u for u in urls if u not in set(self.record.frame["kept_url"].dropna())]
-        return products.Pipeline(None, self.store, "test").unsettled(LOAD, unrecorded)
+        return self.planner().unsettled(LOAD, unrecorded)
+
+    def planner(self):
+        """The pipeline reading this supply's two records in place of the database's."""
+        from tests.support.vpo import Versions
+        planner = products.Pipeline(None, self.store, "test")
+        planner.supply = lambda: (Versions(self.store).read(), self.store.saved.read())
+        return planner
 
 
 def test_the_supply_is_unsettled_while_a_kept_version_is_not_in_the_arrivals_record_failed_pass_or_not(tmp_path):
@@ -341,7 +349,7 @@ def test_a_version_still_to_fetch_first_seen_dated_or_not_leaves_the_supply_unse
     record = FakeRecord([arrival("load", rule="load-case-1043"), arrival("new", mark="hold", approved=("v2",))], V1)
     record.next = {"label": "v2", "run": 17}
     planner = FakePlanner()
-    planner.unsettled = products.Pipeline(None, supply.store, "test").unsettled
+    planner.unsettled = supply.planner().unsettled
     did = products.run(record, planner, WITH_LOAD, dry=False, now=NOW)
     assert "2 of its versions to take" in did["load_case"]["supply"] and did["load_case"]["admitted"] == 0
     assert did["candidate"]["admitted"] == 1 and (17, "new") in planner.jobs

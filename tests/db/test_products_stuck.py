@@ -336,7 +336,7 @@ def test_an_import_cut_off_with_its_pass_is_failed_by_name_and_takes_no_room(dut
 
 def test_a_pass_started_while_another_runs_does_nothing_and_says_so(duty, monkeypatch, tmp_path):
     planner = Pipeline(duty.connect, Store(str(tmp_path)), "test", batch=duty.batch)
-    monkeypatch.setattr(products, "_connections", lambda store: (BOUNDS, duty.connect, duty.connect, planner, None))
+    monkeypatch.setattr(products, "_connections", lambda store: (BOUNDS, duty.connect, planner))
     duty.arrive(1)
     with products.only_pass(duty.connect) as mine:
         assert mine

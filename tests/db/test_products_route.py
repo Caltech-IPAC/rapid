@@ -216,7 +216,7 @@ def test_approval_is_refused_for_the_current_label_and_for_one_that_is_not_the_c
     assert route.sql("SELECT approved_for FROM arrivals") == [([],)]
 
 
-def test_the_approval_cut_between_its_two_databases_has_approved_nothing_and_is_completed_by_running_it_again(route, monkeypatch):
+def test_the_approval_cut_after_its_reason_is_written_has_approved_nothing_and_is_completed_by_running_it_again(route, monkeypatch):
     route.arrive(1), route.arrive(2)
     route.candidate()
     with monkeypatch.context() as patched:
@@ -402,6 +402,25 @@ def test_the_marker_moves_in_one_step_leaving_one_current_label_and_new_arrivals
     assert set(route.admitted("v2")) == {stem(1), stem(2), stem(3)}
     assert route.sql("SELECT * FROM admissions WHERE label = 'v1' ORDER BY file_set") == kept
     assert len(route.intakes("v1")) == 2
+
+
+def test_a_marker_move_cut_off_has_carried_no_choice_and_moved_no_marker_and_run_again_does_both(route, monkeypatch):
+    later = "2026-12-18"
+    route.arrive(1), route.redeliver(1, later)
+    route.candidate()
+    route.approve(1, rules=[products.LATER])                                 # the current label's choice: the later delivery
+    route.move()
+    route.candidate("v3")
+    with monkeypatch.context() as patched:                                   # cut after the carry, before the marker
+        patched.setattr(route.record, "_write", lambda *a: (_ for _ in ()).throw(stuck.Killed()))
+        with pytest.raises(stuck.Killed):
+            route.move("v3")
+    route.record.conn.rollback()                                             # the command's connection went with it
+    assert route.sql("SELECT count(*) FROM arrivals WHERE 'v3' = ANY (approved_for)") == [(0,)]
+    assert route.labels() == {"v1": "retired", "v2": "current", "v3": "candidate"}
+    route.move("v3")
+    assert route.sql("SELECT delivered::date::text FROM arrivals WHERE 'v3' = ANY (approved_for)") == [(later,)]
+    assert route.labels() == {"v1": "retired", "v2": "retired", "v3": "current"}
 
 
 def test_the_marker_does_not_move_while_the_old_label_has_a_job_or_when_a_label_is_not_as_read(route):

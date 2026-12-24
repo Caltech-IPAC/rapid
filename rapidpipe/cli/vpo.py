@@ -18,6 +18,8 @@ LABEL`` closes it instead.
 ``vpo retry RUN [--job N ...] [--dry]`` submits again the failed jobs of a run the ``products`` duty
 works, by the duty's own rule (``rapidpipe.vpo.products``, "A failed job"), or the jobs named; it prints
 one line of JSON, each job with its cause and earlier tries, and exits 65 when refused.
+``vpo fill`` writes the store's two Parquet tables of before 2026-12-24 into the database's
+``catalogue_l2`` and ``fetches``, once, for an environment that has them (``rapidpipe.vpo.fill``).
 
 ``vpo run --hold`` with no duty is the resident planner, of which the held pass is built.
 
@@ -134,6 +136,13 @@ def add_parser(subparsers: Any) -> None:
         sub.add_argument("--why", required=True, help="The reason, recorded on the label with who and when.")
         sub.add_argument("--dry", action="store_true", help="Say what would be done and change nothing.")
         sub.add_argument("--root", help="The duties' store (default RAPIDPIPE_VPO_ROOT).")
+    filled = verbs.add_parser(
+        "fill", help="Fill the database's catalogue_l2 and fetches once from the store's Parquet tables.",
+        description="Write every L2 version of the store's tables/exposures.parquet into catalogue_l2 and every row "
+                    "of its tables/fetch.parquet into fetches, in the pipeline database: once, with the supply and "
+                    "plan duties paused, for an environment whose duties kept those tables before their records "
+                    "moved to the database. An environment that starts empty needs none of it. One line of JSON.")
+    filled.add_argument("--root", help="The duties' store (default RAPIDPIPE_VPO_ROOT).")
     again = verbs.add_parser(
         "retry", help="Submit again the failed jobs of a run that failed for a passing cause, or those named.",
         description="Submit again the failed jobs of RUN, one the products duty works, that failed for a passing "
@@ -241,6 +250,11 @@ def on_products(args: argparse.Namespace) -> int:
 
 def command(args: argparse.Namespace) -> int:
     verb = getattr(args, "verb", None)
+    if verb == "fill":
+        from rapidpipe.vpo import fill
+        with connect(application_name="rapidpipe-vpo-fill") as conn:
+            print(json.dumps(fill.fill(_store(args), conn), sort_keys=True), flush=True)
+        return int(ExitCode.SUCCESS)
     if verb in ("candidate", "approve", "current", "retire", "retry"):
         return on_products(args)
     if verb in ("status", "show", "pause", "resume", "due") or (verb == "run" and args.duty):

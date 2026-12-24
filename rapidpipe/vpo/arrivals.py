@@ -7,11 +7,11 @@ and from ``dev``'s pipeline database on 2026-12-20.)
 The duty
 --------
 ``arrivals``, group ``plan``, every 300 s: ``rapidpipe vpo run arrivals``, the command a person runs and
-the one the timer runs. It reads the catalogue's ``tables/exposures.parquet`` and the fetch duty's
-``tables/fetch.parquet`` from the duties' store, and its rules from
-``rapidpipe/settings/vpo-arrivals.toml``. It writes only its own table, ``arrivals``, in the
-pipeline database (the one :func:`rapidpipe.db.connection.connect` reaches, under
-``RAPID_PARAMETER_PATH`` where the duties run). It calls no other duty.
+the one the timer runs. It reads the catalogue's record (``catalogue_l2``) and the fetch duty's
+(``fetches``) in the pipeline database (the one :func:`rapidpipe.db.connection.connect` reaches,
+under ``RAPID_PARAMETER_PATH`` where the duties run), and its rules from
+``rapidpipe/settings/vpo-arrivals.toml``. It writes only its own table there, ``arrivals``. It
+calls no other duty.
 
 The record: one row per delivered L2 version
 --------------------------------------------
@@ -72,7 +72,7 @@ whose ``approved_for`` names it; the planner decides what is outstanding.
 
 One pass
 --------
-1. With no catalogue (no ``tables/exposures.parquet``), nothing: ``did`` all zeros.
+1. With no catalogue (its record lists no L2 version), nothing: ``did`` all zeros.
 2. Read the catalogue's L2 rows, the fetch duty's kept rows and the record.
 3. Group the rows into deliveries: rows within ``tie_seconds`` of a recorded delivery join it; the
    rest form new deliveries.
@@ -96,7 +96,6 @@ poll's time for a baseline row), or null.
 from __future__ import annotations
 
 import datetime
-import io
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -168,7 +167,8 @@ def mark(D: Any, rules: list[dict]) -> Any:
 
 
 def _l2(E: Any, fetched: Any, first: Any, kept_root: str) -> Any:
-    """The catalogue's L2 rows with what the record needs: ``seen``, ``baseline`` and ``kept_url``."""
+    """The catalogue's L2 rows with what the record needs: ``seen``, ``baseline`` and ``kept_url``
+    (``fetched``: the fetch duty's kept rows, each a version and its copy's ``key``)."""
     import pandas as pd
 
     L = E[E["l2"].astype(bool)].copy()
@@ -177,7 +177,7 @@ def _l2(E: Any, fetched: Any, first: Any, kept_root: str) -> Any:
     L["seen"] = L["first_seen"].fillna(first).astype("datetime64[us]")
     L["filedate"] = L["filedate"].astype("datetime64[us]")
     if fetched is not None and len(fetched):
-        K = fetched[(fetched["state"] == "kept") & fetched["key"].notna()][fetch.VERSION + ["key"]].copy()
+        K = fetched[fetch.VERSION + ["key"]].copy()
         K["productLevel"] = K["productLevel"].astype(str)
         K["filedate"] = K["filedate"].astype("datetime64[us]")
         L = L.merge(K.drop_duplicates(fetch.VERSION), on=fetch.VERSION, how="left")
@@ -283,11 +283,25 @@ def _prepare(R: Any) -> Any:
 
 
 class Record:
-    """The ``arrivals`` table on one connection: read whole, and written by insert and update. The
-    caller commits."""
+    """The ``arrivals`` table on one connection: read whole, and written by insert and update, with
+    what a pass reads of the catalogue's record and the fetch duty's. The caller commits."""
 
     def __init__(self, conn: Any):
         self.conn = conn
+
+    def listed(self) -> Any:
+        """The catalogue's L2 versions (:meth:`rapidpipe.vpo.catalogue.Versions.read`)."""
+        from rapidpipe.vpo import catalogue
+
+        return catalogue.Versions(self.conn).read()
+
+    def kept(self) -> Any:
+        """The versions the fetch duty has kept, each with its copy's ``key``."""
+        import pandas as pd
+
+        with self.conn.cursor() as cur:
+            cur.execute("SELECT file_set, filedate, product_level, key FROM fetches WHERE state = 'kept' AND key IS NOT NULL")
+            return pd.DataFrame(cur.fetchall(), columns=fetch.VERSION + ["key"])
 
     def read(self) -> Any:
         import pandas as pd
@@ -334,17 +348,15 @@ def _values(frame: Any, columns: list[str]) -> list[tuple]:
 
 
 def run(store: Store, record: Any, rules: tuple[float, list[dict]], dry: bool, now: datetime.datetime | None = None) -> dict:
-    """One pass against ``record`` (a :class:`Record`, or a test's stand-in with ``read`` and
-    ``write``): see the module's text."""
+    """One pass against ``record`` (a :class:`Record`, or a test's stand-in with its four methods):
+    see the module's text. ``store`` gives the catalogue's first poll and the kept copies' root."""
     import pandas as pd
 
-    raw = store.get("tables/exposures.parquet")
-    if raw is None:
+    E = record.listed()
+    if E.empty:
         return {"added": 0, "marked_again": {}, "kept_since": 0, "joined": 0, "rows": 0, "backlog": 0, "oldest_hours": None}
     now = pd.Timestamp(now or fetch._utcnow())
-    E = pd.read_parquet(io.BytesIO(raw))
-    had = store.get("tables/fetch.parquet")
-    fetched = pd.read_parquet(io.BytesIO(had)) if had is not None else None
+    fetched = record.kept()
     first = fetch.first_poll(store) or now
     R = record.read()
     R = _prepare(R if len(R) else _empty_record())
