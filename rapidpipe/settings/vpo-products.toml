@@ -7,11 +7,11 @@
 # The version the duty makes current on an empty record (keep-current-admit, 2026-12-21). A label
 # is a person's name for one version; another version is a candidate made beside it (vpo candidate).
 label = "keep-current-1"
-why = "the first version of keep-current: every arrival marked process, at rally-kepler's settings read from the kept FITS"
+why = "the first version of keep-current: every arrival marked process, at rally-kepler's settings read from the kept copies"
 dataset = "keep-current"
 survey = "keep-current"
 # rapidpipe/settings/recipes/<recipe>.toml over the shipped base, then these overrides. The
-# intake's reader and source root are the duty's own (the kept FITS) and are added by it.
+# intake's reader and source root are the duty's own (the kept copies) and are added by it.
 # max_submissions_per_pass = max_outstanding, so one pass takes in everything it admits and the
 # reference, planned once no intake is pending, sees every frame of the batch (rapidpipe.foundation.loop).
 recipe = "rally-kepler"

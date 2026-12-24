@@ -36,8 +36,8 @@ distortion reference, the gWCS is re-derived from the file's own
 replacing the one tweakreg left. Without one the file's gWCS is used, as
 `dev` does.
 
-A kept copy, the ``fetch`` duty's conversion with nothing masked, is
-read back by :func:`kept_to_fits` as this conversion would have written
+A kept FITS copy, the conversion with nothing masked that the ``fetch`` duty
+kept before it kept the SOC's ASDF itself, is read back by :func:`kept_to_fits` as this conversion would have written
 its ASDF under a run's settings: the masks go through
 :func:`apply_masks`, the one place either source is masked.
 
@@ -715,7 +715,7 @@ def kept_to_fits(kept_path, fits_path, *, distortion=None, sip_degree: int, sip_
                  nominal_zptmag: Mapping[str, float], swname: str, swvers: str, created: str,
                  dq_mask_bits: int = 0, gw_ghost: Sequence[Mapping[str, Any]] = (),
                  jump_grow: int = 0) -> dict[str, Any]:
-    """A kept copy (the ``fetch`` duty's unmasked conversion) as :func:`asdf_to_fits` would write its ASDF.
+    """A kept FITS copy (the ``fetch`` duty's unmasked conversion, kept before 2026-12-24) as :func:`asdf_to_fits` would write its ASDF.
 
     The kept copy is :func:`build_fits_file`'s output with nothing masked,
     so only what a run sets differently is redone: the maker's cards
