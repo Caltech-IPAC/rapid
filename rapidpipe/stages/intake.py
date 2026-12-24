@@ -352,12 +352,15 @@ def pixel_area_map(asdf_path: Path, settings: dict) -> tuple[str | None, dict]:
     """The CRDS name of an L2 file's pixel area map, and where the name came from.
 
     The file's own ``meta.ref_file.area`` when it names a file, else the
-    area store's newest index (:func:`rapidpipe.science.references.area_index`):
+    index the run names (``[calibration] area_index``, a version label's) or,
+    when it names none, the area store's newest
+    (:func:`rapidpipe.science.references.area_index`):
     the detector's map with the latest date at or before the exposure's
     start. CRDS is never asked. An exposure with no applicable entry, or a
     store with no index, is unresolved: no map is recorded for the image,
     never the nearest one, and the manifest says why. An intake does not
-    fail for want of a map; an index that is there and cannot be read fails it.
+    fail for want of a map; an index that is there and cannot be read fails
+    it, and so does a named one that is gone or changed.
 
     TODO(crds-area-keyword): flight L2 files carry ``INCOMPLETE`` in
     ``meta.ref_file.area``, so the file gives none today. If CRDS fills
@@ -393,9 +396,12 @@ def pixel_area_map(asdf_path: Path, settings: dict) -> tuple[str | None, dict]:
         return named, {"source": "file"}
     start = str(getattr(start, "isot", start))[:19]
     store = references.location(settings, "area")
+    bound = settings.get("calibration", {}).get("area_index", "")
     try:
-        index, index_name = references.area_index(store, get)
+        index, index_name = references.area_index(store, get, bound)
     except references.MissingReference as error:
+        if bound:
+            raise
         log.warning("pixel area map: unresolved for %s at %s: %s", detector, start, error)
         return None, {"source": None, "unresolved": str(error)}
     name = references.area_map_at(index, detector, start)

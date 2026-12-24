@@ -35,8 +35,9 @@ The area prefix also holds the index the flight intake chooses a map by:
 per detector, every ``area`` reference of the operational CRDS context
 with the date it applies from. An index is never replaced either, so each
 has a name of its own, ``index-<UTC time written>-<hash>.json``, and a
-reader takes the newest (:func:`area_index`); a per-run store made by hand
-before this module may hold the one fixed ``index.json`` instead.
+reader takes the one its run names (``[calibration] area_index``, a version
+label's; :mod:`rapidpipe.science.inputs`) or, when it names none, the newest
+(:func:`area_index`); a per-run store made by hand before this module may hold the one fixed ``index.json`` instead.
 
 The same bucket holds the kernel sets kete is imported with, one prefix per
 set under ``kete/`` (:func:`kernel_set`; :mod:`rapidpipe.science.alerts.kona`
@@ -50,8 +51,10 @@ the real/bogus model's reader its.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -88,6 +91,13 @@ class MissingReference(FileNotFoundError):
     def __init__(self, name: str, store: str):
         super().__init__(f"{name} is not in the reference store {store}")
         self.name, self.store = name, store
+
+
+class ChangedInput(CommandExit):
+    """A calibration input a run names is gone, or is no longer what was named (exit 65, never retried)."""
+
+    def __init__(self, message: str):
+        super().__init__(int(ExitCode.INPUT_REJECTED), message)
 
 
 def location(settings: dict, kind: str, ssm: Any = None) -> str:
@@ -194,12 +204,23 @@ def newest_index(listed: list[str]) -> str | None:
     return LEGACY_INDEX if LEGACY_INDEX in listed else None
 
 
-def area_index(store: str, get: Callable[[str], Path]) -> tuple[dict, str]:
-    """The area store's newest index and its name; :class:`MissingReference` when the store has none.
+#: The name of an index the supply job wrote, which ends with a hash of its content.
+HASHED_INDEX = re.compile(rf"{INDEX_PREFIX}.+-([0-9a-f]{{12}})\.json")
+
+
+def area_index(store: str, get: Callable[[str], Path], named: str = "") -> tuple[dict, str]:
+    """The area store's index ``named``, else its newest, and its name; :class:`MissingReference`
+    when the store lacks it, or has none. A named one whose content is not the one its name carries
+    the hash of is :class:`ChangedInput`; the newest never stands in for it.
 
     The index is ``{"maps": [{"detector": "WFI16", "useafter":
     "2026-10-13T02:22:00", "name": "roman_wfi_area_0085.asdf"}, ...]}``.
     """
+    if named:
+        data, hashed = read(store, named, get).read_bytes(), HASHED_INDEX.fullmatch(named)
+        if not hashed or hashlib.sha256(data).hexdigest()[:12] != hashed[1]:
+            raise ChangedInput(f"calibration input area_index {named}: what {store} holds is not what its name says")
+        return json.loads(data), named
     name = newest_index(names(store))
     if name is None:
         raise MissingReference(f"{INDEX_PREFIX}*.json", store)

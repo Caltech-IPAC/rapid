@@ -55,15 +55,19 @@ outputs_prefix = "rapidpipe/load-case"
 admit_per_pass = 15000
 max_outstanding = 2000
 
-# What the run's dataset needs before anything is admitted, found or made by the pass. PSFs are
-# imported for each filter an eligible arrival has, from the set under the inputs bucket
-# (pipeline/s3/inputs-bucket); the reference set's name is the recipe's [difference] reference_psf_set.
+# The calibration inputs the first label names when it is made, and a candidate names where it has
+# none to copy; nothing else reads psf_set, gaia, ned or lvs here. From then on a label's imports
+# take what the label names (its run's [calibration] settings; rapidpipe.vpo.products, "The
+# calibration inputs"), so a change here reaches no label already made: a new input comes by a
+# candidate (vpo candidate --set calibration...). PSFs are imported for each filter an eligible
+# arrival has, from the set under the inputs bucket (pipeline/s3/inputs-bucket), which also holds the
+# reference set, whose name is the recipe's [difference] reference_psf_set.
 [imports]
 psf_prefix = "psf-set/1043_20260928/"
 psf_set = "1043_20260928"
-reference_set = "1043_20260928_phavg"
 
-# Under the catalogs bucket (pipeline/s3/catalogs-bucket); one import job, on Batch.
+# Under the catalogs bucket (pipeline/s3/catalogs-bucket); one import job, on Batch. ss, the day's
+# positions of moving objects, is written daily and meant to roll: no label names it, and it is read from here.
 [imports.catalogs]
 gaia = {version = "DR3", prefix = "gaia/DR3/"}
 ned = {version = "36.1_20260527_v2", prefix = "ned/36.1_20260527_v2/"}

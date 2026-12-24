@@ -135,6 +135,40 @@ lookup = false
 # never here.
 store = ""
 
+[calibration]
+# New, not dev's: the calibration inputs a version label's run names, which
+# its jobs and its dataset's imports read and never whatever is newest or
+# installed (rapidpipe.science.inputs says what each is). The products duty
+# and vpo candidate write them; empty, as here and in every run of no
+# label, names nothing: the newest index is read. A prefix is a key under the
+# deployment's bucket, and digest is of its listing when the label was made.
+area_index = ""
+
+[calibration.psf_set]
+name = ""
+prefix = ""
+digest = ""
+
+[calibration.reference_psf_set]
+# Its name is [difference] reference_psf_set.
+prefix = ""
+digest = ""
+
+[calibration.gaia]
+version = ""
+prefix = ""
+digest = ""
+
+[calibration.ned]
+version = ""
+prefix = ""
+digest = ""
+
+[calibration.lvs]
+version = ""
+prefix = ""
+digest = ""
+
 [psf]
 # New, not dev's: the psf stage (rapidpipe.stages.psf) reads the CRDS ePSF
 # reference an L2 file names from the reference store, by name, and reduces

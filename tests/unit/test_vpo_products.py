@@ -90,8 +90,8 @@ class FakePlanner:
         self.candidate_pending = candidate_outstanding
         self.taken_in = set()             # stems whose intake has ended
 
-    def make(self, settings):
-        self.made += 1
+    def make(self, settings, dry=False):
+        self.made += not dry
         return {"label": settings["label"], "run": 7}
 
     LANES = {"v1": 8, "v2": 9}            # each label's load-case run

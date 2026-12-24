@@ -18,6 +18,7 @@ import pytest
 from rapidpipe.foundation import create_job, loop, publish
 from rapidpipe.products.coverage import make_refimage_wcs
 from rapidpipe.products.spatial import overlapping_fields, tessellation_field
+from rapidpipe.science import inputs
 from rapidpipe.vpo import products
 from rapidpipe.vpo.store import Store
 from tests.db.proof.fixture import CURRENT, DATASET, SURVEY, World
@@ -31,7 +32,8 @@ SETTINGS = {"reference": {"selection": {"selection_type": "coverage", "min_frame
                                         "max_coverage_fraction": 1.0, "coverage_estimate_tolerance": 0.05},
                           "mosaic": {"naxis1": 9100, "naxis2": 9100, "cdelt1": -0.000030555555556,
                                      "cdelt2": 0.000030555555556, "rotation": 0.0, "ra_center": "", "dec_center": ""}},
-            "difference": {}, "batch": {}, "packet": {f"{n}_match": False for n in ("gaia", "ned", "lvs", "ss")}}
+            "difference": {}, "batch": {}, "packet": {f"{n}_match": False for n in ("gaia", "ned", "lvs", "ss")},
+            "calibration": {"psf_set": {"name": "S", "prefix": "psf-set/S/", "digest": "sha256:0"}}}
 BOUNDS = {"label": "v1", "admit_per_pass": 100, "max_outstanding": 100}
 SEEN = datetime.datetime(2026, 12, 20, 4, 0, tzinfo=datetime.timezone.utc)
 REFUSED = "CommandExit: measured coverage 0.4812 < 0.5"
@@ -102,7 +104,7 @@ class Duty:
                       "binding": CURRENT}])
         self.record = products.Record(connect())
         self.record.make_current({"label": "v1", "run": self.run_id, "why": "test", "job_definition": "d:1",
-                                  "image_digest": "sha256:0", "calibration": {}})
+                                  "image_digest": "sha256:0", "calibration": inputs.named(SETTINGS)})
 
     def arrive(self, *numbers: int) -> None:
         self.sql("INSERT INTO arrivals (file_set, delivered, catalogue_rows, filter, first_seen, baseline, mark, rule,"
