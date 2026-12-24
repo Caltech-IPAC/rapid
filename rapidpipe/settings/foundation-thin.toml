@@ -457,6 +457,12 @@ registration_max_px = 0.25
 bootstrap_servers_parameter = "scratch/kafka/bootstrap-servers"
 topic_parameter = "scratch/kafka/topic"
 max_request_bytes_parameter = "scratch/kafka/max-request-bytes"
+# Whether the run's packet sets are sent at all. false: none is, to any topic,
+# by its packet jobs, a sweep or a copy (the VPO's load case, whose products
+# measure throughput and are nobody's alerts). The run of a version label is
+# sent to the topic its label names, not topic_parameter's
+# (rapidpipe.foundation.publish_kafka).
+send = true
 
 # The reference stage (rapidpipe.stages.reference), one subtable per dev
 # ini section. Every value is the dev default the ported step reads, from

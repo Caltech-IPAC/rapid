@@ -178,7 +178,9 @@ def job_environment(settings: dict, ssm: Any = None) -> dict[str, str]:
     process has its own ``PGHOST``, and the run's ``[kafka]`` endpoint
     (``rapidpipe.foundation.publish_kafka.environment``) when the settings
     have the table. A job given both reads no SSM parameter. ``ssm`` is a
-    test's SSM client.
+    test's SSM client. A run whose ``[kafka] send`` is false sends no packet
+    set (``rapidpipe.foundation.publish_kafka.route``) and its jobs are given
+    no endpoint.
 
     A process with its own ``PGHOST`` passes its ``PGHOST``, ``PGPORT`` and
     ``PGDATABASE``, the server and the database it is itself connected to
@@ -203,7 +205,7 @@ def job_environment(settings: dict, ssm: Any = None) -> dict[str, str]:
     if key not in _environments:
         found = parameter_tree_environment(tree, ssm_client=ssm) if tree else {}
         found.update(own)
-        if kafka:
+        if kafka and kafka.get("send", True):       # a run that sends nothing is given no endpoint
             found.update(publish_kafka.environment(kafka, ssm))
         _environments[key] = found
     return _environments[key]

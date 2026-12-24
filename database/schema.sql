@@ -839,7 +839,10 @@ CREATE INDEX arrivals_exposure_start_idx ON arrivals (exposure_start);
 -- rest. A label binds the image (image_digest, and job_definition, the Batch
 -- revision every job of the label runs on), the settings (its run's body and
 -- revision) and the calibration inputs (calibration: the CRDS context, the
--- pixel-area index and the PSF sets, as read when the label was made).
+-- pixel-area index and the PSF sets, as read when the label was made). topic
+-- is the Kafka topic its run's packet sets are sent to, null for none: a
+-- candidate and a first label have none, and a person names one when the
+-- marker moves (rapidpipe vpo current LABEL --topic).
 CREATE TABLE processing_versions (
     label text PRIMARY KEY,
     run bigint NOT NULL UNIQUE REFERENCES runs (id),
@@ -850,7 +853,8 @@ CREATE TABLE processing_versions (
     retired_at timestamp with time zone,
     job_definition text,                             -- name:revision
     image_digest text,                               -- sha256:...
-    calibration jsonb
+    calibration jsonb,
+    topic text                                       -- where its alerts go; null: nowhere
 );
 
 CREATE UNIQUE INDEX processing_versions_one_current ON processing_versions ((true))
@@ -879,6 +883,33 @@ CREATE TABLE admissions (
 );
 
 CREATE INDEX admissions_state_idx ON admissions (label, state);
+
+-- The record of alerts sent (rapidpipe.foundation.publish_kafka): one row per
+-- image and topic, so an image's alerts go to a topic once, whichever version
+-- of the processing makes them. The image is its L2 file set, the stem its
+-- intake read (arrivals.file_set). dataset is '' for a packet set of a version
+-- label's run, so every label shares one record of an image; a run with no
+-- label is a test in a dataset of its own, and its images are that dataset's
+-- alone. A sender inserts the row before it sends (the claim: claimed_at, and
+-- sender, the packet job's own container, a sweep or a copy) and completes it
+-- on the brokers' acknowledgements (sent_at, with the partition and the first
+-- and last offsets they gave); a row with sent_at null is a send in flight or
+-- one cut off, which a sweep finishes. Rows are never deleted. No foreign
+-- key: what was sent stays sent when its dataset is deleted.
+CREATE TABLE alert_sends (
+    dataset text DEFAULT '' NOT NULL,                -- '' for a version label's set, else the set's dataset
+    file_set text NOT NULL,
+    topic text NOT NULL,
+    job bigint NOT NULL,                             -- the packet set sent
+    label text,                                      -- the set's version label, when its run has one
+    sender text NOT NULL CHECK (sender IN ('job', 'sweep', 'copy')),
+    claimed_at timestamp with time zone DEFAULT now() NOT NULL,
+    sent_at timestamp with time zone,                -- null: claimed, not known sent
+    kafka_partition integer,
+    kafka_first_offset bigint,
+    kafka_last_offset bigint,
+    PRIMARY KEY (dataset, file_set, topic)
+);
 
 --------------------------------------------------------------------------------
 -- The pieces of the divided tables: a fixed number each, made here and never again

@@ -252,6 +252,15 @@ def test_the_job_environment_stands_for_every_ssm_read_and_is_read_once(monkeypa
         "bootstrap_servers": ["b1:9098", "b2:9098"], "topic": "alerts", "max_request_bytes": 4194304}
 
 
+def test_a_run_that_sends_nothing_gives_its_jobs_no_kafka_endpoint(monkeypatch, batch_env):
+    ssm = _Ssm()
+    monkeypatch.setenv("RAPID_PARAMETER_PATH", "/rapid/x")
+    monkeypatch.delenv("PGHOST", raising=False)
+    monkeypatch.setattr(launch, "_environments", {})
+    env = launch.job_environment({"kafka": {**KAFKA, "send": False}}, ssm)
+    assert env == {"PGHOST": "db.example", "PGPORT": "6432", "PGDATABASE": "rapid", "RAPID_DB_SECRET_ID": "s-1"}
+
+
 def test_every_stage_asks_for_a_whole_number_of_sixteenths_of_a_node_the_same_in_vcpu_and_memory():
     # A sixteenth of a 16 vCPU, 128 GiB node: 1 vCPU and 7,680 MiB (sixteen of them 120 GiB,
     # the rest the host's), so stages pack by one unit and none strands the other resource.

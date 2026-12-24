@@ -61,7 +61,8 @@ settings, and each job records its image digest). ``current_since`` set and ``re
 the current marker; ``current_since`` and ``retired_at`` both null is the candidate. At most one of
 each, held by two partial unique indexes. Making a label and moving the marker are people's acts:
 the ``products`` duty makes the first current label, ``rapidpipe vpo candidate`` makes a candidate
-and ``rapidpipe vpo current`` moves the marker to it (``rapidpipe.vpo.products``).
+and ``rapidpipe vpo current`` moves the marker to it (``rapidpipe.vpo.products``). ``topic`` is the
+Kafka topic the label's alerts go to, null for none (that module's "The topic").
 
 What has been made from an arrival under a label is a join: the label's run, its intake job whose
 ``scope->>'file'`` is the file set (and whose ``manifest->>'source'`` is ``kept_url`` when the

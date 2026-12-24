@@ -1,24 +1,87 @@
-"""Official packet sets onto the Kafka topic: the packet job's last act, and ``rapidpipe publish``.
+"""Official packet sets onto a Kafka topic, each image once: the packet job's last act, and ``rapidpipe publish``.
 
 The publisher that writes rows is :mod:`rapidpipe.foundation.publish`; this
-module is the transport, and :func:`deliver` is its one send boundary,
-where the quality gate (:func:`rapidpipe.foundation.gate.decide`, the run's
-``[gate]`` table) answers first: a held set is not sent by either path,
-stays official and unstamped, and is sent by a later sweep whose answer is
-send. A
-packet job that its publisher has just loaded and bound sends its own set
-there as its last act (``job run``, ``job local``); ``rapidpipe publish
---run <id>`` calls it for every
-official packet set of the run (an open ``packets`` binding) whose
-``jobs.kafka_published_at`` is null: the re-publication verb, and the
-recovery sweep for a container that died between its database publish and
-its acknowledgements, so the set is sent without rerunning its science.
-The sweep leaves a set alone while its job's container may still send it,
-so the two paths do not both send one set. The job records its end when it
-publishes, before its send, so that end starts a window of :data:`SETTLE_S`;
+module is the transport, and :func:`deliver` is its one send boundary. Every
+path that sends goes through it: a packet job that its publisher has just
+loaded and bound sends its own set there as its last act (``job run``, ``job
+local``); ``rapidpipe publish --run <id>`` is the sweep (:func:`publish`) and
+``rapidpipe publish --dataset <name> --topic <topic>`` the copy
+(:func:`copy`). The boundary asks four things in turn, and a set that fails
+one is not sent.
+
+**Where the set's run sends** (:func:`route`), decided from the set's own run
+whatever topic the caller brought. A run whose ``[kafka] send`` is false
+sends nowhere, by any path (the VPO's load case). The run of a version label
+(``processing_versions``, :mod:`rapidpipe.vpo.products`) sends to the topic
+on its label's row and nowhere while that is null, as for a candidate under
+test and a first label; a person's copy of it goes to the topic the person
+names. A run with no label, a scratch run or a hand run of the loop, sends to
+the topic its ``[kafka]`` table names. Such a set is reported ``silent``.
+
+**The quality gate** (:func:`rapidpipe.foundation.gate.decide`, the run's
+``[gate]`` table): a held set is not sent by any path, stays official,
+unstamped and unrecorded, and is sent by a later sweep whose answer is send.
+
+**Whether the image was sent to that topic already.** An image's alerts go
+to a given topic once, whichever version of the processing makes them (Ben,
+2026-12-23), and the table ``alert_sends`` is the record that keeps it: one
+row per image and topic. The image is its L2 file set (:data:`FILE_SET`),
+the one name that is the same in every run, dataset and version. Every
+version label shares one record of an image (``dataset`` ``''``); a run with
+no label is a test in a dataset of its own and its images are that dataset's
+alone, so two scratch runs of the same simulated files each send theirs. A
+reprocess under a new label therefore sends nothing for an image its topic
+has (``already_sent``, naming the set that was sent), sends a later arrival
+once, and, given a new topic, sends every image it has once there.
+
+**Whether another sender has it** (:func:`claim`). A sender inserts the
+image's row before it sends anything and completes it on the brokers'
+acknowledgements (:func:`complete`: ``sent_at``, the partition and the first
+and last offsets, in one transaction with the stamp). The row's primary key
+lets one of two senders at the same moment insert; the other is told
+``claimed`` and sends nothing. A send and its record cannot be one act
+without the brokers' transactions, which the pipeline does not use, so
+"once" is exact in two senses and nearly so in a third: a completed send is
+never repeated; two senders never both send; and a send cut off between its
+claim and its completion is finished by the next sender to reach the image,
+once the claim is known dead: the sender's process gave it up
+(:func:`give_up`, a failed flush or acknowledgement), or a packet job's own
+container made it and Batch shows that job ended (:func:`container_ended`),
+or it is older than :data:`SETTLE_S`, the longest a send takes. The
+finisher sends the set that claimed, not its own, so if the first sender
+died after the brokers had its messages, the one case a message repeats,
+the repeat carries the same ``rapid-set`` and ``rapid-sid`` and a consumer
+drops it by that identity. Nothing here tries to be exactly-once beyond
+that.
+
+What the record does not know: it is the pipeline database's and is emptied
+with it, so after a fresh start nothing remembers what an existing topic was
+sent (a first label names no topic for that reason, and a person names it
+when sending is meant to start); and a topic deleted and made again under
+the same name is still recorded as sent. A person who means to fill such a
+topic again deletes its rows from ``alert_sends`` (``DELETE FROM alert_sends
+WHERE topic = ...``) or names a new topic. A packet job on an image built
+before 2026-12-24 does not ask any of this: its own last act sends to its
+run's ``[kafka]`` topic as before.
+
+The stamp (``jobs.kafka_published_at`` with ``kafka_partition``,
+``kafka_first_offset``, ``kafka_last_offset``, which
+``scripts/consume_packets.py`` seeks to) is written when a set is sent by
+its own job or by a sweep, to its run's own topic, and records the latest
+such send; a copy writes none; a set whose image another set carried
+(``already_sent``) is never stamped. The record holds the coordinates for
+each topic.
+
+The sweep sends every official packet set of the run (an open ``packets``
+binding) whose image the record does not hold as sent to the run's topic:
+the re-publication verb, and the recovery sweep for a container that died
+before its acknowledgements, so the set is sent without rerunning its
+science. It leaves a set alone while its job's container may still send it:
+the job records its end when it publishes, before its send, so that end
+starts a window of :data:`SETTLE_S`;
 but what the sweep waits for is a fact, the container having ended, and
 Batch states it: a set whose Batch job has ended (:func:`container_ended`;
-the stamp is committed before the process exits, so an unstamped set of an
+the record is committed before the process exits, so an unsent set of an
 ended container is one nobody will send) is the sweep's at once. The clock
 stands only where Batch cannot answer: a job run here with no Batch job,
 or a describe call that failed. A set still its container's is reported as ``waiting``, unless the
@@ -28,13 +91,10 @@ does not sweep: a pass that sent sets one at a time held submission
 behind them (run 292, 2026-12-03: 58 sets in 43 minutes), so the sweep
 is run beside the loop, as its own process.
 
-``rapidpipe publish --dataset <name> --topic <topic>`` is the copy
-(:func:`copy`): every official packet set of the dataset, whichever run
-made it and whether or not it was ever sent, goes to the named topic
-through the same send boundary, so the gate holds there what it holds
-here. A copy never reads or writes the stamp, which records the set's
-send to its run's own topic and nothing else; nothing records a copy, so
-a second copy sends every set again and a consumer keys on the identity.
+The copy sends every official packet set of the dataset, whichever run made
+it, to the named topic through the same boundary, so the gate holds there
+what it holds here, the copy is recorded as any send, and a second copy
+sends nothing. A copy of a run that sends nowhere is refused.
 
 Each packet of a set is read from the outbox (the container the
 set's index file names, through :func:`rapidpipe.foundation.prefix.get`;
@@ -73,29 +133,23 @@ the ``crc32c`` package is installed, which bound the Rally send of
 2026-12-10 to 14 MB/s a sender; both packages are in the rapid environment.
 
 A set's messages are produced, the producer flushed, every acknowledgement
-read, and only then is the set stamped: ``kafka_published_at`` with the
-partition and the first and last offsets its acknowledgements gave
-(``kafka_partition``, ``kafka_first_offset``, ``kafka_last_offset`` on the
-set's job row), which ``scripts/consume_packets.py`` seeks to. Concurrent
+read, and only then is the send recorded and the set stamped. Concurrent
 sets interleave in a partition, so the range's length is
 not the set's count. No message waits in the producer behind another set
 (2026-10-23: five loops' passes of thousands of packets each, queued
 before one flush, outwaited the client's delivery timeout, and
 kafka-python 3.0.11's expiry path then killed its sender thread and left
-``flush()`` waiting for ever). A failed acknowledgement leaves the set's
-stamp null; a flush that does not finish in :data:`ACK_TIMEOUT_S` stops a
-``publish`` pass there; either way ``publish`` then raises, so the verb
-exits non-zero and the next pass sends the unstamped sets again. A crash
-between the acknowledgements and the stamp likewise replays the set, and
-the stamp records the replay's offsets; that is allowed (an internal
-topic, and consumers key on the identity), and nothing here tries to be
-exactly-once.
+``flush()`` waiting for ever). A failed acknowledgement leaves the set
+unrecorded and unstamped, its claim given up; a flush that does not finish
+in :data:`ACK_TIMEOUT_S` stops a ``publish`` pass there; either way
+``publish`` then raises, so the verb exits non-zero and the next pass sends
+those sets again.
 
 Settings: the ``[kafka]`` table of a settings file (``--settings``, by
 default the shipped ``rapidpipe/settings/foundation-thin.toml``; the run's
 own body for a packet job) names the SSM parameters that hold the
 bootstrap servers, the topic and the maximum request size, never their
-values. The cluster's auth is IAM (``SASL_SSL``/``OAUTHBEARER`` with
+values, and ``send``, false for a run none of whose sets is ever sent. The cluster's auth is IAM (``SASL_SSL``/``OAUTHBEARER`` with
 ``aws_msk_iam_sasl_signer``) under the caller's AWS credentials and region.
 """
 
@@ -148,22 +202,48 @@ def _query(conn, sql: str, params=()) -> list[dict]:
     return rows
 
 
-_UNSTAMPED = """
+#: A packet set's image, as SQL over its job ``j`` and that job's run ``r``: the L2 file set, the
+#: stem the intake read whose L2 row the set's own difference was made from (the ``sources`` input
+#: of its scope, then that difference's ``l2files`` input); for a set made from an imported epoch,
+#: which no intake read, its dataset and scope, which name the image nowhere else.
+FILE_SET = """COALESCE(
+    (SELECT i.scope ->> 'file' FROM job_inputs s
+     JOIN job_inputs l ON l.job = s.source_job AND l.kind = 'input' AND l.product = 'l2files'
+     JOIN jobs i ON i.id = l.source_job
+     WHERE s.job = j.id AND s.kind = 'input' AND s.product = 'sources' AND s.key -> 'expid' = j.scope -> 'expid'
+     AND s.key -> 'sca' = j.scope -> 'sca' AND s.key -> 'fid' = j.scope -> 'fid'
+     ORDER BY s.source_job, l.source_job LIMIT 1),
+    format('%%s/%%s/%%s/%%s', r.dataset, j.scope ->> 'expid', j.scope ->> 'sca', j.scope ->> 'fid'))"""
+
+_OFFERED = """
     SELECT j.id AS job, j.ended IS NOT NULL AND j.ended > now() - make_interval(secs => %s) AS settling
     FROM jobs j
+    JOIN runs r ON r.id = j.run
     JOIN official o ON o.closed_at IS NULL AND o.product = 'packets' AND o.job = j.id
-    WHERE j.run = %s AND j.stage = 'packet' AND j.kafka_published_at IS NULL
+    WHERE j.run = %s AND j.stage = 'packet' AND {unsent}
     ORDER BY j.id"""
+_UNSTAMPED = _OFFERED.format(unsent="j.kafka_published_at IS NULL")
+_UNSENT = _OFFERED.format(unsent="NOT EXISTS (SELECT 1 FROM alert_sends a WHERE a.dataset = %s AND a.topic = %s"
+                                 f" AND a.sent_at IS NOT NULL AND a.file_set = {FILE_SET})")
 
 
-def unpublished_sets(conn, run: int, settle_s: float = SETTLE_S) -> list[int]:
-    """The run's official packet sets not yet stamped whose job ended more than ``settle_s`` ago."""
-    return [r["job"] for r in _query(conn, _UNSTAMPED, (settle_s, run)) if not r["settling"]]
+def _offered(conn, run: int, settle_s: float, where: dict | None) -> list[dict]:
+    if where is None:
+        return _query(conn, _UNSTAMPED, (settle_s, run))
+    return _query(conn, _UNSENT, (settle_s, run, where["dataset"], where["topic"]))
 
 
-def settling_sets(conn, run: int, settle_s: float = SETTLE_S) -> list[int]:
-    """The run's official packet sets not yet stamped whose job ended within ``settle_s``."""
-    return [r["job"] for r in _query(conn, _UNSTAMPED, (settle_s, run)) if r["settling"]]
+def unpublished_sets(conn, run: int, settle_s: float = SETTLE_S, where: dict | None = None) -> list[int]:
+    """The run's official packet sets not yet sent whose job ended more than ``settle_s`` ago.
+
+    Not yet sent is, with ``where`` (:func:`route`'s answer for the run), an image the record does
+    not hold as sent to that topic, by this set or any other; without, a set never stamped."""
+    return [r["job"] for r in _offered(conn, run, settle_s, where) if not r["settling"]]
+
+
+def settling_sets(conn, run: int, settle_s: float = SETTLE_S, where: dict | None = None) -> list[int]:
+    """The run's official packet sets not yet sent (:func:`unpublished_sets`) whose job ended within ``settle_s``."""
+    return [r["job"] for r in _offered(conn, run, settle_s, where) if r["settling"]]
 
 
 def late_sets(conn, run: int, settle_s: float = SETTLE_S) -> int:
@@ -230,6 +310,94 @@ def set_gate(conn, job: int) -> dict | None:
                         " JOIN runs r ON r.id = j.run WHERE j.id = %s", (job,))[0]["gate"]
 
 
+def route(conn, run: int, topic: str | None, copy: bool = False) -> dict:
+    """Where ``run``'s packet sets go, decided from the run alone: ``topic`` (``None`` for nowhere,
+    with ``why``), ``label`` (its version label, or ``None``) and ``dataset`` (the record's:
+    ``''`` for a label's run, else the run's own).
+
+    ``topic`` is what the caller would send to: the run's ``[kafka]`` table's, or the one a copy
+    names (``copy``). A run whose ``[kafka] send`` is false goes nowhere, whoever asks. A version
+    label's run goes to the topic on its label's row and nowhere while that is null; a copy of it
+    goes where the person named. A run with no label goes to ``topic``.
+    """
+    row = _query(conn, "SELECT r.dataset, r.settings -> 'kafka' -> 'send' AS send, v.label, v.topic FROM runs r"
+                       " LEFT JOIN processing_versions v ON v.run = r.id WHERE r.id = %s", (run,))[0]
+    why = None
+    if row["send"] is False:
+        topic, why = None, f"run {run}'s [kafka] send is false: its sets go to no topic"
+    elif row["label"] is not None and not copy:
+        topic = row["topic"]
+        why = None if topic else (f"run {run}'s version label, {row['label']}, names no topic"
+                                  " (rapidpipe vpo current LABEL --topic gives the current label one)")
+    return {"topic": topic, "why": why, "label": row["label"], "dataset": "" if row["label"] is not None else row["dataset"]}
+
+
+def set_image(conn, job: int) -> dict:
+    """Packet set ``job``'s ``run`` and ``file_set`` (:data:`FILE_SET`), the image its alerts are of."""
+    return _query(conn, f"SELECT j.run, {FILE_SET} AS file_set FROM jobs j JOIN runs r ON r.id = j.run"
+                        " WHERE j.id = %s", (job,))[0]
+
+
+def claim(conn, job: int, where: dict, file_set: str, sender: str, ended: Any = ()) -> tuple[str, int]:
+    """Claim the image ``file_set`` on ``where``'s topic for ``job``, before anything is sent.
+
+    Returns ``("send", job)`` when the image was nobody's and is now this sender's;
+    ``("already_sent", other)`` when the record holds it as sent, by the set ``other``;
+    ``("claimed", other)`` when another sender's claim stands; and ``("send", other)`` when a
+    claim was cut off and is taken over, the set to send being the one that claimed, so a repeat
+    carries the identity the first send carried. A claim is cut off when it was given up
+    (:func:`give_up`), when it is older than :data:`SETTLE_S`, or when a packet job's own
+    container made it and that job is in ``ended``, the jobs Batch shows ended. The primary key
+    lets one of two senders insert; the loser reads the winner's row.
+    """
+    key = (where["dataset"], file_set, where["topic"])
+    try:
+        with conn.cursor() as cur:
+            cur.execute("INSERT INTO alert_sends (dataset, file_set, topic, job, label, sender) VALUES (%s, %s, %s, %s, %s, %s)"
+                        " ON CONFLICT DO NOTHING", (*key, job, where["label"], sender))
+            if cur.rowcount == 1:
+                found = ("send", job)
+            else:
+                cur.execute("SELECT job, sender, sent_at, claimed_at, claimed_at < now() - make_interval(secs => %s) AS old"
+                            " FROM alert_sends WHERE dataset = %s AND file_set = %s AND topic = %s", (SETTLE_S, *key))
+                other, by, sent_at, claimed_at, old = cur.fetchone()
+                found = ("already_sent" if sent_at is not None else "claimed", other)
+                if sent_at is None and (old or (by == "job" and other in ended)):
+                    cur.execute("UPDATE alert_sends SET sender = %s, claimed_at = now() WHERE dataset = %s AND file_set = %s"
+                                " AND topic = %s AND sent_at IS NULL AND claimed_at = %s", (sender, *key, claimed_at))
+                    if cur.rowcount == 1:
+                        found = ("send", other)
+    except BaseException:
+        conn.rollback()
+        raise
+    conn.commit()
+    return found
+
+
+def give_up(conn, where: dict, file_set: str) -> None:
+    """Mark a claim whose send failed in a process still alive as cut off, so the next sender to
+    reach the image takes it over at once instead of waiting out :data:`SETTLE_S`."""
+    conn.rollback()
+    with conn.cursor() as cur:
+        cur.execute("UPDATE alert_sends SET claimed_at = 'epoch' WHERE dataset = %s AND file_set = %s AND topic = %s"
+                    " AND sent_at IS NULL", (where["dataset"], file_set, where["topic"]))
+    conn.commit()
+
+
+def complete(conn, where: dict, file_set: str, job: int, partition: int, first: int, last: int, stamped: bool) -> None:
+    """Record that every packet of ``job``'s set was acknowledged on ``where``'s topic: the claim
+    completed with the partition and offsets, and, with ``stamped``, the set's job stamped
+    (:func:`stamp`), in one transaction."""
+    with conn.cursor() as cur:
+        cur.execute("UPDATE alert_sends SET sent_at = now(), kafka_partition = %s, kafka_first_offset = %s,"
+                    " kafka_last_offset = %s WHERE dataset = %s AND file_set = %s AND topic = %s",
+                    (partition, first, last, where["dataset"], file_set, where["topic"]))
+    if stamped:
+        stamp(conn, job, partition, first, last)
+    else:
+        conn.commit()
+
+
 def stamp(conn, job: int, partition: int, first: int, last: int) -> None:
     """Record that every packet of ``job``'s set was acknowledged, in ``partition`` from ``first`` to ``last``."""
     with conn.cursor() as cur:
@@ -274,24 +442,58 @@ def messages(index: list[dict]) -> list[tuple[int, bytes]]:
     return out
 
 
-def deliver(conn, job: int, producer: Any, topic: str, answer: dict | None = None,
-            stamped: bool = True) -> dict[str, Any]:
-    """Unless the quality gate holds it, send packet set ``job``, flush, read every
-    acknowledgement and stamp the set; a copy (``stamped`` false) leaves the stamp as it is.
+def deliver(conn, job: int, producer: Any, topic: str | None, answer: dict | None = None,
+            sender: str = "job", ended: Any = ()) -> dict[str, Any]:
+    """Send packet set ``job`` to where its run's sets go, unless its run sends nothing, the quality
+    gate holds it, or its image was sent to that topic already or is another sender's; then flush,
+    read every acknowledgement, complete the record and stamp the set.
 
-    ``answer`` is the gate's answer for the set when the caller read it already
-    (:func:`publish`, for a pass's sets at once); without one the gate is asked here.
-    Returns the set's ``packets``, ``bytes``, ``largest`` message,
-    ``partition``, ``first`` and ``last`` offsets; for a held set, nothing
-    sent, ``held`` with the gate's answer. A flush that does not
-    finish raises :class:`FlushStalled`, and a failed acknowledgement its
-    own error, with nothing stamped.
+    ``topic`` is the caller's: the ``[kafka]`` table's, or the one a copy names; :func:`route`
+    decides from the set's own run what becomes of it. ``sender`` says who calls: ``job`` (the
+    packet job's own container), ``sweep`` or ``copy``, which stamps nothing. ``answer`` is the
+    gate's answer for the set when the caller read it already (:func:`publish`, for a pass's sets
+    at once); without one the gate is asked here. ``ended`` is the jobs Batch shows ended
+    (:func:`claim`).
+
+    Returns one of: the set's ``packets``, ``bytes``, ``largest`` message, ``topic``,
+    ``partition``, ``first`` and ``last`` offsets; ``silent`` with the reason, for a run that
+    sends nowhere; ``held`` with the gate's answer; ``already_sent`` with the set that was sent
+    (``finished`` beside it when this call finished that set's cut-off send); ``claimed`` with
+    the set whose sender still has the image. Only the first has sent ``job``. A flush that does
+    not finish raises :class:`FlushStalled`, and a failed acknowledgement its own error, with
+    nothing completed or stamped and the claim given up (:func:`give_up`).
     """
+    image = set_image(conn, job)
+    where = route(conn, image["run"], topic, copy=sender == "copy")
+    if where["topic"] is None:
+        logger.info("packet set %d: not sent (%s)", job, where["why"])
+        return {"job": job, "silent": where["why"]}
     if answer is None:
         answer = gate.decide(conn, job, set_gate(conn, job))
     if not answer["send"]:
         logger.warning("packet set %d: held by the quality gate (%s); not sent", job, answer["reason"])
         return {"job": job, "held": answer}
+    found, sending = claim(conn, job, where, image["file_set"], sender, ended)
+    if found != "send":
+        logger.info("packet set %d: not sent, %s on %s is %s by packet set %d", job, image["file_set"],
+                    where["topic"], "sent already" if found == "already_sent" else "claimed", sending)
+        return {"job": job, found: sending, "topic": where["topic"]}
+    try:
+        result = _send(conn, sending, producer, where["topic"])
+        complete(conn, where, image["file_set"], sending, result["partition"], result["first"], result["last"],
+                 stamped=sender != "copy" and sending == job)
+    except BaseException:
+        give_up(conn, where, image["file_set"])
+        raise
+    logger.info("packet set %d: %d packets, %d bytes acknowledged on %s in partition %s offsets %s..%s; %s",
+                sending, result["packets"], result["bytes"], where["topic"], result["partition"], result["first"],
+                result["last"], "a copy, not stamped" if sender == "copy" else "stamped" if sending == job
+                else f"a cut-off send finished in place of packet set {job}")
+    return result if sending == job else {"job": job, "already_sent": sending, "topic": where["topic"], "finished": result}
+
+
+def _send(conn, job: int, producer: Any, topic: str) -> dict[str, Any]:
+    """Packet set ``job``'s messages produced to ``topic``, flushed and every acknowledgement read."""
     key = str(job).encode()
     batch = messages(set_index(conn, job))
     futures = [producer.send(topic, key=key, value=value, headers=headers(job, sid))
@@ -305,22 +507,18 @@ def deliver(conn, job: int, producer: Any, topic: str, answer: dict | None = Non
     if len(partitions) > 1:
         raise RuntimeError(f"packet set {job}: acknowledged in partitions {sorted(partitions)}, not one")
     sizes = [len(value) for _, value in batch]
-    result = {"job": job, "packets": len(batch), "bytes": sum(sizes), "largest": max(sizes, default=0),
-              "partition": next(iter(partitions), None),
-              "first": min((a.offset for a in acks), default=None),
-              "last": max((a.offset for a in acks), default=None)}
-    if stamped:
-        stamp(conn, job, result["partition"], result["first"], result["last"])
-    logger.info("packet set %d: %d packets, %d bytes acknowledged on %s in partition %s offsets %s..%s; %s",
-                job, result["packets"], result["bytes"], topic, result["partition"], result["first"],
-                result["last"], "stamped" if stamped else "a copy, not stamped")
-    return result
+    return {"job": job, "packets": len(batch), "bytes": sum(sizes), "largest": max(sizes, default=0), "topic": topic,
+            "partition": next(iter(partitions), None),
+            "first": min((a.offset for a in acks), default=None),
+            "last": max((a.offset for a in acks), default=None)}
 
 
 def publish(connect: Callable[[], Any], run: int, producer: Any, topic: str,
             batch_client: Callable[[], Any] | None = None) -> dict[str, Any]:
-    """Send every unstamped official packet set of ``run`` to ``topic`` through :func:`deliver`,
-    one set at a time, except those still their container's to send: inside their job's
+    """Send every official packet set of ``run`` whose image the record does not hold as sent to
+    the run's topic (:func:`route`: its version label's, or ``topic``, the ``[kafka]`` table's, for
+    a run with no label) through :func:`deliver`, one set at a time, except those still their
+    container's to send: inside their job's
     :data:`SETTLE_S` and, when ``batch_client`` is given, not shown by Batch to have ended
     (:func:`container_ended`; the client is made only when such a set has a Batch job).
 
@@ -330,7 +528,10 @@ def publish(connect: Callable[[], Any], run: int, producer: Any, topic: str,
     stamped, packets, bytes, the largest message, the sets left ``waiting``
     in their settle window (those the gate would send; one it holds is not waiting for
     anything), the sets the quality gate ``held``, inside the window or past it, the run's ``late`` count
-    (:func:`late_sets`, this pass's sends included) and the wall time. A set with a failed
+    (:func:`late_sets`, this pass's sends included) and the wall time; also the sets whose image
+    another set had sent by the time they were reached (``already_sent``) and those another
+    sender's claim still holds (``claimed``), and, for a run that sends nowhere, ``silent`` with
+    the reason and nothing else done. A set with a failed
     acknowledgement is left unstamped and the next set is tried; a flush
     that times out leaves its set and every later one unstamped; then
     :class:`PublishError` names the sets that failed. The gate is read for the
@@ -338,10 +539,16 @@ def publish(connect: Callable[[], Any], run: int, producer: Any, topic: str,
     from an earlier pass.
     """
     started = time.monotonic()
-    sets, failed, packets, total, largest = [], {}, 0, 0, 0
+    sets, failed, packets, total, largest, already, claimed, over = [], {}, 0, 0, 0, [], [], []
     with connect() as conn:
-        settling = settling_sets(conn, run)
-        due = unpublished_sets(conn, run)
+        where = route(conn, run, topic)
+        if where["topic"] is None:
+            return {"run": run, "topic": None, "silent": where["why"], "sets": [], "packets": 0, "bytes": 0,
+                    "largest_message": 0, "waiting": [], "held": [], "already_sent": [], "claimed": [],
+                    "late": late_sets(conn, run), "seconds": round(time.monotonic() - started, 3)}
+        topic = where["topic"]
+        settling = settling_sets(conn, run, where=where)
+        due = unpublished_sets(conn, run, where=where)
         if settling and batch_client is not None:
             over = container_ended(conn, batch_client, settling)
             settling = [job for job in settling if job not in over]
@@ -352,7 +559,7 @@ def publish(connect: Callable[[], Any], run: int, producer: Any, topic: str,
         held = [job for job in settling if not answers[job]["send"]]
         for job in due:
             try:
-                sent = deliver(conn, job, producer, topic, answers.get(job))
+                sent = deliver(conn, job, producer, topic, answers.get(job), sender="sweep", ended=over)
             except FlushStalled as error:
                 failed[job] = error
                 logger.error("%s; the pass stops here", error)
@@ -365,7 +572,13 @@ def publish(connect: Callable[[], Any], run: int, producer: Any, topic: str,
             if "held" in sent:
                 held.append(job)
                 continue
-            sets.append(job)
+            if "packets" not in sent:
+                (already if "already_sent" in sent else claimed).append(job)
+                sent = sent.get("finished")
+                if sent is None:
+                    continue
+            else:
+                sets.append(job)
             packets += sent["packets"]
             total += sent["bytes"]
             largest = max(largest, sent["largest"])
@@ -375,37 +588,48 @@ def publish(connect: Callable[[], Any], run: int, producer: Any, topic: str,
         raise PublishError(f"run {run}: packet sets {sorted(failed)} left unstamped after a failed"
                            f" acknowledgement ({named}); stamped {sets}")
     return {"run": run, "topic": topic, "sets": sets, "packets": packets, "bytes": total,
-            "largest_message": largest, "waiting": waiting, "held": sorted(held), "late": late,
-            "seconds": round(time.monotonic() - started, 3)}
+            "largest_message": largest, "waiting": waiting, "held": sorted(held), "already_sent": already,
+            "claimed": claimed, "late": late, "seconds": round(time.monotonic() - started, 3)}
 
 
 def copy(connect: Callable[[], Any], dataset: str, producer: Any, topic: str) -> dict[str, Any]:
     """Send every official packet set of ``dataset`` (:func:`official_sets`) to ``topic`` through
-    :func:`deliver`, one set at a time, stamping none.
+    :func:`deliver`, one set at a time, stamping none and recording each send.
 
     ``connect`` and ``producer`` are :func:`publish`'s. Each set's gate is its own run's, asked
     as the set is reached. Returns the sets sent, packets, bytes, the largest message, the sets
-    the gate ``held`` and the wall time. The first set that fails stops the copy:
-    :class:`PublishError` names it and the sets already sent.
+    the gate ``held``, those whose image ``topic`` was sent already (``already_sent``) or another
+    sender has (``claimed``), and the wall time. The first set that fails stops the copy:
+    :class:`PublishError` names it and the sets already sent; so does a set of a run that sends
+    nowhere (``[kafka] send`` false).
     """
     started = time.monotonic()
-    sets, held, packets, total, largest = [], [], 0, 0, 0
+    sets, held, packets, total, largest, already, claimed = [], [], 0, 0, 0, [], []
     with connect() as conn:
         for job in official_sets(conn, dataset):
             try:
-                sent = deliver(conn, job, producer, topic, stamped=False)
+                sent = deliver(conn, job, producer, topic, sender="copy")
             except Exception as error:  # noqa: BLE001 - whatever stopped the send, the copy is incomplete
                 raise PublishError(f"dataset {dataset}: the copy to {topic} stopped at packet set {job}"
                                    f" ({type(error).__name__}: {error}); sent {sets}") from error
+            if "silent" in sent:
+                raise PublishError(f"dataset {dataset}: not copied to {topic} or any topic: {sent['silent']}")
             if "held" in sent:
                 held.append(job)
                 continue
-            sets.append(job)
+            if "packets" not in sent:
+                (already if "already_sent" in sent else claimed).append(job)
+                sent = sent.get("finished")
+                if sent is None:
+                    continue
+            else:
+                sets.append(job)
             packets += sent["packets"]
             total += sent["bytes"]
             largest = max(largest, sent["largest"])
     return {"dataset": dataset, "topic": topic, "sets": sets, "packets": packets, "bytes": total,
-            "largest_message": largest, "held": held, "seconds": round(time.monotonic() - started, 3)}
+            "largest_message": largest, "held": held, "already_sent": already, "claimed": claimed,
+            "seconds": round(time.monotonic() - started, 3)}
 
 
 #: The job environment that stands for the ``[kafka]`` table's three SSM parameters, as a
