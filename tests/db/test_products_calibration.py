@@ -12,6 +12,7 @@ what the first label awaits, and make it.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
 import io
@@ -77,9 +78,14 @@ class Planner(products.Pipeline):
 
 class World:
     def __init__(self, connect, tmp_path, s3):
-        self.connect, self.s3, self.batch = connect, s3, stuck.Batch()
+        @contextlib.contextmanager
+        def closing():
+            """A connection closed with its block, as the duty's are: a pass's 19 imports each open several."""
+            with contextlib.closing(connect()) as conn:
+                yield conn
+        self.connect, self.s3, self.batch = closing, s3, stuck.Batch()
         self.record = products.Record(connect())
-        self.planner = Planner(connect, Store("s3://kept/vpo"), "test", batch=self.batch)
+        self.planner = Planner(closing, Store("s3://kept/vpo"), "test", batch=self.batch)
         self.planner.root = (tmp_path / "outputs").as_uri()
         self.conn = connect()
 
