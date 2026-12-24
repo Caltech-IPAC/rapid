@@ -10,7 +10,7 @@ stands for its duties). Their store is ``--root`` or ``RAPIDPIPE_VPO_ROOT``, a d
 S3 prefix. ``run`` exits 0 for a pass that is ok, paused or dry and 1 for one that failed.
 A new version of the processing goes one route (``rapidpipe.vpo.products``, "The candidate"), each
 step with ``--why TEXT`` and ``[--dry]``, one line of JSON, and exit 65 when refused:
-``vpo candidate LABEL [--image production|DIGEST] [--set TABLE.key=value ...]`` makes the candidate
+``vpo candidate LABEL --store STORE [--image production|DIGEST] [--set TABLE.key=value ...]`` makes the candidate
 beside the current version, a copy of it but for what is named; ``vpo approve LABEL [--rule NAME ...]
 [--program N ...] [--file-set NAME ...] [--load-case]`` gives it arrivals, which the ``products`` duty
 then works; ``vpo current LABEL`` makes it the current version and closes the old one; ``vpo retire
@@ -103,6 +103,9 @@ def add_parser(subparsers: Any) -> None:
                     "contents changed, is refused. It is given no work: 'vpo approve' "
                     "does that. Refused while a candidate exists.")
     made.add_argument("label", help="The new label, a person's name for the version.")
+    made.add_argument("--store", required=True, metavar="STORE",
+                      help="Where its products go, for good: flight-kept for a version meant to become current, "
+                           "flight-expiring for a trial, other-kept or other-expiring over injected or simulated inputs.")
     made.add_argument("--image", metavar="IMAGE", help="Another image: 'production', the production definition's, or a digest (sha256:...).")
     made.add_argument("--set", action="append", default=[], dest="sets", metavar="TABLE.key=value",
                       help="A setting that differs, its value as TOML writes it; repeat for more.")
@@ -234,7 +237,7 @@ def on_products(args: argparse.Namespace) -> int:
     from rapidpipe.vpo import products
     who = getpass.getuser()
     act = {
-        "candidate": lambda r, p, s: products.make_candidate(r, p, args.label, args.why, who, args.dry, args.image, args.sets),
+        "candidate": lambda r, p, s: products.make_candidate(r, p, args.label, args.store, args.why, who, args.dry, args.image, args.sets),
         "approve": lambda r, p, s: products.approve_arrivals(r, p, s, args.label, args.why, who, args.dry, args.rules,
                                                              args.programs, args.file_sets, args.load_case),
         "current": lambda r, p, s: products.move_current(r, p, s, args.label, args.why, who, args.dry, args.topic),

@@ -26,7 +26,7 @@ def test_the_record_round_trip(connect):
         record = products.Record(conn)
         assert record.current() is None
         version = record.make_current({"label": "v1", "run": run, "why": "test", "job_definition": "d:1",
-                                       "image_digest": "sha256:0", "calibration": {"crds_context": "x"}})
+                                       "image_digest": "sha256:0", "calibration": {"crds_context": "x"}, "store": "flight-kept"})
         assert (version["label"], version["run"], version["dataset"]) == ("v1", run, "flight")
         assert sorted(r["file_set"] for r in record.eligible("v1")) == ["a", "c"]
         assert [r["file_set"] for r in record.eligible("v1", ("load-case", True))] == ["c"]

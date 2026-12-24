@@ -69,7 +69,7 @@ class Planner(products.Pipeline):
     def _definition(self, settings, digest=None):
         return self.images[digest]
 
-    def outputs_root(self, settings, version=None):
+    def outputs_root(self, version):
         return self.root
 
     def _launch(self, conn, version, settings, root, job, stage, spot=None, name_suffix=""):
@@ -121,7 +121,7 @@ class World:
         return products.run(self.record, self.planner, products.load_settings(), dry)
 
     def candidate(self, label: str = "v2", dry: bool = False, **named) -> dict:
-        return products.make_candidate(self.record, self.planner, label, "a test", "ben", dry, **named)
+        return products.make_candidate(self.record, self.planner, label, "flight-kept", "a test", "ben", dry, **named)
 
     def named(self, label: str) -> tuple[dict, dict]:
         """What the label's run names in its settings, and what its row says."""

@@ -93,7 +93,7 @@ def test_the_fill_carries_every_row_and_the_arrivals_record_reads_the_same_after
         run = create_run(conn, "tester", "the fill", "abc123", {"packet": {}}, "s", "flight")
         labels = products.Record(conn)
         labels.make_current({"label": "v1", "run": run, "why": "test", "job_definition": "d:1", "image_digest": "sha256:0",
-                             "calibration": {}})
+                             "calibration": {}, "store": "flight-kept"})
         labels.approve("v1", [{"file_set": "a", "delivered": AGAIN.to_pydatetime()}])
         before = _arrivals(conn)
         assert [(r[0], r[5], r[6]) for r in before] == [

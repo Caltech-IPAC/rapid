@@ -139,7 +139,10 @@ the pipeline imports.
   L2 versions the duty `catalogue` has seen, and `fetches`, the duty `fetch`'s
   record, in place of the two Parquet tables the duties read in their store;
   it only adds, goes to the database that holds `arrivals`, is followed once
-  by `rapidpipe vpo fill`, and is applied nowhere yet).
+  by `rapidpipe vpo fill`, and is applied nowhere yet),
+  then `2026-12-24-version-store.sql` (the column `processing_versions.store`,
+  the store a version label's products are in; it only adds, goes to the
+  database that holds `processing_versions`, and is applied nowhere yet).
   No dated file brings an existing database to the reduced tables above
   (`xsources`, `packets`, `job_inputs`, no `external`) or to the tables divided
   by sky: round 2 of the data

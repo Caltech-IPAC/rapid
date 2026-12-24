@@ -112,6 +112,12 @@ def test_the_dry_listing_counts_what_would_go_and_changes_nothing(connect, tmp_p
     world = fixture.World(conn, tmp_path)
     _dataset(world, monkeypatch, "B", 1, (2, 3))
     runs = _a(world, monkeypatch)
+    with conn.cursor() as cur:                          # one run is a version label's, its products under the label's root
+        cur.execute("UPDATE jobs SET manifest = manifest || jsonb_build_object('prefix', format('s3://kept/a-label/%%s/%%s/%%s/%%s/',"
+                    " run, stage, id, published_attempt)) WHERE run = %s AND manifest ? 'prefix'", (runs[0],))
+        cur.execute("INSERT INTO processing_versions (label, run, made_by, why, store) VALUES ('a-label', %s, 't', 't', 'flight-kept')",
+                    (runs[0],))
+    conn.commit()
     before = _snapshot(conn)
 
     out = io.StringIO()
@@ -129,6 +135,7 @@ def test_the_dry_listing_counts_what_would_go_and_changes_nothing(connect, tmp_p
     assert (rows["runs"], rows["datasets"], rows["exposure_ids"]) == (2, 1, 2)
     assert [int(r[1]) for r in records if r[0] == "run"] == runs
     assert {int(r[1]) for r in records if r[0] == "prefix"} == set(runs)
+    assert [r[1:] for r in records if r[0] == "root"] == [["a-label", "s3://kept/a-label/"]]
     assert not any(r[0] in ("seconds", "sql") for r in records)
 
 

@@ -855,7 +855,9 @@ CREATE INDEX arrivals_exposure_start_idx ON arrivals (exposure_start);
 -- pixel-area index, the PSF sets and the catalogue copies). topic
 -- is the Kafka topic its run's packet sets are sent to, null for none: a
 -- candidate and a first label have none, and a person names one when the
--- marker moves (rapidpipe vpo current LABEL --topic).
+-- marker moves (rapidpipe vpo current LABEL --topic). store is the working
+-- store its products are in, under <label>/, chosen when it is made; null
+-- only on a label made before 2026-12-24.
 CREATE TABLE processing_versions (
     label text PRIMARY KEY,
     run bigint NOT NULL UNIQUE REFERENCES runs (id),
@@ -867,7 +869,8 @@ CREATE TABLE processing_versions (
     job_definition text,                             -- name:revision
     image_digest text,                               -- sha256:...
     calibration jsonb,
-    topic text                                       -- where its alerts go; null: nowhere
+    topic text,                                      -- where its alerts go; null: nowhere
+    store text CHECK (store IN ('flight-kept', 'flight-expiring', 'other-kept', 'other-expiring'))
 );
 
 CREATE UNIQUE INDEX processing_versions_one_current ON processing_versions ((true))

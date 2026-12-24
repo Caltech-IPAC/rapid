@@ -77,13 +77,13 @@ class Batch:
 
 
 class Pipeline(products.Pipeline):
-    """The real planner, its imports in place and its outputs somewhere no job here writes."""
+    """The real planner, its imports in place and its stores' buckets named for them."""
 
     def setup(self, version, filters, dry):
         return []
 
-    def outputs_root(self, settings, version=None):
-        return "s3://bucket/outputs"
+    def _bucket(self, parameter):
+        return parameter.removeprefix("pipeline/s3/").removesuffix("-bucket")
 
 
 def stem(n: int) -> str:
@@ -104,7 +104,7 @@ class Duty:
                       "binding": CURRENT}])
         self.record = products.Record(connect())
         self.record.make_current({"label": "v1", "run": self.run_id, "why": "test", "job_definition": "d:1",
-                                  "image_digest": "sha256:0", "calibration": inputs.named(SETTINGS)})
+                                  "image_digest": "sha256:0", "calibration": inputs.named(SETTINGS), "store": "flight-kept"})
 
     def arrive(self, *numbers: int) -> None:
         self.sql("INSERT INTO arrivals (file_set, delivered, catalogue_rows, filter, first_seen, baseline, mark, rule,"

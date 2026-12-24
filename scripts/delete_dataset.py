@@ -69,7 +69,9 @@ It deletes no file: the prefixes it prints are left for the administrator
 to delete by hand. Its stdout is tab-separated records: ``run`` (id, who,
 created, stopped, why), ``rows`` (table, rows planned),
 ``prefix`` (run, the run's prefix ``<root>/<run>/``, or ``none`` when no job
-of the run published), after ``--sql`` ``sql`` (file, bytes) and after
+of the run published), ``root`` (a version label of the dataset and the prefix
+that holds all its products, ``<store's bucket>/<label>/``, or ``none`` when no
+job of it published), after ``--sql`` ``sql`` (file, bytes) and after
 ``--execute`` ``seconds`` (the transaction's). Exit 0 on success, 64 on a
 usage error or a refusal.
 """
@@ -80,7 +82,7 @@ import datetime
 import subprocess
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TextIO
 
@@ -163,6 +165,8 @@ class Deletion:
     rows: dict[str, int]
     #: (run, prefix) of each run some job of which published
     prefixes: list[tuple[int, str]]
+    #: (label, the prefix all its products are under or None) of each version label with a store
+    roots: list[tuple[str, str | None]] = field(default_factory=list)
 
 
 def predicate(table: Table) -> str | None:
@@ -281,7 +285,8 @@ def survey(cur, dataset: str) -> Deletion:
     cur.execute("SELECT 1 FROM datasets WHERE name = %s", (dataset,))
     if cur.fetchone() is None:
         raise Refused(f"dataset {dataset!r} does not exist")
-    the_plan = plan(*read_catalog(cur))
+    tables, keys = read_catalog(cur)
+    the_plan = plan(tables, keys)
     cur.execute("SELECT id, who, created, stopped, why FROM runs WHERE dataset = %s ORDER BY id", (dataset,))
     runs = cur.fetchall()
     cur.execute(sql.SQL("SELECT count(*), count(*) FILTER (WHERE state <> ALL ({})) FROM jobs"
@@ -295,7 +300,14 @@ def survey(cur, dataset: str) -> Deletion:
     cur.execute(sql.SQL("SELECT run, stage, id, published_attempt, manifest ->> 'prefix' FROM jobs"
                         " WHERE id IN ({}) AND manifest ? 'prefix'").format(owned(JOBS, name)))
     prefixes = sorted({(r[0], run_prefix(r[4], *r[:4])) for r in cur.fetchall()})
-    return Deletion(dataset, the_plan, runs, jobs, unended, rows, prefixes)
+    roots = []
+    if any(t.name == "processing_versions" and "store" in t.columns for t in tables):
+        cur.execute("SELECT v.label, v.run FROM processing_versions v JOIN runs r ON r.id = v.run"
+                    " WHERE r.dataset = %s AND v.store IS NOT NULL ORDER BY v.label", (dataset,))
+        for label, run in cur.fetchall():
+            tail = f"/{label}/{run}/"
+            roots.append((label, next((p[:-len(f"{run}/")] for r, p in prefixes if r == run and p.endswith(tail)), None)))
+    return Deletion(dataset, the_plan, runs, jobs, unended, rows, prefixes, roots)
 
 
 def _block(body: sql.Composed, conn) -> str:
@@ -474,6 +486,8 @@ def delete_dataset(conn, dataset: str, out: TextIO, execute: bool = False, sql_p
     for run_id, *_ in d.runs:
         if run_id not in published:
             out.write(f"prefix\t{run_id}\tnone\n")
+    for label, root in d.roots:
+        out.write(f"root\t{label}\t{root or 'none'}\n")
     if sql_path is not None:
         out.write(f"sql\t{sql_path}\t{sql_path.stat().st_size}\n")
     if execute:

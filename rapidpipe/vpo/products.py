@@ -66,6 +66,21 @@ gives, and a name in CRDS is one content.
 An image built before this ignores the names. A candidate given one (``--image DIGEST``, to go back)
 reads the newest index whatever it names; each intake's manifest records the index it read.
 
+The store and the root
+----------------------
+(rehearsal-build, 2026-12-24.) A label's products are under one prefix of their own,
+``s3://<the bucket of its store>/<label>/``, each job's under ``<run>/<stage>/<job>/<attempt>/`` there.
+The store is one of the four working ones (:data:`STORES`), chosen when the label is made and recorded in
+``processing_versions.store``: the first label's by ``vpo-products.toml``, a candidate's by ``vpo candidate
+--store``, which has no default, since rows hold full URLs and a label's files cannot move. The two
+``flight`` stores are for flight inputs, the two ``other`` ones for injected or simulated inputs. A
+``kept`` store is for a label meant to become current: nothing expires there and only an
+administrator deletes. An ``expiring`` one, for a trial, loses each object at the age the
+environment gives it. The load case's products are under ``load-case-<label>/`` in the store its settings
+name. A bucket's name is the environment's parameter ``pipeline/s3/<store>-bucket``, read by the
+launcher, which gives each job its root; no job reads it. A label made before this has no store,
+and no job is made for it: its cure is a new candidate.
+
 One pass
 --------
 1. Find or make the current label; find or make the dataset's imports. While an import is in
@@ -162,8 +177,8 @@ worked at a label only where a person asked for it (``rapidpipe vpo approve LABE
 of dataset ``<name>-<label>``, with the label run's revision and settings body. That run is the
 record of the asking: where there is none a pass counts the images under ``not_asked`` and does
 nothing. Where there is one, each pass, after the label's own work, admits them there
-(its image is the label's job definition), products under ``[load_case] outputs_prefix``, its
-admissions recorded under ``<label>/<name>``. Its bounds are its own (``admit_per_pass``,
+(its image is the label's job definition), products in the store ``[load_case]`` names ("The
+store and the root"), its admissions recorded under ``<label>/<name>``. Its bounds are its own (``admit_per_pass``,
 ``max_outstanding``), so the live arrivals' 500 is untouched. Three things differ from the label's
 own work, each because the load case is one delivered batch:
 
@@ -188,7 +203,7 @@ The candidate
 the processing goes one route, each step one command a person runs, with ``--why`` and ``--dry``,
 refused while a pass runs (:func:`only_pass`); who, when and why are added to the label's ``why``.
 
-1. ``rapidpipe vpo candidate LABEL`` makes it beside the current one (:func:`make_candidate`): the
+1. ``rapidpipe vpo candidate LABEL --store STORE`` makes it beside the current one (:func:`make_candidate`): the
    current label's image and run (its revision, settings body, the calibration inputs among them, and
    layers, copied to a run of its own, the live run of dataset ``LABEL``) under the new name, but for what is named:
    ``--image``, ``production`` (the production definition's) or a digest, and ``--set
@@ -386,6 +401,11 @@ SEVERAL = "several copies of it are kept and the label's image reads the newest,
 ASDF_KEPT = "its kept copy is the SOC's ASDF and the label's image reads only FITS copies: not taken in"
 
 
+#: The working stores a label's products may be in: see "The store and the root".
+STORES = ("flight-kept", "flight-expiring", "other-kept", "other-expiring")
+#: A label is one component of an S3 key, and not one that holds the SOC's copies or the duties' store.
+LABEL = re.compile(r"(?!(?:l2|soc)$)[A-Za-z0-9][A-Za-z0-9._-]*")
+
 #: The start of the ``refusal`` of an import that met an input other than the label named.
 CHANGED = f"{references.ChangedInput.__name__}: "
 
@@ -396,6 +416,15 @@ class Awaited(ValueError):
     def __init__(self, missing: list[str]):
         super().__init__("not there to be named: " + "; ".join(missing))
         self.inputs = missing
+
+
+def check_place(label: str, store: str | None) -> None:
+    """Refuse a new label whose products could not be put under a root of its own: "The store and the root"."""
+    if store not in STORES:
+        raise ValueError(f"{store!r} is not a store: name one of {', '.join(STORES)}")
+    if not LABEL.fullmatch(label):
+        raise ValueError(f"{label!r} cannot be a label: it names a directory of its store, so letters, digits, '.', '_' and"
+                         " '-', and neither l2 nor soc")
 
 
 def load_settings(path: Path = SETTINGS) -> dict:
@@ -831,7 +860,7 @@ class Record:
         return found
 
     def _version(self, current: bool) -> dict | None:
-        found = self._rows("SELECT v.label, v.run, v.job_definition, v.image_digest, v.calibration, v.topic, r.dataset,"
+        found = self._rows("SELECT v.label, v.run, v.job_definition, v.image_digest, v.calibration, v.topic, v.store, r.dataset,"
                            " r.survey, r.settings, r.stopped FROM processing_versions v JOIN runs r ON r.id = v.run"
                            f" WHERE v.current_since IS {'NOT ' if current else ''}NULL AND v.retired_at IS NULL")
         return found[0] if found else None
@@ -849,9 +878,9 @@ class Record:
         from psycopg2.extras import Json
         with self.conn.cursor() as cur:
             cur.execute("INSERT INTO processing_versions (label, run, made_by, why, current_since, job_definition,"
-                        f" image_digest, calibration) VALUES (%s, %s, %s, %s, {'now()' if current else 'NULL'}, %s, %s, %s)",
+                        f" image_digest, calibration, store) VALUES (%s, %s, %s, %s, {'now()' if current else 'NULL'}, %s, %s, %s, %s)",
                         (version["label"], version["run"], who, version["why"], version["job_definition"],
-                         version["image_digest"], Json(version["calibration"])))
+                         version["image_digest"], Json(version["calibration"]), version["store"]))
         self.conn.commit()
 
     def make_current(self, version: dict) -> dict:
@@ -1052,9 +1081,11 @@ class Pipeline:
         from rapidpipe.products import parameters
         return boto3.client("ssm").get_parameter(Name=parameters.full_name(parameter))["Parameter"]["Value"]
 
-    def outputs_root(self, settings: dict, version: dict | None = None) -> str:
-        prefix = (version or {}).get("outputs_prefix") or settings["outputs_prefix"]
-        return f"s3://{self._bucket(settings['outputs_parameter'])}/{prefix.strip('/')}"
+    def outputs_root(self, version: dict) -> str:
+        """Where the version's jobs write: see "The store and the root"."""
+        if not version.get("store"):
+            raise ValueError(f"{version['label']} was made before labels had a store: make a new candidate (vpo candidate)")
+        return f"s3://{self._bucket(f'pipeline/s3/{version["store"]}-bucket')}/{version.get('directory') or version['label']}"
 
     def _live(self, conn: Any, name: str) -> dict | None:
         with conn.cursor() as cur:
@@ -1106,7 +1137,7 @@ class Pipeline:
         if found is None:
             return None
         return {**version, "run": found["run"], "dataset": name, "survey": name, "settings": found["settings"],
-                "stopped": found["stopped"], "outputs_prefix": load["outputs_prefix"]}
+                "stopped": found["stopped"], "store": load["store"], "directory": name}
 
     def copy_version(self, version: dict, label: str, why: str, who: str, dry: bool, image: str | None = None,
                      sets: tuple | list = ()) -> dict:
@@ -1315,7 +1346,7 @@ class Pipeline:
         from rapidpipe.foundation import attempts, loop
         from rapidpipe.foundation.local import failure_reason
         settings = self.settings
-        root = self.outputs_root(settings, version)
+        root = self.outputs_root(version)
         with self.connect() as conn:
             with conn.cursor() as cur:
                 claimed = attempts.claim(cur, job)
@@ -1411,6 +1442,7 @@ class Pipeline:
         all that is looked at."""
         from rapidpipe.foundation import bookkeeping, layers, official
         from rapidpipe.vpo import fetch
+        check_place(settings["label"], settings.get("store"))
         base = SETTINGS.parent / "foundation-thin.toml"
         source = fetch._parent(self.store.root).rstrip("/") + "/l2/"
         sets = [*settings.get("sets", []), f'intake.source_root="{source}"']
@@ -1429,7 +1461,7 @@ class Pipeline:
             official.change(conn, [{"open": {"survey": settings["survey"], "dataset": settings["dataset"], "run": run}}],
                             WHO, f"run {run} live: {why}")
         return {"label": settings["label"], "run": run, "why": settings["why"], "job_definition": definition,
-                "image_digest": digest, "calibration": {**self._note(body), **kept}}
+                "image_digest": digest, "calibration": {**self._note(body), **kept}, "store": settings["store"]}
 
     def _snapshot(self, version: dict) -> Any:
         from rapidpipe.foundation import loop
@@ -1529,7 +1561,7 @@ class Pipeline:
         scope = {n: {**c, "prefix": f"s3://{bucket}/{c['prefix']}"} for n, c in copies.items()}
         expects = [{"product": "catalogs", "key": {"dataset": version["dataset"], "name": n, "version": s["version"]},
                     "binding": None} for n, s in scope.items()]
-        return self._submit(version, settings, self.outputs_root(settings, version),
+        return self._submit(version, settings, self.outputs_root(version),
                             {"stage": "import", "scope": scope, "inputs": [], "expects": expects})
 
     def _import_psfs(self, version: dict, settings: dict, named: dict, band: str, fid: int, science: list[int],
@@ -1540,7 +1572,7 @@ class Pipeline:
         from rapidpipe import foundation
         from rapidpipe.foundation.local import run_job
         from rapidpipe.stages import import_products
-        s3, bucket, root = storage.s3_client(), self._bucket("pipeline/s3/inputs-bucket"), self.outputs_root(settings, version)
+        s3, bucket, root = storage.s3_client(), self._bucket("pipeline/s3/inputs-bucket"), self.outputs_root(version)
         bound = {kind: {"input": kind, "name": named[kind]["name"], "prefix": self._url(kind, named[kind]["prefix"]),
                         "digest": named[kind]["digest"]} for kind in ("psf_set", "reference_psf_set") if kind in named}
         with tempfile.TemporaryDirectory(prefix="rapidpipe-vpo-products-") as scratch:
@@ -1603,7 +1635,7 @@ class Pipeline:
                                 max_submissions=room, own_bound=own_bound, owed=owed)
             plan["submitted"] = dict(zip(plan["submitted"], _cut(list(plan["submitted"].values()), room)))
             return plan
-        root = self.outputs_root(settings, version)
+        root = self.outputs_root(version)
 
         def submit(item: dict) -> int:
             source = (sources or {}).get(item["scope"]["file"]) if item["stage"] == "intake" else None
@@ -1732,10 +1764,10 @@ def _with_reader(body: dict, record: dict | None, kept: dict[str, str]) -> tuple
     return layers.override(body, record, [f'intake.reader="{reader}"'], _base())
 
 
-def make_candidate(record: Any, planner: Any, label: str, why: str, who: str, dry: bool, image: str | None = None,
-                   sets: tuple | list = ()) -> dict:
+def make_candidate(record: Any, planner: Any, label: str, store: str, why: str, who: str, dry: bool,
+                   image: str | None = None, sets: tuple | list = ()) -> dict:
     """The candidate ``label`` made beside the current label, a copy of it under a new name but for
-    ``image`` and ``sets`` (see the module's text, "The candidate"); refused while there is no current
+    ``image`` and ``sets`` (see the module's text, "The candidate"), its products in ``store``; refused while there is no current
     label, a candidate exists, or ``label`` is taken."""
     current, existing = record.current(), record.candidate()
     if current is None:
@@ -1744,9 +1776,10 @@ def make_candidate(record: Any, planner: Any, label: str, why: str, who: str, dr
         raise ValueError(f"{existing['label']} is the candidate already: only one candidate exists at a time")
     if label in record.labels():
         raise ValueError(f"{label} is a label already")
-    version = planner.copy_version(current, label, why, who, dry, image, sets)
+    check_place(label, store)
+    version = {**planner.copy_version(current, label, why, who, dry, image, sets), "store": store}
     made = version if dry else record.make_candidate(version, who)
-    return {"candidate": label, "copy_of": current["label"], "run": made["run"], "dry": dry,
+    return {"candidate": label, "copy_of": current["label"], "run": made["run"], "store": store, "dry": dry,
             "job_definition": made["job_definition"], "image_digest": made["image_digest"],
             "differs": version.get("differs", []), **({"reads": version["reads"]} if version.get("reads") else {})}
 
