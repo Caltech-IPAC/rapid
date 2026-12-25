@@ -138,7 +138,9 @@ residual files, and the science image's error meshes
 :func:`rapidpipe.science.alerts.forced.science_error_meshes`: its
 ``Background2D`` background and rms meshes, made once from the published
 file, so the packet stage computes the science image's error at its
-positions without the whole image; round 4). The packet stage's forced
+positions without the whole image; round 4). That science image is NaN at
+every masked pixel: the 0.0 the differencers are given there (`dev`'s
+``replace_nans_with_value``) is not published. The packet stage's forced
 inputs, the difference image, its uncertainty and the background-subtracted
 science image, and the error meshes are published plain (``.fits``), so
 forced photometry reads only the rows about its positions (round 4 task 1:
@@ -1070,7 +1072,8 @@ def run(job: JobContext) -> None:
         scale_image_data(w(output_resampled_reference_uncert_image), scalefacref,
                          w(output_resampled_gainmatched_reference_uncert_image))
 
-        # NaNs in ZOGY's input images become 0.0; extreme artifacts are repaired.
+        # NaNs in the differencers' input images become 0.0 (the science image's until it is published);
+        # extreme artifacts are repaired.
         nan_indices_sciimage = repair.replace_nans_with_value(w(filename_bkg_subbed_science_image), 0.0)
         if settings["sci_image"]["repair_extreme_artifact_pixels"]:
             n_artifacts_repaired = repair.repair_extreme_artifact_pixels(
@@ -1329,6 +1332,9 @@ def run(job: JobContext) -> None:
                      *[f for f in dev_files if f.endswith(".fits")]}:
             if w(name).exists():
                 effective_gain.update_fits_keywords(w(name))
+        # The differencers have run: the science image is published with its masked pixels NaN again,
+        # so no reader takes the 0.0 they were given for a measurement.
+        _restore_nans(w(filename_bkg_subbed_science_image), nan_indices_sciimage, None)
         error_start = time.perf_counter()
         forced.write_error_meshes(w(forced.SCI_ERROR_BASENAME),
                                   forced.science_error_meshes(w(filename_bkg_subbed_science_image)))
