@@ -51,6 +51,10 @@ summary and README.md has the detail.
 - People open a PR to `main` and merge it on green CI under the same
   doc-first rule; a PR on those three paths needs one approval from
   another member of the team (CONTRIBUTING.md, Review and Acceptance).
+- The approval on those three paths is suspended until 10 January 2027
+  (Ben, 2026-12-25, while the team is away before the AAS meeting): until
+  that day such a PR merges on green CI like any other (CONTRIBUTING.md,
+  Review and Acceptance).
 
 ## Repository layout
 
