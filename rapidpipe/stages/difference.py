@@ -140,7 +140,9 @@ residual files, and the science image's error meshes
 file, so the packet stage computes the science image's error at its
 positions without the whole image; round 4). That science image is NaN at
 every masked pixel: the 0.0 the differencers are given there (`dev`'s
-``replace_nans_with_value``) is not published. The packet stage's forced
+``replace_nans_with_value``) is not published. The gain-matched reference
+is NaN wherever its coverage is below the difference images' threshold. The
+packet stage's forced
 inputs, the difference image, its uncertainty and the background-subtracted
 science image, and the error meshes are published plain (``.fits``), so
 forced photometry reads only the rows about its positions (round 4 task 1:
@@ -1335,6 +1337,13 @@ def run(job: JobContext) -> None:
         # The differencers have run: the science image is published with its masked pixels NaN again,
         # so no reader takes the 0.0 they were given for a measurement.
         _restore_nans(w(filename_bkg_subbed_science_image), nan_indices_sciimage, None)
+        # The gain-matched reference likewise, by the difference images' own rule: SWarp writes 0.0, not
+        # NaN, where the reference has no coverage, and a fraction of the light at a hole's edge. After
+        # the quality metrics, which read the image the differencers had.
+        masking.mask_difference_image_with_resampled_reference_cov_map(
+            w(output_resampled_gainmatched_reference_image), w(output_resampled_reference_cov_map),
+            w(output_resampled_gainmatched_reference_image), thresh)
+        _restore_nans(w(output_resampled_gainmatched_reference_image), None, nan_indices_refimage)
         error_start = time.perf_counter()
         forced.write_error_meshes(w(forced.SCI_ERROR_BASENAME),
                                   forced.science_error_meshes(w(filename_bkg_subbed_science_image)))
