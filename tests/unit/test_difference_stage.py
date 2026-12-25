@@ -46,7 +46,8 @@ the effective gain times EXPTIME; without them, the simple model and
 ``sca_gain``; either way the background-subtracted science image and every
 difference image carry ``GAINEFF`` [e- per DN/s] and ``RDNOIEFF`` [e-], their
 source in the comments, and no published image carries ``GAIN`` or
-``RDNOISE``.
+``RDNOISE``. The science image is published NaN at its masked pixels, the
+differencers given 0.0 there, so forced photometry leaves them out.
 """
 
 from __future__ import annotations
@@ -387,6 +388,56 @@ def test_the_job_publishes_the_kept_set_the_forced_inputs_plain_the_rest_gzipped
         {name + ".gz" for name in images - plain} | plain | errmesh | catalogs | texts)
     for name in images:
         assert fits.getdata(work / (name if name in plain else name + ".gz")) is not None, name
+
+
+def mask_science(files: dict[str, Path], pixels: list[tuple[int, int]]) -> None:
+    """Set the science file's ``(row, column)`` ``pixels`` to NaN, as intake masks them."""
+    with fits.open(files["science"], memmap=False) as hdul:
+        for row, column in pixels:
+            hdul[1].data[row, column] = np.nan
+        hdul.writeto(files["science"], overwrite=True)
+
+
+def test_the_science_image_is_published_nan_where_masked_and_the_differencers_get_zero_there(
+        tmp_path, files, fakes, monkeypatch):
+    """A masked pixel is no measurement, so every reader of the published science image sees it NaN;
+    the differencers, which take no NaN, are given 0.0 there."""
+    runner, _ = fakes
+    given = {}
+    for tool in ("_zogy", "run_shell"):                    # read as each differencer starts
+        def look(call, cwd, _tool=tool, _run=getattr(runner, tool), **options):
+            given[_tool] = fits.getdata(Path(cwd) / "bkg_subbed_science_image.fits", memmap=False).copy()
+            return _run(call, cwd=cwd, **options)
+        monkeypatch.setattr(runner, tool, look)
+    masked = [(22, 20), (22, 21), (5, 60)]                 # a star's core, and blank sky
+    mask_science(files, masked)
+    work = run_difference(tmp_path, files) / "diff"
+    science = fits.getdata(work / "bkg_subbed_science_image.fits")
+    expected = np.zeros(science.shape, dtype=bool)
+    expected[tuple(zip(*masked))] = True
+    assert np.array_equal(np.isnan(science), expected)
+    assert set(given) == {"_zogy", "run_shell"}
+    for image in given.values():
+        np.testing.assert_array_equal(image, np.where(expected, 0.0, science))
+
+
+def test_forced_science_photometry_leaves_a_masked_pixel_out_and_recovers_the_stars_flux(
+        tmp_path, files, fakes):
+    """On the published science image and error meshes: the PSF fit gives the star's flux from the
+    pixels that are left; the aperture sums them and says a pixel is missing."""
+    x, y, dn = 20.0, 22.0, 4000.0                          # tests.support.fakedifftools.STARS
+    mask_science(files, [(22, 20), (22, 21)])              # its peak pixel and a neighbour
+    work = run_difference(tmp_path, files) / "diff"
+    image = forced.open_image(str(work / "bkg_subbed_science_image.fits"))
+    at = np.array([x + 1.0]), np.array([y + 1.0])           # one-based, as the forced step takes them
+    error = forced.error_at(image.data, "science", forced.read_error_meshes(str(work / forced.SCI_ERROR_BASENAME)),
+                            gain=image.header["GAINEFF"], mask=image.mask, at=at)
+    (psf,) = work.glob("sciimage_psf_*_normalized.fits.gz")
+    (flux,), (fluxerr,), _ = forced.psfphot(image.data, error, image.mask, forced.load_psf(str(psf)), *at)
+    truth = dn / EXPTIME
+    assert abs(flux - truth) < 5 * fluxerr < 0.1 * truth
+    _, _, (flags,) = forced.apphot(image.data, error, image.mask, *at, diameter=6.0)
+    assert flags & forced.FLAG_AP_MASKED
 
 
 def test_the_published_source_set_is_sffts_positive_catalog(tmp_path, files, fakes, monkeypatch):
