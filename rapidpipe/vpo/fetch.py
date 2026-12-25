@@ -62,9 +62,10 @@ The record
 ----------
 The table ``fetches`` in the pipeline database (the one :func:`rapidpipe.db.connection.connect`
 reaches; until 2026-12-24 ``tables/fetch.parquet`` in the duty store, which nothing reads now).
-It is one row for each catalogue version a selection has taken that a pass has tried, and a row is written, and committed, as its version ends. Nothing else is built on it:
-RAPID's kept copy is temporary, and the table goes with the duty. Its columns, under the names
-the duty uses (the table's key is ``file_set``, ``filedate``, ``product_level``):
+It is one row for each catalogue version a selection has taken that a pass has tried, and a row
+is written, and committed, as its version ends. Nothing else is built on it: RAPID's kept copy is
+temporary, and the table goes with the duty. Its columns, under the names the duty uses (the
+table's key is ``file_set``, ``filedate``, ``product_level``):
 
 - the catalogue's version key: ``fileSetName``, ``filedate``, ``productLevel``;
 - ``selections``: the names that took it;
