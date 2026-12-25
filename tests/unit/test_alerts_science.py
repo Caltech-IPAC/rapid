@@ -594,6 +594,55 @@ def test_a_masked_pixel_inside_an_aperture_is_flagged_and_left_out():
     assert np.isfinite(fluxerr[0])
 
 
+def _star(masked, n=41, flux=5000.0):
+    """A Gaussian star of ``flux`` at the image's centre under unit noise, ``masked`` (a boolean 7 x 7 on
+    the fit box) set NaN: the image, its error and mask, the PSF and the 1-based position."""
+    from photutils.psf import ImagePSF
+
+    yy, xx = np.mgrid[:n, :n]
+    shape = np.exp(-((xx - 20) ** 2 + (yy - 20) ** 2) / (2 * 1.2 ** 2)) / (2 * np.pi * 1.2 ** 2)
+    data = flux * shape + np.random.default_rng(2).normal(0.0, 1.0, (n, n))
+    data[17:24, 17:24][masked] = np.nan
+    psf = ImagePSF(shape[8:33, 8:33], flux=1.0, x_0=0.0, y_0=0.0)
+    psf.x_0.fixed = psf.y_0.fixed = True
+    return data, np.ones((n, n)), ~np.isfinite(data), psf, np.array([21.0]), np.array([21.0])
+
+
+def test_a_forced_fit_with_too_little_unmasked_light_is_null_and_flagged():
+    from rapidpipe.science.alerts import forced
+
+    core = np.zeros((7, 7), dtype=bool)
+    core[1:6, 1:6] = True                                  # the wings are left
+    (flux,), (fluxerr,), (flags,) = forced.psfphot(*_star(core), min_light=0.25)
+    assert np.isnan(flux) and np.isnan(fluxerr)
+    assert flags & forced.FLAG_LOW_LIGHT and flags & forced.FLAG_NONFINITE
+
+
+def test_the_least_light_counts_light_and_not_pixels():
+    """More pixels masked than in the core above, all in the wings: the fit keeps the star's flux."""
+    from rapidpipe.science.alerts import forced
+
+    wings = np.ones((7, 7), dtype=bool)
+    wings[2:5, 2:5] = False                                # 40 of the 49 pixels, the core is left
+    (flux,), (fluxerr,), (flags,) = forced.psfphot(*_star(wings), min_light=0.25)
+    assert abs(flux - 5000.0) < 5 * fluxerr
+    assert not flags & (forced.FLAG_LOW_LIGHT | forced.FLAG_NONFINITE)
+
+
+def test_unmasked_light_is_a_fraction_from_none_to_all_and_light_off_the_image_is_missing():
+    from rapidpipe.science.alerts import forced
+
+    *_, psf, x, y = _star(np.zeros((7, 7), dtype=bool))
+    clear = np.zeros((41, 41), dtype=bool)
+    assert forced.unmasked_light(clear, psf, x, y) == pytest.approx(1.0)
+    assert forced.unmasked_light(~clear, psf, x, y) == 0.0
+    half = clear.copy()
+    half[:, 20:] = True                                    # the star's column and all to its right
+    (left,) = forced.unmasked_light(half, psf, x, y)
+    (off,) = forced.unmasked_light(clear, psf, np.array([0.0]), y)    # its column and all to the left are off
+    assert 0.0 < left < 0.5 and off == pytest.approx(left)
+
+
 def test_an_aperture_on_the_negated_image_is_exactly_the_negative():
     """Why the packet measures a negative source's apFlux on the positive (sci - ref) image."""
     from rapidpipe.science.alerts import forced

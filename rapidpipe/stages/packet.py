@@ -1506,7 +1506,7 @@ def _files(image: WindowImage) -> list[str]:
 
 def measure_forced(images: list[WindowImage], positions: list[fp.Position],
                    reuse: dict[int, dict], time_proc: float, keep: frozenset[str] = frozenset(),
-                   lookahead: int = LOOKAHEAD) -> tuple[list[dict], int]:
+                   lookahead: int = LOOKAHEAD, min_light: float = 0.0) -> tuple[list[dict], int]:
     """One forced row per (object, image) whose footprint holds the object.
 
     A pair whose ``forced_id`` is in ``reuse`` is that row, unchanged; the
@@ -1527,7 +1527,9 @@ def measure_forced(images: list[WindowImage], positions: list[fp.Position],
     dropped after the last of them; a file already on disk is read there, and
     the files in ``keep`` (the trigger's cutout images) and a ``file://``
     product's own file are never removed.
-    An image whose pairs are all reused is not fetched.
+    An image whose pairs are all reused is not fetched. ``min_light`` is
+    ``[packet] forced_min_psf_light``, for
+    :func:`~rapidpipe.science.alerts.forced.psfphot`.
 
     Its seconds are counted beside the steps (:func:`~rapidpipe.foundation.steps.timed`), so a
     window image's cost can be divided: ``forced_elapsed_s``, this call's wall seconds;
@@ -1541,12 +1543,12 @@ def measure_forced(images: list[WindowImage], positions: list[fp.Position],
     if not positions or not images:
         return [], 0
     with timed("forced_elapsed_s"):
-        return _measure_window(images, positions, reuse, time_proc, keep, lookahead)
+        return _measure_window(images, positions, reuse, time_proc, keep, lookahead, min_light)
 
 
 def _measure_window(images: list[WindowImage], positions: list[fp.Position],
                     reuse: dict[int, dict], time_proc: float, keep: frozenset[str],
-                    lookahead: int) -> tuple[list[dict], int]:
+                    lookahead: int, min_light: float) -> tuple[list[dict], int]:
     """:func:`measure_forced`'s work, timed by it."""
     holds = fp.contains_positions(np.array([i.corners for i in images]),
                                   [p.ra for p in positions], [p.dec for p in positions])
@@ -1594,7 +1596,7 @@ def _measure_window(images: list[WindowImage], positions: list[fp.Position],
                     if url not in counted:
                         counted.add(url)
                         add_count("s3_read_bytes", fetched)
-            new_rows = _measure_image(image, todo, local, time_proc)
+            new_rows = _measure_image(image, todo, local, time_proc, min_light)
             rows.extend(new_rows)
             measured += len(new_rows)
             with timed("forced_remove_s"):
@@ -1622,7 +1624,7 @@ def _readable(file):
 
 
 def _measure_image(image: WindowImage, todo: list[fp.Position], local: dict[str, Path | bytes],
-                   time_proc: float) -> list[dict]:
+                   time_proc: float, min_light: float = 0.0) -> list[dict]:
     """The rows of ``todo`` measured on ``image``, its files staged at ``local`` (URL to a path,
     the file's bytes, :func:`_stage`, or its pixels and header read in part, :func:`_stage_part`)."""
     merged: dict[int, dict] = {}
@@ -1634,7 +1636,8 @@ def _measure_image(image: WindowImage, todo: list[fp.Position], local: dict[str,
         for m in fp.forced_photometry(_readable(local[path]), _readable(local[psf]), todo, rid=image.rid,
                                       product=product, timer=timed,
                                       uncert_path=_readable(local[uncert]) if uncert else None,
-                                      error_meshes_path=_readable(local[meshes]) if meshes else None):
+                                      error_meshes_path=_readable(local[meshes]) if meshes else None,
+                                      min_light=min_light):
             rec = merged.setdefault(m.pos_id, {
                 "aid": m.pos_id, "rid": image.rid, "pid": image.pid, "expid": image.expid,
                 "sca": image.sca, "fid": image.fid, "band": image.band,
@@ -1665,7 +1668,7 @@ TRIGGER_FLUXES = ("apflux", "apfluxerr", "science_flux", "science_fluxerr", "sci
 
 
 def measure_triggers(triggers: list[Source], files: TriggerFiles, diameter: float,
-                     reference_background: bool = True) -> dict:
+                     reference_background: bool = True, min_light: float = 0.0) -> dict:
     """The triggers' forced photometry at their ``x``, ``y``, set on each in place, instrumental.
 
     New, not `dev`'s (rapid_docs decision-trigger-forced-photometry). One
@@ -1701,6 +1704,9 @@ def measure_triggers(triggers: list[Source], files: TriggerFiles, diameter: floa
     reference_background : bool, optional
         Whether the run subtracted the reference's background
         (:func:`reference_background_subtracted`).
+    min_light : float, optional
+        ``[packet] forced_min_psf_light``, for the two PSF fits
+        (:func:`~rapidpipe.science.alerts.forced.psfphot`).
 
     Returns
     -------
@@ -1739,7 +1745,8 @@ def measure_triggers(triggers: list[Source], files: TriggerFiles, diameter: floa
     image = fp.open_image(path(files.sci), path(files.sci_uncert))
     if files.sci_psf is not None:
         put(("science_flux", "science_fluxerr", "science_psf_flags"),
-            fp.psfphot(image.data, image.error, image.mask, fp.load_psf(path(files.sci_psf)), x, y))
+            fp.psfphot(image.data, image.error, image.mask, fp.load_psf(path(files.sci_psf)), x, y,
+                       min_light=min_light))
     put(("science_apflux", "science_apfluxerr", "science_ap_flags"),
         aperture("science", image, files.sci_psf or files.diff_psf))
     del image
@@ -1747,7 +1754,8 @@ def measure_triggers(triggers: list[Source], files: TriggerFiles, diameter: floa
     if reference_background:
         image = fp.open_image(path(files.ref), path(files.ref_uncert))
         put(("ref_flux", "ref_fluxerr", "ref_psf_flags"),
-            fp.psfphot(image.data, image.error, image.mask, fp.load_psf(path(files.ref_psf)), x, y))
+            fp.psfphot(image.data, image.error, image.mask, fp.load_psf(path(files.ref_psf)), x, y,
+                       min_light=min_light))
         put(("ref_apflux", "ref_apfluxerr", "ref_ap_flags"), aperture("reference", image, files.ref_psf))
         del image
     logger.info("trigger photometry: %d triggers, aperture %.2f px, corrections %s%s", len(triggers),
@@ -2120,6 +2128,7 @@ def write_set(read: Read, settings: dict, path: Path, prefix: str, dataset: str,
     trigger_mjd = read.trigger_image.mjdobs
     files = trigger_files(read.trigger_image)
     time_proc = float(Time.now().mjd)  # one timeProcessedMjd for the set
+    min_light = float(settings.get("forced_min_psf_light", 0.0))  # a run's body from before the key: no cut
     timing = {}
 
     t0 = time.perf_counter()
@@ -2130,7 +2139,7 @@ def write_set(read: Read, settings: dict, path: Path, prefix: str, dataset: str,
         aids = sorted({read.aid_of[s.sid] for s in read.triggers})
         positions = [fp.Position(aid, *read.objects[aid][:2]) for aid in aids]
         forced_rows, measured = measure_forced(window, positions, read.reuse, time_proc,
-                                               keep=frozenset(files.urls()))
+                                               keep=frozenset(files.urls()), min_light=min_light)
         for row in forced_rows:                      # filed under its object's field, as reused rows are
             row["field"] = read.field_of[row["aid"]]
         forced_rows.sort(key=lambda r: (r["aid"], r["mjdobs"], r["rid"]))
@@ -2172,7 +2181,8 @@ def write_set(read: Read, settings: dict, path: Path, prefix: str, dataset: str,
         # a run's body from before the key has none: the shipped diameter
         trigger_photometry = measure_triggers(read.triggers, files,
                                               float(settings.get("aperture_diameter_px", 6.0)),
-                                              reference_background=reference_background)
+                                              reference_background=reference_background,
+                                              min_light=min_light)
     timing["trigger_photometry_s"] = time.perf_counter() - t0
 
     t0 = time.perf_counter()

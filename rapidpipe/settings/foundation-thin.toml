@@ -244,6 +244,14 @@ forced_in_database = false
 # (6 px, the one gain matching uses), wide enough for the reference's broader
 # PSF; each flux is aperture-corrected from its image's PSF stamp.
 aperture_diameter_px = 6.0
+# The least fraction of the PSF's light in its 7 x 7 px box that a forced PSF
+# fit's unmasked pixels may hold, on the difference, science and reference
+# images; below it the flux and error are null and flagged (new, not dev's;
+# Ben, 2026-12-25: a star too bright to recover is null). A fit left with the
+# PSF's wings gives a wrong flux and a small error: on 16 images of program
+# 1043 (F158), against the light 5 to 9 px from the star, the median fit is
+# 0.55 to 0.78 of the flux below 0.25 and 0.88 or more above it. 0: no cut.
+forced_min_psf_light = 0.25
 # dev's MAX_SOURCES_PER_CHIP (providers._cut_to_max_sources): the triggers
 # kept per source set, the highest |snr| first (fluxfit / fluxerr, the 3 px
 # aperture's for an unfitted xsource), so everything after it (history,
