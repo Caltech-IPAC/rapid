@@ -7,8 +7,7 @@
 -- database that holds arrivals, processing_versions and admissions (the
 -- duties know one). It only adds two empty tables, which reach the pipeline's
 -- roles through the schema's default privileges, and is safe under the image
--- that runs before it, which reads neither. Before the image that reads them
--- makes a pass, fill them once from the store's tables: rapidpipe vpo fill.
+-- that runs before it, which reads neither. The duties fill both.
 
 BEGIN;
 
