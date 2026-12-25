@@ -41,8 +41,7 @@ values by which the SOC's reprocessings differ, ``calibration_software_version``
 The three tables in the store are for people and for tools outside the pipeline
 (``exposures.parquet`` is what the planning repository's plots read); ``exposures.parquet`` holds
 the whole search row of every version, with or without L2, and a pass adds to the one it wrote
-last. No duty or command reads any of them, but ``rapidpipe vpo fill``, which fills the database
-once from the tables a store already has.
+last. No duty or command reads any of them.
 
 A page the site does not serve does not stop the pass. Each page is asked for once a pass, the next
 pass being the retry, and no page is asked for once :data:`SITE_LIMIT` seconds have gone, so with
@@ -235,19 +234,17 @@ class Versions:
             cur.execute(f"SELECT {_TABLE} FROM catalogue_l2")
             return as_frame(cur.fetchall())
 
-    def add(self, rows: Any, replace: bool = False) -> int:
-        """Insert the versions of ``rows`` (:data:`L2`'s columns) that are not there; how many. With
-        ``replace``, a version that is there takes ``rows``' ``first_seen`` (the one-time fill)."""
+    def add(self, rows: Any) -> int:
+        """Insert the versions of ``rows`` (:data:`L2`'s columns) that are not there; how many."""
         from psycopg2.extras import execute_values
 
         values = as_values(rows)
         if not values:
             return 0
-        clash = "UPDATE SET first_seen = EXCLUDED.first_seen" if replace else "NOTHING"
         with self.conn.cursor() as cur:
             return len(execute_values(
                 cur, f"INSERT INTO catalogue_l2 ({_TABLE}) VALUES %s ON CONFLICT (file_set, filedate, product_level)"
-                     f" DO {clash} RETURNING 1", values, page_size=5000, fetch=True))
+                     " DO NOTHING RETURNING 1", values, page_size=5000, fetch=True))
 
 
 def as_frame(rows: list) -> Any:

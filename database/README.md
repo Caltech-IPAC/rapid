@@ -138,8 +138,8 @@ the pipeline imports.
   then `2026-12-24-catalogue-l2-fetches.sql` (the tables `catalogue_l2`, the
   L2 versions the duty `catalogue` has seen, and `fetches`, the duty `fetch`'s
   record, in place of the two Parquet tables the duties read in their store;
-  it only adds, goes to the database that holds `arrivals`, is followed once
-  by `rapidpipe vpo fill`, and is applied nowhere yet),
+  it only adds, goes to the database that holds `arrivals`, and is applied
+  nowhere),
   then `2026-12-24-catalogue-l2-made-by.sql` (the columns
   `calibration_software_version` and `crds_context` of `catalogue_l2`, what the
   SOC made each version with; it only adds, rows already there stay null, and
