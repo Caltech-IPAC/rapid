@@ -1,0 +1,60 @@
+# What production, the environment `rapid`, keeps, marks and labels from its fresh start of 2026-12-25: the
+# science set and the survey's live arrivals. What each table may hold: rapidpipe/vpo/settings.py.
+
+[first_label]
+label = "v1"
+why = "production's first label: the science set and the live arrivals, at rally-kepler's settings with L2's jump flag masked"
+dataset = "v1"
+# Flight data of every program, as database/schema.sql and settings/datasets/flight.toml name it: the label
+# holds two programs, so no one field's name (Kepler, CAR198) fits.
+survey = "flight"
+store = "flight-kept"
+
+# The keys below stand in place of vpo-products.toml's of the same names, for this environment alone.
+#
+# The science set and the live images waiting with it are admitted, and their intakes submitted, in one pass,
+# so that every reference sees all its frames: at 400 a pass, dev's first label built 13 of its 31 references
+# from part of the set (rehearsal-run, 2026-12-25). 2000 jobs is the load case's bound: at most 8,000 vCPU at
+# the largest stage's 4, of the 20,000 the account shares between production and dev.
+admit_per_pass = 2000
+max_outstanding = 2000
+# In place of the shipped list, so the first entry restates its key, equal to max_outstanding for the reason there.
+# The second is the recipe's mask, 1108417539, with JUMP_DET 4 added.
+sets = ["batch.max_submissions_per_pass=2000", "intake.dq_mask_bits=1108417543"]
+
+[selections.science]
+# The ice characterization pointing at NGC 6811 in F158, from the pause that ended 2026-11-28 18:55 UTC
+# to the visit of 2026-12-22: 432 versions, 83 GiB of ASDF, finished whole in dev. It ends, so that a
+# later F158 exposure of the program does not join it.
+on = true
+program = [1043]
+optical_element = ["F158"]
+exposure_start_after = "2026-11-28T18:55:00"
+exposure_start_before = "2026-12-23T00:00:00"
+
+[selections.live]
+# The survey's sky images (program 1400), every filter, as they arrive, from the live start and with no end.
+# The rule below has the same start. No filter and no pass numbers: both change with the APT version.
+on = true
+program = [1400]
+exposure_type = ["WFI_IMAGE"]
+exposure_start_after = "2026-12-25T07:00:00"
+
+# The rules, read in this order after the shipped not-sky-imaging and before first-version, kept and process.
+
+[[rules]]
+# Hold everything taken before the end of the November dry-out pause, the plan's default 10.
+name = "november-cut"
+date = "2026-12-19"
+mark = "hold"
+exposure_start_at_or_before = "2026-11-28T18:55:00"
+
+[[rules]]
+# The live set, named so that its marks are told from the science set's, which the shipped last rule gives.
+name = "live-set"
+date = "2026-12-25"
+mark = "process"
+program = [1400]
+exposure_start_after = "2026-12-25T07:00:00"
+later_version = false
+not_kept = false
