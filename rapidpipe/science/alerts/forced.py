@@ -511,6 +511,11 @@ def read_error_meshes(path):
 #: bit list in param_registry.py), so ours start at 1 << 16.
 FLAG_NONFINITE = 1 << 16
 
+#: Measurement.flags bit set by this module: the unmasked pixels of the fit box hold too little of
+#: the PSF's light (:func:`unmasked_light`) for the fit to give the source's flux; flux and
+#: uncertainty are NaN, so ``FLAG_NONFINITE`` is set with it.
+FLAG_LOW_LIGHT = 1 << 17
+
 
 def project_positions(wcs, shape, positions, margin=STAMP_MARGIN_PX):
     """Sky positions to 1-based pixel coordinates, and which are usable.
@@ -584,7 +589,38 @@ def load_psf(path, oversampling=None, timer=untimed):
     return psf
 
 
-def psfphot(data, error, mask, psf, x, y, fit_shape=FIT_SHAPE):
+def unmasked_light(mask, psf, x, y, fit_shape=FIT_SHAPE):
+    """The fraction of the PSF's light in the fit box that falls on usable pixels, per position.
+
+    The PSF is placed at the position and summed over the box's pixels that
+    are on the image and not in ``mask``, over its sum on the whole box. The
+    light and not the pixel count, because a masked core leaves the flux to
+    the wings and a masked corner costs nothing.
+
+    Parameters
+    ----------
+    mask, psf, x, y, fit_shape
+        As :func:`psfphot` takes them, ``x`` and ``y`` 1-based.
+
+    Returns
+    -------
+    numpy.ndarray of float
+        From 0 (nothing left) to 1, in the order of ``x``.
+    """
+    x = np.asarray(x, dtype=float)[:, None, None] - 1.0
+    y = np.asarray(y, dtype=float)[:, None, None] - 1.0
+    ny, nx = fit_shape
+    # the pixels photutils fits: astropy's overlap_slices takes the box from ceil(position - size / 2)
+    col = (np.ceil(x - nx / 2.0) + np.arange(nx)[None, None, :]).astype(int)
+    row = (np.ceil(y - ny / 2.0) + np.arange(ny)[None, :, None]).astype(int)
+    light = np.clip(psf.evaluate(*np.broadcast_arrays(col - x, row - y), 1.0, 0.0, 0.0), 0.0, None)
+    mask = np.asarray(mask, dtype=bool)
+    on_image = (col >= 0) & (col < mask.shape[1]) & (row >= 0) & (row < mask.shape[0])
+    usable = on_image & ~mask[np.clip(row, 0, mask.shape[0] - 1), np.clip(col, 0, mask.shape[1] - 1)]
+    return (light * usable).sum(axis=(1, 2)) / light.sum(axis=(1, 2))
+
+
+def psfphot(data, error, mask, psf, x, y, fit_shape=FIT_SHAPE, min_light=0.0):
     """Forced PSF fluxes at fixed pixel positions: one vectorized
     PSFPhotometry call over every position.
 
@@ -598,14 +634,20 @@ def psfphot(data, error, mask, psf, x, y, fit_shape=FIT_SHAPE):
         1-based pixel positions to fit.
     fit_shape : tuple of int
         Fit region around each position.
+    min_light : float
+        The least fraction of the PSF's light in the fit region its unmasked
+        pixels may hold (:func:`unmasked_light`); a position with less is not
+        measured. 0 measures every position.
 
     Returns
     -------
     flux, fluxerr : numpy.ndarray of float
-        In the order of ``x``; NaN where the fit failed.
+        In the order of ``x``; NaN where the fit failed or ``min_light``
+        is not met.
     flags : numpy.ndarray of int
         photutils' flags for the fit, plus ``FLAG_NONFINITE`` when the
-        flux or its error is not finite.
+        flux or its error is not finite and ``FLAG_LOW_LIGHT`` when
+        ``min_light`` is not met.
     """
     from astropy.table import QTable
     from photutils.psf import PSFPhotometry
@@ -622,6 +664,9 @@ def psfphot(data, error, mask, psf, x, y, fit_shape=FIT_SHAPE):
     flux = np.asarray(table["flux_fit"], dtype=float)
     fluxerr = np.asarray(table["flux_err"], dtype=float)
     flags = np.asarray(table["flags"], dtype=int)
+    low = unmasked_light(mask, psf, x, y, fit_shape) < min_light
+    flux[low] = fluxerr[low] = np.nan
+    flags[low] |= FLAG_LOW_LIGHT
     bad = ~np.isfinite(flux) | ~np.isfinite(fluxerr)
     flags[bad] |= FLAG_NONFINITE
     return flux, fluxerr, flags
@@ -629,7 +674,7 @@ def psfphot(data, error, mask, psf, x, y, fit_shape=FIT_SHAPE):
 
 def forced_photometry(image_path, psf_path, positions, rid, product, uncert_path=None,
                       gain=None, fit_shape=FIT_SHAPE, margin=STAMP_MARGIN_PX, timer=untimed,
-                      error_meshes_path=None):
+                      error_meshes_path=None, min_light=0.0):
     """Forced PSF photometry of one staged image at a set of sky positions.
 
     Parameters
@@ -650,7 +695,7 @@ def forced_photometry(image_path, psf_path, positions, rid, product, uncert_path
         Defaults to the header's ``GAINEFF`` when present (the difference
         stage writes it as the gain times EXPTIME, [e- per DN/s]); never
         ``GAIN``, which the pipeline keeps out of its images.
-    fit_shape, margin
+    fit_shape, margin, min_light
         See :func:`psfphot` and :func:`project_positions`.
     error_meshes_path : str, optional
         With no uncertainty file, the image's :func:`write_error_meshes` file (the difference
@@ -697,7 +742,8 @@ def forced_photometry(image_path, psf_path, positions, rid, product, uncert_path
     with timer("forced_psf_s"):
         psf = load_psf(psf_path, timer=timer)
     with timer("forced_fit_s"):
-        flux, fluxerr, flags = psfphot(image.data, error, image.mask, psf, x[idx], y[idx], fit_shape=fit_shape)
+        flux, fluxerr, flags = psfphot(image.data, error, image.mask, psf, x[idx], y[idx], fit_shape=fit_shape,
+                                       min_light=min_light)
     rows = [Measurement(pos_id=positions[i].pos_id, rid=int(rid), x=float(x[i]), y=float(y[i]),
                         flux=float(f), fluxerr=float(e), flags=int(g))
             for i, f, e, g in zip(idx, flux, fluxerr, flags)]

@@ -28,6 +28,7 @@ from __future__ import annotations
 import dataclasses
 import gzip
 import io
+import sys
 
 import fastavro
 import fastavro.validation
@@ -489,6 +490,39 @@ def test_the_trigger_is_measured_on_its_three_images_at_its_position(tmp_path):
     assert all(earlier[name] is None for name in (
         "apFlux", "apFluxErr", "apFlags", "scienceFlux", "sciencePsfFitFlags", "scienceApFlux",
         "refFlux", "refPsfFitFlags", "refApFlux", "refApFlags"))
+
+
+@pytest.mark.parametrize("least, measured", [(0.25, False), (0.0, True), (None, True)])
+def test_forced_min_psf_light_nulls_the_history_and_the_trigger_fits_of_a_masked_core(
+        tmp_path, monkeypatch, least, measured):
+    """A star with only its wings unmasked, on every image: under ``[packet] forced_min_psf_light`` its
+    PSF fluxes are null and flagged in the packet and in the forced file; at 0, or in a run's body from
+    before the key, it is measured. The aperture is not cut."""
+    write = write_epoch
+
+    def write_masked(directory, *args, **kwargs):
+        write(directory, *args, **kwargs)
+        for name in ("zogy_diffimage_masked.fits", "bkg_subbed_science_image.fits",
+                     "awaicgen_output_mosaic_image_resampled_gainmatched.fits"):
+            with fits.open(directory / name, mode="update") as hdul:
+                hdul[0].data[47:52, 47:52] = np.nan        # A's core, 5 x 5
+    monkeypatch.setattr(sys.modules[__name__], "write_epoch", write_masked)
+    settings = {} if least is None else {"forced_min_psf_light": least}
+    out, summary, records = build(tmp_path, reuse_first_epoch=False, settings=settings)
+    a = records[1]
+    assert fastavro.validation.validate(a, load_schema(), raise_errors=True)
+    forced_rows = [r for r in pq.read_table(out / "forced.parquet").to_pylist() if r["aid"] == 7]
+    assert len(a["prvDiaForcedSources"]) == len(forced_rows) == 2
+    fits_of_a = [(f[name], f[name + "Err"], f["psfFitFlags"]) for f in a["prvDiaForcedSources"]
+                 for name in ("psfFlux", "scienceFlux")]
+    fits_of_a += [(r[name], r[name + "err"], r["flags"]) for r in forced_rows for name in ("psf_flux", "science_flux")]
+    fits_of_a += [(a["diaSource"][name], a["diaSource"][name + "Err"], a["diaSource"][flags])
+                  for name, flags in (("scienceFlux", "sciencePsfFitFlags"), ("refFlux", "refPsfFitFlags"))]
+    for flux, fluxerr, flags in fits_of_a:
+        assert (flux is not None and fluxerr is not None) is measured
+        assert bool(flags & fp.FLAG_LOW_LIGHT) is not measured
+    assert a["diaSource"]["scienceApFlux"] is not None
+    assert records[2]["diaSource"]["scienceFlux"] is not None      # the other trigger's core is whole
 
 
 def test_the_trigger_photometrys_files_are_named_as_the_difference_job_published_them():
