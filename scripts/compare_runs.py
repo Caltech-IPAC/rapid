@@ -3,9 +3,10 @@
     scripts/compare_runs.py --run-a A --run-b B
 
 Outside the pipeline, like ``inspect_run.py`` and ``completeness.py``, whose
-functions compute every column (no metric is defined here): it reads
-``job_metrics``, the official difference images and packets and, for an
-injected dataset, the truth, and writes nothing. The epochs are the
+functions compute the scorecard's columns (the only counts defined here are
+the detections' and the reference table's): it reads ``job_metrics``, the
+official difference images, packets and ``xsources`` and, for an injected
+dataset, the truth, and writes nothing. The epochs are the
 (exposure name, SCA) both runs have a row in ``diffimages_official`` for,
 the name from ``exposure_ids`` of each run's dataset, since two datasets
 give one exposure two ids (:func:`by_name`); an epoch in one run only is
@@ -14,10 +15,30 @@ named on the ``unshared`` line and never compared.
 The null table, one row per epoch and run, then each run's median row (the
 scorecard's HLWAS null columns): ``n_candidates`` (before the cap),
 ``n_sources`` (kept), ``n_sources_snr_gt20``, the epoch's official packets,
+its detections that can trigger, positive and negative (the difference
+job's rows in ``xsources``), those seen once (``--seen-once``, below),
 ``core_fraction``, ``ring_fraction``, the registration offset
 ``hypot(registration_dx_px, registration_dy_px)`` as the gate reads it, and the
 difference job's ``container_seconds``; a metric the job did not record is a
 dash, as ``job_metrics`` leaves it absent.
+
+Two runs' numbers on one epoch are like for like only when its reference was
+built from the same frames in both (:func:`reference_frames`: the L2 file
+names ``refimimages`` lists for the reference the difference used). The
+reference table follows the null table: the shared epochs whose reference
+frames are the same in both runs and the others, each with its count, how many
+of its epochs are equal in every column of their own (not the difference's
+seconds, nor those seen once, which other epochs move), and each run's
+medians. A change of code is read on the first group; the second mixes it
+with the reference.
+
+``--seen-once`` counts, per epoch, the detections with no other detection of
+the same run within :data:`SEEN_ONCE_ARCSEC` in another exposure of the shared
+epochs (:func:`seen_once`): a cosmic-ray hit is seen once, a star's residual
+or a variable again wherever another exposure covers it. Its level depends on
+how often the epochs overlap, so it is read as one run beside the other on
+the same epochs. It reads every such detection's position, so it is asked
+for, not the default.
 
 Injected is a property of the dataset: ``completeness.py`` finds each run's
 truth under its dataset's ``catalog/`` prefix, and when both runs have one, the
@@ -62,6 +83,9 @@ NULL_COLUMNS = [
     ("kept", lambda v: v.get("n_sources")),
     ("S/N > 20", lambda v: v.get("n_sources_snr_gt20")),
     ("packets", lambda v: v.get("packets")),
+    ("detections +", lambda v: v.get("detections_positive")),
+    ("detections -", lambda v: v.get("detections_negative")),
+    ("seen once", lambda v: v.get("seen_once")),
     ("core", lambda v: v.get("core_fraction")),
     ("ring", lambda v: v.get("ring_fraction")),
     ("registration px", lambda v: (math.hypot(v["registration_dx_px"], v["registration_dy_px"])
@@ -69,6 +93,18 @@ NULL_COLUMNS = [
     ("difference s", lambda v: v.get("container_seconds")),
 ]
 SIGNED = {"core", "ring"}
+#: The columns that are not the epoch's own result: its job's seconds, and its detections seen
+#: once, which other epochs' detections move. Two runs of one code on one reference differ in them.
+NOT_ITS_OWN = {"difference s", "seen once"}
+#: A detection with none of its run within this of it in another exposure is seen once, arcsec.
+SEEN_ONCE_ARCSEC = 0.15
+
+#: The file names of the L2 rows each difference job's reference was built from, as one digest.
+REFERENCE_FRAMES = ("SELECT d.job, md5(string_agg(i.scope ->> 'file', ',' ORDER BY i.scope ->> 'file'))"
+                    " FROM diffimages d JOIN refimages rf ON rf.rfid = d.rfid"
+                    " JOIN refimimages ri ON ri.job = rf.job AND ri.rfid = rf.rfid"
+                    " JOIN l2files l ON l.rid = ri.rid JOIN jobs i ON i.id = l.job"
+                    " WHERE d.job = ANY(%s) GROUP BY d.job")
 
 #: The drift gate's columns: over the shared epochs, the median packets, core, ring and difference
 #: seconds per epoch (the null table's), the injected sources detected by a source scoring at least
@@ -96,6 +132,15 @@ def _cell(heading: str, value) -> str:
     return "—" if value is None else inspect_run._fmt(value, signed=heading in SIGNED)
 
 
+def medians(rows: dict, epochs: list) -> list:
+    """One run's median of each null column over ``epochs``; ``None`` where no epoch recorded it."""
+    out = []
+    for i in range(len(NULL_COLUMNS)):
+        got = [rows[e][i] for e in epochs if rows[e][i] is not None]
+        out.append(statistics.median(got) if got else None)
+    return out
+
+
 def null_table(runs: dict, epochs: list) -> str:
     """The null table: a row per epoch and run, then each run's median over the epochs."""
     heads = [h for h, _ in NULL_COLUMNS]
@@ -105,12 +150,127 @@ def null_table(runs: dict, epochs: list) -> str:
             lines.append(f"| {e[0]} sca {e[1]} | {run} | "
                          + " | ".join(_cell(h, v) for h, v in zip(heads, rows[e])) + " |")
     for run, rows in runs.items():
-        medians = []
-        for i, h in enumerate(heads):
-            got = [rows[e][i] for e in epochs if rows[e][i] is not None]
-            medians.append(statistics.median(got) if got else None)
-        lines.append(f"| median | {run} | " + " | ".join(_cell(h, v) for h, v in zip(heads, medians)) + " |")
+        lines.append(f"| median | {run} | "
+                     + " | ".join(_cell(h, v) for h, v in zip(heads, medians(rows, epochs))) + " |")
     return "\n".join(lines)
+
+
+def by_reference(epochs: list, frames_a: dict, frames_b: dict) -> dict:
+    """The shared epochs in two groups: ``same``, those whose reference was built from the same
+    frames in both runs, and ``other``, the rest, an epoch whose frames one run does not record
+    among them. ``frames_a`` and ``frames_b`` give an epoch its :func:`reference_frames` digest."""
+    same = [e for e in epochs if frames_a.get(e) is not None and frames_a.get(e) == frames_b.get(e)]
+    return {"same": same, "other": [e for e in epochs if e not in set(same)]}
+
+
+def equal_epochs(runs: dict, epochs: list) -> int:
+    """How many of ``epochs`` have every null column but :data:`NOT_ITS_OWN` equal in every run."""
+    keep = [i for i, (h, _) in enumerate(NULL_COLUMNS) if h not in NOT_ITS_OWN]
+    rows = list(runs.values())
+    return sum(all([r[e][i] for i in keep] == [rows[0][e][i] for i in keep] for r in rows[1:]) for e in epochs)
+
+
+def reference_table(runs: dict, groups: dict) -> str:
+    """The reference table: for the epochs on the same reference frames and for the others, their
+    count, how many are equal in every column of their own (:func:`equal_epochs`), and each run's medians."""
+    heads = [h for h, _ in NULL_COLUMNS]
+    lines = ["| reference frames | epochs | equal | run | " + " | ".join(heads) + " |",
+             "|---|---|---|---|" + "---|" * len(heads)]
+    for name, epochs in groups.items():
+        equal = equal_epochs(runs, epochs)
+        for run, rows in runs.items():
+            lines.append(f"| {name} | {len(epochs)} | {equal} | {run} | "
+                         + " | ".join(_cell(h, v) for h, v in zip(heads, medians(rows, epochs))) + " |")
+    return "\n".join(lines)
+
+
+def seen_once(exposure, ra, dec, radius_arcsec: float = SEEN_ONCE_ARCSEC):
+    """Which detections have none within ``radius_arcsec`` in another exposure.
+
+    Parameters
+    ----------
+    exposure : array_like
+        Each detection's exposure, any labels that compare equal for one exposure.
+    ra, dec : array_like of float
+        Each detection's position [deg].
+    radius_arcsec : float
+        The match radius [arcsec].
+
+    Returns
+    -------
+    numpy.ndarray of bool
+        True where no detection of another exposure lies within the radius; a
+        neighbour in the detection's own exposure does not count.
+    """
+    import numpy as np
+    from scipy.spatial import cKDTree
+
+    exposure = np.asarray(exposure)
+    if len(exposure) < 2:
+        return np.ones(len(exposure), dtype=bool)
+    a, d = np.radians(np.asarray(ra, dtype=float)), np.radians(np.asarray(dec, dtype=float))
+    xyz = np.column_stack([np.cos(d) * np.cos(a), np.cos(d) * np.sin(a), np.sin(d)])
+    chord = 2.0 * np.sin(np.radians(radius_arcsec / 3600.0) / 2.0)
+    # neighbours in every exposure less those in its own, itself in both: no list of pairs is held
+    others = cKDTree(xyz).query_ball_point(xyz, chord, return_length=True, workers=-1)
+    for name in np.unique(exposure):
+        own = exposure == name
+        others[own] -= cKDTree(xyz[own]).query_ball_point(xyz[own], chord, return_length=True)
+    return others == 0
+
+
+def detection_counts(cur, jobs: dict, with_seen_once: bool) -> dict:
+    """Each epoch's detections that can trigger, from its difference job's rows in ``xsources``.
+
+    Parameters
+    ----------
+    cur : cursor
+        On the pipeline's database.
+    jobs : dict
+        Epoch, (exposure name, SCA), to its difference job, the run's shared epochs.
+    with_seen_once : bool
+        Also read each detection's position and count those :func:`seen_once`.
+
+    Returns
+    -------
+    dict
+        Epoch to ``{"detections_positive", "detections_negative"}``, and ``"seen_once"``
+        when asked; an epoch with no row has zeros.
+    """
+    epoch = {job: e for e, job in jobs.items()}
+    out = {e: {"detections_positive": 0, "detections_negative": 0, **({"seen_once": 0} if with_seen_once else {})}
+           for e in jobs}
+    if not with_seen_once:
+        cur.execute("SELECT job, isdiffpos, count(*) FROM xsources WHERE job = ANY(%s) GROUP BY 1, 2",
+                    (list(epoch),))
+        for job, positive, n in cur.fetchall():
+            out[epoch[job]]["detections_positive" if positive else "detections_negative"] = n
+        return out
+    import numpy as np
+
+    cur.execute("SELECT job, array_agg(isdiffpos), array_agg(ra), array_agg(dec) FROM xsources"
+                " WHERE job = ANY(%s) GROUP BY job", (list(epoch),))
+    got = cur.fetchall()
+    if not got:
+        return out
+    sizes = [len(r[1]) for r in got]
+    positive, ra, dec = (np.concatenate([np.asarray(r[i]) for r in got]) for i in (1, 2, 3))
+    once = seen_once(np.repeat([epoch[r[0]][0] for r in got], sizes), ra, dec)
+    start = 0
+    for (job, *_), n in zip(got, sizes):
+        mine = slice(start, start + n)
+        out[epoch[job]] = {"detections_positive": int(positive[mine].sum()),
+                           "detections_negative": int(n - positive[mine].sum()), "seen_once": int(once[mine].sum())}
+        start += n
+    return out
+
+
+def reference_frames(cur, jobs: dict) -> dict:
+    """Each epoch's reference as a digest of the L2 file names it was built from (:data:`REFERENCE_FRAMES`);
+    an epoch whose reference records no frames has none. ``jobs`` is epoch to difference job."""
+    epoch = {job: e for e, job in jobs.items()}
+    cur.execute(REFERENCE_FRAMES, (list(epoch),))
+    return {epoch[job]: digest for job, digest in cur.fetchall()}
 
 
 def drift_row(rows: dict, epochs: list, measured: dict | None, threshold: float | None) -> dict:
@@ -186,6 +346,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--run-a", type=int, required=True)
     p.add_argument("--run-b", type=int, required=True)
     p.add_argument("--spread", type=Path, help="the drift gate's spread (TOML): judge run B, exit 1 on red")
+    p.add_argument("--seen-once", action="store_true",
+                   help=f"count each epoch's detections with none within {SEEN_ONCE_ARCSEC} arcsec in another exposure")
     a = p.parse_args(argv)
     spread = None
     if a.spread:
@@ -197,7 +359,7 @@ def main(argv: list[str] | None = None) -> int:
             p.error(f"{a.spread}: not a drift column: {sorted(unknown)}")
     from rapidpipe.db.connection import connect
 
-    jobs, ids, data, rows = {}, {}, {}, {}
+    jobs, ids, data, rows, counts, frames = {}, {}, {}, {}, {}, {}
     with connect(application_name="compare_runs") as conn:
         for run in (a.run_a, a.run_b):
             with conn.cursor() as cur:
@@ -209,7 +371,13 @@ def main(argv: list[str] | None = None) -> int:
                 rows[run] = [dict(zip(names, r)) for r in cur.fetchall()]
             conn.commit()
             data[run] = completeness.load(conn, run)
-    epochs, only_a, only_b = shared(jobs[a.run_a], jobs[a.run_b])
+        epochs, only_a, only_b = shared(jobs[a.run_a], jobs[a.run_b])
+        for run in (a.run_a, a.run_b):
+            with conn.cursor() as cur:
+                mine = {e: jobs[run][e] for e in epochs}
+                counts[run] = detection_counts(cur, mine, a.seen_once)
+                frames[run] = reference_frames(cur, mine)
+            conn.commit()
     print(f"runs {a.run_a} ({data[a.run_a]['run']['dataset']}) and {a.run_b} ({data[a.run_b]['run']['dataset']}):"
           f" {len(epochs)} shared epochs")
     print(f"unshared: run {a.run_a} only {only_a or 'none'}; run {a.run_b} only {only_b or 'none'}")
@@ -219,9 +387,10 @@ def main(argv: list[str] | None = None) -> int:
     for run in (a.run_a, a.run_b):
         diff = inspect_run.by_stage(rows[run]).get("difference", {})
         packets = data[run]["packets"].groupby(["expid", "sca"]).size().to_dict()
-        table[run] = {e: null_row({**diff.get(jobs[run][e], {}).get("values", {}),
+        table[run] = {e: null_row({**diff.get(jobs[run][e], {}).get("values", {}), **counts[run][e],
                                    "packets": packets.get((ids[run][e], e[1]), 0)}) for e in epochs}
     print("\n" + null_table(table, epochs))
+    print("\n" + reference_table(table, by_reference(epochs, frames[a.run_a], frames[a.run_b])))
     files = {run: completeness.truth_files(data[run]["intake"]) for run in (a.run_a, a.run_b)}
     measured = {run: None for run in files}
     if not all(files.values()) and any(files.values()):
