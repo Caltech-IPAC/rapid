@@ -1,21 +1,17 @@
-# What the environment `dev` keeps, marks and labels: test sets and choices of data, none of them a default.
-# What each table may hold and how a file is chosen: rapidpipe/vpo/settings.py.
+# What the environment `dev` keeps, marks and labels after the rehearsal: the science set and the live
+# arrivals, none of them a default. What each table may hold: rapidpipe/vpo/settings.py.
 
 [first_label]
-# The first version of keep-current (keep-current-admit, 2026-12-21).
-label = "keep-current-1"
-why = "the first version of keep-current: every arrival marked process, at rally-kepler's settings read from the kept copies"
-dataset = "keep-current"
-survey = "keep-current"
+label = "rehearsal-1"
+why = "the rehearsal's first label: the science set and the live arrivals, at rally-kepler's settings read from the kept copies"
+dataset = "rehearsal-1"
+survey = "rehearsal"
 store = "flight-kept"
 
 [selections.science]
-# The ice characterization pointing at NGC 6811 in F158, since the pause that
-# ended 2026-11-28 18:55 UTC: 360 versions, 69.3 GiB of ASDF (vpo-fetch task 1).
-# It ends with the field's last F158 visit, 2026-12-22 22:59 to 23:03 UTC (72 images, read from
-# dev's arrivals record on 2026-12-23): with no end, as until then, any later F158 exposure of the
-# program was kept, marked process and worked unasked (keep-current-fixes). A later delivery of an
-# exposure inside the window is still taken, as for every selection.
+# The ice characterization pointing at NGC 6811 in F158, from the pause that ended 2026-11-28 18:55 UTC
+# to the visit of 2026-12-22: 432 versions, 83 GiB of ASDF (rehearsal-build's trial). It ends, so that a
+# later F158 exposure of the program does not join it.
 on = true
 program = [1043]
 optical_element = ["F158"]
@@ -23,113 +19,29 @@ exposure_start_after = "2026-11-28T18:55:00"
 exposure_start_before = "2026-12-23T00:00:00"
 
 [selections.live]
-# The survey's first deep-tier passes on XMM-LSS in F087 and F146: site
-# segments 1400.1.61.1 (2026-12-23 16:47:37 to 12-24 11:21:18) and 1400.1.62.1
-# (12-24 11:48:18 to 12-25 06:21:59), APT version of 2026-12-20. Pass numbers
-# change between APT versions, so the time bounds stay too.
+# The survey's sky images (program 1400), every filter, as they arrive, for one UTC day (Ben, 2026-12-25).
+# The rule below has the same start. No filter and no pass numbers: both change with the APT version.
 on = true
 program = [1400]
-pass = [61, 62]
-optical_element = ["F087", "F146"]
-exposure_start_after = "2026-12-23T16:47:00"
-exposure_start_before = "2026-12-25T06:22:00"
-
-# The replay (keep-current-replay, 2026-12-22): the sky images of programs 1400, 1089 and 1042 the
-# SOC made on 2026-12-17, 4,698 first deliveries, switched on together as one delivery and taken by
-# the duties from the archive to finished products. 1400 pass 142 is a survey pass in F158 (2,916).
-# The time bounds stand for the file dates: 1089's next exposure, 19:18:15, was made on 12-18.
-[selections.replay]
-on = true
-program = [1400, 1089, 1042]
 exposure_type = ["WFI_IMAGE"]
-exposure_start_after = "2026-12-17T00:00:00"
-exposure_start_before = "2026-12-17T19:17:00"
-
-# The load case (keep-current-load, 2026-12-21; the plan's default 13): programs 1043 and 1087, the
-# 14,073 frames the data-model rounds ran, kept so the arrivals record can mark them process under
-# the rules named load-case-* (below). 1043 from 2026-09-28 to 12-06 (11,772, 216 of
-# them the science set's, already kept); 1087 on 10-10 (2,286) and WFI01 to WFI15 of its first
-# exposure on 10-09 (15).
-[selections.load-case-1043]
-on = true
-program = [1043]
-exposure_start_after = "2026-09-27T00:00:00"
-exposure_start_before = "2026-12-07T00:00:00"
-
-[selections.load-case-1087]
-on = true
-program = [1087]
-exposure_start_after = "2026-10-10T00:00:00"
-exposure_start_before = "2026-10-11T00:00:00"
-
-[selections.load-case-1087-first]
-on = true
-program = [1087]
-exposure_start_after = "2026-10-09T12:00:16"
-exposure_start_before = "2026-10-09T12:00:17"
-detector = ["WFI01", "WFI02", "WFI03", "WFI04", "WFI05", "WFI06", "WFI07", "WFI08", "WFI09", "WFI10",
-            "WFI11", "WFI12", "WFI13", "WFI14", "WFI15"]
+exposure_start_after = "2026-12-25T00:00:00"
+exposure_start_before = "2026-12-26T00:00:00"
 
 # The rules, read in this order after the shipped not-sky-imaging and before first-version, kept and process.
 
 [[rules]]
-# The load case (the plan's default 13; keep-current-load, 2026-12-21): programs 1043 and 1087, the
-# 14,073 frames the data-model rounds ran (round 4's 14,073 intakes, joined to the record by file
-# set: 1043 from 09-28 to 12-06, 11,772; 1087 on 10-10, 2,286, and WFI01 to WFI15 of its first
-# exposure on 10-09, 15), processed for throughput and cost only. Each rule takes a kept first
-# version only; the rest fall to the rules below (held by november-cut). The products duty takes what
-# they mark at a run of their own, never at the current label's (vpo-products.toml, [load_case]), and
-# the names starting "load-case" say so.
-name = "load-case-1043"
-date = "2026-12-21"
-mark = "process"
-program = [1043]
-exposure_start_after = "2026-09-27T00:00:00"
-exposure_start_at_or_before = "2026-12-07T00:00:00"
-later_version = false
-not_kept = false
-
-[[rules]]
-name = "load-case-1087"
-date = "2026-12-21"
-mark = "process"
-program = [1087]
-exposure_start_after = "2026-10-10T00:00:00"
-exposure_start_at_or_before = "2026-10-11T00:00:00"
-later_version = false
-not_kept = false
-
-[[rules]]
-name = "load-case-1087-first"
-date = "2026-12-21"
-mark = "process"
-program = [1087]
-exposure_start_after = "2026-10-09T12:00:16"
-exposure_start_at_or_before = "2026-10-09T12:00:17"
-detector_not = [16, 17, 18]
-later_version = false
-not_kept = false
-
-[[rules]]
-# Hold everything taken before the end of the November dry-out pause, the
-# plan's default 10. No sky image starts inside the pause (2026-11-18 21:37 to
-# 11-28 18:55; only flats and darks of programs 1039 and 1063 do).
+# Hold everything taken before the end of the November dry-out pause, the plan's default 10.
 name = "november-cut"
 date = "2026-12-19"
 mark = "hold"
 exposure_start_at_or_before = "2026-11-28T18:55:00"
 
 [[rules]]
-# The live set: the survey's deep-tier passes on XMM-LSS (program 1400) in F087
-# and F146, from the first on 2026-12-23 16:47 UTC, are processed as they
-# arrive. What is kept of them is the fetch duty's live selection; this rule
-# names their mark, which the last shipped rule would otherwise give unnamed
-# (keep-current-admit task 2).
+# The live set, named so that its marks are told from the science set's, which the shipped last rule gives.
 name = "live-set"
 date = "2026-12-21"
 mark = "process"
 program = [1400]
-filter = ["F087", "F146"]
-exposure_start_after = "2026-12-23T16:47:00"
+exposure_start_after = "2026-12-25T00:00:00"
 later_version = false
 not_kept = false

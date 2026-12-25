@@ -7,6 +7,7 @@ import datetime
 
 from rapidpipe import vpo
 from rapidpipe.vpo import arrivals, products
+from rapidpipe.vpo import settings as vpo_settings
 from rapidpipe.vpo.store import Store
 
 NOW = datetime.datetime(2026, 12, 21, 3, 0, tzinfo=datetime.timezone.utc)
@@ -242,7 +243,7 @@ def test_a_live_set_arrival_is_marked_process_by_its_named_rule_and_a_dry_pass_w
     tie, rules = arrivals.load_rules(name="dev")
     live = pd.DataFrame([{"file_set": "r0140001061001001001_0001_wfi08", "program": 1400, "filter": "F146",
                           "detector": "WFI08", "exposure_type": "WFI_IMAGE",
-                          "exposure_start": pd.Timestamp("2026-12-23T18:00:00"), "later_version": False,
+                          "exposure_start": pd.Timestamp("2026-12-25T18:00:00"), "later_version": False,
                           "kept_url": "s3://kept/l2/r0140001061001001001_0001_wfi08.fits.gz"}])
     marked = arrivals.mark(live, rules).iloc[0]
     assert (marked["mark"], marked["rule"]) == ("process", "live-set")
@@ -279,11 +280,29 @@ def test_the_load_case_is_admitted_only_once_its_supply_has_settled_and_then_who
     assert did["load_case"]["admitted"] == 30 and did["load_case"]["supply"] == "settled"
 
 
+#: An environment's file with a load case: one selection and the rule that marks what it keeps.
+LOAD_CASE_FILE = """
+[selections.load-case-1043]
+on = true
+program = [1043]
+
+[[rules]]
+name = "load-case-1043"
+date = "2026-12-21"
+mark = "process"
+program = [1043]
+later_version = false
+not_kept = false
+"""
+
+
 class Supply:
     """The catalogue, the fetch duty's record and the real arrivals pass over them, for one load-case file set."""
 
     def __init__(self, root, monkeypatch):
-        monkeypatch.setenv("RAPIDPIPE_VPO_SETTINGS", "dev")
+        (root / "loaded.toml").write_text(LOAD_CASE_FILE)
+        monkeypatch.setattr(vpo_settings, "FILES", root)
+        monkeypatch.setenv("RAPIDPIPE_VPO_SETTINGS", "loaded")
         from tests.unit.test_vpo_arrivals import Memory
         self.store = Store(str(root / "soc"))
         self.record = Memory(self.store)
@@ -307,7 +326,7 @@ class Supply:
         def work(store, dry):
             if fails:
                 raise RuntimeError("the database is unreachable")
-            return arrivals.run(store, self.record, arrivals.load_rules(name="dev"), dry, NOW.replace(tzinfo=None))
+            return arrivals.run(store, self.record, arrivals.load_rules(), dry, NOW.replace(tzinfo=None))
         line = vpo.run_pass(self.store, dataclasses.replace(vpo.DUTIES["arrivals"], work=work))
         assert line["state"] == ("failed" if fails else "ok")
 
@@ -382,40 +401,6 @@ def test_while_a_load_case_stem_awaits_its_intake_the_planner_is_given_only_thos
     planner.taken_in = {"l0", "l1", "l2", "l3"}
     products.run(record, planner, WITH_LOAD, dry=False, now=NOW)
     assert planner.asked[8] == ["l0", "l1", "l2", "l3"]
-
-
-def test_the_load_case_rules_mark_only_its_kept_first_versions_and_take_none_of_the_live_set():
-    import pandas as pd
-
-    tie, rules = arrivals.load_rules(name="dev")
-
-    def row(name, program, start, detector=8, kept=True, later=False, filter="F146"):
-        return {"file_set": name, "program": program, "filter": filter, "detector": detector,
-                "exposure_type": "WFI_IMAGE", "exposure_start": pd.Timestamp(start), "later_version": later,
-                "kept_url": f"s3://kept/l2/{name}.fits.gz" if kept else None}
-    D = pd.DataFrame([row("a", 1043, "2026-10-18T08:35:24"), row("b", 1043, "2026-10-18T08:35:24", kept=False),
-                      row("c", 1043, "2026-12-14T22:44:15", filter="F158"), row("d", 1087, "2026-10-10T03:33:28"),
-                      row("e", 1087, "2026-10-09T12:00:16.47", detector=15), row("f", 1087, "2026-10-09T12:00:16.47", detector=16),
-                      row("g", 1087, "2026-10-10T03:33:28", later=True), row("h", 1043, "2026-12-06T12:26:09", filter="F158")])
-    got = dict(zip(D.file_set, arrivals.mark(D, rules).rule))
-    assert got == {"a": "load-case-1043", "b": "november-cut", "c": "process", "d": "load-case-1087",
-                   "e": "load-case-1087-first", "f": "november-cut", "g": "november-cut", "h": "load-case-1043"}
-
-
-def test_the_load_case_selections_take_its_frames_and_no_neighbour():
-    import pandas as pd
-
-    from rapidpipe.vpo import fetch
-
-    def row(name, program, start, detector="WFI08"):
-        return {"fileSetName": name, "program": program, "exposure_start_time": pd.Timestamp(start),
-                "detector": detector, "optical_element": "F146", "exposure_type": "WFI_IMAGE", "pass": 1, "l2": True}
-    E = pd.DataFrame([row("a", 1043, "2026-09-28T05:37:27"), row("b", 1043, "2026-09-21T11:19:54"),
-                      row("c", 1043, "2026-12-14T22:23:41"), row("d", 1087, "2026-10-10T00:09:51"),
-                      row("e", 1087, "2026-10-09T13:54:49"), row("f", 1087, "2026-10-09T12:00:16.47", "WFI15"),
-                      row("g", 1087, "2026-10-09T12:00:16.47", "WFI16")])
-    taken = set(fetch.select(E, fetch.load_selections("dev")).fileSetName)
-    assert taken == {"a", "d", "f"}
 
 
 V2_LOAD = [arrival(f"l{i}", rule="load-case-1043") for i in range(3)]

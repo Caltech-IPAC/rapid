@@ -36,6 +36,7 @@ from tests.unit.test_science_crds import SERVER, server  # noqa: F401 (server: a
 REVISION = "this-code"
 IMAGE, OLD_IMAGE = ("d:9", "sha256:" + "9" * 64, REVISION), ("d:1", "sha256:" + "1" * 64, "old-code")
 INSTALLED = products.load_settings("dev")
+FIRST = INSTALLED["label"]
 NAME = INSTALLED["imports"]["psf_set"]
 PSFS, COPIES = INSTALLED["imports"]["psf_prefix"], INSTALLED["imports"]["catalogs"]
 SCAS = range(1, 19)
@@ -194,7 +195,7 @@ def test_a_label_names_every_input_in_its_runs_settings_and_on_its_row_and_the_t
     index = world.fill()
     world.one_pass()
     world.candidate()
-    for label in ("keep-current-1", "v2"):
+    for label in (FIRST, "v2"):
         settings, row = world.named(label)
         assert settings == row and set(row) == {"area_index", *inputs.PARTS}
         assert row["area_index"] == index and row["psf_set"]["name"] == NAME
@@ -207,9 +208,9 @@ def test_a_labels_intake_reads_the_index_it_names_with_a_newer_one_in_the_store(
     index = world.fill()
     world.one_pass()
     newer = world.put_index("roman_wfi_area_0002.asdf", 2)
-    name, source = intake.pixel_area_map(kept_copy(tmp_path), world.settings("keep-current-1"))
+    name, source = intake.pixel_area_map(kept_copy(tmp_path), world.settings(FIRST))
     assert name == "roman_wfi_area_0001.asdf" and source["index"].endswith(index)
-    unlabelled = {k: v for k, v in world.settings("keep-current-1").items() if k != "calibration"}
+    unlabelled = {k: v for k, v in world.settings(FIRST).items() if k != "calibration"}
     assert intake.pixel_area_map(tmp_path / "kept.fits", unlabelled)[1]["index"].endswith(newer)
 
 
@@ -220,12 +221,12 @@ def test_a_labels_dataset_imports_what_the_label_names_with_other_names_installe
     world.sql("UPDATE jobs SET state = 'failed', refusal = 'NeverSubmitted: a test'")      # so the catalogues' import is planned again
     arrive(world)
     world.one_pass()
-    scope = [j for j in world.imports("keep-current-1") if "gaia" in j[2]][-1][2]
-    named = world.named("keep-current-1")[0]
+    scope = [j for j in world.imports(FIRST) if "gaia" in j[2]][-1][2]
+    named = world.named(FIRST)[0]
     for kind in inputs.CATALOGS:
         assert scope[kind] == {**named[kind], "prefix": f"s3://catalogs/{COPIES[kind]['prefix']}"}
     assert scope["ss"]["version"] == "OTHER"                                  # the rolling one, which no label names
-    jobs = world.psf_imports("keep-current-1")
+    jobs = world.psf_imports(FIRST)
     assert len(jobs) == 19 and {state for state, *_ in jobs} == {"published"}
     assert {s["psf"]["psf_set"] for _, _, s, _ in jobs} == {NAME, named["reference_psf_set"]["name"]}
     assert {s["psf"]["bound"]["prefix"] for _, _, s, _ in jobs} == {f"s3://inputs/{PSFS}"}
@@ -237,9 +238,9 @@ def test_a_candidate_copies_every_input_though_the_store_gained_a_newer_index_an
     world.put_index("roman_wfi_area_0002.asdf", 2)
     monkeypatch.setattr(products, "load_settings", other_names)
     assert world.candidate()["differs"] == []
-    assert world.named("v2") == world.named("keep-current-1") and world.named("v2")[0]["area_index"] == index
+    assert world.named("v2") == world.named(FIRST) and world.named("v2")[0]["area_index"] == index
     assert "differs in: nothing" in world.sql("SELECT why FROM processing_versions WHERE label = 'v2'")[0][0]
-    assert world.settings("v2") == world.settings("keep-current-1")
+    assert world.settings("v2") == world.settings(FIRST)
 
 
 def test_a_candidate_says_exactly_which_inputs_named_for_it_differ(world):
@@ -247,7 +248,7 @@ def test_a_candidate_says_exactly_which_inputs_named_for_it_differ(world):
     world.one_pass()
     newer = world.put_index("roman_wfi_area_0002.asdf", 2, context="roman_0078.pmap")
     world.put_psfs("psf-set/NEW/", 2.0)
-    first = world.named("keep-current-1")[0]
+    first = world.named(FIRST)[0]
 
     def differing(*sets) -> list[str]:
         made = world.candidate(dry=True, image="production", sets=sets)["differs"]
@@ -321,38 +322,38 @@ def test_a_file_changed_under_a_named_psf_set_fails_its_import_once_by_name_and_
     for _ in range(2):                                                       # the second pass fails no second job
         did = world.one_pass()
         assert did["admitted"] == 0 and any(f"psf_set {NAME}" in w for w in did["setup"])
-        ((state, why, *_),) = world.psf_imports("keep-current-1")
+        ((state, why, *_),) = world.psf_imports(FIRST)
         assert state == "failed" and why.startswith(products.CHANGED) and f"psf_set {NAME}" in why
     world.s3.seed(*key, good)
     world.one_pass()
-    assert [state for state, *_ in world.psf_imports("keep-current-1")] == ["failed"] + ["published"] * 19
+    assert [state for state, *_ in world.psf_imports(FIRST)] == ["failed"] + ["published"] * 19
 
 
 def test_a_catalogue_copy_changed_before_its_import_is_awaited_by_name_and_imported_when_it_is_back(world):
     world.fill()
     world.one_pass()
     world.s3.seed(*OBJECT["gaia"], b"two")
-    ((_, _, scope, job),) = world.imports("keep-current-1")
+    ((_, _, scope, job),) = world.imports(FIRST)
     with pytest.raises(references.ChangedInput, match="gaia DR3"):           # the import's container
         run_job(world.connect, job, world.planner.root, import_products.run)
-    ((state, why, *_),) = world.imports("keep-current-1")
+    ((state, why, *_),) = world.imports(FIRST)
     assert state == "failed" and why.startswith(products.CHANGED) and "gaia DR3" in why
-    assert any("gaia DR3" in w for w in world.one_pass()["setup"]) and len(world.imports("keep-current-1")) == 1
+    assert any("gaia DR3" in w for w in world.one_pass()["setup"]) and len(world.imports(FIRST)) == 1
     world.s3.seed(*OBJECT["gaia"], b"one")
     world.one_pass()
-    assert [state for state, *_ in world.imports("keep-current-1")] == ["failed", "launched"]
+    assert [state for state, *_ in world.imports(FIRST)] == ["failed", "launched"]
 
 
 def test_a_label_that_names_nothing_is_given_no_import_no_run_and_no_copy_and_its_cure_is_a_candidate_with_a_newer_image(world):
     world.fill()
     world.one_pass()
-    world.forget("keep-current-1")
+    world.forget(FIRST)
     arrive(world)
-    before = len(world.imports("keep-current-1"))
+    before = len(world.imports(FIRST))
     did = world.one_pass()
-    assert any("keep-current-1 does not name its psf_set" in w for w in did["setup"]) and did["admitted"] == 0
-    assert len(world.imports("keep-current-1")) == before
-    with pytest.raises(ValueError, match="keep-current-1 names no calibration inputs"):
+    assert any(f"{FIRST} does not name its psf_set" in w for w in did["setup"]) and did["admitted"] == 0
+    assert len(world.imports(FIRST)) == before
+    with pytest.raises(ValueError, match=f"{FIRST} names no calibration inputs"):
         world.planner.ask(world.record.current(), INSTALLED["load_case"], "a test", "ben")
     with pytest.raises(ValueError, match="needs a newer --image"):
         world.candidate()
@@ -366,7 +367,7 @@ def test_every_run_made_for_a_label_names_its_inputs_the_load_cases_too(world):
     world.one_pass()
     world.candidate()
     world.planner.ask(world.record.candidate(), INSTALLED["load_case"], "a test", "ben")
-    first = world.named("keep-current-1")[0]
+    first = world.named(FIRST)[0]
     runs = world.sql("SELECT settings FROM runs")
     assert set(first) == {"area_index", *inputs.PARTS} and len(runs) == 3 and all(inputs.named(settings) == first for (settings,) in runs)
 
@@ -391,5 +392,5 @@ def test_from_empty_stores_the_passes_say_what_the_first_label_awaits_and_make_i
     (index,) = (tmp_path / "crds" / "area").glob("index-*.json")
     world.s3.seed("catalogs", f"crds/area/{index.name}", index.read_bytes())
     assert "would_make" in world.one_pass(dry=True)
-    assert world.one_pass()["label"] == "keep-current-1"
-    assert world.named("keep-current-1")[1]["area_index"] == index.name
+    assert world.one_pass()["label"] == FIRST
+    assert world.named(FIRST)[1]["area_index"] == index.name
