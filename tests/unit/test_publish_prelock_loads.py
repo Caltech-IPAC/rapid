@@ -1,7 +1,7 @@
 """A publish loads its sources and xsources before its field locks at its first try, and under them after a lost one.
 
 The two loads were 58.0 % of run 234's field-lock hold (publish-lock-metrics) for tables whose rows
-go to date-and-SCA children that no field lock protects, so a first try loads them before the
+no field lock protects, so a first try loads them before the
 locks. A try that finds a lock held rolls back and waits with no pool connection
 (publish-pool-wedge), so it must not have loaded them first; and a job that has lost a try takes
 its locks before it loads, since a load before the locks is thrown away when the try loses one
@@ -10,9 +10,11 @@ its locks before it loads, since a load before the locks is thrown away when the
 
 from __future__ import annotations
 
-import hashlib
 import importlib
 import json
+
+from rapidpipe.products.spatial import sky_cell
+from tests.support.outputs import one_row_output
 
 # The package re-exports the function ``publish`` under the module's name.
 publisher = importlib.import_module("rapidpipe.foundation.publish")
@@ -35,8 +37,6 @@ def _connection(events: list[str], committed: list[str]):
                 self.row = ("launched", 1, None, None)
             elif statement.startswith("SELECT state FROM jobs"):
                 self.row = ("launched",)
-            elif "create_catalog_child" in statement:
-                self.row = (f"{params[0]}_child",)
 
         def copy_expert(self, statement, buffer):
             table = "xsources" if "xsources" in repr(statement) else "sources"
@@ -67,11 +67,10 @@ def _publish(tmp_path, monkeypatch, looks):
     outputs = []
     for table in ("sources", "xsources"):
         path = tmp_path / f"{table}.parquet"
-        path.write_bytes(table.encode())
-        outputs.append({"table": table, "path": path.name,
-                        "checksum": "sha256:" + hashlib.sha256(table.encode()).hexdigest()})
+        outputs.append(one_row_output(path, table))
     (tmp_path / "manifest.json").write_text(json.dumps({"outputs": outputs}))
-    monkeypatch.setattr(publisher, "_rows", lambda path: [{"mjdobs": 61348.7, "sca": 3, "rb": 0.5}])
+    monkeypatch.setattr(publisher, "_rows", lambda path, output: [{"field": 7, "rb": 0.5}])
+    monkeypatch.setattr(publisher, "_all_loaded", lambda cur, table, given: None)
     events: list[str] = []
     holder = iter(looks)       # whether another publisher holds a field's lock at each look
 
@@ -88,7 +87,7 @@ def _publish(tmp_path, monkeypatch, looks):
     monkeypatch.setattr(publisher, "lock_wait", lambda tries: 0.0)
     committed: list[str] = []
     result = publisher.publish(_connection(events, committed), 1, 1, tmp_path.as_uri() + "/")
-    assert sorted(committed) == ["sources 61348.7,3,0.5,1", "xsources 61348.7,3,0.5,1"]
+    assert sorted(committed) == [f"sources 7,0.5,{sky_cell(7)},1", f"xsources 7,0.5,{sky_cell(7)},1"]
     return events, result["metrics"]
 
 

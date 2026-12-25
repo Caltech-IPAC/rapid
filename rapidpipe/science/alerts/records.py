@@ -78,10 +78,6 @@ class Source:
     ixx: float | None = None
     iyy: float | None = None
     ixy: float | None = None
-    # the PSF fit's centroid, zero-based pixels (xsources.xfit, yfit); None when not fitted.
-    # TODO (todo item 7): the alert's position once the fits are bounded
-    xfit: float | None = None
-    yfit: float | None = None
     fluxfit: float | None = None
     fluxerr: float | None = None
     flags: int | None = 0     # the PSF fit's; None when no fit was made

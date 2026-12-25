@@ -133,13 +133,29 @@ gain-match SExtractor catalogs, SFFT's solution and negative images (and
 cross-convolved pair), ZOGY's masked difference, uncertainty, PSF and
 S_corr with their negatives, the naive masked images and uncertainty, and
 every differencer's SExtractor text catalogs and Photutils text, finder and
-residual files. Every FITS file is gzipped (``.fits.gz``, level 1, as the
-intake's) and its original removed. The rest (input copies, SWarp weights,
+residual files, and the science image's error meshes
+(``bkg_subbed_science_image_errmesh.fits``,
+:func:`rapidpipe.science.alerts.forced.science_error_meshes`: its
+``Background2D`` background and rms meshes, made once from the published
+file, so the packet stage computes the science image's error at its
+positions without the whole image; round 4). That science image is NaN at
+every masked pixel: the 0.0 the differencers are given there (`dev`'s
+``replace_nans_with_value``) is not published. The gain-matched reference
+is NaN wherever its coverage is below the difference images' threshold. The
+packet stage's forced
+inputs, the difference image, its uncertainty and the background-subtracted
+science image, and the error meshes are published plain (``.fits``), so
+forced photometry reads only the rows about its positions (round 4 task 1:
+the step 2.838 s an image read whole and gzipped, 1.452 read in part, the
+same measurements bit for bit); every other FITS file is gzipped
+(``.fits.gz``, level 1, as the intake's) and its original removed. The
+manifest's ``difference.published.files`` lists every kept name, which the
+packet stage reads the neighbours' names from. The rest (input copies, SWarp weights,
 bkgest scratch, unmasked differences, SFFT's segmentation maps, the science
 SExtractor catalog) is not, as `dev` uploads none of it. The SFFT
 SExtractor catalogs are as SExtractor wrote them: `dev`'s carry its extra
 columns, which here are only in ``xsources``. Declared tables: ``diffimages`` (one
-row, SFFT's positive difference image, ``filename`` the ``.fits.gz``; ``pid`` is drawn from the
+row, SFFT's positive difference image, ``filename`` the plain ``.fits`` (the ``.fits.gz`` before round 4); ``pid`` is drawn from the
 table's identity sequence so the sources can carry it; ``infobitssci`` is
 the difference's grade, the catalog-outcome bits and
 :func:`rapidpipe.foundation.gate.grade`'s bits 6 to 21 against the run's
@@ -169,7 +185,9 @@ of SFFT's positive and negative SExtractor catalogs that its XSources loader
 keeps, uncapped, with the extra columns `dev`'s science pipeline adds to
 those catalogs, both signs scored by RuBR-AT: :func:`xsources_set`,
 :mod:`rapidpipe.science.difference.xsources`; a child of the source set,
-official with it),
+official with it; the database takes those that can trigger or be matched,
+:func:`~rapidpipe.science.difference.xsources.database_rows`, the file holds
+every one),
 ``objects`` and ``memberships`` (the association, :func:`associate`: the
 plan's amendment of 2026-10-24 moved it here from the retired associate
 stage; the job reads its dataset's objects of every run in its sources'
@@ -228,7 +246,8 @@ per call ``<call>_rows``, the sources fed to the model, ``<call>_runs``,
 its session ``run`` calls (every batch ``rb_batch_size`` rows but the
 last), ``<call>_ort_s``, the seconds in them, and ``<call>_s``, the call's
 wall clock; ``rb_score_ms``, the four calls' wall clock per scored source,
-and ``rb_ort_ms``, the session's per row; ``gzip_s``, the trim, the published
+and ``rb_ort_ms``, the session's per row; ``sci_error_meshes_s``, the science
+image's error meshes made and written; ``gzip_s``, the trim, the published
 images gzipped and the rest removed (the SFFT solve and the catalogs are
 not timed); ``n_objects_read``,
 ``n_objects_founded``, ``n_memberships`` and ``n_sources_out_of_field``,
@@ -293,6 +312,7 @@ from rapidpipe.foundation.steps import step
 from rapidpipe.products.diffimage import (
     DEFINITIONS_FILE, INFORMATIONAL_SOURCE_FLAGS, SOURCE_FLAG_BRIGHT_FOOTPRINT, catalog_outcome_bit, infobitssci_cards)
 from rapidpipe.science import effective_gain, limmag, psfmodel
+from rapidpipe.science.alerts import forced
 from rapidpipe.science.crossmatch.memory import associate_epoch
 from rapidpipe.science.crossmatch.xsources import accepted as accepted_xsources, xassociate_epoch
 from rapidpipe.science.difference import (
@@ -323,7 +343,7 @@ from rapidpipe.science.difference.tools import ToolFailed, ToolRunner
 from rapidpipe.science.intake import gzip_file
 from rapidpipe.science.load.catalogs import source_set, sources_prefilter
 from rapidpipe.science.spatial import (field_center, field_neighbours, healpix_indexes,
-                                       image_centre_and_corners, tessellation_field)
+                                       image_centre_and_corners, sky_cells, tessellation_field)
 
 logger = logging.getLogger(__name__)
 
@@ -343,9 +363,10 @@ REFERENCE_CATALOG_COLUMNS = ["ALPHAWIN_J2000", "DELTAWIN_J2000", "FLUX_AUTO", "F
 
 #: `dev`'s pass 2 uses the field's inclusion cone only for a tile with this many neighbours.
 #: The fields' objects of the job's dataset as they stand: every published difference job's founded
-#: ones, of every run (objects-across-runs), read from those fields' children of ``objects``
-#: (``objects_in`` of the dataset), never the parent.
-OBJECTS_SQL = "SELECT o.job, o.aid, o.field, o.ra0, o.dec0 FROM objects_in(%s::integer[], %s) o"
+#: ones, of every run (objects-across-runs). The fields' sky cells, named as values, keep the read to
+#: their pieces of the table (schema.sql, "The pieces of the divided tables").
+OBJECTS_SQL = ("SELECT o.job, o.aid, o.field, o.ra0, o.dec0 FROM objects o"
+               " WHERE o.cell = ANY(%s::integer[]) AND o.field = ANY(%s::integer[]) AND o.dataset = %s")
 
 OBJECTS_SCHEMA = pa.schema([
     ("aid", pa.int64()), ("dataset", pa.string()), ("field", pa.int32()),
@@ -357,9 +378,9 @@ MEMBERSHIPS_SCHEMA = pa.schema([
     ("dra", pa.float64()), ("ddec", pa.float64()), ("flux", pa.float64()),
 ])
 
-#: The fields' xobjects of the job's dataset as they stand, of every run, from those fields' children
-#: of ``xobjects``.
-XOBJECTS_SQL = "SELECT o.job, o.xaid, o.field, o.ra0, o.dec0 FROM xobjects_in(%s::integer[], %s) o"
+#: The fields' xobjects of the job's dataset as they stand, of every run, read likewise.
+XOBJECTS_SQL = ("SELECT o.job, o.xaid, o.field, o.ra0, o.dec0 FROM xobjects o"
+                " WHERE o.cell = ANY(%s::integer[]) AND o.field = ANY(%s::integer[]) AND o.dataset = %s")
 
 XOBJECTS_SCHEMA = pa.schema([
     ("xaid", pa.int64()), ("dataset", pa.string()), ("field", pa.int32()),
@@ -1053,7 +1074,8 @@ def run(job: JobContext) -> None:
         scale_image_data(w(output_resampled_reference_uncert_image), scalefacref,
                          w(output_resampled_gainmatched_reference_uncert_image))
 
-        # NaNs in ZOGY's input images become 0.0; extreme artifacts are repaired.
+        # NaNs in the differencers' input images become 0.0 (the science image's until it is published);
+        # extreme artifacts are repaired.
         nan_indices_sciimage = repair.replace_nans_with_value(w(filename_bkg_subbed_science_image), 0.0)
         if settings["sci_image"]["repair_extreme_artifact_pixels"]:
             n_artifacts_repaired = repair.repair_extreme_artifact_pixels(
@@ -1253,7 +1275,8 @@ def run(job: JobContext) -> None:
             xsources_rows, xsources_record = xsources_set(sfft_catalogs.xsources, settings, key,
                                                           inputs.pid, inputs.mjdobs)
         pq.write_table(xsources_rows, job.path / "xsources.parquet")
-        outputs.append(("xsources", "xsources.parquet"))
+        outputs.append(("xsources", "xsources.parquet",
+                        xsources.database_rows(xsources_rows, job.settings["associate"]["xsource_flags"])))
         metrics.update(n_xsources=xsources_rows.num_rows,
                        n_xsources_read=sum(xsources_record["read"].values()),
                        n_xsources_fitted=sum(xsources_record["fitted"].values()),
@@ -1304,21 +1327,36 @@ def run(job: JobContext) -> None:
         *naive_files) if name.endswith(".fits") and "uncert" not in name and w(name).exists()]
     for name in difference_images:
         sci_noise.write(w(name))
+    # The science image's error meshes, from the file as it is published and the packet reads it.
     with step("trim"):
         for name in {published_image, published_unc, output_resampled_reference_cov_map, published_psf,
                      output_resampled_gainmatched_reference_image, REFERENCE_PSF_NAME,
                      *[f for f in dev_files if f.endswith(".fits")]}:
             if w(name).exists():
                 effective_gain.update_fits_keywords(w(name))
+        # The differencers have run: the science image is published with its masked pixels NaN again,
+        # so no reader takes the 0.0 they were given for a measurement.
+        _restore_nans(w(filename_bkg_subbed_science_image), nan_indices_sciimage, None)
+        # The gain-matched reference likewise, by the difference images' own rule: SWarp writes 0.0, not
+        # NaN, where the reference has no coverage, and a fraction of the light at a hole's edge. After
+        # the quality metrics, which read the image the differencers had.
+        masking.mask_difference_image_with_resampled_reference_cov_map(
+            w(output_resampled_gainmatched_reference_image), w(output_resampled_reference_cov_map),
+            w(output_resampled_gainmatched_reference_image), thresh)
+        _restore_nans(w(output_resampled_gainmatched_reference_image), None, nan_indices_refimage)
+        error_start = time.perf_counter()
+        forced.write_error_meshes(w(forced.SCI_ERROR_BASENAME),
+                                  forced.science_error_meshes(w(filename_bkg_subbed_science_image)))
+        metrics["sci_error_meshes_s"] = round(time.perf_counter() - error_start, 3)
         published = trim(work_dir, images=[
-            published_image, published_unc,
             output_resampled_reference_cov_map, published_psf,
-            filename_bkg_subbed_science_image,
             output_resampled_gainmatched_reference_image, REFERENCE_PSF_NAME,
             *[f for f in dev_files if f.endswith(".fits")]],
-            others=diagnostics + [f for f in dev_files if not f.endswith(".fits")])
+            others=diagnostics + [f for f in dev_files if not f.endswith(".fits")],
+            plain=[published_image, published_unc, filename_bkg_subbed_science_image,
+                   forced.SCI_ERROR_BASENAME])
     metrics["gzip_s"] = published["gzip_s"]
-    filename_diffimage_published = published_image + ".gz"
+    filename_diffimage_published = published_image
     diffimage = {
         "pid": inputs.pid, **key, "rid": inputs.rid, "rfid": inputs.rfid,
         "field": tessellation_field(centre["ra"], centre["dec"]),
@@ -1635,9 +1673,9 @@ def associate(job: JobContext, sources: pa.Table, image_field: int) -> tuple[lis
     fluxerr >= min_snr``), wherever on the image they fall, are grouped by
     their own field; one short read of the dataset's objects, of every run,
     in every such field and its neighbours (:data:`OBJECTS_SQL`), recorded exactly as the
-    founding jobs it saw (the manifest's ``reads``, one ``objects`` input
-    per founding job, keyed by the dataset, which the publisher records in
-    ``job_inputs``; :func:`catalog_reads`); then
+    founding jobs it saw (the manifest's ``reads``, one ``objects`` entry
+    per founding job, keyed by the dataset, which the publisher's reconcile
+    takes from there; :func:`catalog_reads`); then
     :func:`rapidpipe.science.crossmatch.memory.associate_epoch`, each source
     matched against its field's and the neighbours' objects and founding in
     its own field. Writes ``objects.parquet`` (founded here, each with its
@@ -1659,14 +1697,14 @@ def associate(job: JobContext, sources: pa.Table, image_field: int) -> tuple[lis
                 and r["fluxerr"] > 0 and r["fluxfit"] / r["fluxerr"] >= float(settings["min_snr"])]
     near = _with_neighbours({r["field"] for r in accepted})
     with job.connect() as conn, conn.cursor() as cur:
-        cur.execute(OBJECTS_SQL, (sorted(near), job.dataset))
+        cur.execute(OBJECTS_SQL, (sky_cells(near), sorted(near), job.dataset))
         found = cur.fetchall()
         conn.commit()
     objects = {aid: (owner, ra0, dec0) for owner, aid, _, ra0, dec0 in found}
     field_of = {(owner, aid): field for owner, aid, field, _, _ in found}
     epoch = associate_epoch(objects, accepted, job=job.job, radius=radius)
     field_of.update({(job.job, r["aid"]): r["field"] for r in epoch.founded})
-    # Each membership is filed under its object's field (schema.sql: the field children).
+    # Each membership is filed under its object's field (schema.sql).
     memberships = [{**m, "field": field_of[m["object_job"], m["aid"]]} for m in epoch.memberships]
     pq.write_table(pa.Table.from_pylist(
         [{**r, "dataset": job.dataset} for r in epoch.founded],
@@ -1706,7 +1744,7 @@ def xassociate(job: JobContext, xsources: pa.Table) -> tuple[list, dict, dict]:
         int(settings["xsource_flags"]))
     near = _with_neighbours({r["field"] for r in rows})
     with job.connect() as conn, conn.cursor() as cur:
-        cur.execute(XOBJECTS_SQL, (sorted(near), job.dataset))
+        cur.execute(XOBJECTS_SQL, (sky_cells(near), sorted(near), job.dataset))
         found = cur.fetchall()
         conn.commit()
     xobjects = {xaid: (owner, ra0, dec0) for owner, xaid, _, ra0, dec0 in found}
@@ -2051,20 +2089,23 @@ def _quality_metrics(metrics: dict, found: np.ndarray, *, thresh: float,
     return [{"x": round(x, 2), "y": round(y, 2)} for x, y in stars]
 
 
-def trim(work_dir: Path, images: list[str], others: list[str]) -> dict[str, Any]:
-    """Keep only ``images``, gzipped, and ``others`` in ``work_dir``; remove every other file.
+def trim(work_dir: Path, images: list[str], others: list[str], plain: list[str] = ()) -> dict[str, Any]:
+    """Keep only ``images``, gzipped, and ``others`` and the FITS files ``plain`` as they are in
+    ``work_dir``; remove every other file.
 
-    Returns what the manifest records: the kept names and the bytes and
-    seconds of the gzip, beside the bytes removed.
+    Returns what the manifest records: the kept names (``files``, the list
+    the packet stage reads its neighbours' names from) and the bytes and
+    seconds of the gzip, the plain files' bytes, and the bytes removed.
     """
     start = time.perf_counter()
-    plain = gzipped = 0
+    unzipped = gzipped = 0
     for name in images:
-        plain += (work_dir / name).stat().st_size
+        unzipped += (work_dir / name).stat().st_size
         gzip_file(work_dir / name, work_dir / (name + ".gz"), GZIP_LEVEL)
         (work_dir / name).unlink()
         gzipped += (work_dir / (name + ".gz")).stat().st_size
-    keep = {name + ".gz" for name in images} | set(others)
+    plain_bytes = sum((work_dir / name).stat().st_size for name in plain)
+    keep = {name + ".gz" for name in images} | set(others) | set(plain)
     removed = nfiles = 0
     for path in sorted(work_dir.iterdir()):
         if path.name in keep:
@@ -2077,7 +2118,8 @@ def trim(work_dir: Path, images: list[str], others: list[str]) -> dict[str, Any]
             shutil.rmtree(path)
         else:
             path.unlink()
-    return {"files": sorted(keep), "fits_bytes": plain, "fits_gz_bytes": gzipped,
+    return {"files": sorted(keep), "fits_bytes": unzipped, "fits_gz_bytes": gzipped,
+            "plain_fits_bytes": plain_bytes,
             "gzip_s": round(time.perf_counter() - start, 3), "removed_files": nfiles,
             "removed_bytes": removed}
 

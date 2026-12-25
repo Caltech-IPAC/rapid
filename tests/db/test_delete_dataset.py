@@ -4,21 +4,19 @@ Two datasets are built as the procedure proof builds one (tests/db/proof/
 fixture.py): runs, difference jobs with their images, sources, xsources,
 objects and memberships, packet jobs with their index and forced rows,
 bindings, recorded reads and exposure ids. Dataset B first, then A, which
-shares B's field and one of its SCAs on the same dates (so children hold
-both datasets' rows) and has a second run in a field of its own (children
-holding A's rows only).
+shares B's field and one of its SCAs on the same dates (so the same pieces of
+the divided tables) and has a second run in a field of its own.
 
 Contracts: the dry listing changes nothing and counts the rows that would
 go; ``--execute``, and the file ``--sql`` writes run by psql as ``rapidctl
 db apply`` runs it, each leave the database exactly as it was before A was
-made (every table, children and indexes included), so they removed every
-row of A and nothing of B, whether A shares children with B or has only
-its own; the file stops and leaves everything in place when a job of A was
-added after the plan, or when a child the plan drops has since taken a row
-of another dataset; a mismatched ``--confirm`` removes nothing; a row of B
-naming a row of A, in a table or in a child, refuses the deletion by name
-and removes nothing; the file for 352 children in each split table fits
-the 48 KiB ``rapidctl db apply`` sends; the catalog of this schema is
+made (every table, pieces and indexes included), so they removed every
+row of A and nothing of B, whether A has B beside it or is alone; the file
+stops and leaves everything in place when a job of A was added after the plan;
+a mismatched ``--confirm`` removes nothing; a row of B
+naming a row of A, by a foreign key or in a divided table, refuses the deletion
+by name and removes nothing; the file is far within the 48 KiB ``rapidctl db
+apply`` sends; the catalog of this schema is
 classified whole, and a table added later is covered or refused. Run by
 foundation.yml against database/schema.sql.
 """
@@ -35,6 +33,7 @@ from pathlib import Path
 import pytest
 
 from rapidpipe.foundation import create_job
+from rapidpipe.foundation.publish import DIVIDED
 from tests.db.proof import fixture
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "delete_dataset.py"
@@ -113,6 +112,12 @@ def test_the_dry_listing_counts_what_would_go_and_changes_nothing(connect, tmp_p
     world = fixture.World(conn, tmp_path)
     _dataset(world, monkeypatch, "B", 1, (2, 3))
     runs = _a(world, monkeypatch)
+    with conn.cursor() as cur:                          # one run is a version label's, its products under the label's root
+        cur.execute("UPDATE jobs SET manifest = manifest || jsonb_build_object('prefix', format('s3://kept/a-label/%%s/%%s/%%s/%%s/',"
+                    " run, stage, id, published_attempt)) WHERE run = %s AND manifest ? 'prefix'", (runs[0],))
+        cur.execute("INSERT INTO processing_versions (label, run, made_by, why, store) VALUES ('a-label', %s, 't', 't', 'flight-kept')",
+                    (runs[0],))
+    conn.commit()
     before = _snapshot(conn)
 
     out = io.StringIO()
@@ -122,7 +127,7 @@ def test_the_dry_listing_counts_what_would_go_and_changes_nothing(connect, tmp_p
     records = _records(out)
     rows = {r[1]: int(r[2]) for r in records if r[0] == "rows"}
     for table in ("sources", "xsources", "objects", "memberships", "packets", "forced", "job_inputs",
-                  "job_fields", "diffimages"):
+                  "diffimages"):
         assert rows[table] == _rows(conn, f"SELECT count(*) FROM {table} WHERE job IN ({A_JOBS})")[0][0] > 0
     assert rows["jobs"] == _rows(conn, f"SELECT count(*) FROM ({A_JOBS}) j")[0][0]
     assert rows["official"] == _rows(conn, f"SELECT count(*) FROM official WHERE job IN ({A_JOBS})"
@@ -130,6 +135,7 @@ def test_the_dry_listing_counts_what_would_go_and_changes_nothing(connect, tmp_p
     assert (rows["runs"], rows["datasets"], rows["exposure_ids"]) == (2, 1, 2)
     assert [int(r[1]) for r in records if r[0] == "run"] == runs
     assert {int(r[1]) for r in records if r[0] == "prefix"} == set(runs)
+    assert [r[1:] for r in records if r[0] == "root"] == [["a-label", "s3://kept/a-label/"]]
     assert not any(r[0] in ("seconds", "sql") for r in records)
 
 
@@ -148,14 +154,11 @@ def test_removal_leaves_the_database_as_it_was_before_the_dataset_was_made(conne
     assert _snapshot(conn) == b_only
     records = _records(out)
     assert {r[1]: int(r[2]) for r in records if r[0] == "rows"}["jobs"] == a_jobs
-    children = {r[1]: (int(r[2]), int(r[3])) for r in records if r[0] == "children"}
-    assert children["objects"] == (1, 1)                        # field 2 A's alone, field 1 shared
-    assert children["sources"] == (2, 2)                        # SCA 1 A's alone, SCA 2 shared, two dates
     assert any(r[0] == ("seconds" if mode == "execute" else "sql") for r in records)
 
 
 @pytest.mark.parametrize("mode", ["execute", "sql"])
-def test_a_dataset_with_only_children_of_its_own_is_removed_whole(connect, tmp_path, monkeypatch, mode):
+def test_a_dataset_alone_is_removed_whole(connect, tmp_path, monkeypatch, mode):
     conn = connect()
     world = fixture.World(conn, tmp_path)
     before = _snapshot(conn)
@@ -164,8 +167,6 @@ def test_a_dataset_with_only_children_of_its_own_is_removed_whole(connect, tmp_p
     out = _delete(connect, tmp_path, mode)
 
     assert _snapshot(conn) == before
-    children = {r[1]: (int(r[2]), int(r[3])) for r in _records(out) if r[0] == "children"}
-    assert children["objects"] == (2, 0) and children["sources"] == (4, 0)
 
 
 def test_the_file_stops_and_removes_nothing_when_a_job_was_added_after_the_plan(connect, tmp_path,
@@ -185,40 +186,14 @@ def test_the_file_stops_and_removes_nothing_when_a_job_was_added_after_the_plan(
     assert _snapshot(conn) == before
 
 
-def test_a_child_planned_to_drop_that_took_another_datasets_row_stops_the_file(connect, tmp_path,
-                                                                                monkeypatch):
-    conn = connect()
-    world = fixture.World(conn, tmp_path)
-    b_run = _dataset(world, monkeypatch, "B", 1, (2, 3))
-    _a(world, monkeypatch)
-    path = tmp_path / "delete-A.sql"
-    out = io.StringIO()
-    dd.delete_dataset(connect(), "A", out, sql_path=path)
-    assert ["children", "objects", "1", "1"] in _records(out)    # objects_2, A's alone, is to be dropped
-    b_job = _rows(conn, "SELECT min(id) FROM jobs WHERE run = %s", (b_run,))[0][0]
-    _rows(conn, "UPDATE objects_2 SET job = %s, dataset = 'B' WHERE aid = (SELECT min(aid) FROM objects_2)"
-                " RETURNING 1", (b_job,))
-    before = _snapshot(conn)
-
-    applied = _apply(path)
-
-    assert applied.returncode != 0 and "objects_2 holds rows of another dataset" in applied.stderr, \
-        applied.stderr
-    assert _snapshot(conn) == before
-
-
-def test_the_file_for_352_children_in_each_split_table_fits_what_rapidctl_sends(conn):
+def test_the_file_is_far_within_what_rapidctl_sends(conn):
     with conn.cursor() as cur:
         the_plan = dd.plan(*dd.read_catalog(cur))
-    children = {parent: [f"{parent}_{869000 + i}" for i in range(352)] for parent in dd.FIELD_PARENTS}
-    children |= {parent: [f"{parent}_2026{1001 + i // 18:04d}_{i % 18 + 1}" for i in range(352)]
-                 for parent in dd.PARENTS}
     runs = [(400 + n, "who", datetime.datetime.now(datetime.timezone.utc), None, "why") for n in range(10)]
-    d = dd.Deletion("a-dataset-of-twenty-six-chars", the_plan, runs, 123456, 0, children,
-                    {c for names in children.values() for c in names[::2]},
+    d = dd.Deletion("a-dataset-of-twenty-six-chars", the_plan, runs, 123456, 0,
                     dict.fromkeys(the_plan.order, 123456789), [])
 
-    assert len(dd.sql_file(d, conn).encode()) <= 48 * 1024
+    assert len(dd.sql_file(d, conn).encode()) <= 24 * 1024
 
 
 def test_a_mismatched_confirm_removes_nothing(connect, tmp_path, monkeypatch):
@@ -240,10 +215,10 @@ def _input_of_b(conn, b_run: int, a_job: int) -> str:
 
 def _membership_of_b(conn, b_run: int, a_job: int) -> str:
     b_job = _rows(conn, "SELECT min(id) FROM jobs WHERE run = %s", (b_run,))[0][0]
-    _rows(conn, "INSERT INTO memberships_1 (job, object_job, aid, field, source_job, sid, dra, ddec, flux)"
-                " SELECT %s, job, aid, 1, %s, 999, 0, 0, 1 FROM objects_1 WHERE job = %s LIMIT 1"
+    _rows(conn, "INSERT INTO memberships (job, object_job, aid, field, cell, source_job, sid, dra, ddec, flux)"
+                " SELECT %s, job, aid, 1, cell, %s, 999, 0, 0, 1 FROM objects WHERE job = %s LIMIT 1"
                 " RETURNING 1", (b_job, b_job, a_job))
-    return "memberships_1.object_job"
+    return "memberships.object_job"
 
 
 @pytest.mark.parametrize("reference", [_input_of_b, _membership_of_b])
@@ -254,7 +229,7 @@ def test_a_row_of_another_dataset_naming_one_of_its_rows_refuses_by_name(connect
     world = fixture.World(conn, tmp_path)
     b_run = _dataset(world, monkeypatch, "B", 1, (2, 3))
     _a(world, monkeypatch)
-    a_job = _rows(conn, f"SELECT min(j.id) FROM jobs j JOIN objects_1 o ON o.job = j.id"
+    a_job = _rows(conn, f"SELECT min(j.id) FROM jobs j JOIN objects o ON o.job = j.id AND o.field = 1"
                         f" WHERE j.id IN ({A_JOBS})")[0][0]
     offender = reference(conn, b_run, a_job)
     before = _snapshot(conn)
@@ -280,11 +255,16 @@ def test_every_table_reaching_a_job_or_run_is_covered(conn):
         if not more:
             break
         reaching |= more
-    tops = {t.name for t in tables if t.parent is None}
-    assert reaching & tops <= set(the_plan.owned)
-    assert {"jobs", "runs", "official", "job_inputs", "exposure_ids", "job_fields"} <= set(the_plan.owned)
-    for parent in the_plan.children:
-        assert parent in dd.PARENTS + dd.FIELD_PARENTS
+    assert reaching <= set(the_plan.owned)
+    assert {"jobs", "runs", "official", "job_inputs", "exposure_ids", *DIVIDED} <= set(the_plan.owned)
+
+
+def test_every_column_of_a_divided_table_that_names_a_job_is_checked(conn):
+    """The divided tables declare no foreign key, so the script names their references itself."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT table_name, column_name FROM information_schema.columns WHERE table_name = ANY(%s)"
+                    " AND column_name ~ 'job$'", (sorted(DIVIDED),))
+        assert {(k.table, k.column) for k in dd.UNDECLARED} == set(cur.fetchall())
 
 
 def test_a_table_added_later_is_covered_by_its_job_column_or_refused(conn):

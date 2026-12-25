@@ -1,0 +1,69 @@
+# The products duty's settings (rapidpipe.vpo.products): how it makes the first version of
+# the processing, and the bounds of one pass. No location is written here: a
+# bucket comes from the environment's parameter named below, a Batch name from the environment's
+# name ("{env}", the first component of RAPID_PARAMETER_PATH), and the kept copies' root from the
+# duties' store.
+
+# The version the duty makes current on an empty record, its name, dataset and store, is the environment's own:
+# [first_label] of vpo/<name>.toml (rapidpipe/vpo/settings.py). With none, no label is made. What follows
+# is how any first label is made.
+
+# rapidpipe/settings/recipes/<recipe>.toml over the shipped base, then these overrides. The
+# intake's reader and source root are the duty's own (the kept copies) and are added by it.
+# max_submissions_per_pass = max_outstanding, so one pass takes in everything it admits and the
+# reference, planned once no intake is pending, sees every frame of the batch (rapidpipe.foundation.loop).
+recipe = "rally-kepler"
+sets = ["batch.max_submissions_per_pass=500"]
+
+# The Batch job definition whose image is the version's: the newest ACTIVE revision of this name
+# whose image digest is the production definition's, recorded on the label and used for every job
+# it makes. This is the scratch definition. Digest and revision never change for a label.
+job_definition = "{env}-pipeline"
+production_definition = "{env}-pipeline-production"
+queue = "{env}-queue-prompt"
+
+# One pass admits at most admit_per_pass arrivals, and the run never has more than
+# max_outstanding Batch jobs launched or running: a pass submits at most the difference, every
+# stage counted (keep-current-admit's card: a mistake cannot submit the catalogue).
+admit_per_pass = 400
+max_outstanding = 500
+
+# The load case (keep-current-load, 2026-12-21; the plan's default 13): the arrivals marked process
+# by a rule named "<name>-..." in the environment's file, programs 1043 and 1087, 14,073 frames, run for
+# throughput and cost only and never counted as the label's products of live data. Worked at a label
+# only where a person asked for it (vpo approve LABEL --load-case), they are
+# admitted at a run of their own for the label (dataset "<name>-<label>", the label run's revision
+# and settings), products under "<name>-<label>/" in store, admissions under "<label>/<name>"; see
+# rapidpipe.vpo.products, "The load case". Its bounds are its own: admit_per_pass takes the whole
+# batch in one pass; max_outstanding is dev's room after live work, read 2026-12-21: dev-ce-prompt
+# allows 20,000 vCPU, the account's on-demand standard quota is 20,000 vCPU shared with
+# production's rapid-ce-prompt (10,000), so dev can count on 10,000; live work's 500 jobs take at
+# most 2,000 at the largest stage's 4 vCPU (reference), leaving 8,000 vCPU, 2,000 such jobs.
+# The room under max_outstanding replaces the load case's run's own max_submissions_per_pass (500,
+# the label's), which bounded its first pass at keep-current-1 to 500 submissions a pass, about 80
+# a minute, with never more than 1,565 jobs outstanding (keep-current-load-finish, 2026-12-21). The
+# candidate's load case and its approved arrivals share this ceiling with the current label's load case.
+[load_case]
+name = "load-case"
+store = "flight-expiring"
+admit_per_pass = 15000
+max_outstanding = 2000
+
+# The calibration inputs the first label names when it is made, and a candidate names where it has
+# none to copy; nothing else reads psf_set, gaia, ned or lvs here. From then on a label's imports
+# take what the label names (its run's [calibration] settings; rapidpipe.vpo.products, "The
+# calibration inputs"), so a change here reaches no label already made: a new input comes by a
+# candidate (vpo candidate --set calibration...). PSFs are imported for each filter an eligible
+# arrival has, from the set under the inputs bucket (pipeline/s3/inputs-bucket), which also holds the
+# reference set, whose name is the recipe's [difference] reference_psf_set.
+[imports]
+psf_prefix = "psf-set/1043_20260928/"
+psf_set = "1043_20260928"
+
+# Under the catalogs bucket (pipeline/s3/catalogs-bucket); one import job, on Batch. ss, the day's
+# positions of moving objects, is written daily and meant to roll: no label names it, and it is read from here.
+[imports.catalogs]
+gaia = {version = "DR3", prefix = "gaia/DR3/"}
+ned = {version = "36.1_20260527_v2", prefix = "ned/36.1_20260527_v2/"}
+lvs = {version = "20260424", prefix = "ned/36.1_20260527_v2/"}
+ss = {version = "rolling", prefix = "ss/"}

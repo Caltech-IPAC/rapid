@@ -48,7 +48,11 @@ copy's record, which must say complete, or ``"partial": true`` for a copy
 of some leaves) as one of the dataset's ``catalogs`` rows, named by its
 kind, its location the prefix's URL (``s3://``, or a directory as
 ``file://``), nothing copied; the manifest records each copy's release,
-rows and completeness under its name. The box per dataset that preceded
+rows and completeness under its name. With a ``digest``, a version label's
+(:mod:`rapidpipe.science.inputs`), the copy is first compared with it and
+refused, naming the input, when it is not what the label named; so is the
+prefix a ``psf``'s files were taken from, given with its ``input``, ``name``
+and ``digest`` as ``bound``. The box per dataset that preceded
 the mirror is no longer a form of this scope.
 
 An epoch writes ``exposures``, ``l2files``, ``diffimages``, ``sources``
@@ -72,7 +76,8 @@ the rows of SFFT's two SExtractor catalogs that `dev`'s XSources loader
 (``loadSECatIntoDBSourcesTable.py``) keeps, with the extra columns and rb
 scores `dev` wrote into them (:mod:`rapidpipe.science.difference.xsources`)
 and the run's ``[difference.xsources_database_prefilter]`` cuts; a directory with
-neither catalog imports none, and one with only one is rejected (exit 65).
+neither catalog imports none, and one with only one is rejected (exit 65). The
+database takes those that can trigger or be matched (``database_rows``).
 The manifest records the sources kept per sign (``sources_kept``) and the
 xsources read and kept per sign (``xsources``, null when none were
 imported). rapid_docs ``decisions.md``, import-both-signs. ``reference`` writes
@@ -128,7 +133,7 @@ from rapidpipe.exitcodes import CommandExit, ExitCode
 from rapidpipe.foundation.local import JobContext
 from rapidpipe.foundation.prefix import get
 from rapidpipe.foundation.steps import step
-from rapidpipe.science import psfmodel
+from rapidpipe.science import inputs, psfmodel
 from rapidpipe.science.catalogs.readers import CATALOG_KINDS, mirror_root
 from rapidpipe.science.catalogs.store import GAIA_INFO, LVS_INFO, LVS_PARQUET, MANIFEST_NAME, Store
 from rapidpipe.science.difference import xsources
@@ -198,6 +203,8 @@ def run(job: JobContext) -> None:
         recorded.update(epoch_record)
     if "reference" in scope:
         tables.update(_reference(job, source, scope["reference"]))
+    if bound := scope.get("psf", {}).get("bound"):
+        inputs.check(bound["input"], bound["name"], bound["prefix"], bound["digest"])
     if "psf" in scope and "files" in scope["psf"]:
         tables["psfs"], recorded["psf"] = _psf_set(job, source, scope["psf"])
     elif "psf" in scope:
@@ -213,6 +220,8 @@ def run(job: JobContext) -> None:
             spec = scope[kind]
             if spec.get("name", kind) != kind:
                 raise ValueError(f"a {kind} catalog is named {kind!r}, not {spec['name']!r}")
+            if spec.get("digest"):
+                inputs.check(kind, spec["version"], spec["prefix"], spec["digest"])
             with step("catalog_mirror"):
                 location, recorded[kind] = _mirror(kind, spec["prefix"], partial=bool(spec.get("partial")))
             catalogs.append({"dataset": job.dataset, "name": kind, "version": spec["version"],
@@ -223,7 +232,9 @@ def run(job: JobContext) -> None:
     for table, rows in tables.items():
         data = rows if isinstance(rows, pa.Table) else pa.Table.from_pylist(rows)
         pq.write_table(data, job.path / f"{table}.parquet")
-        outputs.append((table, f"{table}.parquet"))
+        outputs.append((table, f"{table}.parquet") if table != "xsources" else
+                       (table, f"{table}.parquet",
+                        xsources.database_rows(data, job.settings["associate"]["xsource_flags"])))
     job.write_manifest(outputs, **recorded)
 
 

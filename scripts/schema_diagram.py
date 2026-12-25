@@ -7,11 +7,9 @@ code follows that the schema does not declare (a child row's ``(job, rfid)``,
 a membership's ``(object_job, aid)``); they are listed here by hand, in
 ``CONVENTION``, and the script refuses a listed column the schema lacks. The
 three sets whose child rows ride on one binding are drawn as frames
-(``GROUPS``, from the ``<table>_official`` views). A parent of child
-tables (its ``CHECK (false) NO INHERIT``: the parent holds no rows) is
-marked with its children's names: ``<parent>_<field>`` for the parents
-``create_field_child`` names, ``<parent>_<yyyymmdd>_<sca>`` for the others. Every product table's
-``job -> jobs.id`` is declared but not drawn.
+(``GROUPS``, from the ``<table>_official`` views). A table divided by sky into
+pieces (``PARTITION BY``) is marked so. Every product table's ``job`` names a
+``jobs.id``, declared or not, and is not drawn.
 
 Usage::
 
@@ -36,14 +34,14 @@ from pathlib import Path
 from rapidpipe.exitcodes import ArgumentParser, ExitCode
 
 ROOT = Path(__file__).resolve().parents[1]
-BOOKKEEPING = ["runs", "jobs", "official", "job_inputs", "job_fields", "exposure_ids"]
+BOOKKEEPING = ["runs", "jobs", "official", "job_inputs", "exposure_ids"]
 STATIC = ["filters", "scas", "surveys", "fields"]
 #: Sets whose child rows share one official binding (schema.sql's views).
 GROUPS = {
     "refimages": ["refimages", "refimimages", "refimcatalogs", "refimmeta"],
     "diffimages": ["diffimages", "diffimmeta"],
     "sources": ["sources", "xsources", "memberships", "objects", "xmemberships", "xobjects"],
-    "packets": ["packets", "forced", "external"],
+    "packets": ["packets", "forced"],
 }
 #: References the code follows that the schema does not declare:
 #: (table, column, referenced table, referenced column).
@@ -59,13 +57,9 @@ CONVENTION = [
     ("memberships", "sid", "sources", "sid"),
     ("xmemberships", "xaid", "xobjects", "xaid"),
     ("xmemberships", "xsid", "xsources", "xsid"),
-    ("packets", "aid", "objects", "aid"),
-    ("packets", "sid", "sources", "sid"),
     ("forced", "aid", "objects", "aid"),
     ("forced", "rid", "l2files", "rid"),
     ("forced", "pid", "diffimages", "pid"),
-    ("external", "sid", "sources", "sid"),
-    ("external", "catalog_job", "catalogs", "job"),
 ]
 TYPES = [
     (r"double precision", "float8"),
@@ -92,7 +86,7 @@ def parse(text: str) -> dict[str, list[tuple[str, str, bool, tuple[str, str] | N
         column order, where ``references`` is ``(table, column)`` or None.
     """
     tables = {}
-    for m in re.finditer(r"CREATE TABLE (\w+) \((.*?)\n\);", text, re.S):
+    for m in re.finditer(r"CREATE TABLE (\w+) \((.*?)\n\)[^;]*;", text, re.S):
         cols = []
         for line in m.group(2).split("\n"):
             line = line.split("--")[0].rstrip().rstrip(",")
@@ -109,26 +103,10 @@ def parse(text: str) -> dict[str, list[tuple[str, str, bool, tuple[str, str] | N
     return tables
 
 
-def child_parents(text: str) -> dict[str, str]:
-    """The tables whose rows live in child tables (each with a ``CHECK (false) NO INHERIT``) and their children's names.
-
-    Parameters
-    ----------
-    text : str
-        The schema file's text.
-
-    Returns
-    -------
-    dict of str to str
-        Each parent to the pattern of its children's names: ``<parent>_<field>``
-        for a parent ``create_field_child`` lists, else ``<parent>_<yyyymmdd>_<sca>``
-        (``create_catalog_child``).
-    """
-    listed = re.search(r"FUNCTION create_field_child\(.*?ARRAY\[([^\]]*)\]", text, re.S)
-    by_field = set(re.findall(r"'(\w+)'", listed.group(1))) if listed else set()
-    return {parent: f"{parent}_<field>" if parent in by_field else f"{parent}_<yyyymmdd>_<sca>"
-            for parent in re.findall(r"ALTER TABLE (\w+) ADD CONSTRAINT \w+ CHECK \(false\) NO INHERIT;",
-                                     text)}
+def divided(text: str) -> set[str]:
+    """The tables divided into pieces (``PARTITION BY``), in the schema file's text."""
+    return {m.group(1) for m in re.finditer(r"^CREATE TABLE (\w+) \(\n.*?^\)([^;]*);", text, re.M | re.S)
+            if "PARTITION BY" in m.group(2)}
 
 
 def check(tables: dict) -> None:
@@ -154,7 +132,7 @@ def check(tables: dict) -> None:
                 raise ValueError(f"CONVENTION names {table}.{column}, which schema.sql lacks")
 
 
-def label(name: str, cols: list, fill: str, parent: str | None = None) -> str:
+def label(name: str, cols: list, fill: str, pieces: bool = False) -> str:
     """Build a Graphviz HTML-like table label with a west and an east port per column.
 
     Parameters
@@ -165,8 +143,8 @@ def label(name: str, cols: list, fill: str, parent: str | None = None) -> str:
         The table's columns as returned by ``parse``.
     fill : str
         Header fill colour.
-    parent : str, optional
-        For a parent of child tables, the pattern of its children's names, shown under its header.
+    pieces : bool, optional
+        Whether the table is divided by sky, said under its header.
 
     Returns
     -------
@@ -174,9 +152,8 @@ def label(name: str, cols: list, fill: str, parent: str | None = None) -> str:
         The label, wrapped in ``<...>``.
     """
     rows = [f'<TR><TD COLSPAN="2" BGCOLOR="{fill}" ALIGN="LEFT"><B>{name}</B></TD></TR>']
-    if parent:
-        rows.append(f'<TR><TD COLSPAN="2" ALIGN="LEFT"><FONT COLOR="#c2410c">rows in children'
-                    f' {html.escape(parent)}</FONT></TD></TR>')
+    if pieces:
+        rows.append('<TR><TD COLSPAN="2" ALIGN="LEFT"><FONT COLOR="#c2410c">divided by sky cell</FONT></TD></TR>')
     for col, typ, pk, _ in cols:
         c = f"<B>{html.escape(col)}</B>" if pk else html.escape(col)
         mark = '<FONT COLOR="#c2410c"> PK</FONT>' if pk else ""
@@ -186,15 +163,15 @@ def label(name: str, cols: list, fill: str, parent: str | None = None) -> str:
             + "".join(rows) + "</TABLE>>")
 
 
-def to_dot(tables: dict, parents: dict[str, str] | None = None) -> str:
+def to_dot(tables: dict, in_pieces: set[str] = frozenset()) -> str:
     """Write the schema's entity diagram as DOT text.
 
     Parameters
     ----------
     tables : dict
         The schema as returned by ``parse``.
-    parents : dict of str to str, optional
-        The parents of child tables and their children's names, as :func:`child_parents` reads them.
+    in_pieces : set of str, optional
+        The tables divided by sky, as :func:`divided` reads them.
 
     Returns
     -------
@@ -202,21 +179,20 @@ def to_dot(tables: dict, parents: dict[str, str] | None = None) -> str:
         The DOT source, ending in a newline.
     """
     check(tables)
-    parents = parents or {}
     grouped = {t for g in GROUPS.values() for t in g}
     lines = [
         "// Generated by scripts/schema_diagram.py from database/schema.sql; do not edit.",
         "digraph schema {",
         '  graph [rankdir=LR, newrank=true, nodesep=0.25, ranksep=0.9, fontname="Helvetica", fontsize=12,'
         ' label="RAPID foundation schema (database/schema.sql). Solid: declared foreign key. Dashed:'
-        ' reference by convention, not enforced. Every product table also declares job -> jobs.id (not'
+        ' reference by convention, not enforced. Every product table also names job -> jobs.id (not'
         ' drawn); official binds (product, key) -> job.", labelloc=t, labeljust=l];',
         '  node [shape=plaintext, fontname="Menlo", fontsize=10];',
         '  edge [arrowsize=0.6, color="#5d6b7c"];',
     ]
 
     def node(t: str, fill: str) -> None:
-        lines.append(f"    {t} [label={label(t, tables[t], fill, parents.get(t))}];")
+        lines.append(f"    {t} [label={label(t, tables[t], fill, t in in_pieces)}];")
 
     lines.append('  subgraph cluster_bookkeeping { label="bookkeeping"; style=rounded; color="#9aa8b8";')
     for t in BOOKKEEPING:
@@ -273,7 +249,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         text = args.schema.read_text()
-        dot_text = to_dot(parse(text), child_parents(text))
+        dot_text = to_dot(parse(text), divided(text))
     except ValueError as exc:
         print(f"schema_diagram: {exc}", file=sys.stderr)
         return ExitCode.INPUT_REJECTED

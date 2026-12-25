@@ -26,6 +26,7 @@ and is never imported by a stage module.
 
 from __future__ import annotations
 
+import datetime
 import os
 from typing import Any
 
@@ -33,8 +34,9 @@ from rapidpipe.db.connection import parameter_tree_environment
 from rapidpipe.foundation import attempts, publish_kafka
 from rapidpipe.foundation.bookkeeping import admit
 from rapidpipe.foundation.local import failure_reason
+from rapidpipe.foundation.loop import RERUN_SUFFIX
 
-__all__ = ["LaunchError", "batch_client", "job_environment", "memory_mib", "spot", "submit", "vcpus"]
+__all__ = ["LaunchError", "batch_client", "find", "job_environment", "memory_mib", "spot", "submit", "vcpus"]
 
 
 class LaunchError(Exception):
@@ -47,10 +49,46 @@ def batch_client() -> Any:
     return boto3.client("batch")
 
 
+def _name(stage: str, job_id: int) -> str:
+    """The Batch job name of a job's submission, before any suffix."""
+    return f"{os.environ.get('RAPIDPIPE_BATCH_JOB_NAME_PREFIX') or 'rapid'}-{stage}-{job_id}"
+
+
+def find(job_id: int, stage: str, launched: datetime.datetime, *, queues: list[str], database: str | None,
+         client: Any) -> tuple[dict | None, bool]:
+    """The Batch job that is job ``job_id``'s, for a row that carries no ``batch_job_id``: ``(job, sure)``.
+
+    Read from what :func:`submit` gives every submission: the name (a rerun's too), the command (``job run --job
+    <id>``) and the database in its environment (``PGDATABASE``), since two databases of one server
+    number their jobs alike. A Batch job of that name on ``queues`` made before ``launched`` (the row's,
+    less a minute for the two clocks) or given another ``database`` is not the row's. ``job`` is
+    Batch's description of the newest that is, ``None`` when there is none. ``sure`` is false when
+    one of that name and time does not say its database, or ``database`` is ``None``: it cannot be told whose
+    it is. Batch keeps an ended job at least 7 days, so no answer is an answer only within them.
+    """
+    since = (launched - datetime.timedelta(minutes=1)).timestamp() * 1000
+    ids = [j["jobId"] for queue in queues for suffix in ("", RERUN_SUFFIX)
+           for page in client.get_paginator("list_jobs").paginate(
+               jobQueue=queue, filters=[{"name": "JOB_NAME", "values": [_name(stage, job_id) + suffix]}])
+           for j in page["jobSummaryList"] if j["createdAt"] >= since]
+    ours, sure = [], True
+    for i in range(0, len(ids), 100):
+        for described in client.describe_jobs(jobs=ids[i:i + 100])["jobs"]:
+            container = described.get("container", {})
+            named = {e["name"]: e.get("value") for e in container.get("environment", [])}.get("PGDATABASE")
+            if container.get("command") != ["job", "run", "--job", str(job_id)]:
+                continue
+            if named is None or database is None:
+                sure = False
+            elif named == database:
+                ours.append(described)
+    return max(ours, key=lambda d: d["createdAt"], default=None), sure
+
+
 def submit(job_id: int, stage: str, *, job_definition: str, conn: Any = None, client: Any = None,
            memory_mib: int | None = None, vcpus: int | None = None, name_suffix: str = "",
            environment_extra: dict[str, str] | None = None, queue: str | None = None,
-           one_attempt: bool = False) -> str:
+           one_attempt: bool = False, outputs_root: str | None = None) -> str:
     """Submit job ``job_id`` (of ``stage``) to Batch as ``job run --job <id>``; return the Batch job id.
 
     ``queue`` is the job queue, ``RAPIDPIPE_BATCH_JOB_QUEUE`` without one. With
@@ -67,6 +105,7 @@ def submit(job_id: int, stage: str, *, job_definition: str, conn: Any = None, cl
     ``[batch.vcpus]`` value, :func:`vcpus`) for that many vCPUs. ``name_suffix`` ends
     the Batch job's name (the loop's rerun marks its one automatic rerun so).
     ``environment_extra`` (:func:`job_environment`) is added to the job's environment.
+    ``outputs_root`` is the job's ``RAPIDPIPE_OUTPUTS_ROOT``, this process's without one.
     When the queue or the outputs root is missing, or the Batch request itself
     raises, the row (with ``conn``) is marked ``failed`` with the error as its
     ``refusal`` and the error propagates; a failure recording the id after an
@@ -85,7 +124,7 @@ def submit(job_id: int, stage: str, *, job_definition: str, conn: Any = None, cl
             conn.commit()
 
     queue = queue or os.environ.get("RAPIDPIPE_BATCH_JOB_QUEUE")
-    root = os.environ.get("RAPIDPIPE_OUTPUTS_ROOT", "")
+    root = outputs_root or os.environ.get("RAPIDPIPE_OUTPUTS_ROOT", "")
     refusal = None
     if not queue:
         refusal = LaunchError("RAPIDPIPE_BATCH_JOB_QUEUE is not set: export the Batch job queue to submit"
@@ -100,13 +139,12 @@ def submit(job_id: int, stage: str, *, job_definition: str, conn: Any = None, cl
     if os.environ.get("RAPID_DB_SECRET_ID"):
         values["RAPID_DB_SECRET_ID"] = os.environ["RAPID_DB_SECRET_ID"]
     environment = [{"name": k, "value": v} for k, v in values.items()]
-    prefix = os.environ.get("RAPIDPIPE_BATCH_JOB_NAME_PREFIX") or "rapid"
     overrides = {"command": ["job", "run", "--job", str(job_id)], "environment": environment}
     resources = [{"type": kind, "value": str(int(value))}
                  for kind, value in (("MEMORY", memory_mib), ("VCPU", vcpus)) if value is not None]
     if resources:
         overrides["resourceRequirements"] = resources
-    request = {"jobName": f"{prefix}-{stage}-{job_id}{name_suffix}", "jobQueue": queue,
+    request = {"jobName": _name(stage, job_id) + name_suffix, "jobQueue": queue,
                "jobDefinition": job_definition, "containerOverrides": overrides}
     if one_attempt:
         request["retryStrategy"] = {"attempts": 1}
@@ -140,7 +178,9 @@ def job_environment(settings: dict, ssm: Any = None) -> dict[str, str]:
     process has its own ``PGHOST``, and the run's ``[kafka]`` endpoint
     (``rapidpipe.foundation.publish_kafka.environment``) when the settings
     have the table. A job given both reads no SSM parameter. ``ssm`` is a
-    test's SSM client.
+    test's SSM client. A run whose ``[kafka] send`` is false sends no packet
+    set (``rapidpipe.foundation.publish_kafka.route``) and its jobs are given
+    no endpoint.
 
     A process with its own ``PGHOST`` passes its ``PGHOST``, ``PGPORT`` and
     ``PGDATABASE``, the server and the database it is itself connected to
@@ -165,7 +205,7 @@ def job_environment(settings: dict, ssm: Any = None) -> dict[str, str]:
     if key not in _environments:
         found = parameter_tree_environment(tree, ssm_client=ssm) if tree else {}
         found.update(own)
-        if kafka:
+        if kafka and kafka.get("send", True):       # a run that sends nothing is given no endpoint
             found.update(publish_kafka.environment(kafka, ssm))
         _environments[key] = found
     return _environments[key]

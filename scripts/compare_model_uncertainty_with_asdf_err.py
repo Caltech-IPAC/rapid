@@ -53,7 +53,7 @@ The settings are resolved as ``rapidpipe run create`` resolves them: the
 shipped ``foundation-thin.toml`` (or ``--settings``), an optional dataset
 overlay (``--overlay``, e.g. ``rapidpipe/settings/datasets/flight.toml``) and
 ``--set TABLE.key=value`` overrides.  The conversion uses ``[intake]``
-sip_degree, sip_max_pix_error, nominal_zptmag, dq_mask_bits and gw_ghost;
+sip_degree, sip_max_pix_error, nominal_zptmag, dq_mask_bits, jump_grow and gw_ghost;
 ``rederive_wcs`` is not applied (it needs the distortion reference from the
 CRDS store, and changes only the WCS, not the pixels compared here).  The
 statistics use ``[difference.sci_image] saturation_level`` and
@@ -255,7 +255,8 @@ def pipeline_parameters(body):
     conversion = {"sip_degree": int(intake["sip_degree"]),
                   "sip_max_pix_error": float(intake["sip_max_pix_error"]),
                   "nominal_zptmag": intake["nominal_zptmag"],
-                  "dq_mask_bits": int(intake["dq_mask_bits"])}
+                  "dq_mask_bits": int(intake["dq_mask_bits"]),
+                  "jump_grow": int(intake["jump_grow"])}
     if intake["gw_ghost"]:
         conversion["gw_ghost"] = list(intake["gw_ghost"])
     seed = int(difference["statistics"]["clip_correction_seed"])

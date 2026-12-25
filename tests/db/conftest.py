@@ -60,9 +60,10 @@ def connect():
     For tests of the foundation's operations, which commit: the fixture
     empties runs, jobs, job_inputs, official and, by cascade, every product
     table, and exposure_ids, and every dataset but schema.sql's ``flight``, before the test
-    and again after it, and drops the child tables
-    of ``sources``, ``xsources`` and the field-split tables, so each test starts from no rows and no
-    children and leaves none for the rolled-back ``conn`` tests. Every
+    and again after it, so each test starts from no rows and leaves none for the
+    rolled-back ``conn`` tests. The tables divided by sky declare no foreign key, so
+    the cascade does not reach them, nor the record of sends (``alert_sends``) or the duties' two records of supply
+    (``catalogue_l2``, ``fetches``): each is named. Every
     connection it hands out is closed at teardown.
     """
     opened = []
@@ -76,16 +77,9 @@ def connect():
         connection = _connect()
         try:
             with connection, connection.cursor() as cur:
-                cur.execute("TRUNCATE runs, jobs, job_inputs, official, exposure_ids CASCADE")
+                cur.execute("TRUNCATE runs, jobs, job_inputs, official, exposure_ids, sources, xsources, objects,"
+                            " memberships, xobjects, xmemberships, forced, alert_sends, catalogue_l2, fetches CASCADE")
                 cur.execute("DELETE FROM datasets WHERE name <> 'flight'")
-                # The child tables: of sources and xsources one per UT date and SCA, of
-                # objects, memberships, packets and forced one per field.
-                cur.execute("SELECT inhrelid::regclass::text FROM pg_inherits WHERE inhparent IN"
-                            " ('sources'::regclass, 'xsources'::regclass, 'objects'::regclass,"
-                            " 'memberships'::regclass, 'packets'::regclass, 'forced'::regclass,"
-                            " 'xobjects'::regclass, 'xmemberships'::regclass)")
-                for (child,) in cur.fetchall():
-                    cur.execute(f"DROP TABLE {child}")
         finally:
             connection.close()
 

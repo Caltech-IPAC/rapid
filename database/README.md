@@ -16,71 +16,51 @@ the pipeline imports.
   It creates the Q3C extension and its indexes when Q3C is installed and
   says so in a NOTICE when it is not, as on a developer's container.
 
-  `sources` is split by UT observation date and SCA, as `dev`'s is: its
-  rows live in child tables that inherit it, one per UT day of `mjdobs`
-  and SCA, `sources_<yyyymmdd>_<sca>` (for example `sources_20261104_8`),
-  and the parent holds none (`sources_holds_no_rows`, a `CHECK (false)`
-  its children do not inherit). Each child's `CHECK` holds it to its date
-  and SCA. The publisher makes a child when a set first needs it, through
-  `create_catalog_child(parent, mjdobs, sca)`, a `SECURITY DEFINER`
-  function owned by the schema's owner, since the pipeline's role holds
-  table grants only, and loads it by bulk `COPY`; its `EXECUTE` is
-  granted to that role alone (`docs/foundation-smdc-step.md`).
+  A row is in the database only if the pipeline or a named query searches
+  for it. The rest of what a job made and read is in the files of the attempt
+  it published, which its row leads to: `jobs.manifest` names the attempt's
+  `prefix` and, under `outputs`, each file, its rows and what the database
+  took of it (`rapidpipe.foundation.publish`; read through
+  `rapidpipe.foundation.published`).
 
-  `xsources`, `dev`'s table of the SFFT difference image's SExtractor
-  sources (positive and negative, with `dev`'s extra columns), is split
-  and loaded the same way, `xsources_<yyyymmdd>_<sca>`. Its rows belong to
-  the difference job's source set and are official when the set is
-  (`xsources_official` joins the set's `sources` binding).
+  | Product | In the database | In files |
+  |---|---|---|
+  | `xsources` | the rows whose SExtractor `flags` equal `[associate] xsource_flags`, 40 columns | every row and column: `xsources.parquet`, same `xsid` |
+  | `packets` | one row a set: its files and its count | one row an alert: `packets.parquet` (`packets.index_filename`); the alerts: the Avro file |
+  | `external` | nothing | `external.parquet` |
+  | `forced` | nothing, unless `[packet] forced_in_database` | `forced.parquet` |
+  | `job_inputs` | inputs chosen at launch; of the reads, those no other row gives | every read: `reads` in `manifest.json` |
 
-  `objects`, `memberships`, `packets` and `forced` are split by field, as
-  `dev`'s `astroobjects` and `merges` are, and so are `xobjects` and
-  `xmemberships`, `dev`'s `xastroobjects` and `xmerges`: the xsources'
-  catalog, which the SFFT difference job's cross-match writes: one child per Roman
-  tessellation field, `<parent>_<field>` (for example `objects_1234`),
-  each row filed under its object's field, so an object's row, its
-  memberships, its packet rows and its forced photometry share one
-  field's children. Each carries a `field` column and a child `CHECK
-  (field = <field>)`; the parents hold no rows. The publisher makes a child
-  through `create_field_child(parent, field)`, owned and granted like
-  `create_catalog_child`, loads it by `COPY` and records the fields each
-  job's rows went to in `job_fields`. In SQL, `<parent>_in(fields)` returns
-  the rows in those fields' children, `objects_in(fields, dataset)` and
-  `xobjects_in(fields, dataset)` the dataset's rows of them, of every run
-  (the dataset's filter inside each child's query, so the readers hold no
-  other dataset's rows; a difference job matches every run's objects of its
-  dataset), `objects_unseen(fields, dataset, own, seen)` and
-  `xobjects_unseen(fields, dataset, own, seen)` those of them founded by jobs
-  other than `own` and `seen` (the publisher's reconcile read: the founding
-  jobs of each field from `job_fields`, of the dataset's runs, then each
-  child read by job, so its work follows what was founded outside the read
-  and not the fields' whole catalog), the packet
-  stage's `packet_origin_rows`, `packet_membership_rows` and
-  `packet_reuse_rows` the rows its three reads keep, of every run (each read's
-  filter inside each child's query), `<parent>_of(jobs)` the rows those
-  jobs wrote (through `job_fields`), and `objects_official_in(fields)`
-  `objects_official`'s rows of those fields, each from the children only.
+  `set_alerts(sets)` gives a packet set's alerts, trigger and object, from the
+  rows that stay (its source set's members and their strengths), so an
+  object's and an observation's alert histories are answered without a file.
 
-  Nothing in this repository reads a parent (or its `_official` view): a
-  query there visits every child. The pipeline, the operator scripts and
-  `queries.sql` read the children their task needs. A source set's child
-  is named by its difference image's L2 `mjdobs` and SCA (its own `jd`
-  when it has no L2 row): `source_set_child(parent, job)`, which
-  `rapidpipe.foundation.children` uses too. In SQL, `sources_of(jobs)`
-  and `xsources_of(jobs)` return the rows of the source sets `jobs`
-  names, from their children only: `FROM sources_of(ARRAY[...]) s` where
-  a query would read `FROM sources s`, and likewise
-  `FROM memberships_in(ARRAY[...]) m` for `FROM memberships m`. The
-  publisher analyses the children
-  it loaded, not the parents. `tests/unit/test_no_parent_reads.py` fails
-  on a parent read in `rapidpipe`, `scripts` or `queries.sql`. A query by
-  hand on a parent is still correct, and the children's `CHECK`
-  constraints let a filter on `mjdobs`, `sca` or `field` skip the others.
+  No statement of the running pipeline makes a table. Seven tables are each
+  divided by sky into 64 pieces, made once by `schema.sql`, where the number is
+  one value with its reason: `sources`; `xsources`, of `dev`'s table of the SFFT
+  difference image's SExtractor sources the rows that can trigger an alert or be
+  matched to an object; `objects` and `memberships` (`dev`'s `astroobjects` and
+  `merges`); `xobjects` and `xmemberships`, the same for the xsources; and
+  `forced`. They are PostgreSQL tables partitioned by hash of `cell`:
+
+  - `cell` is the level-8 HEALPix cell, 13.7 arcminutes across, that holds the
+    centre of the row's `field`, so a field's rows are in one piece of each table
+    (`rapidpipe.products.spatial.sky_cell`). The publisher sets it.
+  - A row of `objects`, `memberships`, `xobjects`, `xmemberships` or `forced` is
+    filed under its object's field, so an object and its memberships are in the
+    same piece; a source under its own.
+  - `jobs.cells` names the cells a job's rows went to, written by the publisher
+    with them.
+
+  A query names the table, never a piece. One that gives its cells as values,
+  `cell = ANY('{236478,236479}'::integer[])`, opens only their pieces: every
+  stage reads so (`tests/db/test_sky_pieces.py` holds each statement to it). One
+  that names no cell is right and looks in every piece's index, which costs a few
+  milliseconds. The divided tables declare no foreign key; their `job` columns
+  name `jobs.id` all the same.
 - [`schema.svg`](schema.svg): the schema's entity diagram, every table and
   column with its declared foreign keys (solid) and the references the code
-  follows by convention (dashed); a parent of child tables (`sources`,
-  `xsources`, `objects`, `memberships`, `xobjects`, `xmemberships`,
-  `packets`, `forced`) is marked with its children's names. `scripts/schema_diagram.py` draws it from
+  follows by convention (dashed); a table divided by sky is marked so. `scripts/schema_diagram.py` draws it from
   `schema.sql` through `schema.dot` with Graphviz; a change to `schema.sql`
   reruns it (`tests/unit/test_schema_diagram.py` fails on a stale
   `schema.dot`).
@@ -123,7 +103,10 @@ the pipeline imports.
   recreated with them), then `2026-12-07-xsources-xfit.sql` (`xfit` and
   `yfit`, the PSF fit's centroid, added to `xsources` and every child,
   `awinworld` and `bwinworld` dropped from both, and `xsources_official`
-  recreated), then `2026-12-09-job-inputs-product-index.sql` (the index
+  recreated), then `2026-12-08-diffimmeta-refpsf.sql` (ten nullable
+  columns of the resampled reference's PSF measurement on `diffimmeta`,
+  and `diffimmeta_official` recreated with them), then
+  `2026-12-09-job-inputs-product-index.sql` (the index
   `job_inputs (job, kind, product)`, built with a SHARE lock that holds
   every write to `job_inputs` until it commits, and `job_inputs_job_idx
   (job, kind)`, its prefix, dropped under a brief ACCESS EXCLUSIVE lock, so
@@ -137,12 +120,37 @@ the pipeline imports.
   `(aid)` index replaced by `(aid, pid)` on the parent and every child, for
   the packet stage's reuse read; applied after flight-kepler-9 is deleted,
   while the children are nearly empty, with no packet job running),
-  then `2026-12-08-diffimmeta-refpsf.sql` (ten nullable
-  columns of the resampled reference's PSF measurement on `diffimmeta`,
-  and `diffimmeta_official` recreated with them), then
-  `2026-12-21-l2files-effective-gain.sql` (`gain_eff` and `read_noise_eff`,
-  two nullable columns on `l2files`, which intake writes; existing rows stay
-  null; it only adds).
+  then `2026-12-21-arrivals.sql` (the tables `arrivals`, the VPO's record of
+  every delivered L2 version with its mark, which the duty `arrivals`
+  fills, and `processing_versions`, the version labels and the current
+  marker, empty; it only adds, and is applied to `dev` alone so far),
+  then `2026-12-21-admissions.sql` (three columns of `processing_versions`,
+  the image, its job definition and the calibration inputs a label binds,
+  and the table `admissions`, the duty `products`' record of each admitted
+  arrival's state and times; it only adds, and is applied to `dev` alone so far),
+  then `2026-12-21-l2files-effective-gain.sql` (`gain_eff` and
+  `read_noise_eff`, two nullable columns on `l2files`, which intake writes;
+  existing rows stay null; it only adds),
+  then `2026-12-24-alert-sends.sql` (the column `processing_versions.topic`,
+  where a version label's alerts go, and the table `alert_sends`, the record
+  that keeps an image's alerts to one send a topic; it only adds, is safe under
+  the image before it, and is applied nowhere yet),
+  then `2026-12-24-catalogue-l2-fetches.sql` (the tables `catalogue_l2`, the
+  L2 versions the duty `catalogue` has seen, and `fetches`, the duty `fetch`'s
+  record, in place of the two Parquet tables the duties read in their store;
+  it only adds, goes to the database that holds `arrivals`, and is applied
+  nowhere),
+  then `2026-12-24-catalogue-l2-made-by.sql` (the columns
+  `calibration_software_version` and `crds_context` of `catalogue_l2`, what the
+  SOC made each version with; it only adds, rows already there stay null, and
+  is applied nowhere yet),
+  then `2026-12-24-version-store.sql` (the column `processing_versions.store`,
+  the store a version label's products are in; it only adds, goes to the
+  database that holds `processing_versions`, and is applied nowhere yet).
+  No dated file brings an existing database to the reduced tables above
+  (`xsources`, `packets`, `job_inputs`, no `external`) or to the tables divided
+  by sky: round 2 of the data
+  model is made in a new database, from `schema.sql`.
 
   Applying one is one command, run by whoever merges the pull request that
   adds it, from an Operator host, with no database login of their own: in a

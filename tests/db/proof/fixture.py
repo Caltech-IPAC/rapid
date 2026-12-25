@@ -31,6 +31,7 @@ from pathlib import Path
 
 from rapidpipe.foundation import change, create_job, create_run, publish
 from rapidpipe.science.crossmatch.memory import associate_epoch
+from rapidpipe.science.crossmatch.xsources import accepted, xassociate_epoch
 from tests.db.foundation_helpers import register_datasets, write_attempt
 
 SURVEY, DATASET, FIELD, FID = "S", "D", 1, 1
@@ -98,12 +99,18 @@ class World:
         return rows
 
     def job(self, run: int, stage: str, scope: dict, outputs: dict[str, list[dict]],
-            inputs=(), expects=(), attempt: int = 1, published: bool = True) -> int:
-        """Create a job, write its attempt, and (unless told not to) publish it; return its id."""
+            inputs=(), expects=(), attempt: int = 1, published: bool = True, reads=()) -> int:
+        """Create a job, write its attempt, and (unless told not to) publish it; return its id.
+
+        ``outputs`` may be a function of the attempt's prefix, for rows that name its files;
+        ``reads`` is the manifest's."""
         expects = [{**e, "binding": self.binding(e["product"], e["key"])}
                    if e["binding"] is CURRENT else e for e in expects]
         job = create_job(self.conn, run, stage, scope, inputs, expects)
-        self.write(job, attempt, outputs)
+        self.write(job, attempt, outputs(self.prefix(job, attempt)) if callable(outputs) else outputs)
+        if reads:
+            path = self.root / f"job-{job}" / f"attempt-{attempt}" / "manifest.json"
+            path.write_text(json.dumps({**json.loads(path.read_text()), "reads": list(reads)}))
         if published:
             publish(self.conn, job, attempt, self.prefix(job, attempt))
         return job
@@ -120,8 +127,8 @@ class World:
     def catalog(self) -> list[tuple]:
         """The field's objects of the dataset, of every run, as a difference job reads them:
         (job, aid, ra0, dec0)."""
-        return self.rows("SELECT o.job, o.aid, o.ra0, o.dec0 FROM objects_in(%s, %s) o"
-                         " ORDER BY o.job, o.aid", ([FIELD], DATASET))
+        return self.rows("SELECT o.job, o.aid, o.ra0, o.dec0 FROM objects o WHERE o.field = %s AND o.dataset = %s"
+                         " ORDER BY o.job, o.aid", (FIELD, DATASET))
 
     def difference(self, run: int, epoch: int, sca: int, flux_scale: float = 1.0,
                    jitter: float = 0.0, catalog: list[tuple] | None = None, expects=CURRENT,
@@ -172,17 +179,22 @@ class World:
         job = create_job(self.conn, run, "difference", {"epoch": epoch, "sca": sca}, (), expects)
         epoch_rows = associate_epoch({aid: (owner, ra0, dec0) for owner, aid, ra0, dec0 in read},
                                      sources, job=job, radius=RADIUS)
+        # The same objects from the xsources: the ids are the same position hashes, so the one read
+        # serves both catalogs.
+        xepoch = xassociate_epoch({aid: (owner, ra0, dec0) for owner, aid, ra0, dec0 in read},
+                                  accepted(xsources, 0), job=job, radius=RADIUS)
         outputs = {"diffimages": [diffimage], "sources": sources, "xsources": xsources,
+                   "xobjects": [{**o, "dataset": DATASET} for o in xepoch.founded],
+                   "xmemberships": [{**m, "field": FIELD} for m in xepoch.memberships],
                    "objects": [{**o, "dataset": DATASET, "field": FIELD}
                                for o in epoch_rows.founded],
                    "memberships": [{**m, "field": FIELD} for m in epoch_rows.memberships]}
         root = self.root / f"job-{job}" / "attempt-1"
         write_attempt(root, outputs)
         manifest = json.loads((root / "manifest.json").read_text())
-        manifest["reads"] = [{"product": "objects", "key": {"dataset": DATASET}, "source_job": owner}
-                             for owner in sorted({r[0] for r in read})]
-        manifest["catalog"] = {"dataset": DATASET, "fields": [FIELD],
-                               "radius": RADIUS}
+        manifest["reads"] = [{"product": product, "key": {"dataset": DATASET}, "source_job": owner}
+                             for product in ("objects", "xobjects") for owner in sorted({r[0] for r in read})]
+        manifest["catalog"] = manifest["xcatalog"] = {"dataset": DATASET, "fields": [FIELD], "radius": RADIUS}
         (root / "manifest.json").write_text(json.dumps(manifest))
         if published:
             publish(self.conn, job, 1, self.prefix(job, 1))
@@ -194,14 +206,14 @@ class World:
 
     def packets(self, run: int, epoch: int, sca: int, source_set: int,
                 expects=CURRENT, attempt: int = 1, published: bool = True) -> int:
-        """A packet set for one image key: the index and forced rows for its member sources."""
+        """A packet set for one image key: its row, the index and the forced rows for its member xsources."""
         key = image_key(epoch, sca)
         index, forced = [], []
         for n, (sid, pid, ra, dec, mjd, flux, object_job, aid) in enumerate(self.rows(
-                "SELECT DISTINCT ON (s.sid) s.sid, s.pid, s.ra, s.dec, s.mjdobs, s.fluxfit,"
-                " m.object_job, m.aid FROM sources s JOIN memberships m"
-                " ON m.source_job = s.job AND m.sid = s.sid WHERE s.job = %s"
-                " ORDER BY s.sid, m.aid", (source_set,))):
+                "SELECT DISTINCT ON (s.xsid) s.xsid, s.pid, s.ra, s.dec, s.mjdobs, s.fluxfit,"
+                " m.object_job, m.xaid FROM xsources s JOIN xmemberships m"
+                " ON m.source_job = s.job AND m.xsid = s.xsid WHERE s.job = %s"
+                " ORDER BY s.xsid, m.xaid", (source_set,))):
             index.append({**key, "object_job": object_job, "aid": aid, "field": FIELD,
                           "source_job": source_set,
                           "sid": sid, "trigger_mjd": mjd, "band": "F184",
@@ -214,8 +226,17 @@ class World:
                            "psf_flux": flux, "psf_fluxerr": 1.0, "science_flux": flux,
                            "science_fluxerr": 1.0, "flags": 0, "time_proc": 0.0})
         inputs = [{"product": "sources", "key": key, "source_job": source_set}]
-        return self.job(run, "packet", {"epoch": epoch, "sca": sca},
-                        {"packets": index, "forced": forced}, inputs=inputs,
+
+        def outputs(prefix: str) -> dict[str, list[dict]]:
+            return {"packets": [{**key, "source_job": source_set, "trigger_mjd": 60000.0 + epoch, "band": "F184",
+                                 "schema_version": "00.06", "npackets": len(index),
+                                 "filename": f"packets-{epoch}-{sca}.avro",
+                                 "index_filename": f"{prefix}/packets.parquet"}],
+                    "packet_index": index, "forced": forced}
+
+        # Its own set and image, as the stage records them; the set's other members are not read here.
+        reads = [{"product": product, "key": key, "source_job": source_set} for product in ("sources", "diffimages")]
+        return self.job(run, "packet", {"epoch": epoch, "sca": sca}, outputs, inputs=inputs, reads=reads,
                         expects=[{"product": "packets", "key": key, "binding": expects}],
                         attempt=attempt, published=published)
 

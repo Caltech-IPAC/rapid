@@ -2,7 +2,7 @@
 
 Run 313 (2026-12-05) held its differences' field locks for 12,272 s and waited 4.15 million s
 on them. Three contracts shorten the hold without changing a row: a catalog the job founded no
-object in is neither locked nor read; a table with no field children loads before the locks,
+object in is neither locked nor read; a table no field lock protects loads before the locks,
 with ``sources`` and ``xsources``, at the job's first try, and under them once the job has lost
 a try, since a load before the locks is thrown away by a try that loses one (77,006 s of
 ``xsources`` loads in run 313, publish-retry); and the job's read goes to ``job_inputs`` in one
@@ -11,9 +11,10 @@ statement, under the locks.
 
 from __future__ import annotations
 
-import hashlib
 import importlib
 import json
+
+from tests.support.outputs import one_row_output
 
 # The package re-exports the function ``publish`` under the module's name.
 publisher = importlib.import_module("rapidpipe.foundation.publish")
@@ -42,12 +43,8 @@ def _connection(events: list):
                 self.row = ("launched", 1, None, None)
             elif statement.startswith("SELECT state FROM jobs"):
                 self.row = ("launched",)
-            elif "create_" in statement:
-                self.row = (f"{params[0]}_child",)
             elif statement.startswith("INSERT INTO job_inputs"):
                 events.append(("job_inputs", statement.count("'input'")))
-            elif statement.startswith("INSERT INTO job_fields"):
-                events.append(("job_fields", None))
 
         def mogrify(self, template, args):
             return ("(" + ", ".join(repr(a) if isinstance(a, (str, int)) else "'{}'" for a in args)
@@ -62,7 +59,7 @@ def _connection(events: list):
         def copy_expert(self, statement, buffer):
             events.append(("copy", next(t for t in ("xmemberships", "xobjects", "memberships",
                                                     "objects", "xsources", "sources")
-                                        if f"'{t}_child'" in repr(statement))))
+                                        if f"'{t}'" in repr(statement))))
 
         def fetchone(self):
             return self.row
@@ -87,16 +84,14 @@ def _attempt(tmp_path, tables: dict[str, list[dict]], monkeypatch, events: list,
     outputs = []
     for table in tables:
         path = tmp_path / f"{table}.parquet"
-        path.write_bytes(table.encode())
-        outputs.append({"table": table, "path": path.name,
-                        "checksum": "sha256:" + hashlib.sha256(table.encode()).hexdigest()})
+        outputs.append(one_row_output(path, table))
     (tmp_path / "manifest.json").write_text(json.dumps({"outputs": outputs, **manifest}))
-    monkeypatch.setattr(publisher, "_rows", lambda path: [dict(r) for r in tables[path.stem]])
+    monkeypatch.setattr(publisher, "_rows", lambda path, output: [dict(r) for r in tables[path.stem]])
+    monkeypatch.setattr(publisher, "_all_loaded", lambda cur, table, given: None)
     monkeypatch.setattr(publisher, "lock_wait", lambda tries: 0.0)
     monkeypatch.setattr(publisher, "_insert",
                         lambda cur, table, rows, job: events.append(("insert", table)))
     return tmp_path.as_uri() + "/"
-
 
 
 def _catalogs(monkeypatch, events, locks=None):
@@ -161,27 +156,29 @@ def _difference(tmp_path, monkeypatch, events, locks):
     _catalogs(monkeypatch, events, locks=locks)
     reads = [{"product": "xobjects", "key": {"dataset": "D"}, "source_job": 100 + i}
              for i in range(250)]
-    source = {"mjdobs": 61348.7, "sca": 3}
+    # Reads job_inputs keeps beside the ones it does not, which the reconcile takes from the manifest.
+    reads += [{"product": "diffimages", "key": {"dataset": "D"}, "source_job": 900 + i} for i in range(250)]
+    source = {"field": 5, "sca": 3}
     prefix = _attempt(tmp_path, {"diffimages": [{"pid": 1}], "sources": [source], "xsources": [source],
                                  "xobjects": [XOBJECT], "xmemberships": [XMEMBER],
                                  "diffimmeta": [{"pid": 1}]}, monkeypatch, events,
                       reads=reads, xcatalog={"dataset": "D", "fields": [5, 6], "radius": 1e-4})
     metrics = publisher.publish(_connection(events), 1, 1, prefix)["metrics"]
-    return events[events.index(("commit", None)) + 1:], metrics   # after the children's transaction
+    return events[events.index(("commit", None)) + 1:], metrics   # after the verification's
 
 
 UNPROTECTED = [("insert", "diffimages"), ("copy", "sources"), ("copy", "xsources"),
                ("insert", "diffimmeta")]
 LOCK = ("lock", ("D", [5, 6]))
 UNDER = [("between", ("xobjects", list(range(100, 350)))), ("copy", "xobjects"),
-         ("copy", "xmemberships"), ("job_fields", None), ("job_inputs", 250), ("commit", None)]
+         ("copy", "xmemberships"), ("job_inputs", 250), ("commit", None)]
 
 
 def test_a_first_try_loads_what_no_lock_protects_before_its_locks(tmp_path, monkeypatch):
     """The order of a publish that takes its locks at its first try: sources, xsources and the
-    tables with no children load before the locks; under them come the reconcile's read, the
-    catalogs' rows, job_fields, and the job's read as one job_inputs statement however long it
-    is; one commit ends it. Those loads are no step of the hold."""
+    other tables no lock protects load before the locks; under them come the reconcile's read, the
+    catalogs' rows, and the reads job_inputs keeps as one statement however many they
+    are; one commit ends it. Those loads are no step of the hold."""
     events, metrics = _difference(tmp_path, monkeypatch, [], locks=[True])
 
     assert events == [*UNPROTECTED, LOCK, *UNDER]

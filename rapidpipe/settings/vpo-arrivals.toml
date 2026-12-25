@@ -1,0 +1,53 @@
+# The arrivals duty's rules that every environment runs (rapidpipe/vpo/arrivals.py): every delivered L2
+# version is marked process or hold by the first rule below whose conditions
+# all hold, and the mark carries the rule's name and its date. The last rule has
+# no conditions, so it holds for every row the rules above it leave. A changed
+# rule (its conditions, its mark or its date) changes the marks of the rows it
+# now governs, and only those, each with a new marked_at.
+#
+# These are mechanical. A rule that chooses data is an environment's own, in
+# vpo/<name>.toml (rapidpipe/vpo/settings.py), and is read just before
+# first-version. One that marks process there says later_version = false and
+# not_kept = false, since the two rules that hold those come after it.
+#
+# A condition is a column with a list of accepted values (program, filter,
+# detector, exposure_type, and what the SOC made the version with,
+# calibration_software_version and crds_context), the same with _not for refused
+# values, exposure_start_at_or_before or exposure_start_after (UTC),
+# later_version = true (not the file set's first delivery) or not_kept = true
+# (no kept copy).
+
+# Catalogue rows of one file set this many seconds apart or closer are one
+# delivery: the fetch duty's TIE_SECONDS. In 28 file sets one delivery has two
+# L2 rows 0.075 to 0.11 s apart (keep-current-record task 1).
+tie_seconds = 10
+
+[[rules]]
+# Only sky images are differenced: flats, darks, spectra and wavefront frames
+# are held. 134,928 of the 406,639 L2 deliveries of 2026-12-20.
+name = "not-sky-imaging"
+date = "2026-12-20"
+mark = "hold"
+exposure_type_not = ["WFI_IMAGE"]
+
+[[rules]]
+# Only a file set's first delivery is processed unasked: a later one waits for
+# a reprocess a person approves (the plan's default 11, requirement 5).
+name = "first-version"
+date = "2026-12-19"
+mark = "hold"
+later_version = true
+
+[[rules]]
+# An arrival RAPID has not kept cannot be processed; what is kept is the fetch
+# duty's selections (vpo/<name>.toml).
+name = "kept"
+date = "2026-12-20"
+mark = "hold"
+not_kept = true
+
+[[rules]]
+# What no rule above holds.
+name = "process"
+date = "2026-12-20"
+mark = "process"

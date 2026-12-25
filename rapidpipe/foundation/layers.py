@@ -191,6 +191,25 @@ def resolve(base: Path, overlay: Path | None = None,
     return resolved, {"settings_hash": body_hash(resolved), "layers": layers}
 
 
+def override(body: dict[str, Any], record: dict[str, Any] | None, sets: Sequence[str],
+             shipped: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """A stored body with ``sets`` (``TABLE.key=value``) applied, and its layers record with them added.
+
+    A key is known when ``shipped`` has it: the base shipped with the code that will read the body.
+    So a newer image's new setting can be given to a body that predates it, and a key only the
+    stored body has is refused, since nothing says that code reads it.
+    """
+    resolved = body
+    for text in sets:
+        path, nested = parse_set(text)
+        for key in reversed(path):
+            nested = {key: nested}
+        resolved = _merge(resolved, nested, shipped, (), f"--set {text!r}")
+    check_values(resolved)
+    layer = {"layer": "set", "sets": list(sets), "sha256": hashlib.sha256("\n".join(sets).encode("utf-8")).hexdigest()}
+    return resolved, {"settings_hash": body_hash(resolved), "layers": [*(record or {}).get("layers", []), layer]}
+
+
 def check_values(body: dict[str, Any]) -> None:
     """Refuse a resolved body whose values contradict one another, before a run stores it.
 

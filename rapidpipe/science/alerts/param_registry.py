@@ -257,7 +257,7 @@ DIA_SOURCE_PARAMS = (
                     IMPLEMENTED, "xsources.ra (ALPHAWIN_J2000)"),
     Param("dec",           "double",           "Declination; ICRS [deg]",
                     IMPLEMENTED, "xsources.dec (DELTAWIN_J2000)"),
-    # TODO (todo item 7): the PSF fit's position (xsources.xfit, yfit) once the fits are bounded
+    # TODO (todo item 7): the PSF fit's position (xfit, yfit of xsources.parquet; not in the database) once the fits are bounded
     Param("x",             "float",            "x-pixel position on detector [pixels]",
                     IMPLEMENTED, "xsources.x (XWIN_IMAGE) less 1",   attr="x"),
     Param("y",             "float",            "y-pixel position on detector [pixels]",

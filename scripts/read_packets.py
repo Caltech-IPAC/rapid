@@ -20,13 +20,12 @@ set (a ``packets_official`` job; ``--job`` narrows to some), it checks:
   image's ``l2files.zptmag``);
 - history: every ``prvDiaSources`` entry's ``midpointMjd`` precedes the
   index row's ``trigger_mjd``;
-- index: every ``packets_official`` row's ``(filename, byte_offset,
-  byte_length)`` decodes, with the container's header, to the record of its
+- index: every row of the set's index file (the ``packets`` row names it and
+  counts its rows), by its ``(filename, byte_offset, byte_length)``, decodes, with the container's header, to the record of its
   ``sid`` and ``aid`` at its ``trigger_mjd``, its ``source_job`` is an
   ``input`` row of the packet job (its recorded inputs), and its object
   is one the trigger is a member of: the trigger's membership of
-  ``(object_job, aid)``, the difference job's (since 2026-10-24), or for
-  an earlier set, its object set among the recorded inputs.
+  ``(object_job, aid)``, the difference job's.
 
 Usage::
 
@@ -54,6 +53,7 @@ from rapid_alert_packet import read_cutout
 from astropy.io import fits
 
 from rapidpipe.db.connection import connect
+from rapidpipe.foundation import published
 from rapidpipe.foundation.prefix import discard, get
 from rapidpipe.products.filters import RAPID_TO_ROMAN_FILTER_NAMES
 from rapidpipe.science.alerts import calibration
@@ -147,14 +147,16 @@ def read_set(conn, job: int) -> tuple[dict, list[str]]:
     """Check one packet set; return its counts and its failures."""
     failures: list[str] = []
     counts = Counter()
-    # The set's rows from the children of packets and forced it was filed in, never the parents.
-    index = _query(conn, "SELECT p.* FROM packets_of(ARRAY[%s]::bigint[]) p WHERE"
-                         " EXISTS (SELECT 1 FROM official o WHERE o.closed_at IS NULL"
-                         " AND o.product = 'packets' AND o.job = p.job) ORDER BY p.sid", (job,))
-    forced = {r["forced_id"]: r for r in _query(
-        conn, "SELECT f.* FROM forced_of(ARRAY[%s]::bigint[]) f WHERE"
-              " EXISTS (SELECT 1 FROM official o WHERE o.closed_at IS NULL"
-              " AND o.product = 'packets' AND o.job = f.job)", (job,))}
+    def query(sql, params):
+        return _query(conn, sql, params)
+
+    (packet_set,) = _query(conn, "SELECT source_job, npackets FROM packets_official WHERE job = %s", (job,))
+    index = published.alert_index(query, job)
+    if len(index) != packet_set["npackets"]:
+        failures.append(f"job {job}: the index file holds {len(index)} rows, the set's row says"
+                        f" {packet_set['npackets']}")
+    # The file holds every forced row, whether or not [packet] forced_in_database loaded them.
+    forced = {r["forced_id"]: r for r in published.output(query, job, "forced").to_pylist()}
     rids = sorted({r["rid"] for r in forced.values()})
     l2 = {r["rid"]: r for r in _query(
         conn, "SELECT rid, exptime, zptmag FROM l2files WHERE rid = ANY(%s)", (rids,))} if rids else {}
@@ -168,8 +170,8 @@ def read_set(conn, job: int) -> tuple[dict, list[str]]:
     # The index's aid and sid name xobjects and xsources (rapid_docs decision-packets-from-xsources;
     # the sources path was retired 2026-11-11).
     member_of = {(r["object_job"], r["aid"], r["sid"]) for r in _query(
-        conn, "SELECT m.object_job, m.xaid AS aid, m.xsid AS sid FROM xmemberships_of(ARRAY["
-              "(SELECT p.source_job FROM packets_of(ARRAY[%s]::bigint[]) p LIMIT 1)]) m", (job,))}
+        conn, "SELECT m.object_job, m.xaid AS aid, m.xsid AS sid"
+              " FROM xmemberships m WHERE m.job = %s", (packet_set["source_job"],))}
     size = 2 * int(settings["settings"]["packet"]["stamp_half_width"]) + 1
     key = index[0]
     chip_rows = _query(conn, """
@@ -226,10 +228,8 @@ def read_set(conn, job: int) -> tuple[dict, list[str]]:
                             f" {record['diaObject']['diaObjectId']} at {source['midpointMjd']}")
         if ("sources", row["source_job"]) not in inputs:
             failures.append(f"{where}: sources job {row['source_job']} is not a recorded input")
-        if (("objects", row["object_job"]) not in inputs
-                and (row["object_job"], row["aid"], row["sid"]) not in member_of):
-            failures.append(f"{where}: object ({row['object_job']}, {row['aid']}) is neither a recorded"
-                            " input nor one its trigger is a member of")
+        if (row["object_job"], row["aid"], row["sid"]) not in member_of:
+            failures.append(f"{where}: its trigger is not a member of object ({row['object_job']}, {row['aid']})")
 
         for name in CUTOUTS:
             col = int(round(source["x"] + 1.0)) - 1
@@ -252,7 +252,7 @@ def read_set(conn, job: int) -> tuple[dict, list[str]]:
             stored = forced.get(entry["diaForcedSourceId"])
             if stored is None:
                 failures.append(f"{where}: forced {entry['diaForcedSourceId']} has no"
-                                " forced_official row")
+                                " forced row")
                 continue
             differ = [field for field, column in FORCED_FIELDS.items()
                       if not _same(entry[field], stored[column])]
@@ -275,7 +275,7 @@ def read_set(conn, job: int) -> tuple[dict, list[str]]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--job", type=int, action="append",
-                        help="a packet set's job (repeatable); default every packets_official set")
+                        help="a packet set's job (repeatable); default every official set with alerts")
     parser.add_argument("--out", type=Path, help="write the report here as well as to stdout")
     args = parser.parse_args(argv)
 
@@ -285,14 +285,10 @@ def main(argv: list[str] | None = None) -> int:
     all_failures: list[str] = []
     with connect(application_name="read_packets") as conn:
         jobs = args.job or [r["job"] for r in _query(
-            conn, "SELECT DISTINCT o.job FROM official o JOIN job_fields f ON f.job = o.job"
-                  " AND f.parent = 'packets' WHERE o.closed_at IS NULL AND o.product = 'packets'"
-                  " ORDER BY o.job")]
+            conn, "SELECT job FROM packets_official WHERE npackets > 0 ORDER BY job")]
         for job in jobs:
-            if not _query(conn, "SELECT 1 FROM official o JOIN job_fields f ON f.job = o.job"
-                                " AND f.parent = 'packets' WHERE o.closed_at IS NULL"
-                                " AND o.product = 'packets' AND o.job = %s LIMIT 1", (job,)):
-                all_failures.append(f"job {job}: no packets_official rows")
+            if not _query(conn, "SELECT 1 FROM packets_official WHERE job = %s AND npackets > 0", (job,)):
+                all_failures.append(f"job {job}: no official packet set with alerts")
                 continue
             counts, failures = read_set(conn, job)
             lines.append("| " + " | ".join(str(counts.get(c, 0)) for c in columns)

@@ -3,19 +3,38 @@
 A stage writes its files under an immutable prefix that includes its job
 id and attempt, and declares its catalog outputs in ``<prefix>/manifest.json``::
 
-    {"outputs": [{"table": "objects", "path": "objects.parquet",
+    {"outputs": [{"table": "objects", "path": "objects.parquet", "rows": 812,
                   "checksum": "sha256:<64 hex digits>"}, ...]}
 
-``table`` is one of :data:`PRODUCT_TABLES`; ``path`` is relative to the
-prefix; ``checksum`` is the file's SHA-256 in the ``sha256:`` form. Each Parquet file's columns are the
-table's column names, without ``job``, which the publisher sets.
+``path`` is relative to the prefix; ``rows`` is the rows the stage wrote in
+the Parquet file and ``checksum`` the file's SHA-256 in the ``sha256:`` form,
+both of which the file must have. A row is in the database only if the
+pipeline or a named query searches for it, so an output is one of three kinds,
+told by ``loaded``:
+
+- without the key, the whole file is loaded into ``table``, one of
+  :data:`PRODUCT_TABLES`; its columns are the table's, without ``job``, which
+  the publisher sets;
+- ``{"where": {"flags": 0}, "columns": [...], "rows": 310}``, the file is loaded
+  in part: those ``columns`` of the rows whose named column equals the value
+  given, ``rows`` of them by the stage's count. No row is a valid answer; a
+  selection of another number is not;
+- ``false``, the file is the product's only record: nothing is loaded, and
+  ``table`` is one of :data:`FILE_PRODUCTS`.
+
+A file without the rows the stage made, a selection that is not the
+stage's, or a statement that loads fewer rows than it was given raises
+:class:`PublishError`: nothing is published. A product kept only as a file
+counts no loaded rows, so none is expected of it.
 
 Two optional manifest keys, written by a stage that reads at execution
 what Part 1 statement 4 otherwise names at launch (amendment of
 2026-10-24): ``reads``, a list of ``{"product", "key", "source_job"}``,
-recorded as the job's ``input`` rows in ``job_inputs`` when it publishes
-(the difference job's object catalogs, the packet job's members and
-forced-photometry window); and ``catalog``, ``{"dataset",
+of which the ones no other row gives (:func:`recorded_reads`) become
+``input`` rows of the job in ``job_inputs`` when it publishes: the packet job's
+forced-photometry window and the members outside it. The list itself stays in
+``manifest.json``, complete, and is left out of the manifest the job's row
+stores, whose ``prefix`` names the file; and ``catalog``, ``{"dataset",
 "fields", "radius"}`` on a difference job, whose founded ``objects`` and
 ``memberships`` (and, under ``xcatalog``, its ``xobjects`` and
 ``xmemberships``, recorded as ``xreconcile``) are reconciled under the locks of those fields (each
@@ -40,20 +59,13 @@ produce this attempt (a reference whose measured PSF fell back to a set
 writes no ``psfs`` rows): the binding leaves those keys out, neither
 closing nor opening them, and binds the rest.
 
-The tables of :data:`CHILDREN` keep their rows in child tables that
-inherit them (``schema.sql``): those of :data:`DATE_SCA_CHILDREN` one per
-UT observation date and SCA, as `dev`'s sources and xsources do, those of
-:data:`FIELD_CHILDREN` one per field, the row's object's, as `dev`'s
-astroobjects and merges are split. Before the transaction that loads a set,
-the publisher makes each child its rows fall in, by ``create_catalog_child``
-or ``create_field_child``, in a short transaction of its own, so the lock
-inheriting takes on the parent is never held while a set loads; then it
-loads each child by bulk ``COPY``, as `dev`'s loaders do
-(``pipeline/loadSECatIntoDBSourcesTable.py``), where every other table
-takes ``INSERT``. A membership the reconcile attaches to an object in a
-field whose child does not yet exist gets that child made inside the
-loading transaction. The fields a job's rows went to are recorded in
-``job_fields`` with them, so a reader finds a job's children without a parent.
+No statement here makes a table. The tables of :data:`DIVIDED` are divided by
+sky into a fixed number of pieces made with the schema (``schema.sql``): the
+publisher gives each of their rows its field's sky cell
+(:func:`rapidpipe.products.spatial.sky_cell`) and loads the table by one bulk
+``COPY``, which the database routes to the pieces, where every other table takes
+``INSERT``. The cells a job's rows went to are its row's ``cells``, so a reader
+of a job's rows opens those pieces alone.
 
 The prefix is a URL, ``file://`` or ``s3://``; each file is read through
 :func:`rapidpipe.foundation.prefix.get`.
@@ -66,19 +78,19 @@ The publisher returns its own lock and hold timings as ``metrics``, which
 them; ``publish_lock_wait_s``, the loop's start to the locks taken, its
 waits between tries included and the verification before it and the
 loads below not; ``publish_load_sources_s`` and ``publish_load_xsources_s``,
-the ``COPY`` of the tables of :data:`DATE_SCA_CHILDREN`, which no field
+the ``COPY`` of the detection tables, which no field
 lock protects and so load in the publishing transaction before the locks
 are taken (publish-hold-trim: 58.0 % of run 234's hold), at the job's first
 try, and likewise ``publish_load_<table>_s`` for each
-table with no field children (a difference's ``diffimages`` and
+other table not of :data:`FIELD_LOCKED` (a difference's ``diffimages`` and
 ``diffimmeta``), whose ``INSERT`` no field lock protects either
 (publish-lock); ``publish_hold_s``, the locks taken to the commit's return, when they are
 released; and that hold split by the steps run under the locks, each
 ``publish_hold_<step>_s``: ``between`` (reading the objects founded since
 the read), ``attach`` (the reconcile's match), ``load_<table>`` (the
-``COPY`` of each table of :data:`FIELD_CHILDREN`, and of every other table
-when the locks were not taken at the first try), ``record`` (``job_fields``,
-``job_inputs`` and the job row), ``bind`` (the automatic binding) and
+``COPY`` of each table of :data:`FIELD_LOCKED`, and of every other table
+when the locks were not taken at the first try), ``record`` (``job_inputs``
+and the job row), ``bind`` (the automatic binding) and
 ``commit``, which sum to ``publish_hold_s`` but for the few statements
 between them.
 
@@ -120,28 +132,37 @@ from psycopg2.extras import Json, execute_values
 from rapidpipe.foundation import catalog as object_catalog
 from rapidpipe.foundation.official import NotFound, Refused, apply
 from rapidpipe.foundation.prefix import get
+from rapidpipe.products.spatial import sky_cell
 
 #: The tables a manifest may declare outputs for.
 PRODUCT_TABLES = frozenset({
     "exposures", "l2files", "refimages", "refimimages", "refimcatalogs", "refimmeta", "diffimages",
     "diffimmeta", "psfs", "sources", "xsources", "objects", "memberships", "xobjects", "xmemberships", "packets",
-    "forced", "external", "catalogs",
+    "forced", "catalogs",
 })
 
-#: The product tables whose rows live in child tables, one per UT observation date
-#: (``mjdobs``) and SCA, loaded by ``COPY``.
-DATE_SCA_CHILDREN = frozenset({"sources", "xsources"})
+#: The products a stage may keep only as a file (``"loaded": false``): a packet set's catalog
+#: matches, the index of its alerts and, under ``[packet] forced_in_database = false``, its
+#: forced photometry.
+FILE_PRODUCTS = frozenset({"external", "packet_index", "forced"})
 
-#: The product tables whose rows live in child tables, one per field (the row's
-#: object's), loaded by ``COPY``.
-FIELD_CHILDREN = frozenset({"objects", "memberships", "xobjects", "xmemberships", "packets", "forced"})
+#: The products whose reads ``job_inputs`` does not keep, since a kept row gives each: the
+#: founding jobs of the objects a difference matched are its memberships' ``object_job`` (those it
+#: saw and did not match gave it nothing); a window image's L2 file is its ``diffimages.rid``; the
+#: references and exposures of the detections read are those of their own difference images
+#: (that job's launch input, and the official ``exposures`` row of the image's exposure).
+DERIVED_READS = frozenset({"objects", "xobjects", "l2files", "refimages", "exposures"})
+
+#: The product tables the publisher's field locks protect: an object's, its memberships' and its
+#: forced photometry's, loaded under the locks.
+FIELD_LOCKED = frozenset({"objects", "memberships", "xobjects", "xmemberships", "forced"})
+
+#: The product tables divided by sky, whose rows carry their field's ``cell``; loaded by ``COPY``.
+DIVIDED = FIELD_LOCKED | {"sources", "xsources"}
 
 #: The refusal of a job published under a run that is not live: its rows published unbound, as such a
 #: run's are meant to be (``rapidpipe.foundation.account`` tells it from a failure by this text).
 NOT_LIVE = "run {run} is not live for its survey and dataset"
-
-#: Every product table whose rows live in child tables.
-CHILDREN = DATE_SCA_CHILDREN | FIELD_CHILDREN
 
 #: The longest and the first wait, seconds, before a publisher that found a field's lock held
 #: tries again (full jitter, doubling): it waits with no pool connection, so the cap bounds
@@ -179,18 +200,15 @@ def publish(conn, job_id: int, attempt: int, prefix: str) -> dict[str, Any]:
     """Publish ``attempt`` of job ``job_id`` from ``prefix`` in one transaction.
 
     In order: if the job is already published, stop (a retry never
-    touches a file); verify every declared output and make the child
-    tables its rows need, and commit that; lock the job row and stop if
+    touches a file); verify every declared output; lock the job row and stop if
     it was published meanwhile; when no lock of the fields its catalogs
-    name is held, load its ``sources`` and ``xsources`` into their
-    children by ``COPY`` and each output with no children into its
-    table, and take those locks, all or none; when any is
+    name is held, load each output no field lock protects, and take those
+    locks, all or none; when any is
     held roll back, those loads with it, and try again after a jittered
     wait (never waiting on a lock while holding a connection), from then
     on taking the locks first and making those loads under them; reconcile
-    its catalogs; load each output with field children into them
-    by ``COPY``, with ``job`` set; record the attempt, manifest,
-    state and ``ended`` (the commit's moment, which the caller moves to
+    its catalogs; load the outputs of :data:`FIELD_LOCKED`; record the
+    attempt, manifest, sky cells, state and ``ended`` (the commit's moment, which the caller moves to
     its own end); then, inside a savepoint, bind the job's ``expects``
     keys if its run is live for its survey and dataset, recording a
     refusal on the job instead when the binding is refused.
@@ -200,7 +218,7 @@ def publish(conn, job_id: int, attempt: int, prefix: str) -> dict[str, Any]:
     transaction ends, so a post-commit ``ANALYZE`` serialised every
     publisher behind the first table they shared (run 215: 794 sessions
     queued, 376 published differences held on their hosts to the attempt
-    timeout); the stages' reads of a child plan the same with or without
+    timeout); the stages' reads plan the same with or without
     its statistics (publish-analyze's plan check).
 
     Returns ``{"job", "attempt", "published", "group", "refusal", "live"}``:
@@ -212,7 +230,6 @@ def publish(conn, job_id: int, attempt: int, prefix: str) -> dict[str, Any]:
     """
     root = prefix.rstrip("/") + "/"
     manifest = rows = None
-    children: dict[str, dict[Any, str]] = {}
     try:
         with conn.cursor() as cur:
             cur.execute("SELECT state FROM jobs WHERE id = %s", (job_id,))
@@ -221,9 +238,8 @@ def publish(conn, job_id: int, attempt: int, prefix: str) -> dict[str, Any]:
                 raise NotFound(f"job {job_id} does not exist")
             if row[0] != "published":
                 manifest = _verified_manifest(root)
-                rows = {output["table"]: _rows(get(root + output["path"]))
-                        for output in manifest["outputs"]}
-                children = _children(cur, rows)
+                rows = {output["table"]: _rows(get(root + output["path"]), output)
+                        for output in manifest["outputs"] if output.get("loaded") is not False}
         conn.commit()
     except BaseException:
         _rollback(conn)
@@ -252,7 +268,7 @@ def publish(conn, job_id: int, attempt: int, prefix: str) -> dict[str, Any]:
                     # at the first try, which a lost lock below rolls back; a job that has lost
                     # a try takes its locks first and makes these loads under them, once.
                     if not tries:
-                        _load_unprotected(cur, manifest, rows, children, job_id, unlocked)
+                        _load_unprotected(cur, rows, job_id, unlocked)
                     if object_catalog.try_lock(cur, dataset, locked):
                         break
             conn.rollback()
@@ -263,36 +279,31 @@ def publish(conn, job_id: int, attempt: int, prefix: str) -> dict[str, Any]:
                                              job_id, len(locked), tries + 1)
         with conn.cursor() as cur:
             if tries:
-                _load_unprotected(cur, manifest, rows, children, job_id, hold)
+                _load_unprotected(cur, rows, job_id, hold)
             reads = manifest.get("reads", [])
             if "catalog" in manifest or "xcatalog" in manifest:
                 _reconcile(cur, job_id, manifest, reads, rows, hold)
-            tables = []
-            for output in manifest["outputs"]:
-                table = output["table"]
-                tables.append(table)
-                if table not in FIELD_CHILDREN:
-                    continue
-                with _held(hold, f"load_{table}"):
-                    _copy(cur, table, children.setdefault(table, {}), rows[table], job_id)
+            for table in rows:                       # in the manifest's order
+                if table in FIELD_LOCKED:
+                    with _held(hold, f"load_{table}"):
+                        _copy(cur, table, rows[table], job_id)
             recording = time.perf_counter()
-            filed = sorted({(table, int(r["field"])) for table in FIELD_CHILDREN & set(tables)
-                            for r in rows[table]})
-            if filed:
-                execute_values(cur, "INSERT INTO job_fields (job, parent, field) VALUES %s",
-                               [(job_id, table, field) for table, field in filed])
-            if reads:
+            # After the reconcile, which can move a membership to an object in another field.
+            cells = sorted({_cell(table, r) for table in DIVIDED & rows.keys() for r in rows[table]})
+            recorded = recorded_reads(reads)
+            if recorded:
                 # One statement whatever the read's length: execute_values' pages of 100 were
                 # 115 round trips under the locks for a read of 11,507 entries (run 313).
                 execute_values(cur, "INSERT INTO job_inputs (job, kind, product, key, source_job)"
                                " VALUES %s", [(job_id, "input", r["product"], Json(r["key"]),
-                                               r["source_job"]) for r in reads],
-                               page_size=len(reads))
+                                               r["source_job"]) for r in recorded],
+                               page_size=len(recorded))
             # ended with the state, so a host lost before the caller's own write (a Spot reclaim)
             # still leaves the published row an end; the caller's later write moves it to its own.
             cur.execute("UPDATE jobs SET state = 'published', published_attempt = %s,"
-                        " manifest = %s, ended = clock_timestamp() WHERE id = %s",
-                        (attempt, Json({"prefix": prefix, **manifest}), job_id))
+                        " manifest = %s, cells = %s, ended = clock_timestamp() WHERE id = %s",
+                        (attempt, Json({"prefix": prefix, **{k: v for k, v in manifest.items()
+                                                             if k != "reads"}}), cells, job_id))
             loaded = {table: len(r) for table, r in rows.items()}
             hold["record"] = time.perf_counter() - recording
             with _held(hold, "bind"):
@@ -315,23 +326,32 @@ def publish(conn, job_id: int, attempt: int, prefix: str) -> dict[str, Any]:
             "metrics": {k: round(v, 3) if k.endswith("_s") else v for k, v in metrics.items()}}
 
 
-def _load_unprotected(cur, manifest: dict, rows: dict[str, list[dict]],
-                      children: dict[str, dict[Any, str]], job_id: int,
-                      seconds: dict[str, float]) -> None:
-    """Load the outputs no field lock protects, in the manifest's order.
+def recorded_reads(reads: list[dict]) -> list[dict]:
+    """The entries of a manifest's ``reads`` that ``job_inputs`` keeps: those no other kept row gives.
 
-    Those are every table but :data:`FIELD_CHILDREN`: ``sources`` and
-    ``xsources`` by ``COPY`` into their children, the rest by ``INSERT``. Each
+    Not the products of :data:`DERIVED_READS`, and not a source set whose difference image is
+    read too: the two are one job's, which the ``diffimages`` row names.
+    """
+    images = {r["source_job"] for r in reads if r["product"] == "diffimages"}
+    return [r for r in reads if r["product"] not in DERIVED_READS
+            and not (r["product"] == "sources" and r["source_job"] in images)]
+
+
+def _load_unprotected(cur, rows: dict[str, list[dict]], job_id: int,
+                      seconds: dict[str, float]) -> None:
+    """Load the outputs no field lock protects, in the manifest's order (``rows``').
+
+    Those are every table but :data:`FIELD_LOCKED`: ``sources`` and
+    ``xsources`` by ``COPY``, the rest by ``INSERT``. Each
     load's wall seconds are added to ``seconds`` as ``load_<table>``: the
     publish's unlocked seconds at a first try, its hold's after a lost one.
     """
-    for output in manifest["outputs"]:
-        table = output["table"]
-        if table in FIELD_CHILDREN:
+    for table in rows:
+        if table in FIELD_LOCKED:
             continue
         with _held(seconds, f"load_{table}"):
-            if table in DATE_SCA_CHILDREN:
-                _copy(cur, table, children.setdefault(table, {}), rows[table], job_id)
+            if table in DIVIDED:
+                _copy(cur, table, rows[table], job_id)
             else:
                 _insert(cur, table, rows[table], job_id)
 
@@ -352,7 +372,10 @@ def _verified_manifest(root: str) -> dict:
     except FileNotFoundError:
         raise PublishError(f"{root}manifest.json does not exist") from None
     for output in manifest["outputs"]:
-        if output["table"] not in PRODUCT_TABLES:
+        if output.get("loaded") is False:
+            if output["table"] not in FILE_PRODUCTS:
+                raise PublishError(f"{output['table']!r} is not a product kept only as a file")
+        elif output["table"] not in PRODUCT_TABLES:
             raise PublishError(f"{output['table']!r} is not a product table")
         try:
             path = get(root + output["path"])
@@ -366,98 +389,65 @@ def _verified_manifest(root: str) -> dict:
                 digest.update(block)
         if output["checksum"] != f"sha256:{digest.hexdigest()}":
             raise PublishError(f"declared output {path} does not match its checksum")
+        held = pq.read_metadata(path).num_rows
+        if held != output["rows"]:
+            raise PublishError(f"declared output {path} holds {held} rows, its stage made {output['rows']}")
     return manifest
 
 
-def _rows(path: Path) -> list[dict]:
-    data = pq.read_table(path)
+def _rows(path: Path, output: dict) -> list[dict]:
+    """The rows of a declared output the database takes: all of them, or its ``loaded`` selection."""
+    part = output.get("loaded")
+    data = (pq.read_table(path) if part is None else
+            pq.read_table(path, columns=part["columns"],
+                          filters=[(column, "=", value) for column, value in part["where"].items()]))
     if "job" in data.column_names:
         raise PublishError(f"{path} carries a job column; the publisher sets it")
+    if part is not None and data.num_rows != part["rows"]:
+        raise PublishError(f"{path}: {data.num_rows} rows where {part['where']}, its stage selected {part['rows']}")
     return data.to_pylist()
 
 
-def _children(cur, rows: dict[str, list[dict]]) -> dict[str, dict[Any, str]]:
-    """Make the child tables the rows of :data:`CHILDREN` fall in.
-
-    Parameters
-    ----------
-    cur : psycopg2 cursor
-        A cursor in the transaction that makes them, committed by the caller.
-    rows : dict of str to list of dict
-        The rows of each declared output, by table.
-
-    Returns
-    -------
-    dict of str to dict
-        For each such table with rows, its child key (:func:`_child_key`) to the child's name.
-    """
-    children: dict[str, dict[Any, str]] = {}
-    for table in sorted(CHILDREN & rows.keys()):
-        for key in sorted({_child_key(table, r) for r in rows[table]}):
-            children.setdefault(table, {})[key] = _make_child(cur, table, key)
-    return children
+def _all_loaded(cur, table: str, given: int) -> None:
+    """Refuse a load whose statement took fewer rows than it was given."""
+    if cur.rowcount != given:
+        raise PublishError(f"{table}: {cur.rowcount} of {given} rows loaded")
 
 
-def _child_key(table: str, row: dict) -> Any:
-    """``(floor(mjdobs), sca)`` for :data:`DATE_SCA_CHILDREN`, the field for :data:`FIELD_CHILDREN`."""
-    if table in FIELD_CHILDREN:
-        if row.get("field") is None:
-            raise PublishError(f"a {table} row carries no field; its child cannot be named")
-        return int(row["field"])
-    return math.floor(row["mjdobs"]), int(row["sca"])
+def _cell(table: str, row: dict) -> int:
+    """The sky cell of a :data:`DIVIDED` table's row: its field's."""
+    if row.get("field") is None:
+        raise PublishError(f"a {table} row carries no field; its sky cell cannot be told")
+    return sky_cell(int(row["field"]))
 
 
-def _make_child(cur, table: str, key: Any) -> str:
-    """Make (or find) the child of ``table`` for ``key`` and return its name."""
-    if table in FIELD_CHILDREN:
-        cur.execute("SELECT create_field_child(%s, %s)", (table, key))
-    else:
-        cur.execute("SELECT create_catalog_child(%s, %s, %s)", (table, float(key[0]), key[1]))
-    return cur.fetchone()[0]
-
-
-def _copy(cur, table: str, children: dict[Any, str], rows: list[dict], job_id: int) -> None:
-    """Load rows into their child tables by ``COPY``, one statement per child.
+def _copy(cur, table: str, rows: list[dict], job_id: int) -> None:
+    """Load rows into a :data:`DIVIDED` table by one ``COPY``, each with ``job`` and its field's ``cell``.
 
     Parameters
     ----------
     cur : psycopg2 cursor
         A cursor in the publishing transaction.
     table : str
-        One of :data:`CHILDREN`.
-    children : dict
-        Child key to the child's name, as made by ``_children``; a child a row
-        needs that is not there (a membership the reconcile attached to an
-        object in another field) is made in this transaction and added.
+        One of :data:`DIVIDED`.
     rows : list of dict
-        The table's rows, every one with the same columns, ``job`` not among them.
+        The table's rows, every one with the same columns, ``job`` and ``cell`` not among them.
     job_id : int
         The publishing job, set on every row.
-
-    Returns
-    -------
-    None
     """
     if not rows:
         return
     columns = list(rows[0])
-    by_child: dict[str, list[dict]] = {}
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, lineterminator="\n")
     for r in rows:
-        key = _child_key(table, r)
-        if key not in children:
-            children[key] = _make_child(cur, table, key)
-        by_child.setdefault(children[key], []).append(r)
-    for child, child_rows in sorted(by_child.items()):
-        buffer = io.StringIO()
-        writer = csv.writer(buffer, lineterminator="\n")
-        for r in child_rows:
-            # \N is NULL, so an empty string stays one; a float keeps every digit repr gives it.
-            writer.writerow([*("\\N" if r[c] is None else repr(r[c]) if isinstance(r[c], float)
-                               else r[c] for c in columns), job_id])
-        buffer.seek(0)
-        statement = sql.SQL("COPY {} ({}) FROM STDIN WITH (FORMAT csv, NULL '\\N')").format(
-            sql.Identifier(child), sql.SQL(", ").join(map(sql.Identifier, [*columns, "job"])))
-        cur.copy_expert(statement, buffer)
+        # \N is NULL, so an empty string stays one; a float keeps every digit repr gives it.
+        writer.writerow([*("\\N" if r[c] is None else repr(r[c]) if isinstance(r[c], float)
+                           else r[c] for c in columns), _cell(table, r), job_id])
+    buffer.seek(0)
+    cur.copy_expert(sql.SQL("COPY {} ({}) FROM STDIN WITH (FORMAT csv, NULL '\\N')").format(
+        sql.Identifier(table), sql.SQL(", ").join(map(sql.Identifier, [*columns, "cell", "job"]))), buffer)
+    _all_loaded(cur, table, len(rows))
 
 
 def _insert(cur, table: str, rows: list[dict], job_id: int) -> None:
@@ -467,7 +457,8 @@ def _insert(cur, table: str, rows: list[dict], job_id: int) -> None:
     statement = sql.SQL("INSERT INTO {} ({}) VALUES %s").format(
         sql.Identifier(table), sql.SQL(", ").join(map(sql.Identifier, [*columns, "job"])))
     execute_values(cur, statement, [(*(r[c] for c in columns), job_id) for r in rows],
-                   page_size=1000)
+                   page_size=len(rows))     # one statement, so its row count is the load's
+    _all_loaded(cur, table, len(rows))
 
 
 #: The manifest keys of the catalogs a difference job reconciles, the objects table each names,

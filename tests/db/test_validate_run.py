@@ -12,7 +12,8 @@ it, a failure naming the reading job when the producer declares nothing, and
 a failure when the producer holds rows the input does not resolve to.
 ``check.py``'s ``tables`` on a sample of a run's published jobs examines
 that many of them and reads ``sample passed``, never ``passed``; on every
-job it reads ``passed``. Run by foundation.yml against database/schema.sql.
+job it reads ``passed``. ``tables`` passes a job whose founded objects the
+publisher attached to others' since its read. Run by foundation.yml against database/schema.sql.
 """
 
 from __future__ import annotations
@@ -25,8 +26,8 @@ from pathlib import Path
 from rapidpipe.foundation import change, create_job, create_run, publish
 from rapidpipe.foundation.prefix import local_path
 from tests.db.foundation_helpers import (
-    DATASET, SURVEY, new_job, objects_rows, register_datasets, write_attempt)
-from tests.db.test_children import NOV4, source_rows
+    DATASET, NOV4, SURVEY, new_job, new_run, register_datasets, source_rows, write_attempt)
+from tests.db.test_publish import _member, _x_attempt, _xmember
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
@@ -165,41 +166,22 @@ def test_check_tables_on_a_sample_reads_sample_passed_and_on_every_job_passed(co
     assert (full.state, full.examined, full.of) == ("passed", 3, 3)
 
 
-def _founder(conn, tmp_path, run: int) -> int:
-    """A published difference job whose objects (field 1, dataset DATASET) a later job read."""
-    job = new_job(conn, run)
-    assert publish(conn, job, 1, write_attempt(tmp_path / f"job-{job}", {"objects": objects_rows()}))["published"]
-    return job
-
-
-def _catalog_reader(conn, run: int, founder: int, *keys: dict) -> int:
-    return create_job(conn, run, "difference", {"field": 2},
-                      inputs=[{"product": "objects", "key": key, "source_job": founder} for key in keys])
-
-
-def test_a_catalog_read_keyed_by_dataset_alone_or_by_dataset_and_field_passes_lineage(
-        connect, tmp_path, monkeypatch, capsys):
-    """rapid_docs decision-catalog-reads-by-job: a difference job's read of a founding job's objects is
-    keyed by the dataset alone; a read recorded before it names the field as well. Each resolves
-    to the founding job's published rows whose key contains it."""
+def test_tables_passes_a_job_whose_founded_objects_were_attached_to_anothers(connect, tmp_path, monkeypatch):
+    """A and B founded an object and an xobject at one star, A published first: B's files hold one row more of
+    each than the tables, which its recorded reconcile accounts for."""
     conn = connect()
-    run = _live_run(conn)
-    founder = _founder(conn, tmp_path, run)
-    _catalog_reader(conn, run, founder, {"dataset": DATASET}, {"dataset": DATASET, "field": 1})
+    run = new_run(conn)
+    a, b = new_job(conn, run), new_job(conn, run)
+    for job, at in ((a, 10.0), (b, 10.00005)):
+        here = {"ra0": at, "dec0": -5.0}
+        publish(conn, job, 1, _x_attempt(tmp_path, job, [{"aid": job, **here}], [_member(job, job, job, 1)],
+                                         [{"xaid": job, **here}], [_xmember(job, job, job, 1)], [], [1]))
+    with conn.cursor() as cur:
+        cur.execute("SELECT manifest->'reconcile'->'reconciled', manifest->'xreconcile'->'reconciled'"
+                    " FROM jobs WHERE id = %s", (b,))
+        assert cur.fetchone() == (1, 1)
+    conn.commit()
 
-    passed = _validate(monkeypatch, conn).check_lineage(run)
-    out = capsys.readouterr().out
-    assert passed, out
-    assert "not resolved: none" in out
-
-
-def test_a_catalog_read_of_another_field_or_dataset_fails_lineage_naming_its_job(
-        connect, tmp_path, monkeypatch, capsys):
-    conn = connect()
-    run = _live_run(conn)
-    founder = _founder(conn, tmp_path, run)
-    reader = _catalog_reader(conn, run, founder, {"dataset": "E"}, {"dataset": DATASET, "field": 2})
-
-    assert not _validate(monkeypatch, conn).check_lineage(run)
-    out = capsys.readouterr().out
-    assert "lineage: FAIL (2)" in out and f"job {reader} input objects" in out
+    (row,) = _validate(monkeypatch, conn).q("SELECT id, manifest FROM jobs WHERE id = %s", (b,))
+    failures, _, _ = validate_run.job_table_failures(row)
+    assert failures == []

@@ -8,9 +8,10 @@ in its write after the commit that releases the locks.
 
 from __future__ import annotations
 
-import hashlib
 import importlib
 import json
+
+from tests.support.outputs import one_row_output
 
 # The package re-exports the function ``publish`` under the module's name.
 publisher = importlib.import_module("rapidpipe.foundation.publish")
@@ -57,10 +58,8 @@ def _connection(committed: list[tuple]):
 
 def test_one_publish_records_its_tries_wait_and_hold_by_step(tmp_path, monkeypatch):
     path = tmp_path / "diffimages.parquet"
-    path.write_bytes(b"d")
-    (tmp_path / "manifest.json").write_text(json.dumps({"outputs": [
-        {"table": "diffimages", "path": path.name, "checksum": "sha256:" + hashlib.sha256(b"d").hexdigest()}]}))
-    monkeypatch.setattr(publisher, "_rows", lambda path: [{"mjdobs": 61348.7, "sca": 8}])
+    (tmp_path / "manifest.json").write_text(json.dumps({"outputs": [one_row_output(path, "diffimages")]}))
+    monkeypatch.setattr(publisher, "_rows", lambda path, output: [{"mjdobs": 61348.7, "sca": 8}])
     monkeypatch.setattr(publisher, "_insert", lambda cur, table, rows, job: None)
     held = iter([False, True])  # the first try finds a lock held
     monkeypatch.setattr(publisher.object_catalog, "try_lock", lambda cur, run, fields: next(held))
@@ -72,7 +71,7 @@ def test_one_publish_records_its_tries_wait_and_hold_by_step(tmp_path, monkeypat
     assert metrics["publish_lock_tries"] == 2 and metrics["publish_lock_fields"] == 0
     assert metrics["publish_lock_wait_s"] >= 0
     steps = {k for k in metrics if k.startswith("publish_hold_") and k != "publish_hold_s"}
-    # diffimages has no field children: the first try loaded it before the locks and lost them, and
+    # No field lock protects diffimages: the first try loaded it before the locks and lost them, and
     # the second loaded it under them, a step of the hold.
     assert steps == {"publish_hold_load_diffimages_s", "publish_hold_record_s",
                      "publish_hold_bind_s", "publish_hold_commit_s"}

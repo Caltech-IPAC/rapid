@@ -34,7 +34,12 @@ unsigned = false
 # "openuniverse", OpenUniverse 2024's `<filter>/<pointing>/<stem>_simple.asdf`
 # (rapidpipe.science.intake_openuniverse), or "rimtimsim", RimTimSim's
 # `<stem>.fits.gz` as dev's converter made them (rapidpipe.science.intake_rimtimsim),
-# or "socsims-lite", the same converter's socsims files, `<SOC stem>_cal_lite.fits.gz`.
+# or "socsims-lite", the same converter's socsims files, `<SOC stem>_cal_lite.fits.gz`,
+# or "kept", the fetch duty's kept copy of a SOC L2 file, the one the job names
+# or the newest `<SOC stem>/<file date>.asdf` (the SOC's file, unchanged) or
+# `.fits.gz` (RAPID's older conversion of it, no rederive_wcs) under the source
+# root (rapidpipe.vpo.fetch), read by what it is: the products are the SOC file's.
+# "kept-fits" is that reader's earlier name.
 reader = "soc-l2"
 # dev's ingestL2Files.py: SIPDISTORTIONDEGREE's default, to_fits_sip's
 # max_pix_error, L2GZIPLEVEL's default (PR 291).
@@ -56,6 +61,11 @@ limmag_maxiters = 10
 # roman_datamodels pixel flags: DO_NOT_USE 1, SATURATED 2, DEAD 1024,
 # HOT 2048, NONLINEAR 65536, NO_LIN_CORR 1048576, UNRELIABLE_FLAT 33554432.
 dq_mask_bits = 0
+# New, not dev's: pixels, in rows and columns, by which the mask is grown
+# about every pixel L2 flags JUMP_DET (4), that flag only: romancal sets it
+# on a hit's peak pixel in 23.5 % of hits and somewhere in the 3 x 3 about the
+# peak in 96.5 %. 1 masks the 3 x 3 about each jump. 0 grows nothing.
+jump_grow = 0
 # New, not dev's: guide-window ghost boxes the L2 DQ does not flag, set NaN
 # as the DQ mask sets its pixels. One inline table per SCA: `sca`,
 # `columns = [first, last]` (science pixels, 0-based, inclusive) and
@@ -127,6 +137,40 @@ lookup = false
 # never here.
 store = ""
 
+[calibration]
+# New, not dev's: the calibration inputs a version label's run names, which
+# its jobs and its dataset's imports read and never whatever is newest or
+# installed (rapidpipe.science.inputs says what each is). The products duty
+# and vpo candidate write them; empty, as here and in every run of no
+# label, names nothing: the newest index is read. A prefix is a key under the
+# deployment's bucket, and digest is of its listing when the label was made.
+area_index = ""
+
+[calibration.psf_set]
+name = ""
+prefix = ""
+digest = ""
+
+[calibration.reference_psf_set]
+# Its name is [difference] reference_psf_set.
+prefix = ""
+digest = ""
+
+[calibration.gaia]
+version = ""
+prefix = ""
+digest = ""
+
+[calibration.ned]
+version = ""
+prefix = ""
+digest = ""
+
+[calibration.lvs]
+version = ""
+prefix = ""
+digest = ""
+
 [psf]
 # New, not dev's: the psf stage (rapidpipe.stages.psf) reads the CRDS ePSF
 # reference an L2 file names from the reference store, by name, and reduces
@@ -186,12 +230,28 @@ stamp_half_width = 64
 # Days before the trigger (dev PRV_WINDOW_DAYS, FORCED_WINDOW_DAYS).
 prv_window_days = 365.25
 forced_window_days = 30.0
+# New, not dev's: false keeps the forced rows out of the database. The set's
+# forced.parquet under its prefix is the record, holding every row its
+# packets carry; no forced_<field> row is loaded and no stored row is reused,
+# so every pair in a window is measured. Run 349 loaded 3.04 B rows, about
+# 751 GB, 94 % of the database; on 688 of its sets measuring again what reuse
+# supplied is 2 to 12 % of the pairs (runs 358, 363, 364). true, dev's:
+# loaded and reused.
+forced_in_database = false
 # The trigger's forced apertures on its difference, science and reference
 # images (new, not dev's; rapid_docs decision-trigger-forced-photometry):
 # their diameter [pixels], 0.66 arcsec. One of SExtractor's PHOT_APERTURES
 # (6 px, the one gain matching uses), wide enough for the reference's broader
 # PSF; each flux is aperture-corrected from its image's PSF stamp.
 aperture_diameter_px = 6.0
+# The least fraction of the PSF's light in its 7 x 7 px box that a forced PSF
+# fit's unmasked pixels may hold, on the difference, science and reference
+# images; below it the flux and error are null and flagged (new, not dev's;
+# Ben, 2026-12-25: a star too bright to recover is null). A fit left with the
+# PSF's wings gives a wrong flux and a small error: on 16 images of program
+# 1043 (F158), against the light 5 to 9 px from the star, the median fit is
+# 0.55 to 0.78 of the flux below 0.25 and 0.88 or more above it. 0: no cut.
+forced_min_psf_light = 0.25
 # dev's MAX_SOURCES_PER_CHIP (providers._cut_to_max_sources): the triggers
 # kept per source set, the highest |snr| first (fluxfit / fluxerr, the 3 px
 # aperture's for an unfitted xsource), so everything after it (history,
@@ -467,10 +527,17 @@ psf_centroid_offset_radial_px_max = 0.05
 # topic. The SSM parameter names, never their values: the deployment holds
 # the cluster's bootstrap servers (IAM auth), the topic and the largest
 # request the producer may send. Each is under the reader's environment, as
-# [crds_store] bucket_parameter is.
+# [crds_store] bucket_parameter is. An environment without a cluster holds
+# "none" as its bootstrap servers: its alerts are files and none is sent.
 bootstrap_servers_parameter = "scratch/kafka/bootstrap-servers"
 topic_parameter = "scratch/kafka/topic"
 max_request_bytes_parameter = "scratch/kafka/max-request-bytes"
+# Whether the run's packet sets are sent at all. false: none is, to any topic,
+# by its packet jobs, a sweep or a copy (the VPO's load case, whose products
+# measure throughput and are nobody's alerts). The run of a version label is
+# sent to the topic its label names, not topic_parameter's
+# (rapidpipe.foundation.publish_kafka).
+send = true
 
 # The reference stage (rapidpipe.stages.reference), one subtable per dev
 # ini section. Every value is the dev default the ported step reads, from

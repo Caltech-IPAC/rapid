@@ -74,7 +74,8 @@ a neighbouring tile of the reference's footprint is a candidate, and not
 under ``"nframes"``; candidates are walked by ``mjdobs``, then distance from
 the reference's centre, then key, to ``max_frames``; a field short of
 coverage is held, with or without the bound, and planned once a new frame
-lifts its estimate; frames across R.A. 0 are taken, nearest first.
+lifts its estimate; a reference job refused for its coverage is planned again
+once the rule gives it a frame it did not have, and one failed otherwise never; frames across R.A. 0 are taken, nearest first.
 ``--programs``: a stem is admitted only when the program intake will write
 for it (the run's fixed ``program_id``, else the stem's) is selected, a row
 only when its exposure's official ``program_id`` is, a row without one never;
@@ -1190,6 +1191,67 @@ def test_a_field_short_of_coverage_is_held_with_or_without_a_bound_and_planned_o
     assert [h for h in counts["held"] if h["field"] == FIELD] == []
 
 
+def refused_reference(job: int, frames: set, refusal: str = "CommandExit: measured coverage 0.4812 < 0.5",
+                      state: str = "failed") -> dict:
+    return {"id": job, "stage": "reference", "state": state, "scope": {"field": FIELD, "fid": 8, "sca": 8},
+            "refusal": refusal, "frames": frames}
+
+
+def test_a_reference_refused_for_coverage_is_planned_again_only_when_the_rule_gives_it_a_frame_it_did_not_have():
+    ra, dec = CENTRE
+    first, elsewhere, second = ((expid(p, 1, 1), 8, 8) for p in (1, 2, 3))
+    l2 = {first: sky_row(ra, dec, 1.0, 20, size=0.3)}
+    jobs = [refused_reference(40, {first[:2]})]
+
+    def planned():
+        return references(loop.plan(snap(settings=covering(), l2=l2, jobs=jobs), [], SEL)[0])
+    assert planned() == []
+    l2[elsewhere] = sky_row(ra + 2.0, dec, 2.0, 21, size=0.3)               # more frames, none of them the rule's for it
+    assert planned() == []
+    l2[second] = sky_row(ra, dec, 3.0, 22, size=0.3)
+    (again,) = planned()
+    assert [i["source_job"] for i in again["inputs"]] == [20, 22]
+    jobs.append(refused_reference(41, {first[:2], second[:2]}, state="running", refusal=None))
+    assert planned() == []
+    jobs[-1] = refused_reference(41, {first[:2], second[:2]})
+    assert planned() == []                                                  # refused again, nothing new since
+
+
+def test_a_reference_failed_for_any_other_cause_is_not_planned_again_whatever_frames_arrive():
+    ra, dec = CENTRE
+    l2 = {(expid(p, 1, 1), 8, 8): sky_row(ra, dec, float(p), 20 + p, size=0.3) for p in (1, 2)}
+    jobs = [refused_reference(40, set(), "ToolFailed: awaicgen exited with code 4")]
+    assert references(loop.plan(snap(settings=covering(), l2=l2, jobs=jobs), [], SEL)[0]) == []
+
+
+def test_an_intake_never_submitted_is_planned_again_with_its_exposure_claimed_once_and_holds_the_references():
+    lost, sister = stem(1, 1, 1), stem(1, 1, 1, sca=9)
+    listed = [lost, sister]
+    sel = loop.Selection.parse("F146", "8,9", "all")
+    l2 = {(expid(2, 1, e), 8, 8): l2row(7, float(e), 20 + e) for e in (1, 2)}
+    psfs = {(8, s, "science", None): (10, 100) for s in (8, 9)}
+
+    def intake(job, name, state, claims, refusal=None):
+        return {"id": job, "stage": "intake", "state": state, "refusal": refusal, "claims": claims,
+                "scope": {"dataset": D, "file": name, "expid": expid(1, 1, 1)}}
+    jobs = [intake(50, lost, "failed", True, loop.NEVER_SUBMITTED + "x"), intake(51, sister, "published", False)]
+    published = {sister}
+    subs, counts = loop.plan(snap(l2=l2, jobs=jobs, psfs=psfs, published_stems=published), listed, sel, ids=resolved(*listed))
+    assert [s["scope"]["file"] for s in stages(subs, "intake")] == [lost] and stages(subs, "reference") == []
+    assert [e["product"] for e in subs[0]["expects"]] == ["exposures", "l2files"] and counts["failed"] == []
+
+    jobs = [jobs[0], intake(51, sister, "running", False)]                  # pending, and not the one that claims it
+    subs, _ = loop.plan(snap(l2=l2, jobs=jobs, psfs=psfs), listed, sel, ids=resolved(*listed))
+    assert [e["product"] for e in subs[0]["expects"]] == ["exposures", "l2files"]
+
+    jobs.append(intake(52, lost, "running", True))
+    subs, _ = loop.plan(snap(l2=l2, jobs=jobs, psfs=psfs), listed, sel, ids=resolved(*listed))
+    assert subs == []                                                       # the new intake is pending like any other
+    jobs[1:] = [intake(51, sister, "published", False), intake(52, lost, "published", True)]
+    subs, _ = loop.plan(snap(l2=l2, jobs=jobs, psfs=psfs, published_stems=set(listed)), listed, sel, ids=resolved(*listed))
+    assert len(stages(subs, "reference")) == 1 and stages(subs, "intake") == []
+
+
 def test_coverage_across_ra_zero_takes_the_frames_on_both_sides_nearest_first():
     field = 3033090                              # centred on (0.0, 2.01472), its tile across R.A. 0
     dec = 2.01472
@@ -1864,3 +1926,9 @@ def test_the_loops_help_describes_the_drain_and_no_send():
     text = cli._build_parser()._subparsers._group_actions[0].choices["loop"].description
     assert "SIGUSR1" in text and "--kill-whom=main" in text and "exits 2" in text
     assert "producing" not in text and "newly official packet sets" not in loop.__doc__
+
+
+def test_a_pass_cap_lowers_the_runs_per_pass_limit_and_replaces_it_only_for_an_own_bound():
+    runs = {"batch": {"max_submissions_per_pass": 500}}
+    assert loop.pass_cap(runs) == 500 and loop.pass_cap(runs, 2000) == 500 and loop.pass_cap(runs, 100) == 100
+    assert loop.pass_cap(runs, 2000, own_bound=True) == 2000 and loop.pass_cap({}, 7) == 7

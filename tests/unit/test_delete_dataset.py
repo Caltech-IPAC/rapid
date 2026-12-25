@@ -2,8 +2,7 @@
 
 Contracts: a table with a ``job``, ``run`` or ``dataset`` column loses the
 dataset's rows by it, ``official`` also by its key's dataset; a table with
-none that references one that loses rows is refused, named; a table that
-loses rows with children of an unknown shape is refused; the order removes
+none that references one that loses rows is refused, named; the order removes
 every referencing table before the table it references; a foreign key whose
 column leads no index is listed for a transaction index; a job's attempt
 prefix reduces to its run's, and a prefix of another shape is kept whole;
@@ -36,7 +35,6 @@ def _schema(*extra_tables, extra_keys=()):
               T("job_inputs", frozenset({"job", "source_job", "binding"}), indexed=frozenset({"job"})),
               T("filters", frozenset({"fid"}), indexed=frozenset({"fid"})),
               T("objects", frozenset({"job", "dataset", "field"}), indexed=frozenset({"job"})),
-              T("objects_7", frozenset({"job", "dataset", "field"}), parent="objects"),
               *extra_tables]
     keys = [K("runs", "dataset", "datasets", "name"), K("jobs", "run", "runs", "id"),
             K("official", "job", "jobs", "id"), K("official", "run", "runs", "id"),
@@ -62,7 +60,6 @@ def test_the_order_removes_every_referencing_table_before_what_it_references():
     assert set(position) == {"datasets", "runs", "jobs", "official", "job_inputs", "objects"}
     for k in the_plan.keys:
         assert position[k.table] < position[k.target], k
-    assert the_plan.children == {"objects": {"objects_7"}}
 
 
 def test_a_table_without_an_owner_column_that_references_one_is_refused_by_name():
@@ -81,11 +78,6 @@ def test_a_new_table_with_a_job_column_is_covered():
     the_plan = dd.plan(*_schema(T("notes", frozenset({"job"})),
                                 extra_keys=[K("notes", "job", "jobs", "id")]))
     assert "notes" in the_plan.owned and the_plan.order.index("notes") < the_plan.order.index("jobs")
-
-
-def test_children_of_an_unknown_shape_are_refused():
-    with pytest.raises(dd.Refused, match="notes has child tables"):
-        dd.plan(*_schema(T("notes", frozenset({"job"})), T("notes_1", frozenset({"job"}), parent="notes")))
 
 
 def test_an_unindexed_key_column_into_a_table_that_loses_rows_is_listed():

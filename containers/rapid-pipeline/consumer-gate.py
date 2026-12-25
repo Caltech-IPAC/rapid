@@ -318,11 +318,12 @@ def case_match(inputs: Path, work: Path) -> dict:
     # Where the cone points: at the first object, as moved to the mid-time.
     moved = k.propagate_n_body([states[0]], image_time.jd)[0]
     seen = (moved.pos - observer.pos).as_equatorial
-    predictions = kona.predict(states, {"GATE-IN": (15.0, 0.15), "GATE-OUT": (15.0, 0.15)}, eph,
+    hg = {name: (15.0, 0.15, float("nan")) for name in ("GATE-IN", "GATE-OUT")}  # H, G, sigma_t (none kept)
+    predictions = kona.predict(states, hg, eph,
                                float(seen.ra), float(seen.dec))
     if set(predictions) != {"GATE-IN"}:
         raise AssertionError(f"the cone check predicted {sorted(predictions)}, not the one object in the cone")
-    ra, dec, vmag = predictions["GATE-IN"]
+    ra, dec, vmag, _, _ = predictions["GATE-IN"]  # with the motion angle and sigmaAlong, None without sigma_t
     matches, record, source = _packet_match(work, kernels_root, kernel_set, cards, float(seen.ra), float(seen.dec),
                                             (ra, dec))
     if "error" in record or not matches[0] or matches[0][0].designation != "GATE-IN" or not source.is_ss_candidate:

@@ -33,6 +33,8 @@ from rapidpipe.products.spatial import (  # noqa: F401 -- re-exported
     DEFAULT_MIN_OVERLAP_PIXELS,
     healpix_indexes,
     overlapping_fields,
+    sky_cell,
+    sky_cells,
     tan_proj2,
     tessellation_field,
     unit_vector,

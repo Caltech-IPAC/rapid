@@ -33,6 +33,8 @@ they are expected to be in this repository's own test environment.
 from __future__ import annotations
 
 import math
+from functools import lru_cache
+from typing import Iterable
 
 import healpy as hp
 import numpy as np
@@ -55,6 +57,28 @@ def healpix_indexes(ra: float, dec: float) -> tuple[int, int]:
     hp6 = int(hp.ang2pix(_NSIDE6, ra, dec, nest=True, lonlat=True))
     hp9 = int(hp.ang2pix(_NSIDE9, ra, dec, nest=True, lonlat=True))
     return hp6, hp9
+
+
+#: The HEALPix level of a sky cell: 13.7 arcminutes across, about two detectors. One small region
+#: (the Kepler rehearsal, 67 fields) is 12 of them, and a field with its neighbours is in at most 4.
+SKY_CELL_LEVEL = 8
+
+
+@lru_cache(maxsize=1 << 16)
+def sky_cell(field: int) -> int:
+    """The sky cell of a Roman tessellation field: the level-8 HEALPix cell (NESTED) holding its centre.
+
+    Every row of a table divided by sky (``database/schema.sql``, "The pieces of the divided
+    tables") carries its field's cell, so a field's rows are in one piece of each table.
+    """
+    tessellation = RomanTessellationClosedForm()
+    tessellation.get_center_sky_position(int(field))
+    return int(hp.ang2pix(2 ** SKY_CELL_LEVEL, tessellation.ra0, tessellation.dec0, nest=True, lonlat=True))
+
+
+def sky_cells(fields: Iterable[int]) -> list[int]:
+    """The sky cells of ``fields``, each once, ascending: what a read of those fields names."""
+    return sorted({sky_cell(int(f)) for f in fields})
 
 
 def within(ra1: float, dec1: float, ra2: float, dec2: float, radius: float) -> bool:

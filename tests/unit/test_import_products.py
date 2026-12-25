@@ -37,7 +37,8 @@ from tests.support.catalogs import write_gaia_store
 
 REPO = Path(__file__).resolve().parents[2]
 RA, DEC = 267.96138, -28.72761
-SETTINGS = {"import": {"max_sources": 3, "xy_fit_min": -0.5, "xy_fit_max_offset": 0.5,
+SETTINGS = {"associate": {"xsource_flags": 0},
+            "import": {"max_sources": 3, "xy_fit_min": -0.5, "xy_fit_max_offset": 0.5,
                        "limmag_nsigma": 5.0, "limmag_clip_sigma": 3.0, "limmag_maxiters": 10},
             "difference": {"sources_database_prefilter": {"sumrat_prefilter_threshold": 0.4,
                                                  "rb_prefilter_threshold": 0.0,
@@ -52,11 +53,11 @@ EPOCHS = [{"expid": 101, "rid": 7001, "pid": 9001, "rfid": 55, "l2": "l2/one.fit
 
 
 def schema_columns(table: str) -> set[str]:
-    body = re.search(rf"CREATE TABLE {table} \((.*?)\n\);", (REPO / "database/schema.sql").read_text(),
+    body = re.search(rf"CREATE TABLE {table} \((.*?)\n\)[^;]*;", (REPO / "database/schema.sql").read_text(),
                      re.S).group(1)
     names = {line.split()[0] for line in body.splitlines()
              if line.strip() and not line.strip().startswith(("UNIQUE", "CHECK", "--"))}
-    return names - {"job", "created"}
+    return names - {"job", "cell", "created"}
 
 
 def wcs_header(n: int) -> fits.Header:
@@ -454,7 +455,7 @@ KEPT_SOURCE_IDS = {("l2files", "rid"), ("diffimages", "pid"), ("refimages", "rfi
 def identity_columns() -> set[tuple[str, str]]:
     schema = (REPO / "database/schema.sql").read_text()
     identities = set()
-    for table, body in re.findall(r"CREATE TABLE (\w+) \((.*?)\n\);", schema, re.S):
+    for table, body in re.findall(r"CREATE TABLE (\w+) \((.*?)\n\)[^;]*;", schema, re.S):
         identities |= {(table, line.split()[0]) for line in body.splitlines()
                        if "AS IDENTITY" in line}
     return identities
@@ -502,7 +503,9 @@ def test_xsources_are_devs_loaders_rows_with_the_extra_columns_dev_wrote(tmp_pat
     assert "xsources" in {o["table"] for o in manifest["outputs"]}
     assert manifest["xsources"] == {"read": {"positive": 6, "negative": 1},
                                     "kept": {"positive": 2, "negative": 1}}
-    assert set(pq.read_schema(prefix / "xsources.parquet").names) == schema_columns("xsources")
+    assert set(pq.read_schema(prefix / "xsources.parquet").names) > schema_columns("xsources")
+    (declared,) = [o for o in manifest["outputs"] if o["table"] == "xsources"]
+    assert set(declared["loaded"]["columns"]) == schema_columns("xsources") and declared["loaded"]["where"] == {"flags": 0}
     rows = read(prefix, "xsources")
     assert [(r["xsid"], r["num"], r["isdiffpos"]) for r in rows] == [
         (1, 1, True), (2, 4, True), (3, 1, False)]

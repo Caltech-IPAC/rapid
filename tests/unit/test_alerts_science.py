@@ -43,7 +43,7 @@ HALF_EXPOSURE_DAYS = 139.8 / 2.0 / 86400.0
 
 def _source(sid, **overrides):
     row = {"sid": sid, "source_job": 77, "expid": 1234, "sca": 7, "mjdobs": 61273.125, "ra": 269.45,
-           "dec": -28.77, "x": 10.0, "y": 12.0, "xfit": 10.2, "yfit": 11.9, "band": "F184", "xerr": 0.01,
+           "dec": -28.77, "x": 10.0, "y": 12.0, "band": "F184", "xerr": 0.01,
            "yerr": 0.02, "raerr": 3.0e-7, "decerr": 6.0e-7, "ixx": 0.6, "iyy": 0.5, "ixy": -0.05, "fluxfit": 100.0, "fluxerr": 2.0, "flags": 0, "field": 5321,
            "hp6": 1, "hp9": 2, "pid": 4242, "isdiffpos": True, "qfit": 0.1, "cfit": 0.1,
            "redchi": 1.0, "npixfit": 25, "sharpness": 0.5, "roundness1": 0.0,
@@ -527,6 +527,31 @@ def test_the_error_about_positions_is_the_whole_images_error_bit_for_bit(product
     assert np.isnan(near[20, 70]) and np.isfinite(whole[20, 70])   # outside every window: not computed
 
 
+@pytest.mark.parametrize("kind", ["meshes", "global level"])
+def test_the_error_from_a_written_meshes_file_is_the_whole_images_error_bit_for_bit(tmp_path, kind):
+    """The science image's error computed from its meshes file (made once by the difference stage)
+    is the error computed from the whole image, byte for byte, and so is a Background2D failure's
+    global level."""
+    from rapidpipe.science.alerts import forced
+
+    rng = np.random.default_rng(5)
+    data = 7.0 + rng.normal(0.0, 1.5, (100, 90))
+    data[40, 40] = np.nan
+    box = 8
+    x, y = np.array([3.0, 41.2, 88.6]), np.array([2.0, 40.7, 99.4])
+    mask = ~np.isfinite(data)
+    if kind == "global level":                            # every box mostly masked: Background2D fails
+        mask |= np.ones(data.shape, dtype=bool)
+        mask[::4, ::4] = False
+    meshes = forced.error_meshes(data, mask=mask, box_size=box)
+    assert ("level" in meshes) == (kind == "global level")
+    forced.write_error_meshes(tmp_path / "e.fits", meshes)
+    read = forced.read_error_meshes(str(tmp_path / "e.fits"))
+    got = forced.error_at(data, "science", read, gain=2.0, mask=mask, at=(x, y))
+    want = forced.error_array(data, "science", gain=2.0, mask=mask, box_size=box, at=(x, y))
+    assert got.tobytes() == want.tobytes()
+
+
 def _flat(n=40, value=1.0):
     data = np.full((n, n), value)
     return data, np.ones((n, n)), np.zeros((n, n), dtype=bool)
@@ -567,6 +592,55 @@ def test_a_masked_pixel_inside_an_aperture_is_flagged_and_left_out():
     assert flags[0] == forced.FLAG_AP_MASKED
     assert flux[0] == pytest.approx(math.pi * 9.0 - 1.0, rel=1e-6)
     assert np.isfinite(fluxerr[0])
+
+
+def _star(masked, n=41, flux=5000.0):
+    """A Gaussian star of ``flux`` at the image's centre under unit noise, ``masked`` (a boolean 7 x 7 on
+    the fit box) set NaN: the image, its error and mask, the PSF and the 1-based position."""
+    from photutils.psf import ImagePSF
+
+    yy, xx = np.mgrid[:n, :n]
+    shape = np.exp(-((xx - 20) ** 2 + (yy - 20) ** 2) / (2 * 1.2 ** 2)) / (2 * np.pi * 1.2 ** 2)
+    data = flux * shape + np.random.default_rng(2).normal(0.0, 1.0, (n, n))
+    data[17:24, 17:24][masked] = np.nan
+    psf = ImagePSF(shape[8:33, 8:33], flux=1.0, x_0=0.0, y_0=0.0)
+    psf.x_0.fixed = psf.y_0.fixed = True
+    return data, np.ones((n, n)), ~np.isfinite(data), psf, np.array([21.0]), np.array([21.0])
+
+
+def test_a_forced_fit_with_too_little_unmasked_light_is_null_and_flagged():
+    from rapidpipe.science.alerts import forced
+
+    core = np.zeros((7, 7), dtype=bool)
+    core[1:6, 1:6] = True                                  # the wings are left
+    (flux,), (fluxerr,), (flags,) = forced.psfphot(*_star(core), min_light=0.25)
+    assert np.isnan(flux) and np.isnan(fluxerr)
+    assert flags & forced.FLAG_LOW_LIGHT and flags & forced.FLAG_NONFINITE
+
+
+def test_the_least_light_counts_light_and_not_pixels():
+    """More pixels masked than in the core above, all in the wings: the fit keeps the star's flux."""
+    from rapidpipe.science.alerts import forced
+
+    wings = np.ones((7, 7), dtype=bool)
+    wings[2:5, 2:5] = False                                # 40 of the 49 pixels, the core is left
+    (flux,), (fluxerr,), (flags,) = forced.psfphot(*_star(wings), min_light=0.25)
+    assert abs(flux - 5000.0) < 5 * fluxerr
+    assert not flags & (forced.FLAG_LOW_LIGHT | forced.FLAG_NONFINITE)
+
+
+def test_unmasked_light_is_a_fraction_from_none_to_all_and_light_off_the_image_is_missing():
+    from rapidpipe.science.alerts import forced
+
+    *_, psf, x, y = _star(np.zeros((7, 7), dtype=bool))
+    clear = np.zeros((41, 41), dtype=bool)
+    assert forced.unmasked_light(clear, psf, x, y) == pytest.approx(1.0)
+    assert forced.unmasked_light(~clear, psf, x, y) == 0.0
+    half = clear.copy()
+    half[:, 20:] = True                                    # the star's column and all to its right
+    (left,) = forced.unmasked_light(half, psf, x, y)
+    (off,) = forced.unmasked_light(clear, psf, np.array([0.0]), y)    # its column and all to the left are off
+    assert 0.0 < left < 0.5 and off == pytest.approx(left)
 
 
 def test_an_aperture_on_the_negated_image_is_exactly_the_negative():
@@ -628,11 +702,11 @@ def test_the_science_images_poisson_gain_is_its_gaineff_never_its_gain(tmp_path,
         tmp_path / "psf.fits")
     gains = []
 
-    def error_array(data, product, gain=None, **kwargs):
+    def error_at(data, product, meshes, gain=None, **kwargs):
         gains.append(gain)
         return np.ones(data.shape)
 
-    monkeypatch.setattr(forced, "error_array", error_array)
+    monkeypatch.setattr(forced, "error_at", error_at)
     rows = forced.forced_photometry(str(tmp_path / "science.fits"), str(tmp_path / "psf.fits"),
                                     [forced.Position(1, 150.0, 2.0)], rid=3, product="science")
     assert len(rows) == 1 and gains == [expected]

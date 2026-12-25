@@ -25,8 +25,10 @@ trigger's.
 
 from __future__ import annotations
 
+import dataclasses
 import gzip
 import io
+import sys
 
 import fastavro
 import fastavro.validation
@@ -50,9 +52,9 @@ from rapidpipe.science.catalogs.readers import catalog_reader
 from rapidpipe.science.statistics.sums import Sums
 from rapidpipe.stages.packet import (
     CatalogInput, Read, TriggerFiles, WindowImage, _plain, _separation, alert_catalog, cap_triggers,
-    covering, measure_forced, measure_triggers, neighbour, reference_background_subtracted,
-    reference_dates, reliability, set_reference_dates, sky_errors, window_reach, write_set,
-    xsource_fields)
+    covering, measure_forced, measure_triggers, neighbour, packet_outputs,
+    reference_background_subtracted, reference_dates, reliability, reuse_read, set_reference_dates,
+    sky_errors, trigger_files, window_reach, write_set, xsource_fields)
 from tests.support import fakekete
 from tests.support.network import refuse_network
 from tests.support.catalogs import (
@@ -163,7 +165,8 @@ def source(epoch: int, sid: int, x: float, y: float, aid: int, zptmag: float | N
 
 def build(tmp_path, reuse_first_epoch: bool, gzipped: bool = False, unreadable: str | None = None,
           broken_catalog: str | None = None, zptmags: dict | None = None, area_maps: dict | None = None,
-          load_map=None, earlier: Source | None = None, reference_background: bool = True):
+          load_map=None, earlier: Source | None = None, settings: dict | None = None,
+          reference_background: bool = True):
     """Two objects: A with members in epochs 1, 2 and 3; B (near the edge) only in epoch 2.
 
     The packet set is epoch 2's; epoch 3's detection of A is after the trigger.
@@ -256,7 +259,7 @@ def build(tmp_path, reuse_first_epoch: bool, gzipped: bool = False, unreadable: 
                 revision="0123456789abcdef0123456789abcdef01234567")
     out = tmp_path / "out"
     out.mkdir()
-    summary = write_set(read, SETTINGS, out, out.as_uri() + "/", "D", sync_seed="test",
+    summary = write_set(read, {**SETTINGS, **(settings or {})}, out, out.as_uri() + "/", "D", sync_seed="test",
                         reference_background=reference_background,
                         **({"load_map": load_map} if load_map else {}))
     with (out / summary["avro"]).open("rb") as stream:
@@ -487,6 +490,55 @@ def test_the_trigger_is_measured_on_its_three_images_at_its_position(tmp_path):
     assert all(earlier[name] is None for name in (
         "apFlux", "apFluxErr", "apFlags", "scienceFlux", "sciencePsfFitFlags", "scienceApFlux",
         "refFlux", "refPsfFitFlags", "refApFlux", "refApFlags"))
+
+
+@pytest.mark.parametrize("least, measured", [(0.25, False), (0.0, True), (None, True)])
+def test_forced_min_psf_light_nulls_the_history_and_the_trigger_fits_of_a_masked_core(
+        tmp_path, monkeypatch, least, measured):
+    """A star with only its wings unmasked, on every image: under ``[packet] forced_min_psf_light`` its
+    PSF fluxes are null and flagged in the packet and in the forced file; at 0, or in a run's body from
+    before the key, it is measured. The aperture is not cut."""
+    write = write_epoch
+
+    def write_masked(directory, *args, **kwargs):
+        write(directory, *args, **kwargs)
+        for name in ("zogy_diffimage_masked.fits", "bkg_subbed_science_image.fits",
+                     "awaicgen_output_mosaic_image_resampled_gainmatched.fits"):
+            with fits.open(directory / name, mode="update") as hdul:
+                hdul[0].data[47:52, 47:52] = np.nan        # A's core, 5 x 5
+    monkeypatch.setattr(sys.modules[__name__], "write_epoch", write_masked)
+    settings = {} if least is None else {"forced_min_psf_light": least}
+    out, summary, records = build(tmp_path, reuse_first_epoch=False, settings=settings)
+    a = records[1]
+    assert fastavro.validation.validate(a, load_schema(), raise_errors=True)
+    forced_rows = [r for r in pq.read_table(out / "forced.parquet").to_pylist() if r["aid"] == 7]
+    assert len(a["prvDiaForcedSources"]) == len(forced_rows) == 2
+    fits_of_a = [(f[name], f[name + "Err"], f["psfFitFlags"]) for f in a["prvDiaForcedSources"]
+                 for name in ("psfFlux", "scienceFlux")]
+    fits_of_a += [(r[name], r[name + "err"], r["flags"]) for r in forced_rows for name in ("psf_flux", "science_flux")]
+    fits_of_a += [(a["diaSource"][name], a["diaSource"][name + "Err"], a["diaSource"][flags])
+                  for name, flags in (("scienceFlux", "sciencePsfFitFlags"), ("refFlux", "refPsfFitFlags"))]
+    for flux, fluxerr, flags in fits_of_a:
+        assert (flux is not None and fluxerr is not None) is measured
+        assert bool(flags & fp.FLAG_LOW_LIGHT) is not measured
+    assert a["diaSource"]["scienceApFlux"] is not None
+    assert records[2]["diaSource"]["scienceFlux"] is not None      # the other trigger's core is whole
+
+
+def test_the_trigger_photometrys_files_are_named_as_the_difference_job_published_them():
+    """Since round 4 the forced step's inputs are plain and every other image gzipped: each file is
+    the published one, whichever form the job gave it; an import, with no list, is all plain."""
+    plain = {"sfftdiffimage_masked.fits", "sfftdiffimage_uncert_masked.fits", "bkg_subbed_science_image.fits"}
+    names = plain | {"l2_reformatted_unc.fits.gz", "refimage_psf.fits.gz", "diffpsf.fits.gz", REFERENCE_STAMP + ".gz",
+                     "awaicgen_output_mosaic_uncert_image_resampled_gainmatched.fits.gz"}
+    image = WindowImage(
+        pid=1, rid=1, expid=1, sca=8, fid=8, band="W146", mjdobs=MJD[2], corners=corners(),
+        diff="s3://b/p/sfftdiffimage_masked.fits", diff_psf="s3://b/p/diffpsf.fits.gz",
+        diff_uncert="s3://b/p/sfftdiffimage_uncert_masked.fits", sci="s3://b/p/bkg_subbed_science_image.fits",
+        sci_psf=None, l2="s3://b/i/l2.fits.gz", exptime=60.0, published=frozenset(names))
+    assert set(trigger_files(image).urls()) == {f"s3://b/p/{name}" for name in names}
+    imported = trigger_files(dataclasses.replace(image, published=None, diff_psf="s3://b/p/diffpsf.fits"))
+    assert set(imported.urls()) == {f"s3://b/p/{name.removesuffix('.gz')}" for name in names}
 
 
 def test_a_run_that_subtracts_no_reference_background_sends_no_reference_photometry(tmp_path):
@@ -732,7 +784,7 @@ def _xsource_row(**columns) -> dict:
             "fluxfit": 400.0, "snrfit": 40.0, "flagsfit": 4, "redchi": 1.25,
             "awinimage": 1.5, "bwinimage": 1.2, "errx2win": 4.0e-4, "erry2win": 9.0e-4,
             "errawinworld": 4.0e-7, "errbwinworld": 3.0e-7, "errthetawinworld": 0.0,
-            "x2win": 0.61, "y2win": 0.58, "xywin": -0.047, "xfit": 49.3, "yfit": 38.8, **columns}
+            "x2win": 0.61, "y2win": 0.58, "xywin": -0.047, **columns}
 
 
 def test_the_pixel_uncertainties_are_the_roots_of_sextractors_variances():
@@ -804,21 +856,11 @@ def test_elongation_is_null_without_both_widths(widths):
 @pytest.mark.parametrize("unfitted", [{"fluxfit": None}, {"snrfit": None}, {"snrfit": 0.0},
                                       {"fluxfit": float("nan")}, {"snrfit": float("inf")}])
 def test_an_unfitted_xsource_has_no_psf_flux_or_flags_and_keeps_its_aperture(unfitted):
-    """psfFlux is never the aperture's (00.10): no fit, so psfFlux, psfFluxErr and psfFitFlags are null,
-    and so is the fit's position; SExtractor's stays."""
+    """psfFlux is never the aperture's (00.10): no fit, so psfFlux, psfFluxErr and psfFitFlags are null;
+    SExtractor's position stays."""
     fields = xsource_fields(_xsource_row(**unfitted))
     assert (fields["fluxfit"], fields["fluxerr"], fields["flags"]) == (None, None, None)
     assert (fields["xapflux"], fields["xapfluxerr"]) == (380.0, 12.0)
-    assert (fields["xfit"], fields["yfit"]) == (None, None)
-    assert (fields["x"], fields["y"]) == (49.0, 39.0)
-
-
-@pytest.mark.parametrize("position", [{"xfit": None}, {"yfit": None}, {"xfit": float("nan")},
-                                      {"yfit": float("inf")}])
-def test_a_fit_without_a_finite_position_has_no_fit_position(position):
-    """Both coordinates or neither: a fit whose centroid is missing or not finite gives no xfit, yfit."""
-    fields = xsource_fields(_xsource_row(**position))
-    assert (fields["xfit"], fields["yfit"]) == (None, None)
     assert (fields["x"], fields["y"]) == (49.0, 39.0)
 
 
@@ -841,7 +883,6 @@ def test_a_fitted_xsource_carries_its_fit_and_zero_based_pixels():
     assert (fields["xapflux"], fields["xapfluxerr"]) == (380.0, 12.0)
     assert "apflux" not in fields                  # the forced aperture is the trigger photometry's
     assert (fields["x"], fields["y"], fields["redchi"]) == (49.0, 39.0, 1.25)   # XWIN_IMAGE less one
-    assert (fields["xfit"], fields["yfit"]) == (49.3, 38.8)                     # the fit's, as stored
     source = Source.from_row({**fields, "expid": 1, "sca": 8, "mjdobs": MJD[1], "ra": RA0,
                               "dec": DEC0, "band": "F184"})
     assert source.snr == 40.0                      # [packet] max_alerts ranks by the fit's S/N
@@ -871,9 +912,9 @@ def test_the_alert_catalog_reads_the_xsources_tables():
     from rapidpipe.stages.packet import ALERT_CATALOG, MEMBERSHIPS_SQL, ORIGINS_SQL, TRIGGER_SQL
 
     x = ALERT_CATALOG
-    assert "FROM xmemberships_of(" in x.sql(TRIGGER_SQL) and "xsid AS sid" in x.sql(TRIGGER_SQL)
-    assert "(NULL::xobjects," in x.sql(ORIGINS_SQL)
-    assert "(NULL::xmemberships," in x.sql(MEMBERSHIPS_SQL)
+    assert "FROM xmemberships " in x.sql(TRIGGER_SQL) and "xsid AS sid" in x.sql(TRIGGER_SQL)
+    assert "FROM xobjects o " in x.sql(ORIGINS_SQL)
+    assert "FROM xmemberships m " in x.sql(MEMBERSHIPS_SQL)
 
 
 # The nJy calibration: each flux by its own image's zero point and pixel area map.
@@ -1003,10 +1044,11 @@ def test_a_map_that_is_in_the_store_and_cannot_be_read_fails_the_job(tmp_path):
 
 
 @pytest.mark.parametrize("lookahead", [0, 1, 2])
-def test_a_window_image_s_files_leave_the_cache_once_it_is_measured(tmp_path, monkeypatch, lookahead):
-    """Fetched as measurement reaches them: between measurements, an image already measured has
-    no file left in the download cache, except the trigger's cutout images (kept for the cutouts)
-    and a file a later image still reads (epoch 1's PSF, every epoch's science PSF here)."""
+def test_a_window_image_s_files_never_reach_the_disk_but_the_cutouts(tmp_path, monkeypatch, lookahead):
+    """Fetched into memory as measurement reaches them: at every measurement the download cache
+    holds only the trigger's cutout images, which the read fetched to disk and which stay for the
+    cutouts; a file several images read (epoch 1's PSF, every epoch's science PSF here) is
+    fetched once."""
     from tests.unit.fakes3 import FakeS3
     from rapidpipe.products import storage
     from rapidpipe.stages.packet import _beside_url, cutout_files
@@ -1050,10 +1092,55 @@ def test_a_window_image_s_files_leave_the_cache_once_it_is_measured(tmp_path, mo
     assert measured == 3 and sorted(r["rid"] for r in rows) == [201, 202, 203]
     cutouts = {"zogy_diffimage_masked.fits", "bkg_subbed_science_image.fits",
                "awaicgen_output_mosaic_image_resampled_gainmatched.fits"}
-    assert seen[202][1] == {"diffpsf.fits"}                      # measured; its PSF still read
-    assert seen[203][1] == {"diffpsf.fits"}
-    assert seen[203][2] == cutouts                               # measured; the cutouts' kept
+    for rid in (201, 202, 203):
+        assert seen[rid] == {1: set(), 2: cutouts, 3: set()}
     assert held(1) == set() and held(2) == cutouts and held(3) == set()   # before the job's cleanup
+    fetched = [key for call, key in s3.calls if call == "download_fileobj"]
+    assert fetched.count("e1/diffpsf.fits.gz") == 1 and len(fetched) == len(set(fetched))
+
+
+def test_the_forced_step_records_its_division_per_image(tmp_path, monkeypatch):
+    """Every part of a window image's cost is counted beside the steps: the images measured, the
+    call's elapsed seconds, the fetch threads' download and gunzip, and each read, conversion and fit;
+    the parts of the measuring thread never exceed its elapsed seconds and the step keeps its own."""
+    from tests.unit.fakes3 import FakeS3
+    from rapidpipe.foundation import steps
+    from rapidpipe.products import storage
+    from rapidpipe.stages.packet import _beside_url
+
+    s3 = FakeS3()
+    for e in (1, 2):
+        write_epoch(tmp_path / f"e{e}", [(50, 50, 400.0)], gzipped=True)
+        for path in (tmp_path / f"e{e}").iterdir():
+            s3.seed("b", f"e{e}/{path.name}", path.read_bytes())
+    monkeypatch.setattr(storage, "s3_client", lambda unsigned=False: s3)
+    monkeypatch.setattr(prefix, "_cache", tmp_path / "cache")
+    diff = {e: f"s3://b/e{e}/zogy_diffimage_masked.fits.gz" for e in (1, 2)}
+    images = [WindowImage(pid=100 + e, rid=200 + e, expid=e, sca=8, fid=8, band="W146",
+                          mjdobs=MJD[1] + e, corners=corners(), diff=diff[e],
+                          diff_psf=_beside_url(diff[e], "diffpsf.fits"),
+                          diff_uncert=_beside_url(diff[e], "zogy_diffimage_uncert_masked.fits"),
+                          sci=_beside_url(diff[e], "bkg_subbed_science_image.fits"),
+                          sci_psf=_beside_url(diff[e], "diffpsf.fits")) for e in (1, 2)]
+    ra, dec = (float(v[0]) for v in wcs().all_pix2world([50.0], [50.0], 1))
+    steps.reset()
+    with steps.step("forced"):
+        rows, measured = measure_forced(images, [fp.Position(7, ra, dec)], {}, 61000.0)
+    got = steps.metrics()
+    steps.reset()
+    assert measured == 2 and got["forced_images"] == 2
+    parts = ("forced_read_diff_s", "forced_read_uncert_s", "forced_read_science_s", "forced_read_psf_s",
+             "forced_convert_diff_s", "forced_convert_uncert_s", "forced_convert_science_s", "forced_mask_s",
+             "forced_wcs_s", "forced_project_s", "forced_error_science_s", "forced_psf_s", "forced_fit_s",
+             "forced_remove_s", "forced_fetch_wait_s", "forced_fetch_download_s", "forced_fetch_gunzip_s",
+             "forced_elapsed_s", "step_forced_s", "step_s3_read_s")
+    assert all(got[name] >= 0 for name in parts), sorted(set(parts) - set(got))
+    own = ("forced_read_diff_s", "forced_read_uncert_s", "forced_read_science_s", "forced_convert_diff_s",
+           "forced_convert_uncert_s", "forced_convert_science_s", "forced_mask_s", "forced_wcs_s",
+           "forced_project_s", "forced_error_science_s", "forced_psf_s", "forced_fit_s", "forced_remove_s",
+           "forced_fetch_wait_s")
+    assert sum(got[name] for name in own) <= got["forced_elapsed_s"] + 0.01
+    assert got["step_forced_s"] + got["step_s3_read_s"] == pytest.approx(got["forced_elapsed_s"], abs=0.05)
 
 
 def test_an_image_whose_pairs_are_all_reused_is_never_fetched(tmp_path, monkeypatch):
@@ -1077,7 +1164,7 @@ def test_an_image_whose_pairs_are_all_reused_is_never_fetched(tmp_path, monkeypa
 
 def test_a_reused_pair_held_by_several_sets_takes_the_latest_processed_copy_in_any_row_order():
     """Copies of one forced_id differ in their set's job and time_proc: the read keeps the copy
-    of the latest time_proc, then of the highest job, whatever order the child returns them in,
+    of the latest time_proc, then of the highest job, whatever order the table returns them in,
     and the kept row carries no job."""
     from itertools import permutations
 
@@ -1090,13 +1177,13 @@ def test_a_reused_pair_held_by_several_sets_takes_the_latest_processed_copy_in_a
 
     class Cursor:
         def __init__(self, rows):
-            self.calls, self.rows = 0, rows
+            self.rows = rows
 
         def execute(self, query, params):
-            self.calls += 1
+            pass
 
-        def fetchall(self):                      # the children present, then the sets read
-            return [{"c": "forced_7"}] if self.calls == 1 else []
+        def fetchall(self):                      # the sets read
+            return []
 
         def __iter__(self):
             return iter([dict(r) for r in self.rows])
@@ -1107,3 +1194,131 @@ def test_a_reused_pair_held_by_several_sets_takes_the_latest_processed_copy_in_a
         assert sorted(reuse) == [1, 2]
         assert reuse[1] == {k: v for k, v in row(1, 20, 61000.9).items() if k != "job"}, order
         assert reuse[2]["time_proc"] == 61000.1 and "job" not in reuse[2]
+
+
+class _NoReads:
+    def execute(self, *args, **kwargs):
+        raise AssertionError("the database was read")
+
+
+def test_forced_rows_kept_out_of_the_database_are_not_declared_nor_reused():
+    """Off, ``forced`` is declared as a file alone, so the publisher loads no row of it, and no stored
+    row is read for reuse; on (and absent, as in a body stored before the key), both happen. The
+    alerts' index and the catalog matches are files alone either way."""
+    off = {"forced_in_database": False}
+    def split(packet):
+        outputs = packet_outputs(packet)
+        return [o[0] for o in outputs if o[2:] == ()], [o[0] for o in outputs if o[2:] == (False,)]
+
+    assert split(off) == (["packets"], ["packet_index", "forced", "external"])
+    assert reuse_read(_NoReads(), off, [1], [7], [101], [11]) == ({}, {})
+    for on in ({"forced_in_database": True}, {}):
+        assert split(on) == (["packets", "forced"], ["packet_index", "external"])
+        with pytest.raises(AssertionError, match="read"):
+            reuse_read(_NoReads(), on, [1], [7], [101], [11])
+
+
+def test_the_forced_file_and_the_packets_history_do_not_depend_on_where_its_rows_are_kept(tmp_path):
+    for kept in (True, False):
+        (tmp_path / str(kept)).mkdir()
+        out, summary, records = build(tmp_path / str(kept), reuse_first_epoch=False,
+                                      settings={"forced_in_database": kept})
+        assert len(pq.read_table(out / "forced.parquet")) == summary["forced_rows"] == 4
+        assert summary["forced_in_database"] is kept
+        assert {sid: len(r["prvDiaForcedSources"]) for sid, r in records.items()} == {1: 2, 2: 2}
+
+
+def test_a_neighbour_is_read_under_the_name_its_difference_job_published():
+    """A difference job's manifest lists what it published: since round 4 the forced step's three
+    inputs and the science error meshes plain, every other image gzipped. Without that list (an
+    import) every neighbour follows the difference's own suffix."""
+    published = frozenset({"sfftdiffimage_masked.fits", "sfftdiffimage_uncert_masked.fits",
+                           "bkg_subbed_science_image.fits", fp.SCI_ERROR_BASENAME, "sfftdiffpsf.fits.gz",
+                           "awaicgen_output_mosaic_image_resampled_gainmatched.fits.gz"})
+    diff = "s3://b/p/diff/sfftdiffimage_masked.fits"
+    assert neighbour("bkg_subbed_science_image.fits", diff, published) == "bkg_subbed_science_image.fits"
+    assert neighbour(fp.SCI_ERROR_BASENAME, diff, published) == fp.SCI_ERROR_BASENAME
+    assert neighbour("sfftdiffpsf.fits", diff, published) == "sfftdiffpsf.fits.gz"
+    assert neighbour("awaicgen_output_mosaic_image_resampled_gainmatched.fits", diff, published).endswith(".gz")
+    assert neighbour("sfftdiffpsf.fits", diff) == "sfftdiffpsf.fits"              # an import's
+    assert neighbour("sfftdiffpsf.fits", diff + ".gz") == "sfftdiffpsf.fits.gz"   # before round 4, no list
+
+
+def _window_rows(tmp_path, monkeypatch, forms):
+    """``measure_forced`` on one image per form of the same pixels, two stars ten rows from its
+    edges: ``"gzipped"`` as published before round 4 (read whole, error from Background2D),
+    ``"plain"`` as since (read in part, error from its meshes file). Returns each form's measured
+    rows by form and the step's counts."""
+    from tests.unit.fakes3 import FakeS3
+    from rapidpipe.foundation import steps
+    from rapidpipe.products import storage
+    from rapidpipe.stages.packet import _beside_url
+
+    stars = [(30, 20, 400.0), (70, 85, 300.0)]   # bands 47 rows apart: two requests a file
+    tmp_path.mkdir()
+    s3 = FakeS3()
+    images = []
+    for e, form in enumerate(forms, 1):
+        folder = tmp_path / f"{form}{e}"
+        write_epoch(folder, stars, gzipped=form == "gzipped")
+        if form == "plain":
+            fp.write_error_meshes(folder / fp.SCI_ERROR_BASENAME,
+                                  fp.science_error_meshes(str(folder / fp.SCI_BASENAME)))
+        for path in folder.iterdir():
+            s3.seed("b", f"{folder.name}/{path.name}", path.read_bytes())
+        diff = f"s3://b/{folder.name}/zogy_diffimage_masked.fits" + (".gz" if form == "gzipped" else "")
+        images.append(WindowImage(
+            pid=100 + e, rid=200 + e, expid=e, sca=8, fid=8, band="W146", mjdobs=MJD[1] + e,
+            corners=corners(), diff=diff, diff_psf=_beside_url(diff, "diffpsf.fits"),
+            diff_uncert=_beside_url(diff, "zogy_diffimage_uncert_masked.fits"),
+            sci=_beside_url(diff, "bkg_subbed_science_image.fits"), sci_psf=_beside_url(diff, "diffpsf.fits"),
+            sci_error=_beside_url(diff, fp.SCI_ERROR_BASENAME) if form == "plain" else None))
+    monkeypatch.setattr(storage, "s3_client", lambda unsigned=False: s3)
+    monkeypatch.setattr(prefix, "_cache", tmp_path / "cache")
+    ra, dec = wcs().all_pix2world([x for x, _, _ in stars], [y for _, y, _ in stars], 1)
+    steps.reset()
+    with steps.step("forced"):
+        rows, measured = measure_forced(images, [fp.Position(7 + i, float(r), float(d))
+                                                 for i, (r, d) in enumerate(zip(ra, dec))], {}, 61000.0)
+    counts = steps.metrics()
+    steps.reset()
+    assert measured == 2 * len(forms)
+    by_form = {form: sorted((r for r in rows if r["rid"] == 200 + e), key=lambda r: r["aid"])
+               for e, form in enumerate(forms, 1)}
+    return by_form, counts
+
+
+MEASURED = ("aid", "x", "y", "psf_flux", "psf_fluxerr", "science_flux", "science_fluxerr", "flags")
+
+
+def test_a_plain_window_image_is_read_in_part_and_measures_what_the_gzipped_one_does(tmp_path, monkeypatch):
+    """Round 4: a window image published plain with its science error meshes is read in part (each
+    of its three inputs' header, then one request a band of rows about the positions) and its
+    science error comes from the meshes file, no whole-image Background2D; its measurements are the
+    gzipped image's, read whole, bit for bit; one window may mix both forms."""
+    alone, counts = _window_rows(tmp_path / "a", monkeypatch, ["plain"])
+    assert counts["forced_fetch_part_files"] == 3 and counts["forced_fetch_requests"] == 3 * (1 + 2)
+    assert counts["forced_fetch_part_rows"] < 3 * N
+    assert "forced_read_errmesh_s" in counts and "forced_error_background2d_s" not in counts
+    old, counts = _window_rows(tmp_path / "b", monkeypatch, ["gzipped"])
+    assert "forced_fetch_part_files" not in counts and "forced_error_background2d_s" in counts
+    mixed, _ = _window_rows(tmp_path / "c", monkeypatch, ["gzipped", "plain"])
+    pick = lambda rows: [tuple(r[k] for k in MEASURED) for r in rows]   # noqa: E731
+    assert pick(alone["plain"]) == pick(old["gzipped"]) == pick(mixed["plain"]) == pick(mixed["gzipped"])
+    assert all(np.isfinite(r["science_fluxerr"]) for r in alone["plain"])
+
+
+def test_a_file_that_is_not_a_plain_float32_image_is_read_whole(tmp_path, monkeypatch):
+    """A read in part takes the bytes of an unscaled float32 primary image; any other plain file
+    (here float64) is fetched whole, as before round 4."""
+    from tests.unit.fakes3 import FakeS3
+    from rapidpipe.stages.packet import _stage_part
+
+    s3 = FakeS3()
+    data = np.arange(N * N, dtype=np.float64).reshape(N, N)
+    path = tmp_path / "d.fits"
+    fits.PrimaryHDU(data, header=wcs().to_header()).writeto(path)
+    s3.seed("b", "d.fits", path.read_bytes())
+    ra, dec = wcs().all_pix2world([50.0], [50.0], 1)
+    got, fetched = _stage_part("s3://b/d.fits", [fp.Position(1, float(ra[0]), float(dec[0]))], s3)
+    assert isinstance(got, bytes) and got == path.read_bytes()

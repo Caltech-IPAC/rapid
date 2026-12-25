@@ -90,8 +90,17 @@ def outbox(tmp_path, monkeypatch):
     index = {7: _outbox(tmp_path, 7, [70, 71, 72]), 9: _outbox(tmp_path, 9, [90])}
     events = []
     monkeypatch.setattr(publish_kafka, "unpublished_sets",
-                        lambda conn, run: [7, 9] if run == 3 else [])
-    monkeypatch.setattr(publish_kafka, "settling_sets", lambda conn, run: [11] if run == 3 else [])
+                        lambda conn, run, where=None: [7, 9] if run == 3 else [])
+    monkeypatch.setattr(publish_kafka, "settling_sets", lambda conn, run, where=None: [11] if run == 3 else [])
+    # The record of sends is the database tests' (tests/db/test_send_once.py): here every image is
+    # nobody's, its run sends to the caller's topic, and a completed send is the stamp it writes.
+    monkeypatch.setattr(publish_kafka, "route", lambda conn, run, topic, copy=False: {
+        "topic": topic, "why": None, "label": None, "dataset": "D"})
+    monkeypatch.setattr(publish_kafka, "set_image", lambda conn, job: {"run": 3, "file_set": f"stem-{job}"})
+    monkeypatch.setattr(publish_kafka, "claim", lambda conn, job, where, file_set, sender, ended=(): ("send", job))
+    monkeypatch.setattr(publish_kafka, "give_up", lambda conn, where, file_set: None)
+    monkeypatch.setattr(publish_kafka, "complete", lambda conn, where, file_set, job, *coordinates, stamped: (
+        events.append(("stamp", job, *coordinates)) if stamped else None))
     monkeypatch.setattr(publish_kafka, "late_sets", lambda conn, run: 2 if run == 3 else 0)
     monkeypatch.setattr(publish_kafka, "set_index", lambda conn, job: index[job])
     monkeypatch.setattr(publish_kafka, "set_gate", lambda conn, job: None)
@@ -434,3 +443,20 @@ def test_a_set_with_an_earlier_submission_still_running_is_left_to_it(outbox, wi
     window({11: "b-11"}, submitted=("b-straggler", "b-11"))      # hedged: the straggler was terminated, not yet gone
     assert _sweep(outbox, Batch({"b-11": "SUCCEEDED", "b-straggler": "RUNNING"}))["waiting"] == [11]
     assert 11 in _sweep(outbox, Batch({"b-11": "SUCCEEDED", "b-straggler": "FAILED"}))["sets"]
+
+
+def test_an_environment_without_a_cluster_sends_nothing_and_makes_no_producer(monkeypatch):
+    """Its bootstrap servers are "none": a packet job ends at once, and ``publish`` is a usage error."""
+    def refuse(*args):
+        raise AssertionError("a producer was made")
+
+    monkeypatch.setattr(publish_kafka, "producer", refuse)
+    for name, value in zip(publish_kafka.ENVIRONMENT.values(), ("none", "alerts", "4194304")):
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(cli.foundation, "job_show", lambda conn, job: {"run": 1})
+    monkeypatch.setattr(cli.foundation, "run_show", lambda conn, run: {"settings": {"kafka": {}}})
+    monkeypatch.setattr(publish_kafka, "route", lambda conn, run, topic: {"topic": topic, "why": None})
+    assert cli._send_own_set(lambda: contextlib.nullcontext(None), 7) == {"no_cluster": True}
+    with pytest.raises(cli.CommandExit) as stopped:
+        cli._publish(types.SimpleNamespace(settings=cli._SHIPPED_SETTINGS, dataset=None, topic=None, run=1))
+    assert stopped.value.code == int(ExitCode.USAGE)

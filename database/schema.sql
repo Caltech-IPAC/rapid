@@ -29,9 +29,17 @@
 --
 -- A set (a reference image, a source set, a packet set) is identified by its
 -- job: its child rows (refimimages, refimcatalogs, refimmeta, sources,
--- objects, memberships, packets, forced, external) carry the set's job and
+-- objects, memberships, packets, forced) carry the set's job and
 -- their own id, and their views join through the set's open binding on
 -- (product, job).
+-- No statement of the running pipeline makes a table. The tables that grow with
+-- the sky observed (sources, xsources, objects, memberships, xobjects,
+-- xmemberships, forced) are each divided by sky into a fixed number of pieces,
+-- made once, below: "The pieces of the divided tables".
+-- A row is here only if the pipeline or a named query (queries.sql) searches
+-- for it. The rest of what a job made and read is in its attempt's files,
+-- which its row leads to: jobs.manifest names the attempt's prefix and each
+-- output's file (rapidpipe.foundation.published).
 -- The object catalog has no binding of its own (plan amendment 2026-10-24):
 -- a difference job's founded objects and memberships ride on its source
 -- set's binding.
@@ -190,6 +198,7 @@ CREATE TABLE jobs (
     kafka_last_offset bigint,
     batch_job_id text,                               -- the Batch job of its latest submission; null for a local job
     attempts jsonb DEFAULT '{}'::jsonb NOT NULL,     -- one entry per Batch submission, keyed by Batch job id (rapidpipe.foundation.attempts)
+    cells integer[] DEFAULT '{}' NOT NULL,           -- the sky cells of its rows in the divided tables, written by the publisher with them: where to read a job's rows
     CHECK ((state = 'published') = (published_attempt IS NOT NULL))
 );
 
@@ -238,12 +247,13 @@ CREATE INDEX official_opened_group_idx ON official (opened_group);
 CREATE INDEX official_closed_group_idx ON official (closed_group);
 
 -- A job's inputs, chosen at launch, or recorded at its read by the publisher
--- from the manifest's `reads` (a difference job's object catalogs: one
--- `objects` or `xobjects` row per founding job whose objects it read, keyed
--- by the dataset alone, whatever fields it read them in, rapid_docs
--- decision-catalog-reads-by-job; rows recorded before it hold one per field
--- and founding job, keyed by dataset and field; a packet job's members and
--- forced window):
+-- from the manifest's `reads`. Of those reads only the ones no other row gives
+-- are kept (rapidpipe.foundation.publish.recorded_reads): a packet job's window
+-- images (diffimages), the source sets it read that are not of one of those
+-- images (sources), their science PSFs (psfs) and the packet sets whose forced
+-- rows it reused (packets). The complete list is the `reads` of the attempt's
+-- manifest.json, under the prefix the job's row names. The founding jobs of the
+-- objects a difference matched are its xmemberships' object_job.
 --   input     a set the job reads (product, key, source_job)
 --   expects   per output key, the open binding the job expects to replace
 --             (binding), or none (binding null)
@@ -550,14 +560,12 @@ CREATE INDEX psfs_job_idx ON psfs (job);
 
 -- One source set per (dataset, expid, sca, fid) and job; a source is
 -- (source set job, sid). The columns the alert provider's Source reads.
--- Split as dev's sources are, by observation date and SCA: the rows live in
--- child tables that inherit this one, one per UT day of mjdobs and SCA,
--- sources_<yyyymmdd>_<sca>, made by create_catalog_child (below) when a set
--- first needs it and loaded by COPY (rapidpipe.foundation.publish). The parent
--- holds no rows: sources_holds_no_rows, which its children do not inherit.
+-- Divided by sky, as every table with a `cell` is ("The pieces of the divided
+-- tables", below).
 CREATE TABLE sources (
-    job bigint NOT NULL REFERENCES jobs (id),        -- the source set's job
+    job bigint NOT NULL,                             -- the source set's job
     sid bigint NOT NULL,                             -- the source's id within its set
+    cell integer NOT NULL,                           -- the field's sky cell
     dataset text NOT NULL,
     expid integer NOT NULL,
     sca smallint NOT NULL,
@@ -592,58 +600,42 @@ CREATE TABLE sources (
     nbad smallint,                                   -- unmeasurable (stamp off the image) and on rows made before them
     rb real,                                         -- dev's RuBR-AT score (rapidpipe.science.difference.realbogus), SFFT
     rblabel smallint,                                -- only; label 1 real, 0 bogus, -1 not scored; null: not computed
-    UNIQUE (job, sid)
-);
+    UNIQUE (job, sid, cell)
+) PARTITION BY HASH (cell);
 
-ALTER TABLE sources ADD CONSTRAINT sources_holds_no_rows CHECK (false) NO INHERIT;
-
--- A source set's SExtractor sources: dev's xsources, every source of the SFFT
--- difference image's positive and negative SExtractor catalogs that passes
--- dev's loader cuts, with the extra columns dev computes on them (rapidpipe.
--- science.difference.xsources). Written by the difference job beside its
--- sources, a child of its source set: an xsource is (source set job, xsid), and
--- it is official when its set is (xsources_official). Split as sources is, into
--- child tables that inherit this one, xsources_<yyyymmdd>_<sca>, loaded by COPY;
--- the parent holds no rows.
+-- A source set's SExtractor sources that can trigger an alert or be matched
+-- to an object: of dev's xsources (rapidpipe.science.difference.xsources), the
+-- rows whose SExtractor flags equal the run's [associate] xsource_flags, with
+-- the columns the packet stage, the matching and the sky search read
+-- (rapidpipe.science.difference.xsources.DATABASE_COLUMNS). Every row of the
+-- set with every column is its job's xsources.parquet, numbered by the same
+-- xsid. Written by the difference job beside its sources, a child of its
+-- source set: an xsource is (source set job, xsid), and it is official when
+-- its set is (xsources_official). Divided by the sky cell of its own field.
 CREATE TABLE xsources (
-    job bigint NOT NULL REFERENCES jobs (id),        -- the source set's job
+    job bigint NOT NULL,                             -- the source set's job
     xsid bigint NOT NULL,                            -- the xsource's id within its set
+    cell integer NOT NULL,                           -- the field's sky cell
     dataset text NOT NULL,
     expid integer NOT NULL,
     sca smallint NOT NULL,
     fid smallint NOT NULL,
     pid integer NOT NULL,                            -- the difference-image row it was found on
-    num integer NOT NULL,                            -- NUMBER in its SExtractor catalog (one per sign)
     isdiffpos boolean DEFAULT true NOT NULL,         -- t: the positive catalog, f: the negative
     ra double precision NOT NULL,                    -- ALPHAWIN_J2000
     dec double precision NOT NULL,                   -- DELTAWIN_J2000
     x real NOT NULL,                                 -- XWIN_IMAGE (one-based)
     y real NOT NULL,                                 -- YWIN_IMAGE (one-based)
-    fluxap real NOT NULL,                            -- FLUX_APER, FLUX_APER_1 ... FLUX_APER_5
-    fluxap1 real NOT NULL,
-    fluxap2 real NOT NULL,
-    fluxap3 real NOT NULL,
-    fluxap4 real NOT NULL,
-    fluxap5 real NOT NULL,
-    fluxerrap real NOT NULL,                         -- FLUXERR_APER, FLUXERR_APER_1 ... FLUXERR_APER_5
-    fluxerrap1 real NOT NULL,
-    fluxerrap2 real NOT NULL,
-    fluxerrap3 real NOT NULL,
-    fluxerrap4 real NOT NULL,
-    fluxerrap5 real NOT NULL,
+    fluxap1 real NOT NULL,                           -- FLUX_APER_1, 3 px
+    fluxerrap1 real NOT NULL,                        -- FLUXERR_APER_1
     awinimage real NOT NULL,                         -- AWIN_IMAGE
     bwinimage real NOT NULL,                         -- BWIN_IMAGE
-    fwhmimage real NOT NULL,                         -- FWHM_IMAGE
-    classstar real NOT NULL,                         -- CLASS_STAR
     flags smallint NOT NULL,                         -- SExtractor's FLAGS
     field integer NOT NULL,
     hp6 integer NOT NULL,
     hp9 integer NOT NULL,
     mjdobs double precision NOT NULL,
     rb real,                                         -- dev's extra columns; null: not computed
-    nneg smallint,
-    nbad smallint,
-    sumrat real,
     sharpness real,
     roundness1 real,
     roundness2 real,
@@ -654,21 +646,16 @@ CREATE TABLE xsources (
     flagsfit smallint,
     cfit real,
     rblabel smallint,
-    errx2win real,                                   -- ERRX2WIN_IMAGE, pixel^2; null: published before the column
+    errx2win real,                                   -- ERRX2WIN_IMAGE, pixel^2
     erry2win real,                                   -- ERRY2WIN_IMAGE
-    errxywin real,                                   -- ERRXYWIN_IMAGE
     errawinworld real,                               -- ERRAWIN_WORLD, deg
     errbwinworld real,                               -- ERRBWIN_WORLD, deg
     errthetawinworld real,                           -- ERRTHETAWIN_WORLD, deg from the RA axis
-    x2win real,                                      -- X2WIN_IMAGE, pixel^2; null: published before the column
+    x2win real,                                      -- X2WIN_IMAGE, pixel^2
     y2win real,                                      -- Y2WIN_IMAGE
     xywin real,                                      -- XYWIN_IMAGE
-    xfit real,                                       -- the PSF fit's x_fit (zero-based); null: not fitted
-    yfit real,                                       -- the PSF fit's y_fit (zero-based)
-    UNIQUE (job, xsid)
-);
-
-ALTER TABLE xsources ADD CONSTRAINT xsources_holds_no_rows CHECK (false) NO INHERIT;
+    UNIQUE (job, xsid, cell)
+) PARTITION BY HASH (cell);
 
 -- The object catalog, per run and field, append-only (plan amendment
 -- 2026-10-24): an object is founded by the difference job whose unmatched
@@ -678,25 +665,22 @@ ALTER TABLE xsources ADD CONSTRAINT xsources_holds_no_rows CHECK (false) NO INHE
 -- names no survey: surveys overlap, and its members may come from more than
 -- one (objects-without-survey); its run records the survey it was run for.
 --
--- objects, memberships, packets and forced keep their rows in child tables
--- that inherit them, one per field, <parent>_<field>, as dev's astroobjects
--- and merges are split by field; each row is filed under its object's field,
--- so an object's row, memberships, forced photometry and packet rows share
--- one field's children. The parents hold no rows (create_field_child below).
+-- Each row of objects, memberships and forced is filed under its object's field
+-- and that field's sky cell, so an object's row, memberships and forced
+-- photometry are in the same numbered piece of their tables.
 CREATE TABLE objects (
-    job bigint NOT NULL REFERENCES jobs (id),        -- the difference job that founded it
+    job bigint NOT NULL,                             -- the difference job that founded it
     aid bigint NOT NULL,
     dataset text NOT NULL,
     field integer NOT NULL,
+    cell integer NOT NULL,                           -- the object's field's sky cell
     ra0 double precision NOT NULL,                   -- founding position, the origin of its members' offsets
     dec0 double precision NOT NULL,
-    UNIQUE (dataset, field, aid, job)
-);
+    UNIQUE (dataset, field, aid, job, cell)
+) PARTITION BY HASH (cell);
 
 CREATE INDEX objects_job_idx ON objects (job, aid);
-CREATE INDEX objects_field_idx ON objects (dataset, field);
-
-ALTER TABLE objects ADD CONSTRAINT objects_holds_no_rows CHECK (false) NO INHERIT;
+CREATE INDEX objects_field_idx ON objects (dataset, field, job);
 
 -- A difference job's memberships: each of its sources (source_job, sid) in
 -- each object (object_job, aid) it matched, with the source's share of the
@@ -704,99 +688,94 @@ ALTER TABLE objects ADD CONSTRAINT objects_holds_no_rows CHECK (false) NO INHERI
 -- (degrees, RA wrapped into [-180, 180)) and its fluxfit
 -- (rapidpipe.science.statistics.sums). source_job is the job itself.
 CREATE TABLE memberships (
-    job bigint NOT NULL REFERENCES jobs (id),        -- the difference job
-    object_job bigint NOT NULL REFERENCES jobs (id), -- the object's founding job
+    job bigint NOT NULL,                             -- the difference job
+    object_job bigint NOT NULL,                      -- the object's founding job
     aid bigint NOT NULL,
     field integer NOT NULL,                          -- the object's field
-    source_job bigint NOT NULL REFERENCES jobs (id), -- the source set's job
+    cell integer NOT NULL,                           -- the object's field's sky cell
+    source_job bigint NOT NULL,                      -- the source set's job
     sid bigint NOT NULL,
     dra double precision NOT NULL,
     ddec double precision NOT NULL,
     flux double precision NOT NULL,
-    UNIQUE (job, object_job, aid, source_job, sid)
-);
+    UNIQUE (job, object_job, aid, source_job, sid, cell)
+) PARTITION BY HASH (cell);
 
 CREATE INDEX memberships_source_idx ON memberships (source_job, sid);
 CREATE INDEX memberships_object_idx ON memberships (object_job, aid);
-
-ALTER TABLE memberships ADD CONSTRAINT memberships_holds_no_rows CHECK (false) NO INHERIT;
 
 -- The xsources' object catalog, dev's XAstroObjects (crossMatchXSources.py):
 -- objects and memberships as above, of the xsources of the SFFT difference
 -- image (both signs) instead of the sources. An xobject is founded by the
 -- difference job whose unmatched xsource it was, with that xsource's
 -- position, its aperture flux (flux0, dev's) and its field; the publisher
--- reconciles it as it does an object. Split by field like objects.
+-- reconciles it as it does an object. Divided as objects is.
 CREATE TABLE xobjects (
-    job bigint NOT NULL REFERENCES jobs (id),        -- the difference job that founded it
+    job bigint NOT NULL,                             -- the difference job that founded it
     xaid bigint NOT NULL,
     dataset text NOT NULL,
     field integer NOT NULL,
+    cell integer NOT NULL,                           -- the object's field's sky cell
     ra0 double precision NOT NULL,                   -- founding position, the origin of its members' offsets
     dec0 double precision NOT NULL,
     flux0 real NOT NULL,                             -- the founding xsource's fluxap
-    UNIQUE (dataset, field, xaid, job)
-);
+    UNIQUE (dataset, field, xaid, job, cell)
+) PARTITION BY HASH (cell);
 
 CREATE INDEX xobjects_job_idx ON xobjects (job, xaid);
-CREATE INDEX xobjects_field_idx ON xobjects (dataset, field);
-
-ALTER TABLE xobjects ADD CONSTRAINT xobjects_holds_no_rows CHECK (false) NO INHERIT;
+CREATE INDEX xobjects_field_idx ON xobjects (dataset, field, job);
 
 -- A difference job's xmemberships, dev's XMerges: each of its xsources
 -- (source_job, xsid) in each xobject (object_job, xaid) it matched, with the
 -- xsource's offsets from the xobject's founding position (degrees, RA wrapped
 -- into [-180, 180)) and its fluxap, the xobject's sufficient sums.
 CREATE TABLE xmemberships (
-    job bigint NOT NULL REFERENCES jobs (id),        -- the difference job
-    object_job bigint NOT NULL REFERENCES jobs (id), -- the xobject's founding job
+    job bigint NOT NULL,                             -- the difference job
+    object_job bigint NOT NULL,                      -- the xobject's founding job
     xaid bigint NOT NULL,
     field integer NOT NULL,                          -- the xobject's field
-    source_job bigint NOT NULL REFERENCES jobs (id), -- the source set's job, whose xsources these are
+    cell integer NOT NULL,                           -- the object's field's sky cell
+    source_job bigint NOT NULL,                      -- the source set's job, whose xsources these are
     xsid bigint NOT NULL,
     dra double precision NOT NULL,
     ddec double precision NOT NULL,
     flux double precision NOT NULL,
-    UNIQUE (job, object_job, xaid, source_job, xsid)
-);
+    UNIQUE (job, object_job, xaid, source_job, xsid, cell)
+) PARTITION BY HASH (cell);
 
 CREATE INDEX xmemberships_source_idx ON xmemberships (source_job, xsid);
 CREATE INDEX xmemberships_object_idx ON xmemberships (object_job, xaid);
 
-ALTER TABLE xmemberships ADD CONSTRAINT xmemberships_holds_no_rows CHECK (false) NO INHERIT;
-
--- The packet index: one row per (packet set, source); the Avro bytes are at
--- (filename, byte_offset, byte_length).
+-- A packet set: one row, its alerts' Avro file, the index of that file and
+-- their count. The index file (packets.parquet) has one row per alert: its
+-- trigger and object, and the offset and length of its record in the Avro
+-- file. Which alerts carried an object is answered from the rows here by
+-- set_alerts, below. A set of no alerts has its row, with npackets 0.
 CREATE TABLE packets (
-    job bigint NOT NULL REFERENCES jobs (id),        -- the packet set's job
+    job bigint PRIMARY KEY REFERENCES jobs (id),     -- the packet set's job
     dataset text NOT NULL,                           -- packet set key
     expid integer NOT NULL,
     sca smallint NOT NULL,
     fid smallint NOT NULL,
-    object_job bigint NOT NULL REFERENCES jobs (id), -- the object's founding job (an associate job's set before 2026-10-24)
-    aid bigint NOT NULL,
-    field integer NOT NULL,                          -- the object's field
-    source_job bigint NOT NULL REFERENCES jobs (id), -- the source set
-    sid bigint NOT NULL,
-    trigger_mjd double precision NOT NULL,           -- the packet's midpointMjd: the trigger's exposure start plus half its exposure time (2026-11-16)
+    source_job bigint NOT NULL REFERENCES jobs (id), -- the source set its triggers are of
+    trigger_mjd double precision NOT NULL,           -- its alerts' midpointMjd: the trigger's exposure start plus half its exposure time (2026-11-16)
     band character varying(16) NOT NULL,
     schema_version text NOT NULL,
-    filename text NOT NULL,
-    byte_offset bigint NOT NULL,
-    byte_length bigint NOT NULL,
-    UNIQUE (job, source_job, sid)
+    npackets integer NOT NULL,                       -- its alerts: the records of the Avro file, the rows of the index
+    filename text NOT NULL,                          -- the Avro file
+    index_filename text NOT NULL                     -- the index of it
 );
 
-CREATE INDEX packets_object_idx ON packets (object_job, aid);
-
-ALTER TABLE packets ADD CONSTRAINT packets_holds_no_rows CHECK (false) NO INHERIT;
+CREATE INDEX packets_key_idx ON packets (dataset, expid, sca, fid);
+CREATE INDEX packets_source_job_idx ON packets (source_job);
 
 -- Forced photometry rows of a packet set (dev's FORCED_TABLE_DTYPE).
 CREATE TABLE forced (
-    job bigint NOT NULL REFERENCES jobs (id),        -- the packet set's job
+    job bigint NOT NULL,                             -- the packet set's job
     forced_id bigint NOT NULL,                       -- hash of image, object and position
     aid bigint NOT NULL,
     field integer NOT NULL,                          -- the object's field
+    cell integer NOT NULL,                           -- the object's field's sky cell
     rid integer NOT NULL,                            -- the L2 row measured
     pid integer NOT NULL,                            -- the difference-image row measured
     expid integer NOT NULL,
@@ -815,30 +794,13 @@ CREATE TABLE forced (
     flags integer NOT NULL,
     time_proc double precision NOT NULL,
     mjdmid double precision,                         -- its image's l2files.mjdmid; null: measured before the column
-    UNIQUE (job, forced_id)
-);
+    UNIQUE (job, forced_id, cell)
+) PARTITION BY HASH (cell);
 
 -- The packet stage's reuse read probes each object's rows on its window's
 -- images: aid is a position hash, so every run and dataset of the same sky
 -- has rows of the object here, and pid keeps the probe off their heap pages.
 CREATE INDEX forced_aid_pid_idx ON forced (aid, pid);
-
-ALTER TABLE forced ADD CONSTRAINT forced_holds_no_rows CHECK (false) NO INHERIT;
-
--- The fields each job's rows of the field-split tables were filed under,
--- written by the publisher with the rows, so a reader finds a job's children
--- without reading a parent.
-CREATE TABLE job_fields (
-    job bigint NOT NULL REFERENCES jobs (id),
-    parent text NOT NULL CHECK (parent IN ('objects', 'memberships', 'packets', 'forced',
-                                           'xobjects', 'xmemberships')),
-    field integer NOT NULL,
-    PRIMARY KEY (job, parent, field)
-);
-
--- The jobs that filed rows of a table under a field, for the publisher's
--- reconcile read (field_unseen_rows below): the primary key leads with the job.
-CREATE INDEX job_fields_field_idx ON job_fields (parent, field, job);
 
 -- Reference catalogs as products: Gaia, NED, NED-LVS, solar-system predictions.
 CREATE TABLE catalogs (
@@ -850,366 +812,251 @@ CREATE TABLE catalogs (
     UNIQUE (dataset, name, version, job)
 );
 
--- Catalog match rows of a packet set (Gaia, NED, NED-LVS), each naming the catalog job
--- matched against; catid is Gaia's source_id or NED's preferred name.
-CREATE TABLE external (
-    job bigint NOT NULL REFERENCES jobs (id),        -- the packet set's job
-    source_job bigint NOT NULL REFERENCES jobs (id),
-    sid bigint NOT NULL,
-    catalog_job bigint NOT NULL REFERENCES jobs (id),
-    catid text NOT NULL,                             -- the catalog's own source id
-    ra double precision NOT NULL,
-    dec double precision NOT NULL,
-    sep double precision NOT NULL,
-    pa double precision NOT NULL,
-    UNIQUE (job, source_job, sid, catalog_job, catid)
+-- The VPO's record of arrivals (rapidpipe.vpo.arrivals): one row per delivered
+-- L2 version the catalogue lists, keyed by file set and the SOC's file date of
+-- the row that started the delivery, with its kept copy and its mark, process
+-- or hold, set by a named, dated rule of rapidpipe/settings/vpo-arrivals.toml.
+-- Written by the duty arrivals alone; a pass updates only catalogue_rows,
+-- kept_url and the mark's four columns of a recorded row.
+CREATE TABLE arrivals (
+    file_set text NOT NULL,                          -- the catalogue's fileSetName, a job scope's file
+    delivered timestamp NOT NULL,                    -- the SOC's file date (UTC) of the row that started it
+    catalogue_rows smallint NOT NULL,                -- catalogue rows that are this delivery
+    program integer,
+    filter text,
+    detector smallint,
+    exposure_type text,
+    exposure_start timestamp,                        -- UTC
+    first_seen timestamp with time zone NOT NULL,    -- RAPID's first sight; the first poll's time when baseline
+    baseline boolean NOT NULL,                       -- seen in the catalogue's first poll: no receipt time known
+    kept_url text,                                   -- the fetch duty's kept copy, or null
+    mark text NOT NULL CHECK (mark IN ('process', 'hold')),
+    rule text NOT NULL,                              -- the rule that set the mark
+    rule_date date NOT NULL,                         -- that rule's own date
+    marked_at timestamp with time zone NOT NULL,     -- when the mark was last set
+    approved_for text[] DEFAULT '{}' NOT NULL,       -- version labels a person approved it for
+    recorded_at timestamp with time zone DEFAULT now() NOT NULL,
+    PRIMARY KEY (file_set, delivered)
+);
+
+CREATE INDEX arrivals_mark_idx ON arrivals (mark, rule);
+CREATE INDEX arrivals_program_filter_idx ON arrivals (program, filter);
+CREATE INDEX arrivals_exposure_start_idx ON arrivals (exposure_start);
+
+-- Versions of the processing: a label, a person's name for one version, and
+-- the one run that makes its products (the run pins revision and settings).
+-- current_since set and retired_at null is the current marker; both null is
+-- the candidate; at most one of each. The duty products makes the first
+-- current label on an empty record (rapidpipe.vpo.products); people make the
+-- rest. A label binds the image (image_digest, and job_definition, the Batch
+-- revision every job of the label runs on), the settings (its run's body and
+-- revision) and the calibration inputs its jobs read, named in its run's
+-- settings when the label was made (calibration: the readable copy, the
+-- pixel-area index, the PSF sets and the catalogue copies). topic
+-- is the Kafka topic its run's packet sets are sent to, null for none: a
+-- candidate and a first label have none, and a person names one when the
+-- marker moves (rapidpipe vpo current LABEL --topic). store is the working
+-- store its products are in, under <label>/, chosen when it is made; null
+-- only on a label made before 2026-12-24.
+CREATE TABLE processing_versions (
+    label text PRIMARY KEY,
+    run bigint NOT NULL UNIQUE REFERENCES runs (id),
+    made_at timestamp with time zone DEFAULT now() NOT NULL,
+    made_by text NOT NULL,
+    why text NOT NULL,
+    current_since timestamp with time zone,
+    retired_at timestamp with time zone,
+    job_definition text,                             -- name:revision
+    image_digest text,                               -- sha256:...
+    calibration jsonb,
+    topic text,                                      -- where its alerts go; null: nowhere
+    store text CHECK (store IN ('flight-kept', 'flight-expiring', 'other-kept', 'other-expiring'))
+);
+
+CREATE UNIQUE INDEX processing_versions_one_current ON processing_versions ((true))
+    WHERE current_since IS NOT NULL AND retired_at IS NULL;
+CREATE UNIQUE INDEX processing_versions_one_candidate ON processing_versions ((true))
+    WHERE current_since IS NULL AND retired_at IS NULL;
+
+-- What the duty products admitted at a label (rapidpipe.vpo.products): one row
+-- per arrival and label, with when it was admitted and its image's state as
+-- the duty's last pass found it (admitted, waiting on a reference, working,
+-- finished, failed) with the reason, and when its products were finished (its
+-- packet job's end). First sight is the arrival's first_seen, so the time from
+-- first sight to finished products is a join. Written by the duty alone. No
+-- foreign key, as arrivals has none: the record is the VPO's, beside the runs,
+-- and scripts/delete_dataset.py reads only tables a key joins to a run.
+CREATE TABLE admissions (
+    label text NOT NULL,                             -- a processing_versions label
+    file_set text NOT NULL,
+    delivered timestamp NOT NULL,
+    admitted_at timestamp with time zone NOT NULL,
+    state text NOT NULL CHECK (state IN ('admitted', 'waiting', 'working', 'finished', 'failed')),
+    reason text,
+    finished_at timestamp with time zone,
+    changed_at timestamp with time zone NOT NULL,
+    PRIMARY KEY (label, file_set, delivered)        -- (file_set, delivered) is an arrivals row's key
+);
+
+CREATE INDEX admissions_state_idx ON admissions (label, state);
+
+-- What the catalogue duty has seen delivered (rapidpipe.vpo.catalogue): one row
+-- per version of an exposure and detector that has L2, keyed as MAST's search
+-- lists it, with the columns a fetch selection or an arrivals rule reads. A
+-- pass inserts the versions it has not seen and changes no row. The whole
+-- search row, and every row without L2, stays in the duties' store.
+CREATE TABLE catalogue_l2 (
+    file_set text NOT NULL,                          -- the search's fileSetName
+    filedate timestamp NOT NULL,                     -- UTC, of whichever file of the set the row stands for
+    product_level text NOT NULL,                     -- the levels the row lists, 2 among them
+    first_seen timestamp,                            -- UTC, the poll that first listed it; null: the baseline
+    program integer,
+    pass integer,
+    optical_element text,
+    detector text,
+    exposure_type text,
+    exposure_start_time timestamp,                   -- UTC
+    calibration_software_version text,               -- the SOC's software that made this version
+    crds_context text,                               -- and the CRDS context it used
+    PRIMARY KEY (file_set, filedate, product_level)
+);
+
+-- The fetch duty's record (rapidpipe.vpo.fetch): one row per catalogue version
+-- a selection took and a pass tried, kept, missing at source or failed, with
+-- its kept copy's key and the source's identity. product_level is '' for
+-- bytes no catalogue row ties to, kept under their own date. Written by the
+-- duty fetch alone, a row as each version ends. No foreign key: RAPID's kept
+-- copy is temporary, and this table goes with it.
+CREATE TABLE fetches (
+    file_set text NOT NULL,
+    filedate timestamp NOT NULL,
+    product_level text NOT NULL,
+    selections text,                                 -- the selections that took it
+    state text NOT NULL CHECK (state IN ('kept', 'missing', 'failed')),
+    reason text,
+    attempts integer,
+    first_tried timestamp with time zone,
+    last_tried timestamp with time zone,
+    key text,                                        -- the kept copy, under the kept copies' root
+    bytes bigint,
+    sha256 text,
+    confirmed boolean,
+    source_bucket text,
+    source_key text,
+    source_bytes bigint,
+    source_etag text,
+    source_md5 text,
+    source_stamp text,                               -- the source object's own stamp, as it gives it
+    source_file_date text,                           -- the file's own meta.file_date, as read
+    fetched_at timestamp with time zone,
+    kept_at timestamp with time zone,
+    download_s real,
+    upload_s real,
+    PRIMARY KEY (file_set, filedate, product_level)
+);
+
+-- The record of alerts sent (rapidpipe.foundation.publish_kafka): one row per
+-- image and topic, so an image's alerts go to a topic once, whichever version
+-- of the processing makes them. The image is its L2 file set, the stem its
+-- intake read (arrivals.file_set). dataset is '' for a packet set of a version
+-- label's run, so every label shares one record of an image; a run with no
+-- label is a test in a dataset of its own, and its images are that dataset's
+-- alone. A sender inserts the row before it sends (the claim: claimed_at, and
+-- sender, the packet job's own container, a sweep or a copy) and completes it
+-- on the brokers' acknowledgements (sent_at, with the partition and the first
+-- and last offsets they gave); a row with sent_at null is a send in flight or
+-- one cut off, which a sweep finishes. Rows are never deleted. No foreign
+-- key: what was sent stays sent when its dataset is deleted.
+CREATE TABLE alert_sends (
+    dataset text DEFAULT '' NOT NULL,                -- '' for a version label's set, else the set's dataset
+    file_set text NOT NULL,
+    topic text NOT NULL,
+    job bigint NOT NULL,                             -- the packet set sent
+    label text,                                      -- the set's version label, when its run has one
+    sender text NOT NULL CHECK (sender IN ('job', 'sweep', 'copy')),
+    claimed_at timestamp with time zone DEFAULT now() NOT NULL,
+    sent_at timestamp with time zone,                -- null: claimed, not known sent
+    kafka_partition integer,
+    kafka_first_offset bigint,
+    kafka_last_offset bigint,
+    PRIMARY KEY (dataset, file_set, topic)
 );
 
 --------------------------------------------------------------------------------
--- Child tables of the catalog tables: one per UT observation date and SCA
+-- The pieces of the divided tables: a fixed number each, made here and never again
 --------------------------------------------------------------------------------
 
--- The child of `parent` that holds rows at `mjdobs` on `sca`, made if it does
--- not exist, as dev's loaders make theirs: a table LIKE the parent with its
--- defaults and its unique index, then INHERIT, which locks the
--- parent SHARE UPDATE EXCLUSIVE (loads and reads go on). Its CHECK holds it
--- to [floor(mjdobs), floor(mjdobs) + 1) and the SCA, so a query on a date or
--- an SCA skips the other children. MJD days begin at 0h UT, so the name's date
--- is the UT observation date. No foreign key to jobs, as dev's children have
--- none: adding one would lock jobs against every publish in flight; the
--- publisher sets job from the job row it holds. An advisory lock per child
--- makes two callers agree. SECURITY DEFINER: the pipeline's role holds table
--- grants only, so the schema's owner makes the tables, and EXECUTE is granted
--- to that role alone (docs/foundation-smdc-step.md).
--- The name of the child of `parent` holding rows at `mjdobs` on `sca`:
--- <parent>_<yyyymmdd>_<sca>, the UT date of mjdobs (MJD days begin at 0h UT).
-CREATE FUNCTION catalog_child_name(parent text, mjdobs double precision, sca integer)
-RETURNS text
-LANGUAGE sql IMMUTABLE AS $$
-    SELECT parent || '_' || to_char(date '1858-11-17' + floor(mjdobs)::integer, 'YYYYMMDD') || '_' || sca
-$$;
-
-CREATE FUNCTION create_catalog_child(parent text, mjdobs double precision, sca integer)
-RETURNS text
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+-- A row's sky cell is the level-8 HEALPix cell (NESTED, 13.7 arcminutes across,
+-- about two detectors) that holds the centre of its field, so a field is in one
+-- cell (rapidpipe.products.spatial.sky_cell); the publisher sets it from the
+-- row's field. A table's rows are divided by hash of the cell. A read that names
+-- its cells as values, `cell = ANY('{...}'::integer[])`, opens only their pieces,
+-- which is how every stage reads; a detector's fields and their neighbours are in
+-- a few cells. A query by hand that names no cell is still right: it looks in
+-- every piece's index, a fixed cost. A job's rows are in the cells jobs.cells
+-- names.
+--
+-- The number of pieces is the one value below. 64: the Kepler rehearsal's one
+-- small region is 12 cells, the largest holding 18 % of the detections, and a
+-- wide survey is tens of thousands, so 64 spreads both; ten billion detections
+-- at 300 bytes are then 47 GB a piece; and as a power of two it can be doubled
+-- later one piece at a time, each splitting into two.
+--
+-- The divided tables declare no foreign key: the database would check one per
+-- row loaded, under the publisher's locks, where the publisher sets `job` from
+-- the job row it holds and takes the other jobs from rows already published.
+DO $$
 DECLARE
-    day double precision := floor(mjdobs);
-    child text := catalog_child_name(parent, mjdobs, sca);
+    pieces constant integer := 64;
+    divided text;
 BEGIN
-    IF parent <> ALL (ARRAY['sources', 'xsources']) THEN
-        RAISE EXCEPTION 'create_catalog_child: % is not a catalog table with children', parent;
-    END IF;
-    IF to_regclass('public.' || quote_ident(child)) IS NOT NULL THEN
-        RETURN child;
-    END IF;
-    PERFORM pg_advisory_xact_lock(hashtext('create_catalog_child'), hashtext(child));
-    -- After the wait, a query of pg_class: its snapshot sees a child another
-    -- caller committed meanwhile, where to_regclass's cached lookup may not.
-    IF NOT EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                   WHERE n.nspname = 'public' AND c.relname = child) THEN
-        EXECUTE format('CREATE TABLE public.%I (LIKE public.%I INCLUDING DEFAULTS INCLUDING INDEXES,'
-                       ' CONSTRAINT %I CHECK (mjdobs >= %s AND mjdobs < %s AND sca = %s))',
-                       child, parent, child || '_date_sca', day, day + 1, sca);
-        EXECUTE format('ALTER TABLE public.%I INHERIT public.%I', child, parent);
-    END IF;
-    RETURN child;
-END
-$$;
-
-REVOKE EXECUTE ON FUNCTION create_catalog_child(text, double precision, integer) FROM PUBLIC;
-
--- Reading the children a task needs, never a parent: a query on sources or
--- xsources (or their _official views) visits every child, and they grow by up
--- to 18 a night. A source set's child is named by its difference image's L2
--- mjdobs and SCA (the job that wrote the set wrote the image), so finding it
--- reads no parent; null when the set has no child of `parent` (no such rows).
--- An image with no L2 row (an imported or synthetic one without its lineage)
--- falls back to its own jd, which the stages set to the same mjdobs + 2400000.5.
-CREATE FUNCTION source_set_child(parent text, job bigint)
-RETURNS text
-LANGUAGE sql STABLE AS $$
-    SELECT c.relname::text
-    FROM diffimages d
-    LEFT JOIN l2files l ON l.rid = d.rid
-    JOIN pg_class c
-        ON c.relname = catalog_child_name(parent, coalesce(l.mjdobs, d.jd - 2400000.5), d.sca)
-    JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'public'
-    WHERE d.job = source_set_child.job
-$$;
-
--- The rows of the source sets `jobs`, read from their children only:
--- FROM sources_of(ARRAY[...]) s where a query would read FROM sources s.
-CREATE FUNCTION sources_of(jobs bigint[])
-RETURNS SETOF sources
-LANGUAGE plpgsql STABLE AS $$
-DECLARE
-    child text;
-BEGIN
-    FOR child IN SELECT DISTINCT source_set_child('sources', j) FROM unnest(jobs) j LOOP
-        CONTINUE WHEN child IS NULL;
-        RETURN QUERY EXECUTE format('SELECT * FROM public.%I WHERE job = ANY($1)', child) USING jobs;
+    FOREACH divided IN ARRAY ARRAY['sources', 'xsources', 'objects', 'memberships',
+                                   'xobjects', 'xmemberships', 'forced'] LOOP
+        FOR piece IN 0 .. pieces - 1 LOOP
+            EXECUTE format('CREATE TABLE %I PARTITION OF %I FOR VALUES WITH (MODULUS %s, REMAINDER %s)',
+                           divided || '_' || to_char(piece, 'FM000'), divided, pieces, piece);
+        END LOOP;
     END LOOP;
 END
 $$;
 
--- The xsources of the source sets `jobs`, read from their children only.
-CREATE FUNCTION xsources_of(jobs bigint[])
-RETURNS SETOF xsources
-LANGUAGE plpgsql STABLE AS $$
-DECLARE
-    child text;
-BEGIN
-    FOR child IN SELECT DISTINCT source_set_child('xsources', j) FROM unnest(jobs) j LOOP
-        CONTINUE WHEN child IS NULL;
-        RETURN QUERY EXECUTE format('SELECT * FROM public.%I WHERE job = ANY($1)', child) USING jobs;
-    END LOOP;
-END
-$$;
-
--- The child tables of objects, memberships, packets, forced, xobjects and
--- xmemberships, one per field, made as the catalog children are: by the publisher, as the schema's
--- owner, LIKE the parent with its defaults and indexes, then INHERIT, with a
--- CHECK holding the child to its field and no foreign key to jobs.
-CREATE FUNCTION field_child_name(parent text, field integer)
-RETURNS text
-LANGUAGE sql IMMUTABLE AS $$
-    SELECT parent || '_' || field
-$$;
-
-CREATE FUNCTION create_field_child(parent text, field integer)
-RETURNS text
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
-DECLARE
-    child text := field_child_name(parent, field);
-BEGIN
-    IF parent <> ALL (ARRAY['objects', 'memberships', 'packets', 'forced', 'xobjects',
-                            'xmemberships']) THEN
-        RAISE EXCEPTION 'create_field_child: % is not a table with field children', parent;
-    END IF;
-    IF field IS NULL OR field < 0 THEN
-        RAISE EXCEPTION 'create_field_child: field % is not a tessellation field', field;
-    END IF;
-    IF to_regclass('public.' || quote_ident(child)) IS NOT NULL THEN
-        RETURN child;
-    END IF;
-    PERFORM pg_advisory_xact_lock(hashtext('create_field_child'), hashtext(child));
-    -- After the wait, a query of pg_class, as in create_catalog_child.
-    IF NOT EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                   WHERE n.nspname = 'public' AND c.relname = child) THEN
-        EXECUTE format('CREATE TABLE public.%I (LIKE public.%I INCLUDING DEFAULTS INCLUDING INDEXES,'
-                       ' CONSTRAINT %I CHECK (field = %s))', child, parent, child || '_field', field);
-        EXECUTE format('ALTER TABLE public.%I INHERIT public.%I', child, parent);
-    END IF;
-    RETURN child;
-END
-$$;
-
-REVOKE EXECUTE ON FUNCTION create_field_child(text, integer) FROM PUBLIC;
-
--- Reading the field children a task needs, never a parent. `parent` is a
--- null of the parent's row type (NULL::objects); the rows of the children of
--- `fields` that exist, of the jobs `jobs` when it is not null.
-CREATE FUNCTION field_rows(parent anyelement, fields integer[], jobs bigint[])
-RETURNS SETOF anyelement
-LANGUAGE plpgsql STABLE AS $$
-DECLARE
-    name text := (SELECT t.typname FROM pg_type t WHERE t.oid = pg_typeof(parent));
-    child text;
-BEGIN
-    FOR child IN SELECT DISTINCT field_child_name(name, f) FROM unnest(fields) f
-                 WHERE f IS NOT NULL ORDER BY 1 LOOP
-        CONTINUE WHEN to_regclass('public.' || quote_ident(child)) IS NULL;
-        IF jobs IS NULL THEN
-            RETURN QUERY EXECUTE format('SELECT * FROM public.%I', child);
-        ELSE
-            RETURN QUERY EXECUTE format('SELECT * FROM public.%I WHERE job = ANY($1)', child)
-                USING jobs;
-        END IF;
-    END LOOP;
-END
-$$;
-
--- field_rows of the dataset `dataset` only, of every run: the dataset's
--- filter inside each child's query, so a field's rows of other datasets are
--- never returned through the function (each RETURN QUERY holds its rows until
--- the caller reads them, in temp files past work_mem; throughput-record, run
--- 228). A difference job matches every run's objects of its dataset
--- (objects-across-runs).
-CREATE FUNCTION field_dataset_rows(parent anyelement, fields integer[], dataset text)
-RETURNS SETOF anyelement
-LANGUAGE plpgsql STABLE AS $$
-DECLARE
-    name text := (SELECT t.typname FROM pg_type t WHERE t.oid = pg_typeof(parent));
-    child text;
-BEGIN
-    FOR child IN SELECT DISTINCT field_child_name(name, f) FROM unnest(fields) f
-                 WHERE f IS NOT NULL ORDER BY 1 LOOP
-        CONTINUE WHEN to_regclass('public.' || quote_ident(child)) IS NULL;
-        RETURN QUERY EXECUTE format('SELECT * FROM public.%I WHERE dataset = $1', child)
-            USING dataset;
-    END LOOP;
-END
-$$;
-
--- field_dataset_rows of the jobs other than `own` and `seen` only: the
--- publisher's reconcile read, the dataset's objects in a difference job's
--- locked fields founded by jobs outside its recorded read. The founding jobs
--- of each field come from job_fields, which the publisher writes in the
--- transaction that loads a job's rows, so a row in a field's child always has
--- its job's entry for that field; they are cut to the dataset's by each job's
--- run (a job's objects carry its run's dataset), and each child is then read
--- by job, with the dataset's filter kept. The work follows what was founded
--- outside the read, where field_dataset_rows with the jobs filtered by its
--- caller held the dataset's whole catalog of those fields (run 313,
--- 2026-12-05). One statement, so one snapshot, as the function is STABLE.
-CREATE FUNCTION field_unseen_rows(parent anyelement, fields integer[], dataset text,
-                                  own bigint, seen bigint[])
-RETURNS SETOF anyelement
-LANGUAGE plpgsql STABLE AS $$
-DECLARE
-    tab text := (SELECT t.typname FROM pg_type t WHERE t.oid = pg_typeof(parent));
-    filed integer;
-    founders bigint[];
-    child text;
-BEGIN
-    FOR filed, founders IN
-        SELECT f.field, array_agg(f.job)
-        FROM job_fields f
-        JOIN jobs j ON j.id = f.job
-        JOIN runs r ON r.id = j.run
-        WHERE f.parent = tab AND f.field = ANY(fields)
-          AND r.dataset = field_unseen_rows.dataset
-          AND f.job <> own AND NOT f.job = ANY(seen)
-        GROUP BY f.field ORDER BY f.field
-    LOOP
-        child := field_child_name(tab, filed);
-        CONTINUE WHEN to_regclass('public.' || quote_ident(child)) IS NULL;
-        RETURN QUERY EXECUTE format('SELECT * FROM public.%I WHERE job = ANY($1) AND dataset = $2',
-                                    child)
-            USING founders, dataset;
-    END LOOP;
-END
-$$;
-
--- The packet stage's three field reads, each query's filter inside each
--- child's query, of every run (packet-field-reads, run 229): the objects of
--- the (job, aid) pairs; their memberships of the job's own set `own` or an
--- open sources binding; forced rows on the images `pids` of an open packets
--- binding. Under xobjects and xmemberships the pairs' column is xaid.
-CREATE FUNCTION packet_origin_rows(parent anyelement, fields integer[], jobs bigint[],
-                                   aids bigint[])
-RETURNS SETOF anyelement
-LANGUAGE plpgsql STABLE AS $$
-DECLARE
-    name text := (SELECT t.typname FROM pg_type t WHERE t.oid = pg_typeof(parent));
-    aid text := CASE WHEN name = 'xobjects' THEN 'xaid' ELSE 'aid' END;
-    child text;
-BEGIN
-    FOR child IN SELECT DISTINCT field_child_name(name, f) FROM unnest(fields) f
-                 WHERE f IS NOT NULL ORDER BY 1 LOOP
-        CONTINUE WHEN to_regclass('public.' || quote_ident(child)) IS NULL;
-        RETURN QUERY EXECUTE format('SELECT * FROM public.%I'
-                                    ' WHERE (job, %I) IN (SELECT * FROM unnest($1, $2))', child, aid)
-            USING jobs, aids;
-    END LOOP;
-END
-$$;
-
-CREATE FUNCTION packet_membership_rows(parent anyelement, fields integer[], jobs bigint[],
-                                       aids bigint[], own bigint)
-RETURNS SETOF anyelement
-LANGUAGE plpgsql STABLE AS $$
-DECLARE
-    name text := (SELECT t.typname FROM pg_type t WHERE t.oid = pg_typeof(parent));
-    aid text := CASE WHEN name = 'xmemberships' THEN 'xaid' ELSE 'aid' END;
-    child text;
-BEGIN
-    FOR child IN SELECT DISTINCT field_child_name(name, f) FROM unnest(fields) f
-                 WHERE f IS NOT NULL ORDER BY 1 LOOP
-        CONTINUE WHEN to_regclass('public.' || quote_ident(child)) IS NULL;
-        RETURN QUERY EXECUTE format('SELECT * FROM public.%I m'
-                                    ' WHERE (m.object_job, m.%I) IN (SELECT * FROM unnest($1, $2))'
-                                    ' AND (m.job = $3 OR EXISTS (SELECT 1 FROM public.official o'
-                                    ' WHERE o.closed_at IS NULL AND o.product = ''sources'''
-                                    ' AND o.job = m.job))', child, aid)
-            USING jobs, aids, own;
-    END LOOP;
-END
-$$;
-
-CREATE FUNCTION packet_reuse_rows(fields integer[], pids integer[])
-RETURNS SETOF forced
-LANGUAGE plpgsql STABLE AS $$
-DECLARE
-    child text;
-BEGIN
-    FOR child IN SELECT DISTINCT field_child_name('forced', f) FROM unnest(fields) f
-                 WHERE f IS NOT NULL ORDER BY 1 LOOP
-        CONTINUE WHEN to_regclass('public.' || quote_ident(child)) IS NULL;
-        RETURN QUERY EXECUTE format('SELECT * FROM public.%I f WHERE f.pid = ANY($1)'
-                                    ' AND EXISTS (SELECT 1 FROM public.official o'
-                                    ' WHERE o.closed_at IS NULL AND o.product = ''packets'''
-                                    ' AND o.job = f.job)', child)
-            USING pids;
-    END LOOP;
-END
-$$;
-
--- The fields the jobs `jobs` filed rows of `parent` under (job_fields).
-CREATE FUNCTION job_fields_of(parent text, jobs bigint[])
-RETURNS integer[]
+-- The alerts of the packet sets `sets`, one row each: its trigger (source_job,
+-- sid) and the object it carries. The packet stage's own choice, from the rows
+-- it chose from: a set's triggers are its source set's xmembers, each carrying
+-- the lowest of its xobjects, and where [packet] max_alerts cut them, the set's
+-- npackets of highest |S/N| (rapidpipe.stages.packet.cap_triggers: the fit's
+-- S/N, the 3 px aperture's where there is no fit; the arithmetic is on the
+-- values as a client reads them, the shortest decimal of each real). The set's
+-- index file says the same, and validate_run.py compares the two.
+CREATE FUNCTION set_alerts(sets bigint[])
+RETURNS TABLE (job bigint, source_job bigint, sid bigint, object_job bigint, aid bigint)
 LANGUAGE sql STABLE AS $$
-    SELECT coalesce(array_agg(DISTINCT f.field ORDER BY f.field), '{}')
-    FROM job_fields f WHERE f.parent = job_fields_of.parent AND f.job = ANY(jobs)
+    WITH p AS MATERIALIZED (
+        SELECT p.job, p.source_job, p.npackets FROM packets p WHERE p.job = ANY(sets)),
+    triggers AS (
+        SELECT DISTINCT ON (m.source_job, m.xsid) m.source_job, m.xsid, m.object_job, m.xaid
+        FROM xmemberships m WHERE m.job = ANY(ARRAY(SELECT DISTINCT p.source_job FROM p))
+        ORDER BY m.source_job, m.xsid, m.xaid, m.object_job),
+    strengths AS (
+        SELECT s.job, s.xsid,
+               CASE WHEN s.fluxfit <> 0 AND s.snrfit <> 0
+                         AND s.fluxfit NOT IN ('NaN', 'Infinity', '-Infinity')
+                         AND s.snrfit NOT IN ('NaN', 'Infinity', '-Infinity')
+                    THEN abs(s.fluxfit::text::float8
+                             / (s.fluxfit::text::float8 / s.snrfit::text::float8))
+                    WHEN s.fluxerrap1 <> 0
+                         AND s.fluxap1 NOT IN ('NaN', 'Infinity', '-Infinity')
+                         AND s.fluxerrap1 NOT IN ('NaN', 'Infinity', '-Infinity')
+                    THEN abs(s.fluxap1::text::float8 / s.fluxerrap1::text::float8) END AS snr
+        FROM xsources s WHERE s.job = ANY(ARRAY(SELECT DISTINCT p.source_job FROM p))),
+    ranked AS (
+        SELECT t.*, row_number() OVER (PARTITION BY t.source_job
+                                       ORDER BY s.snr DESC NULLS LAST, t.xsid) AS place
+        FROM triggers t JOIN strengths s ON s.job = t.source_job AND s.xsid = t.xsid)
+    SELECT p.job, r.source_job, r.xsid, r.object_job, r.xaid
+    FROM p JOIN ranked r ON r.source_job = p.source_job
+    WHERE r.place <= p.npackets
 $$;
-
--- <parent>_in(fields): every row in those fields' children.
--- <parent>_of(jobs): the rows those jobs wrote, from the children they wrote.
--- <parent>_in(fields, dataset): the dataset's rows, of every run, in those fields' children.
--- <parent>_unseen(fields, dataset, own, seen): of those, the rows founded by jobs other than
--- `own` and `seen` (the publisher's reconcile read).
-CREATE FUNCTION objects_in(fields integer[]) RETURNS SETOF objects
-LANGUAGE sql STABLE AS $$ SELECT * FROM field_rows(NULL::objects, fields, NULL) $$;
-CREATE FUNCTION objects_of(jobs bigint[]) RETURNS SETOF objects
-LANGUAGE sql STABLE AS $$
-    SELECT * FROM field_rows(NULL::objects, job_fields_of('objects', jobs), jobs) $$;
-CREATE FUNCTION memberships_in(fields integer[]) RETURNS SETOF memberships
-LANGUAGE sql STABLE AS $$ SELECT * FROM field_rows(NULL::memberships, fields, NULL) $$;
-CREATE FUNCTION memberships_of(jobs bigint[]) RETURNS SETOF memberships
-LANGUAGE sql STABLE AS $$
-    SELECT * FROM field_rows(NULL::memberships, job_fields_of('memberships', jobs), jobs) $$;
-CREATE FUNCTION packets_in(fields integer[]) RETURNS SETOF packets
-LANGUAGE sql STABLE AS $$ SELECT * FROM field_rows(NULL::packets, fields, NULL) $$;
-CREATE FUNCTION packets_of(jobs bigint[]) RETURNS SETOF packets
-LANGUAGE sql STABLE AS $$
-    SELECT * FROM field_rows(NULL::packets, job_fields_of('packets', jobs), jobs) $$;
-CREATE FUNCTION forced_in(fields integer[]) RETURNS SETOF forced
-LANGUAGE sql STABLE AS $$ SELECT * FROM field_rows(NULL::forced, fields, NULL) $$;
-CREATE FUNCTION forced_of(jobs bigint[]) RETURNS SETOF forced
-LANGUAGE sql STABLE AS $$
-    SELECT * FROM field_rows(NULL::forced, job_fields_of('forced', jobs), jobs) $$;
-CREATE FUNCTION xobjects_in(fields integer[]) RETURNS SETOF xobjects
-LANGUAGE sql STABLE AS $$ SELECT * FROM field_rows(NULL::xobjects, fields, NULL) $$;
-CREATE FUNCTION xobjects_of(jobs bigint[]) RETURNS SETOF xobjects
-LANGUAGE sql STABLE AS $$
-    SELECT * FROM field_rows(NULL::xobjects, job_fields_of('xobjects', jobs), jobs) $$;
-CREATE FUNCTION objects_in(fields integer[], dataset text) RETURNS SETOF objects
-LANGUAGE sql STABLE AS $$ SELECT * FROM field_dataset_rows(NULL::objects, fields, dataset) $$;
-CREATE FUNCTION xobjects_in(fields integer[], dataset text) RETURNS SETOF xobjects
-LANGUAGE sql STABLE AS $$ SELECT * FROM field_dataset_rows(NULL::xobjects, fields, dataset) $$;
-CREATE FUNCTION objects_unseen(fields integer[], dataset text, own bigint, seen bigint[])
-RETURNS SETOF objects
-LANGUAGE sql STABLE AS $$
-    SELECT * FROM field_unseen_rows(NULL::objects, fields, dataset, own, seen) $$;
-CREATE FUNCTION xobjects_unseen(fields integer[], dataset text, own bigint, seen bigint[])
-RETURNS SETOF xobjects
-LANGUAGE sql STABLE AS $$
-    SELECT * FROM field_unseen_rows(NULL::xobjects, fields, dataset, own, seen) $$;
-CREATE FUNCTION xmemberships_in(fields integer[]) RETURNS SETOF xmemberships
-LANGUAGE sql STABLE AS $$ SELECT * FROM field_rows(NULL::xmemberships, fields, NULL) $$;
-CREATE FUNCTION xmemberships_of(jobs bigint[]) RETURNS SETOF xmemberships
-LANGUAGE sql STABLE AS $$
-    SELECT * FROM field_rows(NULL::xmemberships, job_fields_of('xmemberships', jobs), jobs) $$;
 
 --------------------------------------------------------------------------------
 -- Official views: plain joins of rows to open bindings, every column plus
@@ -1313,26 +1160,9 @@ CROSS JOIN LATERAL (
            sum(m.flux) AS sumflux, sum(m.flux * m.flux) AS sumflux2
     FROM memberships m
     JOIN official o ON o.closed_at IS NULL AND o.product = 'sources' AND o.job = m.job
-    WHERE m.object_job = t.job AND m.aid = t.aid
+    WHERE m.cell = t.cell AND m.object_job = t.job AND m.aid = t.aid
 ) s
 WHERE s.nsources > 0;
-
--- objects_official of the fields `fields`, read from their children only:
--- an object's memberships are filed under its field, so its sums are there.
-CREATE FUNCTION objects_official_in(fields integer[])
-RETURNS SETOF objects_official
-LANGUAGE sql STABLE AS $$
-    SELECT t.*, j.run, s.nsources, s.sumra, s.sumra2, s.sumdec, s.sumdec2, s.sumflux, s.sumflux2
-    FROM objects_in(fields) t
-    JOIN jobs j ON j.id = t.job
-    JOIN (SELECT m.object_job, m.aid, count(*)::integer AS nsources,
-                 sum(m.dra) AS sumra, sum(m.dra * m.dra) AS sumra2,
-                 sum(m.ddec) AS sumdec, sum(m.ddec * m.ddec) AS sumdec2,
-                 sum(m.flux) AS sumflux, sum(m.flux * m.flux) AS sumflux2
-          FROM memberships_in(fields) m
-          JOIN official o ON o.closed_at IS NULL AND o.product = 'sources' AND o.job = m.job
-          GROUP BY m.object_job, m.aid) s ON s.object_job = t.job AND s.aid = t.aid
-$$;
 
 -- An official xmembership: its source set is official (the xsources'
 -- binding is the set's). A superseded source set's xmemberships leave with it.
@@ -1355,25 +1185,9 @@ CROSS JOIN LATERAL (
            sum(m.flux) AS sumflux, sum(m.flux * m.flux) AS sumflux2
     FROM xmemberships m
     JOIN official o ON o.closed_at IS NULL AND o.product = 'sources' AND o.job = m.job
-    WHERE m.object_job = t.job AND m.xaid = t.xaid
+    WHERE m.cell = t.cell AND m.object_job = t.job AND m.xaid = t.xaid
 ) s
 WHERE s.nsources > 0;
-
--- xobjects_official of the fields `fields`, read from their children only.
-CREATE FUNCTION xobjects_official_in(fields integer[])
-RETURNS SETOF xobjects_official
-LANGUAGE sql STABLE AS $$
-    SELECT t.*, j.run, s.nsources, s.sumra, s.sumra2, s.sumdec, s.sumdec2, s.sumflux, s.sumflux2
-    FROM xobjects_in(fields) t
-    JOIN jobs j ON j.id = t.job
-    JOIN (SELECT m.object_job, m.xaid, count(*)::integer AS nsources,
-                 sum(m.dra) AS sumra, sum(m.dra * m.dra) AS sumra2,
-                 sum(m.ddec) AS sumdec, sum(m.ddec * m.ddec) AS sumdec2,
-                 sum(m.flux) AS sumflux, sum(m.flux * m.flux) AS sumflux2
-          FROM xmemberships_in(fields) m
-          JOIN official o ON o.closed_at IS NULL AND o.product = 'sources' AND o.job = m.job
-          GROUP BY m.object_job, m.xaid) s ON s.object_job = t.job AND s.xaid = t.xaid
-$$;
 
 CREATE VIEW packets_official AS
 SELECT t.*, o.id AS binding, j.run
@@ -1384,12 +1198,6 @@ JOIN jobs j ON j.id = t.job;
 CREATE VIEW forced_official AS
 SELECT t.*, o.id AS binding, j.run
 FROM forced t
-JOIN official o ON o.closed_at IS NULL AND o.product = 'packets' AND o.job = t.job
-JOIN jobs j ON j.id = t.job;
-
-CREATE VIEW external_official AS
-SELECT t.*, o.id AS binding, j.run
-FROM external t
 JOIN official o ON o.closed_at IS NULL AND o.product = 'packets' AND o.job = t.job
 JOIN jobs j ON j.id = t.job;
 

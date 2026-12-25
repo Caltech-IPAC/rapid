@@ -135,10 +135,11 @@ def test_step_4_cutover_is_one_group(world):
     assert world.rows("SELECT count(*) FROM objects o JOIN jobs j ON j.id = o.job"
                       " WHERE j.run = %s", (second,)) == [(0,)]
     for packet_job, object_job, source_job in world.rows(
-            "SELECT DISTINCT job, object_job, source_job FROM packets_official"):
+            "SELECT DISTINCT a.job, a.object_job, a.source_job"
+            " FROM set_alerts(ARRAY(SELECT job FROM packets_official)) a"):
         inputs = {(i["product"], i["source_job"])
                   for i in job_show(world.conn, packet_job)["inputs"] if i["kind"] == "input"}
-        assert inputs == {("sources", source_job)}
+        assert inputs == {("sources", source_job), ("diffimages", source_job)}
         assert object_job in made_first["differences"].values()
 
 
@@ -156,7 +157,7 @@ def test_step_6_undo_restores_the_first_recipe(world):
     open_ids = {r[0] for r in world.rows("SELECT id FROM official WHERE closed_at IS NULL")}
     assert not replaced & open_ids
     second_jobs = list(made_second["packets"].values())
-    assert world.rows("SELECT count(*) FROM packets WHERE job = ANY(%s)", (second_jobs,))[0][0] \
+    assert world.rows("SELECT count(*) FROM set_alerts(%s::bigint[])", (second_jobs,))[0][0] \
         == NSOURCES * len(second_jobs)
 
 
@@ -184,7 +185,7 @@ def test_step_8_an_interrupted_publication(world, monkeypatch):
         patch.setattr(publisher, "_bind", killed)
         with pytest.raises(Killed):
             publish(world.conn, job, 1, world.prefix(job, 1))
-    assert loaded_when_killed == [NSOURCES]
+    assert loaded_when_killed == [1]
     assert count() == (0, 0)
     assert job_show(world.conn, job)["state"] == "launched"
 
@@ -193,7 +194,7 @@ def test_step_8_an_interrupted_publication(world, monkeypatch):
     again = publish(world.conn, job, 3, world.prefix(job, 3))
 
     assert retry["published"] and not again["published"]
-    assert count() == (NSOURCES, NSOURCES)
+    assert count() == (1, NSOURCES)
     assert job_show(world.conn, job)["published_attempt"] == 2
     assert world.rows("SELECT job FROM official WHERE id = %s",
                       (world.binding("packets", image_key(2, 1)),)) == [(job,)]
@@ -249,7 +250,7 @@ def test_step_11_publication_racing_a_cutover(world, connect):
 
     assert result["published"] and result["group"] is None
     assert result["refusal"].startswith(f"binding {expected} is no longer open")
-    assert world.rows("SELECT count(*) FROM packets WHERE job = %s", (late,))[0][0] == NSOURCES
+    assert world.rows("SELECT count(*) FROM packets WHERE job = %s", (late,))[0][0] == 1
     assert late not in _official_jobs(world, "packets_official")
     packet_bindings = world.rows("SELECT key, job, opened_group FROM official"
                                  " WHERE closed_at IS NULL AND product = 'packets'")

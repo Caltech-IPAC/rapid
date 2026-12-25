@@ -10,9 +10,8 @@ foundation.yml against database/schema.sql.
 
 from __future__ import annotations
 
-from decimal import Decimal
 
-from rapidpipe.foundation import create_job, publish
+from rapidpipe.foundation import create_job, publish, published
 from rapidpipe.stages import import_products
 from tests.db.foundation_helpers import DATASET, new_run
 from tests.unit.test_import_products import (  # noqa: F401  (source is a fixture)
@@ -45,10 +44,11 @@ def test_an_imported_epochs_both_signs_and_xsources_publish_and_are_official(con
     assert result["refusal"] is None
     assert _rows(conn, "SELECT isdiffpos, sid FROM sources_official WHERE job = %s ORDER BY 1, 2",
                  (job,)) == [(False, 13), (False, 14), (False, 15), (True, 5), (True, 6), (True, 7)]
-    assert _rows(conn, "SELECT xsid, num, isdiffpos, rb FROM xsources_official WHERE job = %s"
-                       " ORDER BY xsid", (job,)) == [(1, 1, True, 0.8), (2, 4, True, None),
-                                                     (3, 1, False, 0.6)]
-    assert _rows(conn, "SELECT xsid, round(xfit::numeric, 2), round(yfit::numeric, 2)"
-                       " FROM xsources_official WHERE job = %s ORDER BY xsid", (job,)) == [
-        (1, Decimal("9.02"), Decimal("19.03")), (2, None, None), (3, Decimal("29.50"), Decimal("29.50"))]
+    assert _rows(conn, "SELECT xsid, isdiffpos, rb FROM xsources_official WHERE job = %s"
+                       " ORDER BY xsid", (job,)) == [(1, True, 0.8), (2, True, None), (3, False, 0.6)]
+    # The columns the database does not take are in the file, under the same xsid.
+    held = published.read_file((prefix / "xsources.parquet").as_uri(), ("xsid", "num", "xfit", "yfit")).to_pylist()
+    assert [(x["xsid"], x["num"]) for x in held] == [(1, 1), (2, 4), (3, 1)]
+    assert [x["xfit"] and (round(x["xfit"], 2), round(x["yfit"], 2)) for x in held] == [
+        (9.02, 19.03), None, (29.5, 29.5)]
     assert _rows(conn, "SELECT count(*) FROM ONLY xsources") == [(0,)]

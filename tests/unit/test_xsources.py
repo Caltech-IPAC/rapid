@@ -17,6 +17,7 @@ import numpy as np
 import pytest
 
 from rapidpipe.science.difference import xsources
+from rapidpipe.stages.packet import XSOURCE_COLUMNS
 
 REPO = Path(__file__).resolve().parents[2]
 CATALOG = REPO / "tests" / "fixtures" / "difference" / "xsources_sextractor.txt"
@@ -58,9 +59,9 @@ def thresholds(table: dict) -> dict:
 
 
 def schema_columns(table: str) -> list[str]:
-    body = re.search(rf"CREATE TABLE {table} \((.*?)\n\);", (REPO / "database/schema.sql").read_text(),
+    body = re.search(rf"CREATE TABLE {table} \((.*?)\n\)[^;]*;", (REPO / "database/schema.sql").read_text(),
                      re.S).group(1)
-    return [m for m in re.findall(r"^\s+(\w+) ", body, re.M) if m not in ("UNIQUE", "job")]
+    return [m for m in re.findall(r"^\s+(\w+) ", body, re.M) if m not in ("UNIQUE", "job", "cell")]
 
 
 def test_the_catalog_reads_with_the_vector_columns_named_as_devs_loader_reads_them():
@@ -167,7 +168,8 @@ def test_the_rows_keep_devs_cuts_and_map_onto_the_xsources_columns():
     assert read == 5
     assert sorted(positive_rows["num"].tolist()) == [3, 4, 5]    # 1 fails S/N, 2 fails rb <= 0
     table = xsources.xsources_table([positive_rows, negative_rows])
-    assert table.column_names == schema_columns("xsources")
+    assert set(schema_columns("xsources")) == set(xsources.DATABASE_COLUMNS) < set(table.column_names)
+    assert [m for m in re.findall(r"s\.(\w+)", XSOURCE_COLUMNS) if m not in (*xsources.DATABASE_COLUMNS, "job")] == []
     assert table.column("xsid").to_pylist() == [1, 2, 3, 4]
     assert table.column("isdiffpos").to_pylist() == [True, True, True, False]
     assert set(table.column("pid").to_pylist()) == {11}

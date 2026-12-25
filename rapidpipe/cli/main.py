@@ -125,15 +125,17 @@ The foundation verbs (foundation plan v5, milestone 0, and those added since) wr
   pass reporting ``queues`` and ``attempts``; ``job submit --job-queue`` names
   one submission's queue;
 - ``publish --run [--settings FILE]`` produces the run's official packet
-  sets not yet stamped to the Kafka topic the ``[kafka]`` table's SSM
+  sets whose image was not yet sent there to the run's topic, its version
+  label's or, for a run with no label, the one the ``[kafka]`` table's SSM
   parameters name (``rapidpipe.foundation.publish_kafka``), printing the
   counts, the sets still in their job's send window (``waiting``) and the
   sets the quality gate holds (``held``); a producer error exits non-zero
   with the set unstamped; one pass, repeated beside a Batch loop by
   whatever starts the loop, since the loop does not send;
   ``publish --dataset NAME --topic TOPIC`` instead copies every official
-  packet set of the dataset, of whichever run and sent before or not, to
-  the named topic on the same cluster, stamping nothing;
+  packet set of the dataset, of whichever run, to the named topic on the
+  same cluster, stamping nothing; either way an image's alerts go to a
+  topic once, by the record ``alert_sends``;
 - ``reprocess --run N --stem STEM [--skip-intake] (--job-definition D
   [--job-queue Q] | --local | --dry-run) [--timeout S] [--interval S]``
   processes one L2 file of the run's dataset again
@@ -163,6 +165,11 @@ The foundation verbs (foundation plan v5, milestone 0, and those added since) wr
   (a name not registered exits 64, naming the registered ones; a name
   registered twice exits 1); ``dataset list`` prints the registered
   datasets as JSON;
+- ``vpo status``, ``vpo show DUTY``, ``vpo run DUTY [--dry]``, ``vpo pause DUTY --why TEXT`` and
+  ``vpo resume DUTY`` are the duties of regular operations (``rapidpipe.vpo``): small
+  same-shaped passes, each of which keeps one thing up to date and can be paused alone;
+  ``vpo due [--groups LIST]`` is what the deployment asks every minute, the duties to start
+  now and those needing attention as one line of JSON.
 - ``vpo run --hold [--once] [--interval S] [--patience S]`` is the resident
   planner with its work off (``rapidpipe.cli.vpo``): passes that reach the
   database, admit and submit nothing and print one summary line each, until
@@ -380,15 +387,18 @@ def _build_parser() -> argparse.ArgumentParser:
 
     publish_parser = subparsers.add_parser(
         "publish", help="Produce a run's official packet sets to the Kafka topic.",
-        description="Produce every official packet set of a run not yet stamped "
-                    "kafka_published_at to the Kafka topic, waiting for every "
-                    "acknowledgement before stamping the set; print the counts.")
+        description="Produce every official packet set of a run whose image the record of sends "
+                    "(alert_sends) does not hold as sent to the run's topic, waiting for every "
+                    "acknowledgement before recording and stamping the set; print the counts. The "
+                    "topic is the run's version label's, or the [kafka] table's for a run with no "
+                    "label; an image goes to a topic once, whichever set carries it.")
     publish_target = publish_parser.add_mutually_exclusive_group(required=True)
     publish_target.add_argument("--run", type=int)
     publish_target.add_argument(
         "--dataset", metavar="NAME",
-        help="Copy every official packet set of this dataset, of whichever run and sent before "
-             "or not, to --topic; no set is stamped and nothing records the copy.")
+        help="Copy every official packet set of this dataset, of whichever run, to --topic; no "
+             "set is stamped, each send is recorded, and an image that topic was sent already is "
+             "not sent again. Refused for a run whose [kafka] send is false (the load case).")
     publish_parser.add_argument(
         "--topic", metavar="TOPIC",
         help="With --dataset: the topic the copy goes to, on the cluster the [kafka] table names.")
@@ -747,18 +757,32 @@ def _run_job(args: argparse.Namespace) -> int:
 
 
 def _send_own_set(connect_job, job_id: int) -> dict:
-    """A packet job's last act: its own official set to the topic its run's ``[kafka]`` table names.
+    """A packet job's last act: its own official set to where its run's sets go
+    (:func:`~rapidpipe.foundation.publish_kafka.route`: its version label's topic, or its run's
+    ``[kafka]`` table's when it has no label).
 
-    Returns :func:`~rapidpipe.foundation.publish_kafka.deliver`'s result (``held``
-    when the quality gate holds the set: nothing sent), or ``{"error": ...}``: a set this could not send stays unstamped for
-    ``rapidpipe publish``, and the job, published and bound, still exits 0.
+    Returns :func:`~rapidpipe.foundation.publish_kafka.deliver`'s result (``silent`` for a run
+    that sends nowhere, a candidate's or the load case's, for which no producer is made; ``held``
+    when the quality gate holds the set; ``already_sent`` or ``claimed`` when its image is
+    another set's on that topic: nothing sent), or ``{"error": ...}``: a set this could not send stays unstamped for
+    ``rapidpipe publish``, and the job, published and bound, still exits 0. In an
+    environment without a cluster (``publish_kafka.NO_CLUSTER``) nothing is tried: a
+    producer would spend 30 s of every packet job failing to reach one.
     """
     logger = logging.getLogger("rapidpipe.cli")
     logger.info("packet set %d published and bound; producing it to the topic", job_id)
     try:
         with connect_job() as conn:
-            settings = foundation.run_show(conn, foundation.job_show(conn, job_id)["run"])["settings"]
+            run = foundation.job_show(conn, job_id)["run"]
+            where = publish_kafka.route(conn, run, None)       # before any endpoint is read: such a job is given none
+            if where["why"]:
+                logger.info("packet set %d: not sent (%s)", job_id, where["why"])
+                return {"job": job_id, "silent": where["why"]}
+            settings = foundation.run_show(conn, run)["settings"]
             endpoint = publish_kafka.endpoint(settings["kafka"])
+            if endpoint["bootstrap_servers"] == publish_kafka.NO_CLUSTER:
+                logger.info("packet set %d: this environment has no Kafka cluster; not sent", job_id)
+                return {"no_cluster": True}
             producer = publish_kafka.producer(endpoint["bootstrap_servers"], endpoint["max_request_bytes"])
             try:
                 return publish_kafka.deliver(conn, job_id, producer, endpoint["topic"])
@@ -932,6 +956,8 @@ def _publish(args: argparse.Namespace) -> int:
         raise CommandExit(int(ExitCode.USAGE), "--dataset and --topic go together: a run's sets go to the "
                                                "topic its settings name, a dataset's copy to the one named here")
     endpoint = publish_kafka.endpoint(settings)
+    if endpoint["bootstrap_servers"] == publish_kafka.NO_CLUSTER:
+        raise CommandExit(int(ExitCode.USAGE), "this environment has no Kafka cluster: nothing to publish to")
     producer = publish_kafka.producer(endpoint["bootstrap_servers"], endpoint["max_request_bytes"])
 
     def connection():

@@ -1,7 +1,7 @@
 """A minimal in-memory stand-in for a boto3 S3 client, for tests that must
 run whether or not boto3 is installed.
 
-Only the operations ``rapidpipe.products.storage`` calls are implemented: ``put_object`` (test setup), ``get_object``,
+Only the operations ``rapidpipe.products.storage`` calls are implemented: ``put_object`` (test setup), ``get_object`` (with a ``Range``),
 ``list_objects_v2`` (with ``Prefix`` and ``ContinuationToken``/``IsTruncated``
 pagination), ``upload_file``, ``download_file``, ``head_object`` (a missing
 key raises a ``404`` client error) and ``copy_object``. ``calls`` records each operation's
@@ -11,6 +11,7 @@ name and its key argument, in order, so a test can assert on upload order
 
 from __future__ import annotations
 
+import hashlib
 from typing import Any
 
 
@@ -72,12 +73,15 @@ class FakeS3:
         self._objects[(Bucket, Key)] = data
         return {}
 
-    def get_object(self, *, Bucket: str, Key: str, **_: Any) -> dict:
+    def get_object(self, *, Bucket: str, Key: str, Range: str | None = None, **_: Any) -> dict:
         self.calls.append(("get_object", Key))
         try:
             data = self._objects[(Bucket, Key)]
         except KeyError:
             raise FakeClientError("NoSuchKey") from None
+        if Range is not None:                    # "bytes=first-last", inclusive, as S3's
+            first, last = (int(v) for v in Range.removeprefix("bytes=").split("-"))
+            data = data[first:last + 1]
         return {"Body": _Body(data)}
 
     def list_objects_v2(
@@ -97,7 +101,8 @@ class FakeS3:
             page = matching[start:start + self.page_size]
 
         contents = [
-            {"Key": key, "Size": len(self._objects[(Bucket, key)])}
+            {"Key": key, "Size": len(self._objects[(Bucket, key)]),
+             "ETag": f'"{hashlib.md5(self._objects[(Bucket, key)]).hexdigest()}"'}
             for key in page
         ]
         response: dict[str, Any] = {"Contents": contents}
@@ -127,6 +132,13 @@ class FakeS3:
             raise FakeClientError("NoSuchKey") from None
         with open(filename, "wb") as fh:
             fh.write(data)
+
+    def download_fileobj(self, bucket: str, key: str, fileobj: Any, **_: Any) -> None:
+        self.calls.append(("download_fileobj", key))
+        try:
+            fileobj.write(self._objects[(bucket, key)])
+        except KeyError:
+            raise FakeClientError("NoSuchKey") from None
 
     def head_object(self, *, Bucket: str, Key: str, **_: Any) -> dict:
         self.calls.append(("head_object", Key))

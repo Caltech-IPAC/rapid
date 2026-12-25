@@ -163,14 +163,14 @@ def test_publishers_beyond_the_pool_into_overlapping_fields_never_wait_holding_i
     setup = connect()
     run = new_run(setup)
     seed_job = new_job(setup, run)
-    seed = [{"aid": k, "field": k % FIELDS, "ra0": _grid(k)[0], "dec0": _grid(k)[1]}
+    seed = [{"aid": k, "field": 1 + k % FIELDS, "ra0": _grid(k)[0], "dec0": _grid(k)[1]}
             for k in range(SEED)]
-    publish(setup, seed_job, 1, _attempt(tmp_path, seed_job, seed, list(range(FIELDS))))
+    publish(setup, seed_job, 1, _attempt(tmp_path, seed_job, seed, list(range(1, FIELDS + 1))))
     jobs = [new_job(setup, run) for _ in range(PUBLISHERS)]
     prefixes = {}
     for i, job in enumerate(jobs):
-        fields = [i, i + 1, i + 2]                    # each overlaps its neighbours' sets
-        founded = [{"aid": k, "field": i, "ra0": _grid(k, SPACING / 2)[0],
+        fields = [i + 1, i + 2, i + 3]                    # each overlaps its neighbours' sets
+        founded = [{"aid": k, "field": i + 1, "ra0": _grid(k, SPACING / 2)[0],
                     "dec0": _grid(k, SPACING / 2)[1]} for k in range(i * FOUNDED, (i + 1) * FOUNDED)]
         prefixes[job] = _attempt(tmp_path, job, founded, fields)
 

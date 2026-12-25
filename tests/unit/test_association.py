@@ -32,6 +32,7 @@ import pytest
 import rapidpipe.stages.difference as difference
 from rapidpipe.foundation.catalog import attach, between, fields, try_lock
 from rapidpipe.products.spatial import ra_offset, tessellation_field
+from rapidpipe.products.spatial import sky_cell, sky_cells
 from rapidpipe.science.crossmatch.catalog import new_object_id
 from rapidpipe.science.crossmatch.memory import associate_epoch
 from rapidpipe.science.spatial import field_center, field_neighbours
@@ -101,9 +102,10 @@ def test_the_reconcile_reads_every_locked_field_and_an_old_manifest_its_one_fiel
     between(cur, JOB, {"dataset": "D", "fields": [8, 7], "radius": R}, [40, 41])
     ((statement, params),) = cur.calls
     # The dataset's objects of every run (objects-across-runs), founded by neither the job nor a
-    # job its read saw, found by founding job (publish-lock).
-    assert "objects_unseen(%s::integer[], %s, %s, %s::bigint[])" in statement
-    assert params == ([7, 8], "D", JOB, [40, 41])
+    # job its read saw, found by founding job (publish-lock), in the fields' own sky cells.
+    assert "FROM objects o" in statement
+    assert params == {"fields": [7, 8], "field_cells": [sky_cell(7), sky_cell(8)], "cells": sky_cells([7, 8]),
+                      "dataset": "D", "own": JOB, "seen": [40, 41]}
     assert fields({"dataset": "D", "field": 7, "radius": R}) == [7]
 
 
