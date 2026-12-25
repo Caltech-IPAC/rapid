@@ -142,6 +142,16 @@ def test_a_daily_duty_is_due_at_its_hour_and_not_before_and_once_a_day(tmp_path,
     assert vpo.due(store, ["supply"], f"2026-12-21T{hour}Z")["due"] == [name]
 
 
+def test_a_daily_duty_paused_before_its_first_pass_is_due_at_its_next_hour_once_resumed(tmp_path, monkeypatch):
+    store = Store(str(tmp_path))
+    monkeypatch.setattr(vpo, "DUTIES", {"daily": vpo.Duty("daily", "supply", "", 86400, lambda s, d: {}, "", "14:20")})
+    vpo.pause(store, "daily", "ben", "a new store")
+    vpo.resume(store, "daily")
+    assert vpo.due(store, ["supply"], "2026-12-20T14:19:00Z")["due"] == []
+    assert vpo.due(store, ["supply"], "2026-12-20T14:20:00Z")["due"] == ["daily"]
+    assert vpo.due(store, ["supply"], "2026-12-23T14:20:00Z")["attention"] == ["daily"]  # and never run, it is told
+
+
 def _duties(monkeypatch, tmp_path):
     """Both daily duties with their real rows but work that records its calls."""
     calls = []

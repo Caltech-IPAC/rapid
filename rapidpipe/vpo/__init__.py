@@ -119,6 +119,7 @@ DUTIES = {d.name: d for d in (
 
 
 STAMP = "%Y-%m-%dT%H:%M:%SZ"
+TICK = 60       # seconds between the deployment's questions (``vpo due``)
 
 
 def _now() -> str:
@@ -137,13 +138,15 @@ def state(store: Store, name: str) -> dict:
 
 def next_due(store: Store, duty: Duty, now: str | None = None) -> str:
     """When ``duty``'s next pass is due: an interval after its last pass (now, for a new one), or
-    for a daily duty its first hour after its last pass, or after it was first seen."""
+    for a daily duty its first hour after its last pass, or after it was first seen. A pass starts
+    some seconds after the question that found it due, so the interval is counted half a tick
+    short: the question asked an interval after that one finds the next pass due, not the one after."""
     now, recorded = now or _now(), state(store, duty.name)
     last = recorded["last"]
     if duty.at is None:
         if last is None:
             return now
-        return (datetime.datetime.strptime(last["at"], STAMP) + datetime.timedelta(seconds=duty.every)).strftime(STAMP)
+        return (datetime.datetime.strptime(last["at"], STAMP) + datetime.timedelta(seconds=duty.every - TICK // 2)).strftime(STAMP)
     since = datetime.datetime.strptime(last["at"] if last else recorded.get("seen") or now, STAMP)
     hour, minute = map(int, duty.at.split(":"))
     slot = since.replace(hour=hour, minute=minute, second=0)
@@ -168,13 +171,14 @@ def health(store: Store, duty: Duty, now: str | None = None) -> tuple[str, bool]
 
 def due(store: Store, groups: list[str], now: str | None = None) -> dict:
     """What the deployment asks every minute: the duties of ``groups`` to start now, and those that
-    need attention. A duty seen for the first time is stamped, so one that never passes shows."""
+    need attention. A duty seen for the first time is stamped, whatever its state already holds (a
+    pause, say), so a daily one has an hour to be due at and one that never passes shows."""
     now = now or _now()
     line: dict[str, Any] = {"at": now, "groups": groups, "due": [], "attention": [], "paused": []}
     for duty in DUTIES.values():
         if duty.group not in groups:
             continue
-        if store.get(f"vpo/{duty.name}.json") is None:
+        if "seen" not in state(store, duty.name):
             _record(store, duty.name, seen=now)
         condition, is_due = health(store, duty, now)
         if is_due:
@@ -200,7 +204,7 @@ def resume(store: Store, name: str) -> None:
 
 def run_pass(store: Store, duty: Duty, dry: bool = False, **how: Any) -> dict:
     """One pass of ``duty``: its line. ``how`` goes to its work (``full``, the catalogue's). A pass that worked or failed is recorded as the duty's last; a
-    dry or paused pass is not, so the last work done stays on show while a duty is paused."""
+    dry pass, failed or not, or a paused one is not, so the last work done stays on show while a duty is paused."""
     started, line = time.monotonic(), {"duty": duty.name, "at": _now()}
     paused = state(store, duty.name)["pause"]
     if paused and not dry:
@@ -211,6 +215,8 @@ def run_pass(store: Store, duty: Duty, dry: bool = False, **how: Any) -> dict:
         except Exception as exc:  # a pass reports its failure; the command's exit status tells the deployment
             line.update(state="failed", error=(str(exc).strip() or type(exc).__name__).splitlines()[0])
     line["seconds"] = round(time.monotonic() - started, 1)
+    if dry:
+        return line
     if line["state"] == "ok":
         _record(store, duty.name, last=line, worked=line["at"])
     elif line["state"] == "failed":
