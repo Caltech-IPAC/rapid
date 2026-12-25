@@ -1,6 +1,8 @@
 # One approval from another team member is needed on these paths (CONTRIBUTING.md,
 # "Review and Acceptance"): what the pipeline publishes or stores. Everything
 # else merges on green checks. Any one owner other than the author can approve.
+# Suspended until 10 January 2027 (CONTRIBUTING.md): GitHub still asks for the
+# review, and none is needed to merge.
 
 /rapid_alert_packet/               @rusholme @abostroem @RussLaher @jjencson91 @eramey16
 /database/schema.sql               @rusholme @abostroem @RussLaher @jjencson91 @eramey16

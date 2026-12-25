@@ -35,6 +35,7 @@ Keep each pull request (PR) focused on one feature or fix.
 - The author merges their own pull request once the checks are green. Most changes need no approval.
 - A change to what the pipeline publishes or stores needs one approval from another member of the team before it merges: the alert schema files and their reader (`rapid_alert_packet/`), the database schema (`database/schema.sql`) and the shipped settings (`rapidpipe/settings/`). [`.github/CODEOWNERS`](.github/CODEOWNERS) lists the team as the owners of those paths, so GitHub asks for the review; any one of them other than the author can give it.
 - A pull request opened by a coding agent belongs to the person whose agent opened it and follows the same rule: the agent merges it once the checks are green, and on the three paths above the approval comes from a person other than the one who launched the agent. An agent never merges another person's pull request.
+- **The approval is suspended until 10 January 2027** (Ben Rusholme, 2026-12-25), while the team is away before the AAS meeting: until that day a change on those three paths merges on green checks like any other. GitHub still asks the owners for a review; none is needed. From that day the rule above holds again.
 
 Project maintainers may accept or reject any contribution at their discretion.
 
