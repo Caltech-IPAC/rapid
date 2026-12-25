@@ -29,7 +29,7 @@ from rapidpipe.stages import intake
 from rapidpipe.vpo import arrivals, catalogue, fetch, products
 from rapidpipe.vpo.store import Store
 from tests.db import test_products_stuck as stuck
-from tests.db.test_products_calibration import IMAGE, OLD_IMAGE, World, world  # noqa: F401 (world: a fixture)
+from tests.db.test_products_calibration import FIRST, IMAGE, OLD_IMAGE, World, world  # noqa: F401 (world: a fixture)
 from tests.db.test_products_route import IMAGE as NEW_IMAGE
 from tests.db.test_products_route import route  # noqa: F401 (a fixture)
 from tests.db.test_products_stuck import duty, stem  # noqa: F401 (duty: a fixture)
@@ -91,7 +91,7 @@ def reads(world, label: str) -> tuple:  # noqa: F811
 def test_a_labels_reader_and_its_note_are_its_images_and_an_image_gone_back_to_keeps_what_it_reads(world, monkeypatch):  # noqa: F811
     world.fill()
     world.one_pass()
-    assert reads(world, "keep-current-1") == ("kept", "either")
+    assert reads(world, FIRST) == ("kept", "either")
     world.candidate("older", image=OLD_IMAGE[1])                             # not known to read an ASDF
     assert reads(world, "older") == ("kept-fits", None)
     products.retire_candidate(world.record, world.planner, products.load_settings(), "older", "a test", "ben", False)
@@ -179,7 +179,7 @@ def test_from_empty_stores_one_delivered_file_is_kept_recorded_and_masked_by_eac
     def image(label: str) -> tuple[np.ndarray, str]:
         """The label's intake job, run as its container runs it: the science image and the source it read."""
         did = world.one_pass()
-        did = did if label == "keep-current-1" else did["candidate"]
+        did = did if label == FIRST else did["candidate"]
         assert did["submitted"]["intake"] == 1, did
         ((job, run),) = world.sql("SELECT j.id, j.run FROM jobs j JOIN processing_versions v ON v.run = j.run"
                                   " WHERE v.label = %s AND j.stage = 'intake'", (label,))
@@ -194,8 +194,8 @@ def test_from_empty_stores_one_delivered_file_is_kept_recorded_and_masked_by_eac
     def expected(bits: int) -> set:
         return {(y, x) for y, x, dq in FLAGGED if dq & bits} | set(NATIVE_NAN)
 
-    first, source = image("keep-current-1")
-    bits = world.settings("keep-current-1")["intake"]["dq_mask_bits"]
+    first, source = image(FIRST)
+    bits = world.settings(FIRST)["intake"]["dq_mask_bits"]
     assert source == f"s3://kept/{key}"
     assert {tuple(p) for p in np.argwhere(np.isnan(first))} == expected(bits) != expected(4)
     world.candidate("v2", image="production", sets=["intake.dq_mask_bits=4"])
