@@ -68,6 +68,18 @@ def test_a_dry_pass_is_not_recorded(tmp_path):
     assert vpo.state(store, "thing")["last"] is None
 
 
+def test_a_dry_pass_that_fails_reports_its_error_and_is_not_recorded(tmp_path):
+    store = Store(str(tmp_path))
+
+    def work(store, dry):
+        raise RuntimeError("no catalogue yet")
+
+    before = vpo.state(store, "thing")
+    line = vpo.run_pass(store, _duty(work), dry=True)
+    assert line["state"] == "failed" and line["error"] == "no catalogue yet"
+    assert vpo.state(store, "thing") == before
+
+
 @pytest.fixture
 def one_duty(monkeypatch):
     """The duties replaced by one, ``thing``, whose work the test sets through ``result``."""
@@ -89,6 +101,20 @@ def test_a_duty_is_due_when_new_and_again_an_interval_after_its_last_pass(tmp_pa
     vpo.run_pass(store, vpo.DUTIES["thing"])
     assert vpo.due(store, ["supply"], "2026-12-20T00:59:00Z")["due"] == []
     assert vpo.due(store, ["supply"], "2026-12-20T01:00:30Z")["due"] == ["thing"]
+
+
+def test_a_duty_asked_about_every_minute_starts_once_an_interval(tmp_path, monkeypatch):
+    store, duty = Store(str(tmp_path)), dataclasses.replace(_duty(lambda store, dry: {}), every=300)
+    monkeypatch.setattr(vpo, "DUTIES", {"thing": duty})
+    first, started = datetime.datetime(2026, 12, 20), []
+    for minute in range(21):
+        asked = first + datetime.timedelta(minutes=minute)
+        if vpo.due(store, ["supply"], asked.strftime(vpo.STAMP))["due"]:
+            # the pass starts some seconds after the question it answers
+            monkeypatch.setattr(vpo, "_now", lambda: (asked + datetime.timedelta(seconds=4)).strftime(vpo.STAMP))
+            vpo.run_pass(store, duty)
+            started.append(minute)
+    assert started == [0, 5, 10, 15, 20]
 
 
 def test_a_duty_outside_the_environments_groups_is_never_due(tmp_path, one_duty):
