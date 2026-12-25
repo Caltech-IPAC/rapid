@@ -48,6 +48,8 @@ difference image carry ``GAINEFF`` [e- per DN/s] and ``RDNOIEFF`` [e-], their
 source in the comments, and no published image carries ``GAIN`` or
 ``RDNOISE``. The science image is published NaN at its masked pixels, the
 differencers given 0.0 there, so forced photometry leaves them out.
+The gain-matched reference is published NaN where its coverage is below the
+difference images' threshold.
 """
 
 from __future__ import annotations
@@ -437,6 +439,59 @@ def test_forced_science_photometry_leaves_a_masked_pixel_out_and_recovers_the_st
     truth = dn / EXPTIME
     assert abs(flux - truth) < 5 * fluxerr < 0.1 * truth
     _, _, (flags,) = forced.apphot(image.data, error, image.mask, *at, diameter=6.0)
+    assert flags & forced.FLAG_AP_MASKED
+
+
+def uncover_reference(files: dict[str, Path], pixels: list[tuple[int, int]]) -> None:
+    """Give the reference no coverage at ``(row, column)`` ``pixels``, its image 0.0 there as SWarp writes it."""
+    for role in ("coverage", "reference"):
+        with fits.open(files[role], memmap=False) as hdul:
+            for row, column in pixels:
+                hdul[0].data[row, column] = 0.0
+            hdul.writeto(files[role], overwrite=True)
+
+
+def test_the_gain_matched_reference_is_published_nan_where_uncovered_and_the_differencers_get_no_nan(
+        tmp_path, files, fakes, monkeypatch):
+    """A pixel the reference does not cover is no measurement: every reader of the published reference
+    sees it NaN, by the rule the difference images are masked with."""
+    runner, _ = fakes
+    name = "awaicgen_output_mosaic_image_resampled_gainmatched.fits"
+    given = {}
+    for tool in ("_zogy", "run_shell"):                    # read as each differencer starts
+        def look(call, cwd, _tool=tool, _run=getattr(runner, tool), **options):
+            given[_tool] = fits.getdata(Path(cwd) / name, memmap=False).copy()
+            return _run(call, cwd=cwd, **options)
+        monkeypatch.setattr(runner, tool, look)
+    uncover_reference(files, [(22, 20), (22, 21), (5, 60)])
+    body = settings()
+    work = run_difference(tmp_path, files, body=body) / "diff"
+    reference = fits.getdata(work / (name + ".gz"))
+    coverage = fits.getdata(work / "awaicgen_output_mosaic_cov_map_resampled.fits.gz")
+    uncovered = coverage < body["difference"]["zogy"]["post_zogy_keep_diffimg_lower_cov_map_thresh"]
+    assert uncovered[22, 20] and uncovered[5, 60] and not uncovered.all()
+    assert np.array_equal(np.isnan(reference), uncovered)
+    assert set(given) == {"_zogy", "run_shell"}
+    for image in given.values():
+        assert np.isfinite(image).all()
+        np.testing.assert_array_equal(image[~uncovered], reference[~uncovered])
+
+
+def test_the_forced_reference_fit_leaves_an_uncovered_pixel_out_and_recovers_the_stars_flux(
+        tmp_path, files, fakes):
+    """Measured as the packet stage measures it, on the published reference, uncertainty and PSF."""
+    x, y, dn = 20.0, 22.0, 4000.0                          # tests.support.fakedifftools.STARS
+    uncover_reference(files, [(22, 20), (22, 21)])         # its peak pixel and a neighbour
+    prefix = run_difference(tmp_path, files)
+    work = prefix / "diff"
+    image = forced.open_image(str(work / "awaicgen_output_mosaic_image_resampled_gainmatched.fits.gz"),
+                              str(work / "awaicgen_output_mosaic_uncert_image_resampled_gainmatched.fits.gz"))
+    at = np.array([x + 1.0]), np.array([y + 1.0])          # one-based, as the packet stage takes them
+    psf = forced.load_psf(str(work / "sciimage_psf_f184_sca07_normalized.fits.gz"))    # the synthetic stars' own
+    (flux,), (fluxerr,), _ = forced.psfphot(image.data, image.error, image.mask, psf, *at)
+    truth = dn / EXPTIME * manifest(prefix)["difference"]["scalefacref"]
+    assert abs(flux - truth) < 5 * fluxerr < 0.1 * truth
+    _, _, (flags,) = forced.apphot(image.data, image.error, image.mask, *at, diameter=6.0)
     assert flags & forced.FLAG_AP_MASKED
 
 
