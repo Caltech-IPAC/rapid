@@ -94,7 +94,7 @@ DUTIES = {d.name: d for d in (
          "none: each pass copies what the site says at that moment, so nothing is known to be outstanding between "
          "passes; how current the copy is, is its freshness"),
     # catalogue and fetch every 300 s (Ben, 2026-12-29): hourly, a new file waited 31 minutes at the median to be
-    # listed and 19 more to be kept. A pass of catalogue is most of its interval, nearly all of it the search answering.
+    # listed and 19 more to be kept. A pass of catalogue takes a minute or two, nearly all of it the search answering.
     Duty("catalogue", "supply", "the L2 the SOC has delivered: MAST's row for each exposure and detector, every version "
          "seen; once a day it asks for every row, not the last days' alone", 300, catalogue.work,
          "none: each pass copies what the search says at that moment, so nothing is known to be "

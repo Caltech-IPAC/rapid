@@ -43,7 +43,7 @@ def test_a_reprocessing_older_than_the_window_is_recorded_by_a_full_pass_beside_
             raise AssertionError(f"the catalogue asked for {url}")
         asked = {k: v for c in json.loads(data)["conditions"] for k, v in c.items()}
         since = asked.get("exposure_start_time", ">=").removeprefix(">=")
-        rows = [r for r in served if r["detector"] == asked["detector"] and r["exposure_start_time"] >= since]
+        rows = [r for r in served if r["detector"] == asked.get("detector", r["detector"]) and r["exposure_start_time"] >= since]
         return 200, json.dumps({"results": rows, "totalResults": len(rows)}).encode()
 
     def at(hour, full=False):
