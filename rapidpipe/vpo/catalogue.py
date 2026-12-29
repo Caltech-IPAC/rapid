@@ -266,7 +266,7 @@ def tables(store: Store, record: dict, versions: Any, baseline: bool) -> dict:
     for column in ("filedate", "exposure_start_time", "exposure_end_time", "visit_start_time"):
         new[column] = pd.to_datetime(new[column].str.slice(0, 26), format="ISO8601")
     new["first_seen"] = pd.to_datetime(new["first_seen"], format=ANSWERED)
-    new = new[[not again for again in pd.Series(_versions(new), dtype=object).duplicated()]]     # a row that arrives between two pages moves one onto both
+    new = new.loc[~pd.Series(_versions(new), index=new.index, dtype=object).duplicated()]     # a row that arrives between two pages moves one onto both
     listed = new[new["productLevel"].fillna("").str.contains("2")]
     new_l2 = versions.add(listed.assign(first_seen=pd.NaT) if baseline else listed)
     had = store.get("tables/exposures.parquet")
@@ -276,7 +276,7 @@ def tables(store: Store, record: dict, versions: Any, baseline: bool) -> dict:
         old = pd.read_parquet(io.BytesIO(had))
         old = old[[c for c in old.columns if c in new.columns]]
         seen = set(_versions(old))
-        new = new[[v not in seen for v in _versions(new)]]
+        new = new.loc[[v not in seen for v in _versions(new)]]
         E, added = pd.concat([old, new], ignore_index=True) if len(new) else old, len(new)
     E = E.sort_values(["fileSetName", "filedate"]).reset_index(drop=True)
     E["current"] = ~E.duplicated("fileSetName", keep="last")
