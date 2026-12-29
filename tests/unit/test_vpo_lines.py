@@ -11,7 +11,7 @@ from rapidpipe import vpo
 from rapidpipe.cli import main as cli
 from rapidpipe.exitcodes import ExitCode
 from rapidpipe.science.difference.tools import ToolFailed
-from rapidpipe.vpo import catalogue, failing, products
+from rapidpipe.vpo import catalogue, failing, products, schedule
 from rapidpipe.vpo.store import Store
 from tests.support.vpo import Versions
 from tests.unit import test_vpo_arrivals as of_arrivals
@@ -48,11 +48,12 @@ def test_images_whose_own_jobs_failed_alike_share_one_reason_without_the_tools_o
         {"reason": "difference: ToolFailed: bkgest exited with code 35", "count": 3}, {"reason": "reference: E: x", "count": 2}]}
 
 
-def test_the_catalogue_says_how_many_pages_failed_and_the_programs_they_are_of(tmp_path, soc):  # noqa: F811
+def test_the_schedule_says_how_many_pages_failed_and_the_programs_they_are_of(tmp_path, soc):  # noqa: F811
     store = Store(str(tmp_path))
-    assert catalogue.run(store, Versions(store), dry=False)["failing"] == {}
+    assert schedule.work(store, dry=False)["failing"] == {}
     soc.down = ("segments/?program=1400",)
-    did = catalogue.run(store, Versions(store), dry=False)
+    soc.at += datetime.timedelta(hours=1)
+    did = schedule.work(store, dry=False)
     assert did["failing"] == {"count": 2, "reasons": [{"reason": "HTTP 500: segments of programs 1400", "count": 2}]}
 
 
@@ -79,6 +80,7 @@ def test_status_shows_what_a_duty_is_failing_on_apart_from_its_backlog(tmp_path,
 def _passes(tmp_path, soc, fetching, arriving, jpl, crds):  # noqa: F811
     """Passes of every duty, each with its name, with something outstanding and with nothing."""
     store = Store(str(tmp_path / "vpo"))
+    yield "schedule", schedule.work(store, dry=False)
     yield "catalogue", catalogue.run(store, Versions(store), dry=False)
 
     archive = fetching[2]
@@ -86,6 +88,7 @@ def _passes(tmp_path, soc, fetching, arriving, jpl, crds):  # noqa: F811
     archive.serves, archive.failing = {"a": "2026-12-15T05:51:56.091"}, {"a"}
     yield "fetch", of_fetch._pass(fetching)
     archive.failing = set()
+    of_fetch.after_an_hour(fetching)
     yield "fetch", of_fetch._pass(fetching)
 
     listed, _, arrive = arriving
@@ -121,12 +124,18 @@ def test_every_duty_whose_row_defines_a_backlog_gives_it_and_its_age_as_numbers_
     assert seen == {name: {True, False} for name in vpo.DUTIES}
 
 
+def test_a_pass_of_every_duty_leaves_one_table_in_the_store_the_exposures(tmp_path, soc, fetching, arriving, jpl, crds):  # noqa: F811
+    assert {name for name, _ in _passes(tmp_path, soc, fetching, arriving, jpl, crds)} == set(vpo.DUTIES)
+    assert [path.name for path in tmp_path.rglob("*.parquet") if "vpo" in path.parts] == ["exposures.parquet"]
+
+
 @pytest.mark.parametrize("name", list(vpo.DUTIES))
-def test_a_duty_needs_attention_after_three_intervals_and_a_daily_one_after_27_hours(tmp_path, name):
+def test_a_duty_needs_attention_after_three_intervals_a_polled_one_after_3_hours_and_a_daily_one_after_27(tmp_path, name):
     store, duty = Store(str(tmp_path)), vpo.DUTIES[name]
     worked = datetime.datetime(2026, 12, 20, 14, 0)
     vpo._record(store, name, seen=worked.strftime(vpo.STAMP), worked=worked.strftime(vpo.STAMP))
-    limit = datetime.timedelta(hours=27) if duty.at else datetime.timedelta(seconds=3 * duty.every)
+    hours = 27 if duty.at else 3 if duty.group == "supply" else 0.25
+    limit = datetime.timedelta(hours=hours)
 
     def attention(after):
         return vpo.due(store, [duty.group], (worked + after).strftime(vpo.STAMP))["attention"]

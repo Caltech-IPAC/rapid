@@ -1,108 +1,78 @@
-"""The catalogue duty: what the SOC says exists, with every version seen kept. No image data.
+"""The catalogue duty: the L2 the SOC has delivered, a row for every version seen. No image data.
 
-It reads two public sources with no login and stores what they returned, unparsed:
+It asks MAST's Roman search, with no login, for one row for each exposure and detector
+(``dataset_category`` detector), and stores the pages it returned, unparsed. This module is the
+pipeline's only caller of that search. It runs where the deployment runs duties (the admin host),
+never in a Batch job, and only when the duty's pass is made: importing it contacts nothing. What the
+SOC's program-information site says is another duty's, :mod:`rapidpipe.vpo.schedule`, so a slow or
+failing site never delays the check for new L2.
 
-- the SOC's program-information site, for each program: the program page, the segment table (HTML,
-  which alone carries every segment's status, and XML) and the program's APT file;
-- MAST's Roman search, one row for each exposure and detector (``dataset_category`` detector).
-
-This module is the pipeline's only caller of ``www.stsci.edu/roman-program-info`` and of
-``mast.stsci.edu``'s search. It runs where the deployment runs duties (the admin host), never in
-a Batch job, and only when the duty's pass is made: importing it contacts nothing.
-
-Then it records the versions with L2 it has not seen in the database, table ``catalogue_l2``,
-which is what the other duties work from, and rebuilds three tables in the store, which no duty
+A pass records the versions with L2 it has not seen in the database, table ``catalogue_l2``, which is
+what the other duties work from, and adds every new version to a table in the store, which no duty
 reads. Layout under the store::
 
-    site/program/<program>/<sha>.html      a program page
-    site/segments/<program>/<sha>.html     its segment table, .xml beside it
-    apt/<program>/<sha>.apt                its APT file (plain XML)
     mast/<poll>/<part>/page_<offset>.json.gz   raw search pages of one poll
-    poll/<poll>.json                       what the poll fetched: every key, its hash, whether new
-    tables/programs.parquet                one row a program
-    tables/segments.parquet                one row a segment of the site's tables
-    tables/exposures.parquet               one row for each version seen of an exposure and detector
+    poll/<poll>.json                           what the poll asked and got, and when each page answered
+    tables/exposures.parquet                   one row for each version seen of an exposure and detector
 
-``<sha>`` is the first 16 hex digits of the content's SHA-256 (of a site page without the time the
-site stamps on it), so a page or APT file is written once for each distinct content. ``<poll>`` is
-the UTC time the poll began. Pages, APT files and poll records are never overwritten; the three
-tables are replaced by each pass.
+``<poll>`` is the UTC time the poll began. Pages and poll records are never overwritten.
 
 The record the duties read (keep-current-trim, 2026-12-24) is ``catalogue_l2`` in the pipeline
 database (the one :func:`rapidpipe.db.connection.connect` reaches): one row for each version seen
 that has L2, keyed by file set, ``filedate`` and levels, with :data:`L2`'s columns, those a fetch
-selection or an arrivals rule reads. A pass inserts the poll's L2 rows that are not there, stamped
-``first_seen`` with the poll, and changes no row. Into an empty table it puts a baseline: every row
-of the search is asked for, not the window's alone, and none is stamped, since when RAPID first saw
-it is not known. So a database started afresh is filled by the next pass. Each row carries the two
-values by which the SOC's reprocessings differ, ``calibration_software_version`` and
-``crds_context``, as the search gave them; a row recorded before the table had the two has neither.
+selection or an arrivals rule reads. A pass inserts the poll's L2 rows that are not there and changes
+no row. Each is stamped ``first_seen``, its first sight: when the search answered with the page that
+listed it, not when the pass began (until 2026-12-29 it was that, up to 13 minutes before the file's
+own date). Into an empty table a pass puts a baseline: every row of the search is asked for, not the
+window's alone, and none is stamped, since when RAPID first saw it is not known. So a database started
+afresh is filled by the next pass. Each row carries the two values by which the SOC's reprocessings
+differ, ``calibration_software_version`` and ``crds_context``, as the search gave them; a row recorded
+before the table had the two has neither.
 
-The three tables in the store are for people and for tools outside the pipeline
-(``exposures.parquet`` is what the planning repository's plots read); ``exposures.parquet`` holds
-the whole search row of every version, with or without L2, and a pass adds to the one it wrote
-last. No duty or command reads any of them.
+``exposures.parquet`` is for people and for tools outside the pipeline (the planning repository's
+plots read it). It holds the whole search row of every version, with or without L2. A pass adds each
+search row not already in it by file set, ``filedate`` and levels, stamped as above (not at all for
+the first pass's rows, a baseline), and writes the table only when it has one to add. ``current``
+marks the newest version of each file set; ``l2_hours`` is the L2 file's date less the end of the
+exposure, which is when the archive made the file and not when MAST first showed it: ``first_seen`` is.
 
-A page the site does not serve does not stop the pass. Each page is asked for once a pass, the next
-pass being the retry, and no page is asked for once :data:`SITE_LIMIT` seconds have gone, so with
-the whole site down the search is still asked in full. The poll's record lists the pages that
-``failed`` and those ``unasked``, apart, and in the place of each stands the last poll's entry for
-it, if there was one, with ``carried``: the poll that last fetched it. The programs and segments
-tables give that poll for every row (``poll``). The search is what the other duties work from: if
-it fails or ends early the pass fails and no poll is recorded.
+If the search fails or ends early the pass fails and no poll is recorded.
 
-A pass polls the programs the last poll listed (and any program MAST's rows name that it did not),
-and MAST's rows for exposures begun in the last :data:`WINDOW_DAYS` days, since L2 has followed
-its exposure by up to 43 hours. A window misses the SOC's reprocessing of older exposures, so once a
-day, in the first pass at or after :data:`FULL_AT`, a pass is full: it asks for every row, and
-records and stamps those it had not seen, as any pass does. ``rapidpipe vpo run catalogue --full``
-makes one by hand, which after that time counts as the day's. A poll's record names the last full poll up to it
-(``full``), so a full pass that fails is made again by the next pass. ``dev``'s of 2026-12-20 read
-499,086 rows, 64 MiB of pages, inside a pass of 26 minutes. The first pass against an empty store looks for every program id
-in :data:`FIRST_RANGE` and reads every row. A poll lists every program it was to ask for but those
-the site said it does not have, the ones it did not finish asking for first, so the next pass
-begins with them. In the store, the exposures table keeps the rows it had and adds
-each search row not already in it by file set, ``filedate`` and levels, stamped ``first_seen``
-with the poll that found it (empty for the first pass's rows, a baseline). ``current`` marks the
-newest version of each file set; ``l2_hours`` is the L2 file's date less the end of the exposure,
-which is when the archive made the file and not when MAST first showed it: ``first_seen`` is.
+A pass asks for the exposures begun in the last :data:`WINDOW_DAYS` days, since L2 has followed its
+exposure by up to 43 hours. A window misses the SOC's reprocessing of older exposures, so once a day,
+in the first pass at or after :data:`FULL_AT`, a pass is full: it asks for every row, and records and
+stamps those it had not seen, as any pass does. ``rapidpipe vpo run catalogue --full`` makes one by
+hand, which after that time counts as the day's. A poll's record names the last full poll up to it
+(``full``), so a full pass that fails is made again by the next pass.
+
+Until 2026-12-29 this duty read the site too. A poll's record still carries ``programs`` and
+``site``, which the image before this one reads from it: the programs known so far, and no page.
 """
 
 from __future__ import annotations
 
 import datetime
 import gzip
-import hashlib
-import html
 import http.client
 import io
 import json
-import re
 import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from rapidpipe.vpo import failing
 from rapidpipe.vpo.store import Store
 
-SITE = "https://www.stsci.edu/roman-program-info"
 SEARCH = "https://mast.stsci.edu/search/roman/api/v0.1/search"
 AGENT = {"User-Agent": "rapid-vpo-catalogue"}
 DETECTORS = [f"WFI{n:02d}" for n in range(1, 19)]
 PAGE = 5000
+ANSWERED = "%Y-%m-%dT%H:%M:%S"     # a first sight, to the second, as the poll's record writes it
 THREADS = 4
-#: Seconds a pass may go on asking the site for pages: six times what a pass takes with the site
-#: well (100 s, 2026-12-22), a sixth of the duty's hour.
-SITE_LIMIT = 600
-#: Seconds one site page may take to answer. A program's four pages fit in the limit at this, so the
-#: programs a pass begins with are always finished and none is left out for good.
-SITE_TIMEOUT = 120
 WINDOW_DAYS = 4
 #: HH:MM UTC, the duty's second due time: the first pass at or after it each day asks for every row.
 FULL_AT = "09:20"
-FIRST_RANGE = range(1000, 2101)
 #: The search columns asked for; the search adds ArchiveFileID and s_region itself.
 COLUMNS = [
     "fileSetName", "dataset_category", "productLevel", "product_type", "detector", "access",
@@ -114,10 +84,6 @@ COLUMNS = [
     "exposure_truncated", "visit_id", "observation_id", "ma_table_name", "exposure_time",
     "wfi_parallel",
 ]
-ABSENT = b"isn&#x27;t available via this interface"
-#: The time the site made the page, the one thing that differs between two fetches of unchanged
-#: content (seen 2026-12-20); left out of the hash, kept in the stored bytes.
-REPORT_TIME = re.compile(rb"<h5>[^<]* 20\d\d</h5>|<reportTime>[^<]*</reportTime>")
 VERSION = ["fileSetName", "filedate", "productLevel"]
 #: The columns of ``catalogue_l2``, under the search's names: the version, its first sight, and what
 #: a fetch selection or an arrivals rule may read.
@@ -153,59 +119,26 @@ def fetch(url: str, data: bytes | None = None, timeout: int = 280, tries: int = 
     raise Unserved(f"gave up on {url}: {error}")
 
 
-def _keep(store: Store, kind: str, program: int, suffix: str, body: bytes) -> dict:
-    sha = hashlib.sha256(REPORT_TIME.sub(b"", body)).hexdigest()[:16]
-    key = f"{kind}/{program}/{sha}.{suffix}"
-    return {"kind": kind, "program": program, "key": key, "bytes": len(body), "new": store.put_new(key, body)}
-
-
-def site_program(store: Store, program: int, until: float) -> dict | None:
-    """One program's page, segment table (HTML and XML) and APT file, each asked for once and none
-    after ``until`` (monotonic seconds): what was ``kept``, ``failed`` and ``unasked``. None when the
-    site has no such program."""
-    got: dict[str, Any] = {"program": program, "kept": [], "failed": [], "unasked": []}
-    for kind, suffix, path in (("site/program", "html", f"program/?program={program}"),
-                               ("site/segments", "html", f"segments/?program={program}"),
-                               ("site/segments", "xml", f"segments/?program={program}&download="),
-                               ("apt", "apt", f"download/roman/apt/{program}/")):
-        page = {"kind": kind, "program": program, "suffix": suffix}
-        if time.monotonic() >= until:
-            got["unasked"].append(page)
-            continue
-        try:
-            status, body = fetch(f"{SITE}/{path}", timeout=SITE_TIMEOUT, tries=1)
-        except Unserved as e:
-            got["failed"].append({**page, "error": str(e).rpartition(": ")[2]})
-            continue
-        if status == 200 and body and ABSENT not in body:
-            got["kept"].append(_keep(store, kind, program, suffix, body))
-        elif kind == "site/program":
-            return None
-    return got
-
-
-def _carried(last: dict | None, pages: list[dict]) -> list[dict]:
-    """The last poll's entries for ``pages``, which this one did not get, marked with the poll that did."""
-    had = {(k["kind"], k["program"], k["key"].rpartition(".")[2]): k for k in (last or {"site": []})["site"]}
-    entries = [had.get((p["kind"], p["program"], p["suffix"])) for p in pages]
-    return [{**k, "new": False, "carried": k.get("carried") or last["poll"]} for k in entries if k]
-
-
 def mast_part(store: Store, poll: str, part: str, conditions: list[dict]) -> dict:
-    """Page through one search, writing each raw page; the rows read and the programs they name."""
-    offset, total, programs = 0, None, set()
+    """Page through one search, writing each raw page: the rows read, the programs they name, and when
+    the search answered with each page (``answered``, by the page's key)."""
+    offset, total, programs, answered = 0, None, set(), {}
     while total is None or offset < total:
         body = {"conditions": conditions, "limit": PAGE, "offset": offset, "select_cols": COLUMNS, "sort_by": ["fileSetName"]}
         _, raw = fetch(SEARCH, json.dumps(body).encode())
+        at = _now()
         reply = json.loads(raw)
         rows = reply.get("results") or []
         total = reply.get("totalResults") or 0
         if not rows:
             break
-        store.put_new(f"mast/{poll}/{part}/page_{offset:08d}.json.gz", gzip.compress(raw))
+        key = f"mast/{poll}/{part}/page_{offset:08d}.json.gz"
+        store.put_new(key, gzip.compress(raw))
+        answered[key] = at.strftime(ANSWERED)
         programs |= {r["program"] for r in rows if r.get("program") is not None}
         offset += len(rows)
-    return {"part": part, "conditions": conditions, "rows": offset, "total": total, "programs": sorted(programs)}
+    return {"part": part, "conditions": conditions, "rows": offset, "total": total, "programs": sorted(programs),
+            "answered": answered}
 
 
 def newest_poll(store: Store) -> dict | None:
@@ -281,94 +214,32 @@ def full_due(last: dict | None, now: datetime.datetime) -> bool:
     return ((last or {}).get("full") or "") < slot.strftime("%Y%m%dT%H%M%SZ")
 
 
-def plan(store: Store, now: datetime.datetime, whole: bool = False) -> dict:
-    """What the next pass would ask for: the programs, and the search's extra conditions, none when it
-    asks for every row: with ``whole``, in a store with no poll, and when the day's full pass is due."""
+def plan(store: Store, now: datetime.datetime, whole: bool = False) -> list[dict]:
+    """The search's extra conditions in the next pass: none when it asks for every row, which it does
+    with ``whole``, in a store with no poll, and when the day's full pass is due."""
     last = newest_poll(store)
-    if last is None:
-        return {"first": True, "programs": list(FIRST_RANGE), "conditions": []}
-    since = (now - datetime.timedelta(days=WINDOW_DAYS)).strftime("%Y-%m-%dT%H:%M:%S")
-    seen = {p for part in last["mast"] for p in part.get("programs", [])}
-    return {"first": False, "programs": last["programs"] + sorted(seen - set(last["programs"])),
-            "conditions": [] if whole or full_due(last, now) else [{"exposure_start_time": ">=" + since}]}
+    if whole or last is None or full_due(last, now):
+        return []
+    return [{"exposure_start_time": ">=" + (now - datetime.timedelta(days=WINDOW_DAYS)).strftime("%Y-%m-%dT%H:%M:%S")}]
 
 
 def poll(store: Store, now: datetime.datetime, whole: bool = False) -> dict:
-    """Fetch and store what :func:`plan` names; the poll's record, which is also stored."""
-    last, asked = newest_poll(store), plan(store, now, whole)
+    """Ask for and store what :func:`plan` names; the poll's record, which is also stored."""
+    last, asked = newest_poll(store) or {}, plan(store, now, whole)
     name = now.strftime("%Y%m%dT%H%M%SZ")
+    base = [{"dataset_category": "detector"}] + asked
     with ThreadPoolExecutor(THREADS) as pool:
-        until = time.monotonic() + SITE_LIMIT
-        got = [g for g in pool.map(lambda n: site_program(store, n, until), asked["programs"]) if g]
-        base = [{"dataset_category": "detector"}] + asked["conditions"]
         parts = list(pool.map(lambda d: mast_part(store, name, d.lower(), base + [{"detector": d}]), DETECTORS))
     short = [p["part"] for p in parts if p["rows"] != p["total"]]
     if short:
         raise RuntimeError(f"the search ended early for {' '.join(short)}; nothing recorded for poll {name}")
-    failed, unasked = ([page for g in got for page in g[why]] for why in ("failed", "unasked"))
-    got.sort(key=lambda g: not g["unasked"])  # stable: those not finished keep their order, before the rest
-    record = {"poll": name, "began": now.isoformat(timespec="seconds"),
-              "ended": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
-              "full": (last or {}).get("full") if asked["conditions"] else name,
-              "programs": [g["program"] for g in got], "failed": failed, "unasked": unasked,
-              "site": [k for g in got for k in g["kept"]] + _carried(last, failed + unasked), "mast": parts}
+    known = last.get("programs", [])
+    record = {"poll": name, "began": now.isoformat(timespec="seconds"), "ended": _now().isoformat(timespec="seconds"),
+              "full": last.get("full") if asked else name,
+              "programs": known + sorted({p for part in parts for p in part["programs"]} - set(known)), "site": [],
+              "mast": parts}
     store.put_new(f"poll/{name}.json", json.dumps(record, indent=1).encode())
     return record
-
-
-def _text(fragment: str) -> str:
-    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", fragment))).strip()
-
-
-def _utc(stamp: str, form: str) -> str | None:
-    try:
-        return datetime.datetime.strptime(stamp.strip(), form).isoformat()
-    except ValueError:
-        return None
-
-
-def site_tables(store: Store, record: dict) -> tuple[Any, Any]:
-    """The programs and segments of one poll, parsed from the stored pages."""
-    import pandas as pd
-
-    programs, segments = [], []
-    for entry in record["site"]:
-        if not entry["key"].endswith(".html"):
-            continue
-        page = (store.get(entry["key"]) or b"").decode(errors="replace")
-        program, asked = entry["program"], entry.get("carried") or record["poll"]
-        if entry["kind"] == "site/program":
-            head = re.search(r"<h1>(.*?)</h1>", page, re.S)
-            title = re.search(r"<b>\s*Title\s*:?\s*</b>:?(.*?)(?:<br>|</p>|<b>)", page, re.S)
-            status = re.search(r"Program Status:</b>(.*?)</p>", page, re.S)
-            programs.append({"program": program, "soc_type": _text(head.group(1)).split()[0] if head else None,
-                             "title": _text(title.group(1)) if title else None,
-                             "status": _text(status.group(1)) if status else None, "apt": "/download/roman/apt/" in page, "poll": asked})
-            continue
-        for table, body in re.findall(r'<table[^>]*id="(visits\d)"[^>]*>(.*?)</table>', page, re.S):
-            for row in re.findall(r"<tr[^>]*>(.*?)</tr>", body, re.S):
-                cells = [_text(c.replace("<br>", " | ")).strip(" |") for c in re.findall(r"<td[^>]*>(.*?)</td>", row, re.S)]
-                if len(cells) < 8:
-                    continue
-                seg = {"program": program, "segment_id": cells[0], "plan": cells[1], "pass": cells[2], "segment": cells[3],
-                       "status": cells[4], "targets": cells[5], "templates": cells[6], "hours": cells[7], "table": table,
-                       "start": None, "end": None, "window_start": None, "window_end": None, "poll": asked}
-                if table == "visits1":
-                    seg["start"] = _utc(cells[8], "%b %d, %Y %H:%M:%S") if len(cells) > 8 else None
-                    seg["end"] = _utc(cells[9], "%b %d, %Y %H:%M:%S") if len(cells) > 9 else None
-                elif table == "visits2" and len(cells) > 8:
-                    days = re.findall(r"[A-Z][a-z]{2} \d+, \d{4}", cells[8])
-                    if days:
-                        seg["window_start"], seg["window_end"] = _utc(days[0], "%b %d, %Y"), _utc(days[-1], "%b %d, %Y")
-                segments.append(seg)
-    P = pd.DataFrame(programs, columns=["program", "soc_type", "title", "status", "apt", "poll"]).sort_values("program")
-    S = pd.DataFrame(segments, columns=["program", "segment_id", "plan", "pass", "segment", "status", "targets", "templates",
-                                        "hours", "table", "start", "end", "window_start", "window_end", "poll"])
-    for column in ("plan", "pass", "segment", "hours"):
-        S[column] = pd.to_numeric(S[column], errors="coerce")
-    for column in ("start", "end", "window_start", "window_end"):
-        S[column] = pd.to_datetime(S[column])
-    return P, S
 
 
 def _versions(frame: Any) -> list[tuple]:
@@ -381,50 +252,40 @@ def _versions(frame: Any) -> list[tuple]:
 
 
 def tables(store: Store, record: dict, versions: Any, baseline: bool) -> dict:
-    """Record the poll's L2 versions in ``versions`` (unstamped with ``baseline``) and rebuild the
-    store's three tables from ``record``'s poll; the counts, with the new versions found."""
+    """Record the poll's L2 versions in ``versions`` (unstamped with ``baseline``) and add its new
+    versions to the store's table; the counts, with the new versions found."""
     import pandas as pd
 
-    P, S = site_tables(store, record)
-    name = record["poll"]
-    rows = [r for key in store.keys(f"mast/{name}/") for r in json.loads(gzip.decompress(store.get(key)))["results"]]
-    new = pd.DataFrame(rows, columns=None if rows else COLUMNS).drop(columns=["search_key", "includedLevels"], errors="ignore")
+    rows = [{**r, "first_seen": answered} for part in record["mast"] for key, answered in part["answered"].items()
+            for r in json.loads(gzip.decompress(store.get(key)))["results"]]
+    new = pd.DataFrame(rows, columns=None if rows else [*COLUMNS, "first_seen"])
+    new = new.drop(columns=["search_key", "includedLevels"], errors="ignore")
     for column in ("filedate", "exposure_start_time", "exposure_end_time", "visit_start_time"):
         new[column] = pd.to_datetime(new[column].str.slice(0, 26), format="ISO8601")
-    seen = pd.NaT if baseline else pd.Timestamp(datetime.datetime.strptime(name, "%Y%m%dT%H%M%SZ"))
-    new_l2 = versions.add(new[new["productLevel"].fillna("").str.contains("2")].assign(first_seen=seen))
+    new["first_seen"] = pd.to_datetime(new["first_seen"], format=ANSWERED)
+    listed = new[new["productLevel"].fillna("").str.contains("2")]
+    new_l2 = versions.add(listed.assign(first_seen=pd.NaT) if baseline else listed)
     had = store.get("tables/exposures.parquet")
     if had is None:
         E, added = new.assign(first_seen=pd.NaT), 0
     else:
         old = pd.read_parquet(io.BytesIO(had))
-        old = old[[c for c in old.columns if c in new.columns or c == "first_seen"]]
+        old = old[[c for c in old.columns if c in new.columns]]
         seen = set(_versions(old))
-        new = new[[v not in seen for v in _versions(new)]].copy()
-        new["first_seen"] = pd.Timestamp(datetime.datetime.strptime(name, "%Y%m%dT%H%M%SZ"))
-        E, added = pd.concat([old, new], ignore_index=True), len(new)
+        new = new[[v not in seen for v in _versions(new)]]
+        E, added = pd.concat([old, new], ignore_index=True) if len(new) else old, len(new)
     E = E.sort_values(["fileSetName", "filedate"]).reset_index(drop=True)
     E["current"] = ~E.duplicated("fileSetName", keep="last")
     E["l2"] = E["productLevel"].fillna("").str.contains("2")
-    E["l2_hours"] = ((E["filedate"] - E["exposure_end_time"]).dt.total_seconds() / 3600).where(E["l2"])
-    E["segment_id"] = E["program"].astype(str) + "." + E["execution_plan"].astype(str) + "." + E["pass"].astype(str) + "." + E["segment"].astype(str)
-    for table, frame in (("programs", P), ("segments", S), ("exposures", E)):
+    if had is None or added:
+        E["l2_hours"] = ((E["filedate"] - E["exposure_end_time"]).dt.total_seconds() / 3600).where(E["l2"])
+        E["segment_id"] = E["program"].astype(str) + "." + E["execution_plan"].astype(str) + "." + E["pass"].astype(str) + "." + E["segment"].astype(str)
         buffer = io.BytesIO()
-        frame.to_parquet(buffer, index=False)
-        store.put(f"tables/{table}.parquet", buffer.getvalue())
+        E.to_parquet(buffer, index=False)
+        store.put("tables/exposures.parquet", buffer.getvalue())
     newest = E["exposure_start_time"].max()
-    return {"programs": len(P), "segments": len(S), "file_sets": int(E["current"].sum()), "with_l2": int((E["l2"] & E["current"]).sum()),
+    return {"file_sets": int(E["current"].sum()), "with_l2": int((E["l2"] & E["current"]).sum()),
             "new_versions": added, "new_l2": new_l2, "newest_exposure": None if pd.isna(newest) else newest.isoformat(timespec="seconds")}
-
-
-def _failed_pages(pages: list[dict]) -> list[str]:
-    """A reason for each failed page: its error, its kind and every program whose page of that kind
-    failed so. The poll's record names each page."""
-    alike: dict[tuple, set[int]] = {}
-    for p in pages:
-        alike.setdefault((p["error"], p["kind"]), set()).add(p["program"])
-    return [f"{p['error']}: {p['kind'].rpartition('/')[2]} of programs {', '.join(map(str, sorted(alike[p['error'], p['kind']])))}"
-            for p in pages]
 
 
 def work(store: Store, dry: bool, full: bool = False) -> dict:
@@ -439,17 +300,11 @@ def work(store: Store, dry: bool, full: bool = False) -> dict:
 
 def run(store: Store, versions: Any, dry: bool, full: bool = False) -> dict:
     """One pass against ``versions`` (a :class:`Versions`, or a test's stand-in): poll, record the L2
-    versions, then rebuild the store's tables. ``full`` asks for every row, due or not. ``dry`` says
+    versions, then add to the store's table. ``full`` asks for every row, due or not. ``dry`` says
     what would be asked and fetches nothing."""
     now, baseline = _now(), versions.empty()
     if dry:
-        asked = plan(store, now, baseline or full)
-        return {"would_poll_programs": len(asked["programs"]), "first": asked["first"], "search": asked["conditions"] or "every row"}
+        return {"search": plan(store, now, baseline or full) or "every row"}
     record = poll(store, now, baseline or full)
-    did = tables(store, record, versions, baseline)
-    did["full"] = record["full"] == record["poll"]
-    did["pages_new"] = sum(1 for k in record["site"] if k["new"])
-    did["pages_failed"], did["pages_unasked"] = len(record["failed"]), len(record["unasked"])
-    did["failing"] = failing.summary(_failed_pages(record["failed"]))
-    did["search_rows"] = sum(p["rows"] for p in record["mast"])
-    return did
+    return {**tables(store, record, versions, baseline), "full": record["full"] == record["poll"],
+            "search_rows": sum(p["rows"] for p in record["mast"]), "failing": {}}
