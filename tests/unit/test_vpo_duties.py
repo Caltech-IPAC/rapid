@@ -1,4 +1,5 @@
-"""The duties of ``rapidpipe.vpo``: one shape for every duty, a pause that is recorded, and the catalogue."""
+"""The duties of ``rapidpipe.vpo``: one shape for every duty, a pause that is recorded, and the catalogue
+and schedule duties."""
 
 from __future__ import annotations
 
@@ -11,9 +12,9 @@ import pytest
 from rapidpipe import vpo
 from rapidpipe.cli import main as cli
 from rapidpipe.exitcodes import ExitCode
-from rapidpipe.vpo import catalogue
+from rapidpipe.vpo import catalogue, schedule
 from rapidpipe.vpo.store import Store
-from tests.support.vpo import Versions
+from tests.support.vpo import Versions, lists
 
 
 @pytest.fixture(autouse=True)
@@ -167,10 +168,11 @@ def test_the_command_pauses_a_group_and_a_paused_run_exits_0(tmp_path, capsys):
 
 
 class _Soc:
-    """A stand-in for the site and the search: one program, and the search rows it is given."""
+    """A stand-in for the site and the search: one program, and the search rows it is given. The search
+    takes a minute to answer, on the clock ``at`` that every pass reads."""
 
     def __init__(self, rows):
-        self.rows, self.stamp = rows, 0
+        self.rows, self.stamp, self.at = rows, 0, datetime.datetime(2026, 12, 20, tzinfo=datetime.timezone.utc)
         self.down, self.asked = (), []  # parts of the site addresses that fail; the site addresses asked for
 
     def fetch(self, url, data=None, timeout=0, tries=6):
@@ -179,12 +181,13 @@ class _Soc:
             if any(part in url for part in self.down):
                 raise catalogue.Unserved(f"gave up on {url}: HTTP 500")
         if url.startswith(catalogue.SEARCH):
+            self.at += datetime.timedelta(minutes=1)
             body = json.loads(data)
             detector = [c["detector"] for c in body["conditions"] if "detector" in c][0]
             rows = [r for r in self.rows if r["detector"] == detector]
             return 200, json.dumps({"results": rows[body["offset"]:], "totalResults": len(rows)}).encode()
         if "program=1400" not in url and "/apt/1400/" not in url:
-            return 200, catalogue.ABSENT
+            return 200, schedule.ABSENT
         if "/download/" in url:
             return 200, b"<RomanProgram/>"
         self.stamp += 1  # the site stamps each page with the time it made it
@@ -203,23 +206,64 @@ def _row(name, levels, filedate):
 def soc(monkeypatch):
     soc = _Soc([_row("r1_0001_wfi01_f158", "1", "2026-12-17T01:00:00.0000000")])
     monkeypatch.setattr(catalogue, "fetch", soc.fetch)
-    monkeypatch.setattr(catalogue, "FIRST_RANGE", range(1399, 1402))
-    clock = iter(datetime.datetime(2026, 12, 20, hour, tzinfo=datetime.timezone.utc) for hour in range(24))
-    monkeypatch.setattr(catalogue, "_now", lambda: next(clock))  # each pass an hour after the last
+    monkeypatch.setattr(catalogue, "THREADS", 1)
+    monkeypatch.setattr(schedule, "FIRST_RANGE", range(1399, 1402))
+    for duty in (catalogue, schedule):
+        monkeypatch.setattr(duty, "_now", lambda: soc.at)
     return soc
 
 
-def test_a_second_pass_with_nothing_changed_stores_no_new_page_or_version(tmp_path, soc):
+def test_a_second_pass_of_either_duty_with_nothing_changed_stores_no_new_page_or_version_and_no_table(tmp_path, soc):
     store = Store(str(tmp_path))
-    first = catalogue.work(store, dry=False)
-    assert (first["programs"], first["pages_new"], first["file_sets"]) == (1, 4, 1)
-    pages = [k for k in store.keys("") if k.startswith(("site/", "apt/"))]
-    second = catalogue.work(store, dry=False)
-    assert (second["pages_new"], second["new_versions"]) == (0, 0)
+    assert catalogue.work(store, dry=False)["file_sets"] == 1
+    first = schedule.work(store, dry=False)
+    assert (first["programs"], first["segment_tables"], first["pages_new"]) == (1, 1, 4)
+    pages, table = [k for k in store.keys("") if k.startswith(("site/", "apt/"))], store.head("tables/exposures.parquet")
+    soc.at += datetime.timedelta(minutes=5)
+    assert catalogue.work(store, dry=False)["new_versions"] == 0 and schedule.work(store, dry=False)["pages_new"] == 0
     assert [k for k in store.keys("") if k.startswith(("site/", "apt/"))] == pages
+    assert store.head("tables/exposures.parquet") == table
+    assert store.keys("tables/") == ["tables/exposures.parquet"]                      # and neither retired table
 
 
-def test_a_file_set_that_gains_l2_is_a_new_version_stamped_with_the_poll_that_saw_it(tmp_path, soc):
+def test_the_catalogue_is_due_every_five_minutes_and_the_schedule_every_hour_and_neither_waits_on_the_other(tmp_path, soc):
+    store, start = Store(str(tmp_path)), "2026-12-20T00:00:00Z"
+    for name in ("schedule", "catalogue"):
+        vpo._record(store, name, seen=start, worked=start, last={"at": start, "state": "ok"})
+
+    def due(at):
+        return [name for name in vpo.due(store, ["supply"], f"2026-12-20T{at}Z")["due"] if name in ("schedule", "catalogue")]
+    assert [due(at) for at in ("00:04:00", "00:05:00", "00:59:00", "01:00:00")] == [
+        [], ["catalogue"], ["catalogue"], ["schedule", "catalogue"]]
+    catalogue.work(store, dry=False)
+    assert soc.asked == []                                                            # nothing of the site is asked for
+
+
+def test_the_schedule_asks_for_a_program_mast_names_and_goes_on_from_the_last_poll_that_read_the_site(tmp_path, soc):
+    store = Store(str(tmp_path))
+    page = {"kind": "site/segments", "program": 1400, "key": "site/segments/1400/aa.html", "bytes": 1, "new": True}
+    store.put("poll/20261219T000000Z.json", json.dumps(             # as the image before the split wrote it
+        {"poll": "20261219T000000Z", "full": "20261219T000000Z", "programs": [1400], "site": [page], "mast": []}).encode())
+    soc.rows = [{**soc.rows[0], "program": 1777}]
+    catalogue.work(store, dry=False)
+    soc.down = ("segments/?program=1400",)
+    did = schedule.work(store, dry=False)
+    assert {url.partition("program=")[2] for url in soc.asked if "/program/?" in url} == {"1400", "1777"}
+    assert (did["segment_tables"], did["pages_failed"]) == (1, 2)   # the page the old poll held stands in for the failed one
+
+
+def test_a_poll_can_be_read_by_the_image_before_the_split(tmp_path, soc):
+    store = Store(str(tmp_path))
+    store.put("poll/20261219T000000Z.json", json.dumps(
+        {"poll": "20261219T000000Z", "full": "20261219T093000Z", "programs": [1001], "site": [{}], "mast": []}).encode())
+    lists(store, [_row("r1_0009_wfi01_f158", "1, 2", "2026-12-17T01:00:00")])     # a record that is no longer empty
+    catalogue.work(store, dry=False)
+    last = catalogue.newest_poll(store)                             # what that image's plan and poll read of the last poll
+    assert last["programs"] == [1001, 1400] and last["site"] == [] and last["full"] == "20261219T093000Z"
+    assert last["poll"] == "20261220T000000Z" and last["mast"][0]["programs"] == [1400]
+
+
+def test_a_file_set_that_gains_l2_is_a_new_version_stamped_when_the_search_answered_with_it(tmp_path, soc):
     import pandas as pd
 
     old_name = "r1_0001_wfi01_f158"
@@ -229,14 +273,16 @@ def test_a_file_set_that_gains_l2_is_a_new_version_stamped_with_the_poll_that_sa
     soc.rows = [*soc.rows, had]
     assert catalogue.work(store, dry=False)["new_l2"] == 1                # the record's baseline: the one with L2
     soc.rows = [_row("r1_0001_wfi01_f158", "1, 2", "2026-12-17T10:49:30.5280000"), had]
+    soc.at = datetime.datetime(2026, 12, 20, 1, tzinfo=datetime.timezone.utc)
     did = catalogue.work(store, dry=False)
     assert (did["new_versions"], did["new_l2"], did["file_sets"], did["with_l2"]) == (1, 1, 2, 2)
     table = pd.read_parquet(tmp_path / "tables" / "exposures.parquet")
     old, new = table[~table.current].iloc[0], table[table.current & (table.fileSetName == old_name)].iloc[0]
-    assert pd.isna(old.first_seen) and not pd.isna(new.first_seen)
+    answered = pd.Timestamp("2026-12-20T01:01:00")                        # a minute after the pass began
+    assert pd.isna(old.first_seen) and new.first_seen == answered
     assert new.l2_hours == pytest.approx(9.94, abs=0.01) and pd.isna(old.l2_hours)
     recorded = Versions(store).read().set_index("fileSetName")["first_seen"]    # what the other duties read
-    assert pd.isna(recorded[had["fileSetName"]]) and recorded[old_name] == pd.Timestamp("2026-12-20T01:00:00")
+    assert pd.isna(recorded[had["fileSetName"]]) and recorded[old_name] == answered
     assert catalogue.work(store, dry=False)["new_l2"] == 0 and len(Versions(store).read()) == 2
 
 
@@ -260,8 +306,9 @@ def test_the_first_pass_at_or_after_the_daily_time_asks_for_every_row_and_one_by
 
 def test_a_dry_pass_fetches_nothing(tmp_path, monkeypatch):
     monkeypatch.setattr(catalogue, "fetch", lambda *a, **k: pytest.fail("a dry pass fetched"))
-    did = catalogue.work(Store(str(tmp_path)), dry=True)
-    assert did["first"] is True and not list(tmp_path.iterdir())
+    assert catalogue.work(Store(str(tmp_path)), dry=True) == {"search": "every row"}
+    assert schedule.work(Store(str(tmp_path)), dry=True) == {"would_ask_programs": len(schedule.FIRST_RANGE), "first": True}
+    assert not list(tmp_path.iterdir())
 
 
 def test_a_search_that_ends_early_fails_the_pass_and_records_no_poll(tmp_path, soc, monkeypatch):
@@ -281,34 +328,6 @@ def test_a_search_that_ends_early_fails_the_pass_and_records_no_poll(tmp_path, s
     assert not (tmp_path / "poll").exists()
 
 
-def _table(tmp_path, name):
-    import pandas as pd
-
-    return pd.read_parquet(tmp_path / "tables" / f"{name}.parquet")
-
-
-def test_a_segment_table_the_site_fails_to_serve_is_carried_and_named_and_the_search_still_recorded(tmp_path, soc, capsys):
-    store = Store(str(tmp_path))
-    catalogue.work(store, dry=False)
-    soc.down = ("segments/?program=1400",)
-    soc.rows = [_row("r1_0001_wfi01_f158", "1, 2", "2026-12-17T10:49:30.5280000")]
-    for _ in range(2):  # carried again by a second failing pass, still under the poll that fetched it
-        line = vpo.run_pass(store, vpo.DUTIES["catalogue"])
-        assert line["state"] == "ok" and (line["did"]["pages_failed"], line["did"]["pages_unasked"]) == (2, 0)
-        assert _table(tmp_path, "segments")[["segment_id", "poll"]].values.tolist() == [["1400.1.142.22", "20261220T000000Z"]]
-    assert _table(tmp_path, "exposures").first_seen.notna().sum() == 1
-    assert cli.main(["vpo", "status", "--root", str(tmp_path)]) == ExitCode.SUCCESS
-    assert "HTTP 500: segments of programs 1400" in capsys.readouterr().out
-
-
-def test_a_program_with_no_stored_page_and_no_search_row_is_asked_for_again_after_all_its_pages_fail(tmp_path, soc):
-    store = Store(str(tmp_path))
-    soc.rows, soc.down = [], ("program=1400", "/apt/1400/")
-    assert catalogue.work(store, dry=False)["programs"] == 0
-    soc.down = ()
-    assert catalogue.work(store, dry=False)["programs"] == 1
-
-
 def test_a_search_that_fails_fails_the_pass_and_records_no_poll(tmp_path, soc, monkeypatch):
     def fetch(url, data=None, timeout=0, tries=6):
         if url.startswith(catalogue.SEARCH):
@@ -320,31 +339,51 @@ def test_a_search_that_fails_fails_the_pass_and_records_no_poll(tmp_path, soc, m
     assert not (tmp_path / "poll").exists()
 
 
-def test_a_site_too_slow_for_the_limit_has_its_programs_asked_for_in_turn_and_the_search_asked_each_pass(tmp_path, soc, monkeypatch):
+def test_a_segment_table_the_site_fails_to_serve_is_carried_and_named(tmp_path, soc, capsys):
     store = Store(str(tmp_path))
-    first = catalogue.work(store, dry=False)
-    record = catalogue.newest_poll(store)
+    schedule.work(store, dry=False)
+    soc.down = ("segments/?program=1400",)
+    for _ in range(2):  # carried again by a second failing pass, still under the pass that fetched it
+        soc.at += datetime.timedelta(hours=1)
+        line = vpo.run_pass(store, vpo.DUTIES["schedule"])
+        assert line["state"] == "ok" and (line["did"]["pages_failed"], line["did"]["pages_unasked"]) == (2, 0)
+        assert line["did"]["segment_tables"] == 1
+        assert {k.get("carried") for k in schedule.newest(store)["site"] if k["kind"] == "site/segments"} == {"20261220T000000Z"}
+    assert cli.main(["vpo", "status", "--root", str(tmp_path)]) == ExitCode.SUCCESS
+    assert "HTTP 500: segments of programs 1400" in capsys.readouterr().out
+
+
+def test_a_program_with_no_stored_page_is_asked_for_again_after_all_its_pages_fail(tmp_path, soc):
+    store = Store(str(tmp_path))
+    soc.down = ("program=1400", "/apt/1400/")
+    assert schedule.work(store, dry=False)["programs"] == 0
+    soc.down, soc.at = (), soc.at + datetime.timedelta(hours=1)
+    assert schedule.work(store, dry=False)["programs"] == 1
+
+
+def test_a_site_too_slow_for_the_limit_has_its_programs_asked_for_in_turn(tmp_path, soc, monkeypatch):
+    store = Store(str(tmp_path))
+    first = schedule.work(store, dry=False)
+    record = schedule.newest(store)
     record["programs"] = programs = list(range(1400, 1407))
-    store.put("poll/20261220T000000Z.json", json.dumps(record).encode())
+    store.put("schedule/20261220T000000Z.json", json.dumps(record).encode())
     clock = {"t": 0.0}
-    monkeypatch.setattr(catalogue.time, "monotonic", lambda: clock["t"])
-    monkeypatch.setattr(catalogue, "THREADS", 1)
-    real = soc.fetch
+    monkeypatch.setattr(schedule.time, "monotonic", lambda: clock["t"])
+    monkeypatch.setattr(schedule, "THREADS", 1)
 
     def slow(url, data=None, timeout=0, tries=6):
-        if not url.startswith(catalogue.SEARCH):
-            clock["t"] += timeout  # every page takes all the time it may, and fails
-            soc.asked.append(url)
-            raise catalogue.Unserved(f"gave up on {url}: TimeoutError()")
-        return real(url, data, timeout, tries)
+        clock["t"] += timeout  # every page takes all the time it may, and fails
+        soc.asked.append(url)
+        raise catalogue.Unserved(f"gave up on {url}: TimeoutError()")
 
     monkeypatch.setattr(catalogue, "fetch", slow)
     soc.asked.clear()
     for _ in programs:
         clock["t"], before = 0.0, len(soc.asked)
-        did = catalogue.work(store, dry=False)
-        assert clock["t"] <= catalogue.SITE_LIMIT + catalogue.SITE_TIMEOUT
-        assert did["search_rows"] == first["search_rows"] and did["segments"] == first["segments"]
+        soc.at += datetime.timedelta(hours=1)
+        did = schedule.work(store, dry=False)
+        assert clock["t"] <= schedule.SITE_LIMIT + schedule.SITE_TIMEOUT
+        assert did["segment_tables"] == first["segment_tables"]
         assert did["pages_failed"] == len(soc.asked) - before
         assert did["pages_failed"] + did["pages_unasked"] == 4 * len(programs)
     apt = {url for url in soc.asked if "/apt/" in url}  # the last of a program's pages

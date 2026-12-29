@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import datetime
 import json
+from concurrent.futures import ThreadPoolExecutor
 
 import pandas as pd
 
@@ -39,7 +40,7 @@ def test_a_reprocessing_older_than_the_window_is_recorded_by_a_full_pass_beside_
 
     def search(url, data=None, **_):
         if not url.startswith(catalogue.SEARCH):
-            return 200, catalogue.ABSENT
+            raise AssertionError(f"the catalogue asked for {url}")
         asked = {k: v for c in json.loads(data)["conditions"] for k, v in c.items()}
         since = asked.get("exposure_start_time", ">=").removeprefix(">=")
         rows = [r for r in served if r["detector"] == asked["detector"] and r["exposure_start_time"] >= since]
@@ -55,7 +56,6 @@ def test_a_reprocessing_older_than_the_window_is_recorded_by_a_full_pass_beside_
             return did["new_l2"], cur.fetchall()
 
     monkeypatch.setattr(catalogue, "fetch", search)
-    monkeypatch.setattr(catalogue, "FIRST_RANGE", range(0))
     monkeypatch.setattr(catalogue, "FULL_AT", "00:00")   # no pass below but the first is the day's
     new, baseline = at(1)
     assert new == 1 and [r[2:] for r in baseline] == [(None, "1.1.0", "roman_0040.pmap")]
@@ -81,3 +81,14 @@ def test_a_reprocessing_older_than_the_window_is_recorded_by_a_full_pass_beside_
         assert arrivals.run(store, record, rules, True, now)["backlog"] == 0      # read again, each keeps its mark
     finally:
         conn.rollback()
+
+
+def test_two_connections_recording_one_version_at_the_same_moment_leave_one_row(connect):
+    rows, one, other = pd.DataFrame([FIRST]), connect(), connect()
+    assert catalogue.Versions(one).add(rows) == 1              # not yet committed
+    with ThreadPoolExecutor(1) as pool:
+        second = pool.submit(catalogue.Versions(other).add, rows)
+        one.commit()
+        assert second.result(timeout=30) == 0
+    other.commit()
+    assert len(catalogue.Versions(one).read()) == 1

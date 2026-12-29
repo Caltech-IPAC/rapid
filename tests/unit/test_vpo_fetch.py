@@ -64,7 +64,8 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(fetch, "identify", lambda p: tuple(
         (lambda n, d: (f"{n}_cal.asdf", d))(*Path(p).read_text().split("|"))))
     monkeypatch.setattr(fetch, "_pool", lambda workers: ThreadPoolExecutor(workers))
-    monkeypatch.setattr(fetch, "_utcnow", lambda: NOW)
+    archive.now = NOW
+    monkeypatch.setattr(fetch, "_utcnow", lambda: archive.now)
     monkeypatch.setattr(fetch, "load_selections", lambda: SCIENCE)
     store = Store(str(tmp_path / "soc"))
     store.saved = Fetched()
@@ -76,6 +77,11 @@ def world(tmp_path, monkeypatch):
 def _pass(world, dry=False):
     store, kept, _ = world
     return fetch.run(store, kept, SCIENCE, dry=dry, E=Versions(store).read(), saved=store.saved)
+
+
+def after_an_hour(world):
+    """The clock an hour on, when a version that failed is tried again."""
+    world[2].now += datetime.timedelta(hours=1)
 
 
 def _objects(kept):
@@ -156,9 +162,27 @@ def test_a_failed_version_holds_no_other_and_a_later_pass_takes_it_once_its_sour
     did = _pass(world)
     assert (did["kept"], did["failing"]["count"], did["backlog"]) == (2, 1, 1)
     archive.failing = set()
+    after_an_hour(world)
     did = _pass(world)
     assert (did["kept"], did["failing"], did["backlog"]) == (1, {}, 0)
     assert len(kept.keys("l2/")) == 3
+
+
+def test_a_failed_version_is_not_tried_again_within_the_hour_and_a_new_one_is_kept_meanwhile(world):
+    store, kept, archive = world
+    rows = [_row("bad", "2026-12-15T05:50:01.000"), _row("new", "2026-12-15T05:51:01.000")]
+    _catalogue(store, rows[:1])
+    archive.failing, archive.serves = {"bad"}, {"new": "2026-12-15T05:51:00.000"}
+    _pass(world)
+    tried = _record(store).iloc[0]["attempts"]
+    _catalogue(store, rows)
+    archive.now += datetime.timedelta(minutes=59)
+    assert _pass(world, dry=True)["would_take"] == 1
+    did = _pass(world)
+    assert (did["taken"], did["kept"], did["backlog"], did["failing"]["count"]) == (1, 1, 1, 1)
+    archive.now += datetime.timedelta(minutes=1)
+    assert _pass(world)["taken"] == 1
+    assert _record(store).set_index("fileSetName").loc["bad", "attempts"] == tried + 1
 
 
 def test_a_refusal_stops_the_pass_and_leaves_the_versions_outstanding(world):
@@ -169,6 +193,7 @@ def test_a_refusal_stops_the_pass_and_leaves_the_versions_outstanding(world):
     with pytest.raises(fetch.Refused):
         _pass(world)
     archive.refusing = False
+    after_an_hour(world)
     assert _pass(world)["kept"] == 1
 
 
@@ -213,6 +238,7 @@ def test_a_download_that_fails_a_check_is_not_kept_and_its_version_records_the_c
     assert kept.keys("l2/") == []
     archive.damaged, archive.serves = set(), {"a": "2026-12-15T06:51:56.091" if check == "date" else archive.serves["a"]}
     monkeypatch.setattr(fetch, "identify", honest)
+    after_an_hour(world)
     assert _pass(world)["kept"] == 1
     assert _record(store).iloc[0]["reason"] is None             # kept now: the old failure explains nothing
 
@@ -282,11 +308,12 @@ def test_the_backlog_counts_selected_versions_not_kept_and_its_age_moves_to_the_
     did = vpo.run_pass(store, vpo.DUTIES["fetch"])["did"]
     assert (did["backlog"], did["oldest_hours"]) == (2, 24.0)
     archive.failing = {"young"}
+    after_an_hour(world)
     did = vpo.run_pass(store, vpo.DUTIES["fetch"])["did"]
-    assert (did["backlog"], did["oldest_hours"]) == (1, 3.0)
+    assert (did["backlog"], did["oldest_hours"]) == (1, 4.0)
     assert cli.main(["vpo", "status", "--root", store.root]) == ExitCode.SUCCESS
     status = next(line for line in capsys.readouterr().out.splitlines() if line.startswith("fetch"))
-    assert "1 (3.0h)" in status  # the backlog column: the count and the oldest's age
+    assert "1 (4.0h)" in status  # the backlog column: the count and the oldest's age
 
 
 def test_a_baseline_row_ages_from_the_catalogues_first_poll(world):
@@ -315,3 +342,27 @@ def test_devs_science_selection_ends_with_its_last_visit_and_still_takes_a_later
     taken = fetch.select(E, science)
     assert sorted(zip(taken.fileSetName, taken.filedate.dt.strftime("%Y-%m-%d"))) == [
         ("inside", "2026-12-15"), ("inside", "2027-01-20"), ("last-visit", "2026-12-23")]
+
+
+def test_duties_passing_at_the_same_moment_record_each_version_once_and_write_its_copy_once(world, monkeypatch):
+    from tests.unit.test_vpo_arrivals import Memory
+
+    store, kept, archive = world
+    seen = {"exposure_type": "WFI_IMAGE", "detector": "WFI08"}
+    first, second = (_row(n, f"2026-12-15T05:5{i}:01.000") | seen for i, n in enumerate("ab"))
+    archive.serves = {n: f"2026-12-15T05:5{i}:00.000" for i, n in enumerate("ab")}
+    _catalogue(store, [first])
+    record, honest = Memory(store), archive.download
+
+    def meanwhile(name, path):                                 # as a download runs, catalogue and arrivals pass
+        Versions(store).add(pd.DataFrame([first, second]))
+        arrivals.run(store, record, arrivals.load_rules(), False, archive.now)
+        return honest(name, path)
+
+    monkeypatch.setattr(fetch, "download", meanwhile)
+    for _ in range(3):
+        _pass(world)
+        arrivals.run(store, record, arrivals.load_rules(), False, archive.now)
+    assert sorted(v[0] for v in store.listed) == ["a", "b"] == sorted(archive.downloads)
+    assert len(kept.keys("l2/")) == 2 and sorted(record.frame["file_set"]) == ["a", "b"]
+    assert record.frame["kept_url"].notna().all()

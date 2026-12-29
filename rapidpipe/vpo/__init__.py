@@ -18,7 +18,7 @@ Every duty looks the same from outside:
 
 A duty is named for what it keeps up to date, in whole lowercase words joined by hyphens: never
 an abbreviation, and never the name of a job it took over, which its row's text names instead.
-``catalogue``, ``solar-system`` and ``calibration`` follow the rule; ``fetch``, the older name,
+``schedule``, ``catalogue``, ``solar-system`` and ``calibration`` follow the rule; ``fetch``, the older name,
 names its action and not what it keeps, and is left as it is.
 
 Every duty reports a backlog where one has meaning: ``backlog``, the number of things known to be
@@ -42,7 +42,8 @@ A pass that fails is tried again an interval later and tells nobody until then, 
 source that is briefly down. That list is all the deployment's alarm reads. A paused duty is
 neither due nor in need of attention.
 
-Six duties are built. Four are in ``supply``: ``catalogue``; ``fetch``, which works off what the
+Seven duties are built. Five are in ``supply``: ``schedule``, the SOC's site; ``catalogue``, MAST's
+rows of what is delivered, apart from it so that a slow site never delays the check for new L2; ``fetch``, which works off what the
 catalogue records; and the two daily duties that took over the jobs ``ingest-ss`` and
 ``sync-crds``, ``solar-system`` and ``calibration``. Two are in ``plan``: ``arrivals``, the record
 of every delivered version with its mark, process or hold, which works off what ``catalogue`` and
@@ -61,7 +62,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from rapidpipe.vpo import arrivals, calibration, catalogue, fetch, products, solar_system
+from rapidpipe.vpo import arrivals, calibration, catalogue, fetch, products, schedule, solar_system
 from rapidpipe.vpo.store import Store
 
 GROUPS = ("supply", "plan", "deliver", "watch")
@@ -85,15 +86,23 @@ class Duty:
 
 DAILY = 27 * 3600     # a daily duty's attention: a pass missed or failed is noticed three hours after its hour
 
+POLLED = 3 * 3600     # a duty that asks an outside source every few minutes: as when it asked hourly, a short outage tells nobody
+
 DUTIES = {d.name: d for d in (
-    Duty("catalogue", "supply", "what the SOC says exists: every program, segment and APT file of its site, and MAST's row "
-         "for each exposure and detector, every version seen; once a day it asks for every row, not the last days' alone", 3600, catalogue.work,
-         "none: each pass copies what the site and the search say at that moment, so nothing is known to be "
-         "outstanding between passes; how current the catalogue is, is its freshness"),
+    Duty("schedule", "supply", "what the SOC's program-information site says is planned and done: every program's page, "
+         "segment table and APT file, each distinct content kept once", 3600, schedule.work,
+         "none: each pass copies what the site says at that moment, so nothing is known to be outstanding between "
+         "passes; how current the copy is, is its freshness"),
+    # catalogue and fetch every 300 s (Ben, 2026-12-29): hourly, a new file waited 31 minutes at the median to be
+    # listed and 19 more to be kept. A pass of catalogue is most of its interval, nearly all of it the search answering.
+    Duty("catalogue", "supply", "the L2 the SOC has delivered: MAST's row for each exposure and detector, every version "
+         "seen; once a day it asks for every row, not the last days' alone", 300, catalogue.work,
+         "none: each pass copies what the search says at that moment, so nothing is known to be "
+         "outstanding between passes; how current the catalogue is, is its freshness", attention=POLLED),
     Duty("fetch", "supply", "RAPID's own copy of delivered L2: the SOC's ASDF, unchanged, for each version the catalogue lists "
-         "and a selection takes, kept put-once beside the catalogue's store and recorded", 3600, fetch.work,
+         "and a selection takes, kept put-once beside the catalogue's store and recorded; one that failed is tried again an hour later", 300, fetch.work,
          "the versions the selections take that are neither kept nor missing at source, failing ones included; "
-         "the oldest's age from when the catalogue first saw it"),
+         "the oldest's age from when the catalogue first saw it", attention=POLLED),
     Duty("solar-system", "supply", "each day's solar-system catalogue: JPL's orbits propagated to the day's noon, written "
          "once under the catalogs bucket's ss/ (the job ingest-ss, whose work it calls); JPL is asked at most once a day",
          86400, solar_system.work,

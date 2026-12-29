@@ -909,7 +909,7 @@ CREATE TABLE catalogue_l2 (
     file_set text NOT NULL,                          -- the search's fileSetName
     filedate timestamp NOT NULL,                     -- UTC, of whichever file of the set the row stands for
     product_level text NOT NULL,                     -- the levels the row lists, 2 among them
-    first_seen timestamp,                            -- UTC, the poll that first listed it; null: the baseline
+    first_seen timestamp,                            -- UTC, when the search first listed it; null: the baseline
     program integer,
     pass integer,
     optical_element text,

@@ -119,7 +119,9 @@ A pass, in order
 1. Read the catalogue's record (``catalogue_l2``) and this duty's. With the duty paused,
    nothing (the VPO's machinery).
 2. The outstanding versions: those the selections take, less those recorded ``kept`` or
-   ``missing``. A ``failed`` version is outstanding, and no number of failures retires it.
+   ``missing``. A ``failed`` version is outstanding, and no number of failures retires it, but it
+   is tried again no sooner than ``RETRY_AFTER`` (an hour) after its last try, however often the
+   duty passes: a bad file is asked of the archive 24 times a day, not 288.
 3. Reconcile: list ``l2/<file set>/`` for each outstanding file set. A kept object with no record
    is checked: its length and the SHA-256 of its bytes against its own metadata's ``bytes`` and
    ``sha256``, and its metadata's source ``file_date`` against the catalogue row by the tie above. If it passes, it is recorded ``kept``; if not, it
@@ -131,8 +133,10 @@ A pass, in order
    throttle from the archive (403 or 429 on the door, 503 SlowDown) stops the pass and is
    reported, not retried within it.
 5. Stop taking new versions after ``MAX_VERSIONS`` (4,000) or once ``STOP_AFTER`` (2,700 s, three
-   quarters of the hour) has passed, and let those in hand finish. So no pass outlives its
-   interval. "Where it runs" has the timing these are set from.
+   quarters of an hour) has passed, and let those in hand finish. A pass that outlasts the duty's
+   interval, as one with many files does (749 s was the longest of 2026-12-25 to 29), is followed by
+   the next at once: what arrived meanwhile waits for the overrun and nothing is lost. "Where it
+   runs" has the timing these are set from.
 6. Return the line's ``did``: ``kept``, ``missing``, ``failing`` (the versions
    now failing or in conflict, by reason, :mod:`rapidpipe.vpo.failing`; each one's full reason is its row's),
    ``conflicts``, ``taken`` (this pass), ``backlog`` and ``oldest_hours``. A second
@@ -185,6 +189,8 @@ TIE_SECONDS = 10.0
 WORKERS = 12
 MAX_VERSIONS = 4000
 STOP_AFTER = 2700.0
+#: Seconds from a version's failed try to its next.
+RETRY_AFTER = 3600
 #: The archive's answers that stop a pass: a refusal or a throttle, reported and not retried within it.
 REFUSED = (403, 429, 503)
 #: The kinds of kept copy: the SOC's ASDF, and RAPID's FITS conversion of it, kept before 2026-12-24's change.
@@ -292,6 +298,16 @@ def outstanding(S: Any, record: dict[tuple, dict]) -> Any:
     return S.loc[[k not in done for k in keys]]            # .loc: with nothing selected, a bare [] is a list of no columns
 
 
+def ready(O: Any, record: dict[tuple, dict], now: datetime.datetime) -> Any:
+    """Those of the outstanding versions to try now: all but one that failed within :data:`RETRY_AFTER`."""
+    import pandas as pd
+
+    def resting(row: dict) -> bool:
+        return row.get("state") == "failed" and pd.Timestamp(now, tz="UTC") - pd.to_datetime(row["last_tried"], utc=True) \
+            < pd.Timedelta(seconds=RETRY_AFTER)
+    return O.loc[[not resting(record.get(_key(*v)) or {}) for v in O[VERSION].itertuples(index=False)]]
+
+
 def figure(O: Any, record: dict[tuple, dict], now: datetime.datetime, first: datetime.datetime | None,
            held: Iterable[str] = ()) -> dict:
     """The backlog figure: how many outstanding, what those failing fail on, the oldest's age in hours.
@@ -344,12 +360,12 @@ def run(store: Store, kept: Store, selections: dict[str, dict], dry: bool, now: 
         return {"selected": len(S), "by_selection": {n: int(S["selections"].str.split(",").map(lambda s, n=n: n in s).sum())
                                                      for n, c in selections.items() if c.get("on", False)},
                 "switched_off": sorted(n for n, c in selections.items() if not c.get("on", False)),
-                "would_take": min(len(O), MAX_VERSIONS), **figure(O, record, now, first)}
+                "would_take": min(len(ready(O, record, now)), MAX_VERSIONS), **figure(O, record, now, first)}
     did: dict[str, Any] = {"taken": 0, "kept": 0, "missing": 0, "conflicts": 0}
     before = dict(record)
     reconcile(kept, O, record, did)
     saved.write([r for k, r in record.items() if before.get(k) is not r])
-    O = outstanding(S, record).assign(_seen=lambda f: f["first_seen"].fillna(first or now)).sort_values(["_seen", "fileSetName"])
+    O = ready(outstanding(S, record), record, now).assign(_seen=lambda f: f["first_seen"].fillna(first or now)).sort_values(["_seen", "fileSetName"])
     dates = E[E["l2"].astype(bool)].groupby("fileSetName")["filedate"].agg(lambda s: [pd.Timestamp(d).isoformat() for d in s])
     kept_by_set: dict[str, list[dict]] = {}
     for r in record.values():
