@@ -39,8 +39,10 @@ exposure, which is when the archive made the file and not when MAST first showed
 If the search fails or ends early the pass fails and no poll is recorded.
 
 A pass asks for the exposures begun in the last :data:`WINDOW_DAYS` days, since L2 has followed its
-exposure by up to 43 hours. A window misses the SOC's reprocessing of older exposures, so once a day,
-in the first pass at or after :data:`FULL_AT`, a pass is full: it asks for every row, and records and
+exposure by up to 43 hours. It asks for them in one search, page by page: 20,000 rows in 57 to 85 s, where a
+search for each detector, four at once, took 154 and 311 s (2026-12-29). A window misses the SOC's reprocessing of older exposures, so once a day,
+in the first pass at or after :data:`FULL_AT`, a pass is full: it asks for every row, a search for each
+detector, 16 minutes on 2026-12-29 during which no other pass is made, and records and
 stamps those it had not seen, as any pass does. ``rapidpipe vpo run catalogue --full`` makes one by
 hand, which after that time counts as the day's. A poll's record names the last full poll up to it
 (``full``), so a full pass that fails is made again by the next pass.
@@ -228,8 +230,9 @@ def poll(store: Store, now: datetime.datetime, whole: bool = False) -> dict:
     last, asked = newest_poll(store) or {}, plan(store, now, whole)
     name = now.strftime("%Y%m%dT%H%M%SZ")
     base = [{"dataset_category": "detector"}] + asked
+    searches = [("window", base)] if asked else [(d.lower(), base + [{"detector": d}]) for d in DETECTORS]
     with ThreadPoolExecutor(THREADS) as pool:
-        parts = list(pool.map(lambda d: mast_part(store, name, d.lower(), base + [{"detector": d}]), DETECTORS))
+        parts = list(pool.map(lambda s: mast_part(store, name, *s), searches))
     short = [p["part"] for p in parts if p["rows"] != p["total"]]
     if short:
         raise RuntimeError(f"the search ended early for {' '.join(short)}; nothing recorded for poll {name}")
@@ -263,6 +266,7 @@ def tables(store: Store, record: dict, versions: Any, baseline: bool) -> dict:
     for column in ("filedate", "exposure_start_time", "exposure_end_time", "visit_start_time"):
         new[column] = pd.to_datetime(new[column].str.slice(0, 26), format="ISO8601")
     new["first_seen"] = pd.to_datetime(new["first_seen"], format=ANSWERED)
+    new = new[[not again for again in pd.Series(_versions(new), dtype=object).duplicated()]]     # a row that arrives between two pages moves one onto both
     listed = new[new["productLevel"].fillna("").str.contains("2")]
     new_l2 = versions.add(listed.assign(first_seen=pd.NaT) if baseline else listed)
     had = store.get("tables/exposures.parquet")

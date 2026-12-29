@@ -183,8 +183,8 @@ class _Soc:
         if url.startswith(catalogue.SEARCH):
             self.at += datetime.timedelta(minutes=1)
             body = json.loads(data)
-            detector = [c["detector"] for c in body["conditions"] if "detector" in c][0]
-            rows = [r for r in self.rows if r["detector"] == detector]
+            detector = [c["detector"] for c in body["conditions"] if "detector" in c]
+            rows = [r for r in self.rows if not detector or r["detector"] in detector]
             return 200, json.dumps({"results": rows[body["offset"]:], "totalResults": len(rows)}).encode()
         if "program=1400" not in url and "/apt/1400/" not in url:
             return 200, schedule.ABSENT
@@ -284,6 +284,25 @@ def test_a_file_set_that_gains_l2_is_a_new_version_stamped_when_the_search_answe
     recorded = Versions(store).read().set_index("fileSetName")["first_seen"]    # what the other duties read
     assert pd.isna(recorded[had["fileSetName"]]) and recorded[old_name] == answered
     assert catalogue.work(store, dry=False)["new_l2"] == 0 and len(Versions(store).read()) == 2
+
+
+def test_a_row_that_a_new_one_moves_onto_the_next_page_is_recorded_once(tmp_path, soc, monkeypatch):
+    import pandas as pd
+
+    store = Store(str(tmp_path))
+    lists(store, [_row("r0", "1, 2", "2026-12-17T01:00:00")])
+    catalogue.work(store, dry=False)
+    b, c = (_row(n, "1, 2", "2026-12-17T10:50:00.0000000") for n in ("b", "c"))
+    pages = iter([[b, c], [c]])                                       # "a" arrived after the first page was served
+
+    def search(url, data=None, timeout=0, tries=6):
+        return 200, json.dumps({"results": next(pages), "totalResults": 3}).encode()
+
+    monkeypatch.setattr(catalogue, "fetch", search)
+    soc.at += datetime.timedelta(minutes=5)
+    assert catalogue.work(store, dry=False)["new_versions"] == 2
+    names = pd.read_parquet(tmp_path / "tables" / "exposures.parquet")["fileSetName"]
+    assert sorted(names[names.isin(["b", "c"])]) == ["b", "c"]
 
 
 def test_the_first_pass_at_or_after_the_daily_time_asks_for_every_row_and_one_by_hand_counts(tmp_path, soc, monkeypatch, capsys):
