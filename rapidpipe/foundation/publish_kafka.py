@@ -11,7 +11,7 @@ one is not sent.
 
 **Where the set's run sends** (:func:`route`), decided from the set's own run
 whatever topic the caller brought. A run whose ``[kafka] send`` is false
-sends nowhere, by any path (the VPO's load case). The run of a version label
+sends nowhere, by any path. The run of a version label
 (``processing_versions``, :mod:`rapidpipe.vpo.products`) sends to the topic
 on its label's row and nowhere while that is null, as for a candidate under
 test and a first label; a person's copy of it goes to the topic the person

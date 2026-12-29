@@ -8,8 +8,8 @@ messages are stand-ins, since what a message holds is the unit tests'. One test 
 1. once per file set and topic, by any path, and one of two senders at the same moment;
 2. a reprocess to the same topic sends nothing for an image sent there, a later arrival once, and
    a new topic everything once;
-3. a candidate's and the load case's runs send nothing by themselves, a copy of the load case is
-   refused, and a candidate's sets go out by a person's copy;
+3. a candidate's run and one whose ``[kafka] send`` is false send nothing by themselves, a copy of
+   the latter is refused, and a candidate's sets go out by a person's copy;
 4. the marker's move gives the label its topic: the old label's, a named one or none; a first
    label has none;
 5. a copy is recorded as any send;
@@ -206,38 +206,28 @@ def test_a_reprocess_sends_nothing_to_a_topic_the_image_was_sent_to_a_later_arri
                              ("", "x", "T2", x2, "v2", "sweep", True), ("", "y", "T2", y2, "v2", "sweep", True)]
 
 
-def test_a_candidate_and_the_load_case_send_nothing_by_themselves_and_only_a_candidate_is_copied(sets, monkeypatch):
+def test_a_candidate_and_a_run_that_sends_nowhere_send_nothing_by_themselves_and_only_a_candidate_is_copied(sets, monkeypatch):
     producer = Producer()
     sets.run("v1", "v1", "current", "T")
     candidate = sets.run("v2", "v2", "candidate")
-    load = sets.run("load-case-v1", settings={"kafka": {"send": False}})
-    c, l = sets.packet_set(candidate, "x"), sets.packet_set(load, "x")
-    for job, run in ((c, candidate), (l, load)):
+    quiet = sets.run("quiet", settings={"kafka": {"send": False}})
+    c, l = sets.packet_set(candidate, "x"), sets.packet_set(quiet, "x")
+    for job, run in ((c, candidate), (l, quiet)):
         assert "silent" in sets.last_act(job, producer, monkeypatch)
         swept = sets.sweep(run, producer)
         assert swept["silent"] and swept["sets"] == []
     assert producer.sent == [] and sets.record() == [] and sets.stamped() == set()
 
     with pytest.raises(publish_kafka.PublishError, match="send is false"):
-        sets.copy("load-case-v1", producer, "anywhere")
+        sets.copy("quiet", producer, "anywhere")
     assert producer.sent == [] and sets.record() == []
     assert sets.copy("v2", producer, "T")["sets"] == [c] and sets.copy("v2", producer, "T")["sets"] == []
     assert producer.sets("T") == [c] and sets.record() == [("", "x", "T", c, "v2", "copy", True)]
 
 
-def test_the_load_cases_run_is_made_to_send_nothing(route):  # noqa: F811
-    route.arrive(1, rule="load-case-1043")
-    route.candidate()
-    products.approve_arrivals(route.record, route.planner, BOUNDS, "v2", "why", "ben", False, load_case=True)
-    ((label_sends, load_sends),) = route.sql(
-        "SELECT v.settings -> 'kafka' -> 'send', l.settings -> 'kafka' -> 'send' FROM runs l, runs v JOIN processing_versions p"
-        " ON p.run = v.id WHERE p.label = 'v2' AND l.dataset = 'load-case-v2'")
-    assert load_sends is False and label_sends is not False
-
-
 def test_the_markers_move_gives_the_label_the_old_labels_topic_or_the_one_named_or_none(route):  # noqa: F811
     def move(label, dry=False, topic=None):
-        return products.move_current(route.record, route.planner, BOUNDS, label, "a test", "ben", dry, topic)
+        return products.move_current(route.record, route.planner, label, "a test", "ben", dry, topic)
 
     def topics():
         return dict(route.sql("SELECT label, topic FROM processing_versions"))

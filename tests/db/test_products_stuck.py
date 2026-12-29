@@ -34,7 +34,8 @@ SETTINGS = {"reference": {"selection": {"selection_type": "coverage", "min_frame
                                      "cdelt2": 0.000030555555556, "rotation": 0.0, "ra_center": "", "dec_center": ""}},
             "difference": {}, "batch": {}, "packet": {f"{n}_match": False for n in ("gaia", "ned", "lvs", "ss")},
             "calibration": {"psf_set": {"name": "S", "prefix": "psf-set/S/", "digest": "sha256:0"}}}
-BOUNDS = {"label": "v1", "admit_per_pass": 100, "max_outstanding": 100}
+BOUNDS = {"label": "v1", "admit_per_pass": 100, "max_outstanding": 100,
+          "candidate": {"admit_per_pass": 100, "max_outstanding": 50}}
 SEEN = datetime.datetime(2026, 12, 20, 4, 0, tzinfo=datetime.timezone.utc)
 REFUSED = "CommandExit: measured coverage 0.4812 < 0.5"
 

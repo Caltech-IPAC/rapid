@@ -344,7 +344,7 @@ def test_a_catalogue_copy_changed_before_its_import_is_awaited_by_name_and_impor
     assert [state for state, *_ in world.imports(FIRST)] == ["failed", "launched"]
 
 
-def test_a_label_that_names_nothing_is_given_no_import_no_run_and_no_copy_and_its_cure_is_a_candidate_with_a_newer_image(world):
+def test_a_label_that_names_nothing_is_given_no_import_and_no_copy_and_its_cure_is_a_candidate_with_a_newer_image(world):
     world.fill()
     world.one_pass()
     world.forget(FIRST)
@@ -353,8 +353,6 @@ def test_a_label_that_names_nothing_is_given_no_import_no_run_and_no_copy_and_it
     did = world.one_pass()
     assert any(f"{FIRST} does not name its psf_set" in w for w in did["setup"]) and did["admitted"] == 0
     assert len(world.imports(FIRST)) == before
-    with pytest.raises(ValueError, match=f"{FIRST} names no calibration inputs"):
-        world.planner.ask(world.record.current(), INSTALLED["load_case"], "a test", "ben")
     with pytest.raises(ValueError, match="needs a newer --image"):
         world.candidate()
     world.candidate(image="production")
@@ -362,14 +360,13 @@ def test_a_label_that_names_nothing_is_given_no_import_no_run_and_no_copy_and_it
     assert settings == row and set(row) == {"area_index", *inputs.PARTS}
 
 
-def test_every_run_made_for_a_label_names_its_inputs_the_load_cases_too(world):
+def test_every_run_made_for_a_label_names_its_inputs(world):
     world.fill()
     world.one_pass()
     world.candidate()
-    world.planner.ask(world.record.candidate(), INSTALLED["load_case"], "a test", "ben")
     first = world.named(FIRST)[0]
     runs = world.sql("SELECT settings FROM runs")
-    assert set(first) == {"area_index", *inputs.PARTS} and len(runs) == 3 and all(inputs.named(settings) == first for (settings,) in runs)
+    assert set(first) == {"area_index", *inputs.PARTS} and len(runs) == 2 and all(inputs.named(settings) == first for (settings,) in runs)
 
 
 def test_from_empty_stores_the_passes_say_what_the_first_label_awaits_and_make_it_when_all_is_there(world, server, tmp_path):  # noqa: F811

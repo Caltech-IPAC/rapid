@@ -94,11 +94,11 @@ def test_a_labels_reader_and_its_note_are_its_images_and_an_image_gone_back_to_k
     assert reads(world, FIRST) == ("kept", "either")
     world.candidate("older", image=OLD_IMAGE[1])                             # not known to read an ASDF
     assert reads(world, "older") == ("kept-fits", None)
-    products.retire_candidate(world.record, world.planner, products.load_settings(), "older", "a test", "ben", False)
+    products.retire_candidate(world.record, world.planner, "older", "a test", "ben", False)
     monkeypatch.setenv("RAPID_SOURCE_REVISION", "later-code")                # the duties have moved on from the label's image
     world.candidate("copied")
     assert reads(world, "copied") == ("kept", "either")
-    products.retire_candidate(world.record, world.planner, products.load_settings(), "copied", "a test", "ben", False)
+    products.retire_candidate(world.record, world.planner, "copied", "a test", "ben", False)
     world.candidate("back", image=IMAGE[1])
     assert reads(world, "back") == ("kept", "either")
 
@@ -199,7 +199,7 @@ def test_from_empty_stores_one_delivered_file_is_kept_recorded_and_masked_by_eac
     assert source == f"s3://kept/{key}"
     assert {tuple(p) for p in np.argwhere(np.isnan(first))} == expected(bits) != expected(4)
     world.candidate("v2", image="production", sets=["intake.dq_mask_bits=4"])
-    products.approve_arrivals(world.record, world.planner, products.load_settings(), "v2", "a test", "ben", False,
+    products.approve_arrivals(world.record, "v2", "a test", "ben", False,
                               file_sets=[FILE_SET])
     second, again = image("v2")
     assert again == source and {tuple(p) for p in np.argwhere(np.isnan(second))} == expected(4)

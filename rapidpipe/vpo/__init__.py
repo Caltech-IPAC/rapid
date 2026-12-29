@@ -37,9 +37,6 @@ fails is tried again an interval later and tells nobody until then, since most f
 source that is briefly down. That list is all the deployment's alarm reads. A paused duty is
 neither due nor in need of attention.
 
-(``rapidpipe vpo run --hold`` with no duty is the older resident command, which the deployment's
-service still starts; it is to be replaced by scheduled duties.)
-
 Six duties are built. Four are in ``supply``: ``catalogue``; ``fetch``, which works off what the
 catalogue records; and the two daily duties that took over the jobs ``ingest-ss`` and
 ``sync-crds``, ``solar-system`` and ``calibration``. Two are in ``plan``: ``arrivals``, the record

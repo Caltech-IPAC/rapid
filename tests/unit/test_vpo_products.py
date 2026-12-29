@@ -7,23 +7,18 @@ import datetime
 
 from rapidpipe import vpo
 from rapidpipe.vpo import arrivals, products
-from rapidpipe.vpo import settings as vpo_settings
 from rapidpipe.vpo.store import Store
 
 NOW = datetime.datetime(2026, 12, 21, 3, 0, tzinfo=datetime.timezone.utc)
 SEEN = datetime.datetime(2026, 12, 20, 4, 0, tzinfo=datetime.timezone.utc)
-SETTINGS = {"label": "v1", "admit_per_pass": 10, "max_outstanding": 500}
+SETTINGS = {"label": "v1", "admit_per_pass": 10, "max_outstanding": 500,
+            "candidate": (CANDIDATE := {"admit_per_pass": 30, "max_outstanding": 50})}
 
 
-LOAD = {"name": "load-case", "store": "flight-expiring", "admit_per_pass": 100, "max_outstanding": 50}
-WITH_LOAD = {**SETTINGS, "load_case": LOAD}
-
-
-def arrival(name: str, mark: str = "process", delivered: int = 0, approved: tuple = (), seen: int = 0,
-            rule: str = "process") -> dict:
+def arrival(name: str, mark: str = "process", delivered: int = 0, approved: tuple = (), seen: int = 0) -> dict:
     return {"file_set": name, "delivered": datetime.datetime(2026, 12, 1) + datetime.timedelta(days=delivered),
             "first_seen": SEEN + datetime.timedelta(hours=seen), "mark": mark, "approved_for": list(approved),
-            "filter": "F158", "rule": rule}
+            "filter": "F158", "rule": "process"}
 
 
 class FakeRecord:
@@ -54,13 +49,11 @@ class FakeRecord:
         self.version = version
         return version
 
-    def eligible(self, label, rules=(None, False)):
-        prefix, inside = rules
+    def eligible(self, label):
         out = []
         for r in self.rows:
             m = self.admitted.get((label, r["file_set"], r["delivered"]))
-            ours = r["rule"].startswith(prefix) if prefix else False
-            if (r["mark"] == "process" and ours == inside) or (not inside and label in r["approved_for"]) or m:
+            if r["mark"] == "process" or label in r["approved_for"] or m:
                 out.append({**r, **(m or {})})
         return out
 
@@ -73,9 +66,6 @@ class FakeRecord:
             if k == label and f in found:
                 m["state"], m["reason"], m["finished_at"] = found[f]
 
-    def unrecorded(self, urls):
-        return []
-
     def under(self, label):
         return {f for k, f, _ in self.admitted if k == label}
 
@@ -83,11 +73,10 @@ class FakeRecord:
 class FakePlanner:
     """The pipeline: each stem's intake is submitted once; ``outstanding`` jobs are in Batch."""
 
-    def __init__(self, outstanding: int = 0, waits: list | None = None, stopped=None, unsettled=None,
-                 load_outstanding: int = 0, candidate_outstanding: int = 0):
+    def __init__(self, outstanding: int = 0, waits: list | None = None, candidate_outstanding: int = 0):
         self.jobs, self.pending, self.waits, self.made, self.rooms = set(), outstanding, waits or [], 0, []
         self.bounds = {}                  # by run: (room, whether it replaces the run's per-pass limit)
-        self.stopped, self.why, self.load_pending, self.asked = stopped, unsettled, load_outstanding, {}
+        self.asked = {}                   # by run, in the order of the pass: the stems given
         self.candidate_pending = candidate_outstanding
         self.taken_in = set()             # stems whose intake has ended
 
@@ -95,17 +84,8 @@ class FakePlanner:
         self.made += not dry
         return {"label": settings["label"], "run": 7}
 
-    LANES = {"v1": 8, "v2": 9}            # each label's load-case run
-
-    def lane(self, version, load):
-        run = self.LANES.get(version["label"])
-        return run and {**version, "run": run, "stopped": self.stopped}
-
     def copy_version(self, version, label, why, who, dry, image=None, sets=()):
         return {**version, "label": label, "run": None if dry else 17, "why": why}
-
-    def unsettled(self, load, unrecorded):
-        return self.why
 
     def recover(self, version, dry):
         return {}
@@ -117,7 +97,7 @@ class FakePlanner:
         return self.waits
 
     def outstanding(self, version):
-        return {7: self.pending, 8: self.load_pending, 17: self.candidate_pending}.get(version["run"], 0)
+        return {7: self.pending, 17: self.candidate_pending}.get(version["run"], 0)
 
     def submit(self, version, stems, room, max_intake, dry, own_bound=False, sources=None, owed=None):
         self.rooms.append(room)
@@ -235,6 +215,8 @@ def test_the_shipped_settings_load():
     settings = products.load_settings()
     assert "label" not in settings
     assert settings["admit_per_pass"] >= 1 and settings["max_outstanding"] >= 1
+    # an environment that sets the current label's bounds leaves the candidate's as shipped
+    assert products.load_settings("rapid")["candidate"] == settings["candidate"]
 
 
 def test_a_live_set_arrival_is_marked_process_by_its_named_rule_and_a_dry_pass_would_admit_it():
@@ -252,217 +234,43 @@ def test_a_live_set_arrival_is_marked_process_by_its_named_rule_and_a_dry_pass_w
     assert did["admitted"] == 1 and record.admitted == {}
 
 
-V1 = {"label": "v1", "run": 7}
 
 
-def test_a_load_case_arrival_is_admitted_at_its_own_run_and_never_at_the_label():
-    record, planner = FakeRecord([arrival("live"), arrival("load", rule="load-case-1043")], V1), FakePlanner()
-    did = products.run(record, planner, WITH_LOAD, dry=False, now=NOW)
-    assert record.under("v1") == {"live"} and record.under("v1/load-case") == {"load"}
-    assert planner.asked == {7: ["live"], 8: ["load"]} and did["load_case"]["run"] == 8
-
-
-def test_with_the_load_cases_run_stopped_or_at_its_ceiling_a_live_arrival_is_still_admitted_and_submitted():
-    for planner in (FakePlanner(stopped="2026-12-21T05:00:00Z"), FakePlanner(load_outstanding=LOAD["max_outstanding"])):
-        record = FakeRecord([arrival("live", seen=30), arrival("load", rule="load-case-1043")], V1)
-        did = products.run(record, planner, WITH_LOAD, dry=False, now=NOW)
-        assert record.under("v1") == {"live"} and did["submitted"] == {"intake": 1}
-        assert (7, "live") in planner.jobs and (8, "load") not in planner.jobs
-
-
-def test_the_load_case_is_admitted_only_once_its_supply_has_settled_and_then_whole():
-    rows = [arrival(f"l{i}", rule="load-case-1087") for i in range(30)]
-    record = FakeRecord(rows, V1)
-    did = products.run(record, FakePlanner(unsettled="the fetch duty's last pass left 900 versions to take"),
-                       WITH_LOAD, dry=False, now=NOW)
-    assert did["load_case"]["admitted"] == 0 and record.under("v1/load-case") == set()
-    did = products.run(record, FakePlanner(), WITH_LOAD, dry=False, now=NOW)
-    assert did["load_case"]["admitted"] == 30 and did["load_case"]["supply"] == "settled"
-
-
-#: An environment's file with a load case: one selection and the rule that marks what it keeps.
-LOAD_CASE_FILE = """
-[selections.load-case-1043]
-on = true
-program = [1043]
-
-[[rules]]
-name = "load-case-1043"
-date = "2026-12-21"
-mark = "process"
-program = [1043]
-later_version = false
-not_kept = false
-"""
-
-
-class Supply:
-    """The catalogue, the fetch duty's record and the real arrivals pass over them, for one load-case file set."""
-
-    def __init__(self, root, monkeypatch):
-        (root / "loaded.toml").write_text(LOAD_CASE_FILE)
-        monkeypatch.setattr(vpo_settings, "FILES", root)
-        monkeypatch.setenv("RAPIDPIPE_VPO_SETTINGS", "loaded")
-        from tests.unit.test_vpo_arrivals import Memory
-        self.store = Store(str(root / "soc"))
-        self.record = Memory(self.store)
-        self.store.put("poll/20261220T040337Z.json", b"{}")
-
-    def lists(self, rows: list[tuple]) -> None:
-        """The catalogue's rows of the file set, each ``(filedate, the kept copy's own date or None)`` and,
-        for a version the catalogue met after its first poll, when it first saw it."""
-        import pandas as pd
-
-        from tests.support.vpo import Fetched
-        from tests.unit.test_vpo_arrivals import _put, _row
-        listed = [_row("a", filedate, *seen, start="2026-10-18T08:35:24") for filedate, _, *seen in rows]
-        _put(self.store, "exposures", listed)
-        self.store.saved = Fetched()
-        self.store.saved.write([{
-            "fileSetName": "a", "filedate": pd.Timestamp(r["filedate"]).isoformat(), "productLevel": r["productLevel"],
-            "state": "kept", "key": f"l2/a/{own}.fits.gz"} for r, (_, own, *_) in zip(listed, rows) if own])
-
-    def arrivals_pass(self, fails: bool = False) -> None:
-        def work(store, dry):
-            if fails:
-                raise RuntimeError("the database is unreachable")
-            return arrivals.run(store, self.record, arrivals.load_rules(), dry, NOW.replace(tzinfo=None))
-        line = vpo.run_pass(self.store, dataclasses.replace(vpo.DUTIES["arrivals"], work=work))
-        assert line["state"] == ("failed" if fails else "ok")
-
-    def unsettled(self) -> str | None:
-        def unrecorded(urls):
-            return [u for u in urls if u not in set(self.record.frame["kept_url"].dropna())]
-        return self.planner().unsettled(LOAD, unrecorded)
-
-    def planner(self):
-        """The pipeline reading this supply's two records in place of the database's."""
-        from tests.support.vpo import Versions
-        planner = products.Pipeline(None, self.store, "test")
-        planner.supply = lambda: (Versions(self.store).read(), self.store.saved.read())
-        return planner
-
-
-def test_the_supply_is_unsettled_while_a_kept_version_is_not_in_the_arrivals_record_failed_pass_or_not(tmp_path, monkeypatch):
-    supply = Supply(tmp_path, monkeypatch)
-    supply.lists([("2026-10-20T00:00:00", None)])
-    supply.arrivals_pass()
-    assert "to take" in supply.unsettled()
-    supply.lists([("2026-10-20T00:00:00", "20261020")])
-    assert "lacks 1 of its kept copies" in supply.unsettled()               # its last pass worked, before the copy was kept
-    supply.arrivals_pass(fails=True)
-    assert "lacks 1 of its kept copies" in supply.unsettled()
-
-
-def test_the_supply_is_settled_once_the_records_agree_failed_pass_or_not_and_whatever_is_written_after(tmp_path, monkeypatch):
-    supply = Supply(tmp_path, monkeypatch)
-    supply.lists([("2026-10-20T00:00:00", "20261020")])
-    supply.arrivals_pass()
-    assert supply.unsettled() is None
-    supply.arrivals_pass(fails=True)
-    supply.lists([("2026-10-20T00:00:00", "20261020")])                     # the fetch record written again, later than any pass
-    assert supply.unsettled() is None
-
-
-def test_a_version_still_to_fetch_first_seen_dated_or_not_leaves_the_supply_unsettled_and_the_lanes_after_it_worked(tmp_path, monkeypatch):
-    supply = Supply(tmp_path, monkeypatch)                           # one met at the catalogue's first poll, one after it
-    supply.lists([("2026-10-20T00:00:00", None), ("2026-10-21T00:00:00", None, "2026-12-22T09:00:00")])
-    record = FakeRecord([arrival("load", rule="load-case-1043"), arrival("new", mark="hold", approved=("v2",))], V1)
-    record.next = {"label": "v2", "run": 17}
-    planner = FakePlanner()
-    planner.unsettled = supply.planner().unsettled
-    did = products.run(record, planner, WITH_LOAD, dry=False, now=NOW)
-    assert "2 of its versions to take" in did["load_case"]["supply"] and did["load_case"]["admitted"] == 0
-    assert did["candidate"]["admitted"] == 1 and (17, "new") in planner.jobs
-    assert "to take" in did["candidate"]["load_case"]["supply"]
-    again = products.run(record, planner, WITH_LOAD, dry=False, now=NOW)
-    for lane in (again, again["load_case"], again["candidate"], again["candidate"]["load_case"]):
-        assert lane["admitted"] == 0 and sum(lane["submitted"].values()) == 0
-
-
-def test_a_tied_delivery_shares_its_kept_copy_and_a_later_delivery_needs_its_own_in_the_arrivals_record(tmp_path, monkeypatch):
-    supply = Supply(tmp_path, monkeypatch)
-    tied = [("2026-10-20T00:00:00", "20261020"), ("2026-10-20T00:00:03", "20261020")]
-    supply.lists(tied)
-    supply.arrivals_pass()
-    assert len(supply.record.frame) == 1 and supply.unsettled() is None
-    supply.lists([*tied, ("2026-11-02T00:00:00", "20261102")])
-    assert "20261102" in supply.unsettled()
-    supply.arrivals_pass()
-    assert len(supply.record.frame) == 2 and supply.unsettled() is None
-
-
-def test_while_a_load_case_stem_awaits_its_intake_the_planner_is_given_only_those():
-    record = FakeRecord([arrival(f"l{i}", rule="load-case-1043") for i in range(4)], V1)
-    planner = FakePlanner()
-    planner.taken_in = {"l0", "l1"}
-    products.run(record, planner, WITH_LOAD, dry=False, now=NOW)
-    assert planner.asked[8] == ["l2", "l3"]
-    planner.taken_in = {"l0", "l1", "l2", "l3"}
-    products.run(record, planner, WITH_LOAD, dry=False, now=NOW)
-    assert planner.asked[8] == ["l0", "l1", "l2", "l3"]
-
-
-V2_LOAD = [arrival(f"l{i}", rule="load-case-1043") for i in range(3)]
 CURRENT = {"label": "v1", "run": 7, "job_definition": "dev-pipeline:8", "image_digest": "sha256:aa", "calibration": {}}
 
 
-def test_the_load_cases_room_replaces_its_runs_per_pass_limit_and_the_labels_own_lane_keeps_it():
-    record, planner = FakeRecord([arrival("live"), arrival("load", rule="load-case-1043")], V1), FakePlanner()
-    products.run(record, planner, WITH_LOAD, dry=False, now=NOW)
-    assert planner.bounds == {7: (SETTINGS["max_outstanding"], False), 8: (LOAD["max_outstanding"], True)}
+def beside(*rows: dict, **planner) -> tuple[FakeRecord, FakePlanner]:
+    """A record of ``rows`` with a current label, v1, and a candidate, v2, and a planner."""
+    record = FakeRecord(list(rows), dict(CURRENT))
+    record.next = {"label": "v2", "run": 17}
+    return record, FakePlanner(**planner)
 
 
-def test_the_load_case_is_counted_and_not_worked_at_a_label_nobody_asked_for_it_at():
-    record, planner = FakeRecord([*V2_LOAD, arrival("live")], dict(CURRENT)), FakePlanner()
-    planner.LANES = {}
-    products.make_candidate(record, planner, "v2", "flight-kept", "why", "ben", dry=False)
-    did = products.run(record, planner, WITH_LOAD, dry=False, now=NOW)
-    for part in (did, did["candidate"]):
-        assert part["load_case"]["images"] == 3 and part["load_case"]["not_asked"] == "not asked for at this label"
-    assert {k for k, *_ in record.admitted} == {"v1"} and did["backlog"] == 1
-
-
-def test_a_candidate_is_given_the_approved_alone_after_the_current_labels_work_and_under_the_load_cases_ceiling():
-    record = FakeRecord([arrival("both", approved=("v2",)), arrival("live"), *V2_LOAD], dict(CURRENT))
-    record.next, planner = {"label": "v2", "run": 17}, FakePlanner(load_outstanding=LOAD["max_outstanding"] - 5)
-    did = products.run(record, planner, WITH_LOAD, dry=False, now=NOW)
+def test_a_candidate_is_given_the_approved_alone_after_the_current_labels_work():
+    record, planner = beside(arrival("both", approved=("v2",)), arrival("live"))
+    did = products.run(record, planner, SETTINGS, dry=False, now=NOW)
     assert record.under("v1") == {"both", "live"} and record.under("v2") == {"both"}
-    assert list(planner.asked) == [7, 8, 17, 9]                              # the order of the pass
-    assert planner.bounds[17] == (LOAD["max_outstanding"] - did["load_case"]["outstanding"], True)
-    assert planner.bounds[9][0] == planner.bounds[17][0] - 1                 # and the candidate's own work counts too
+    assert list(planner.asked) == [7, 17]                                    # the order of the pass
     assert {"backlog", "oldest_hours", "hours", "states"} <= set(did["candidate"])
 
 
-def test_a_candidate_made_by_one_command_has_the_load_case_admitted_at_its_own_run_while_the_label_admits_live():
-    record, planner = FakeRecord([*V2_LOAD, arrival("live", seen=30)], dict(CURRENT)), FakePlanner()
-    made = products.make_candidate(record, planner, "v2", "flight-kept", "a second label", "ben", dry=False)
-    did = products.run(record, planner, WITH_LOAD, dry=False, now=NOW)
-    assert made["copy_of"] == "v1" and record.candidate()["image_digest"] == CURRENT["image_digest"]
-    assert record.under("v2/load-case") == {"l0", "l1", "l2"} and record.under("v1") == {"live"}
-    busy = did["load_case"]["outstanding"]                  # the current label's load case, counted against the ceiling
-    assert did["candidate"]["load_case"]["run"] == 9 and planner.bounds[9] == (LOAD["max_outstanding"] - busy, True)
-    again = products.run(record, planner, WITH_LOAD, dry=False, now=NOW)["candidate"]["load_case"]
-    assert again["admitted"] == 0 and sum(again["submitted"].values()) == 0
+def test_a_candidates_work_is_bounded_by_its_own_table_and_its_own_jobs_and_the_current_labels_by_the_labels():
+    rows = [arrival(f"s{i}", approved=("v2",)) for i in range(40)]
+    record, planner = beside(*rows, outstanding=490, candidate_outstanding=45)
+    did = products.run(record, planner, SETTINGS, dry=False, now=NOW)
+    assert (did["admitted"], did["candidate"]["admitted"]) == (SETTINGS["admit_per_pass"], CANDIDATE["admit_per_pass"])
+    # the candidate's room replaces its run's per-pass limit; the label's only lowers it
+    assert planner.bounds == {7: (SETTINGS["max_outstanding"] - 490, False), 17: (CANDIDATE["max_outstanding"] - 45, True)}
 
 
-def test_the_candidates_load_case_shares_the_ceiling_with_the_current_ones():
-    record = FakeRecord(V2_LOAD, dict(CURRENT))
-    record.next = {"label": "v2", "run": 17}
-    planner = FakePlanner(load_outstanding=LOAD["max_outstanding"] - 5)
-    did = products.run(record, planner, WITH_LOAD, dry=False, now=NOW)
-    assert planner.bounds[9][0] == LOAD["max_outstanding"] - did["load_case"]["outstanding"] < 5
-
-
-def test_the_current_labels_load_case_and_a_candidate_with_jobs_out_stay_under_the_one_ceiling_together():
-    out = LOAD["max_outstanding"] - 2                                        # the candidate's own jobs, launched or running
-    for candidate in ({"label": "v2", "run": 17}, {"label": "v2", "run": 17, "stopped": "2026-12-23T05:00:00Z"}):
-        record, planner = FakeRecord(V2_LOAD, dict(CURRENT)), FakePlanner(candidate_outstanding=out)
-        record.next = candidate
-        did = products.run(record, planner, WITH_LOAD, dry=False, now=NOW)
-        assert sum(did["load_case"]["submitted"].values()) == 2 < len(V2_LOAD)   # work is left, and the room is the remainder
-        assert did["load_case"]["outstanding"] + out <= LOAD["max_outstanding"]
-        assert planner.bounds[9][0] == 0                                     # and the candidate's load case has none left
+def test_while_a_candidates_stem_awaits_its_intake_the_planner_is_given_only_those():
+    record, planner = beside(*(arrival(f"c{i}", mark="hold", approved=("v2",)) for i in range(4)))
+    planner.taken_in = {"c0", "c1"}
+    products.run(record, planner, SETTINGS, dry=False, now=NOW)
+    assert planner.asked[17] == ["c2", "c3"]
+    planner.taken_in = {"c0", "c1", "c2", "c3"}
+    products.run(record, planner, SETTINGS, dry=False, now=NOW)
+    assert planner.asked[17] == ["c0", "c1", "c2", "c3"]
 
 
 def test_a_candidate_is_refused_without_a_current_label_beside_another_candidate_or_under_a_taken_label():

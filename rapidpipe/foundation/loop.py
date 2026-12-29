@@ -1413,7 +1413,7 @@ def cut_to_stage(submissions: list[dict], counts: dict, stage: str | None) -> li
 def pass_cap(settings: dict, max_submissions: int | None = None, own_bound: bool = False) -> int | None:
     """A pass's limit on submissions: the run's ``[batch] max_submissions_per_pass``, lowered to
     ``max_submissions`` when that is smaller; with ``own_bound``, ``max_submissions`` in its place
-    (the products duty's load case, whose bounds are its own: ``rapidpipe.vpo.products``)."""
+    (a candidate version's work, whose bounds are its own: ``rapidpipe.vpo.products``)."""
     cap = settings.get("batch", {}).get("max_submissions_per_pass")
     if max_submissions is None:
         return cap
