@@ -14,8 +14,8 @@ store = "flight-kept"
 #
 # The science set and the live images waiting with it are admitted, and their intakes submitted, in one pass,
 # so that every reference sees all its frames: at 400 a pass, dev's first label built 13 of its 31 references
-# from part of the set (rehearsal-run, 2026-12-25). 2000 jobs is the load case's bound: at most 8,000 vCPU at
-# the largest stage's 4, of the 20,000 the account shares between production and dev.
+# from part of the set (rehearsal-run, 2026-12-25). 2000 jobs take at most 8,000 vCPU at the
+# largest stage's 4, of the 20,000 the account shares between production and dev.
 admit_per_pass = 2000
 max_outstanding = 2000
 # In place of the shipped list, so the first entry restates its key, equal to max_outstanding for the reason there.

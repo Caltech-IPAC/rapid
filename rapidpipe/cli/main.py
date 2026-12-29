@@ -169,13 +169,7 @@ The foundation verbs (foundation plan v5, milestone 0, and those added since) wr
   ``vpo resume DUTY`` are the duties of regular operations (``rapidpipe.vpo``): small
   same-shaped passes, each of which keeps one thing up to date and can be paused alone;
   ``vpo due [--groups LIST]`` is what the deployment asks every minute, the duties to start
-  now and those needing attention as one line of JSON.
-- ``vpo run --hold [--once] [--interval S] [--patience S]`` is the resident
-  planner with its work off (``rapidpipe.cli.vpo``): passes that reach the
-  database, admit and submit nothing and print one summary line each, until
-  SIGTERM or SIGINT; exit 75 when no pass has reached the database for
-  ``--patience`` seconds, and 69 without ``--hold``, since admission is not
-  built;
+  now and those needing attention as one line of JSON;
 
 A refused change group, or a job published but refused its automatic
 binding, exits 1 (``ExitCode.FAILURE``) with the binding named on stderr;
@@ -398,7 +392,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--dataset", metavar="NAME",
         help="Copy every official packet set of this dataset, of whichever run, to --topic; no "
              "set is stamped, each send is recorded, and an image that topic was sent already is "
-             "not sent again. Refused for a run whose [kafka] send is false (the load case).")
+             "not sent again. Refused for a run whose [kafka] send is false.")
     publish_parser.add_argument(
         "--topic", metavar="TOPIC",
         help="With --dataset: the topic the copy goes to, on the cluster the [kafka] table names.")
@@ -762,7 +756,7 @@ def _send_own_set(connect_job, job_id: int) -> dict:
     ``[kafka]`` table's when it has no label).
 
     Returns :func:`~rapidpipe.foundation.publish_kafka.deliver`'s result (``silent`` for a run
-    that sends nowhere, a candidate's or the load case's, for which no producer is made; ``held``
+    that sends nowhere, a candidate's, for which no producer is made; ``held``
     when the quality gate holds the set; ``already_sent`` or ``claimed`` when its image is
     another set's on that topic: nothing sent), or ``{"error": ...}``: a set this could not send stays unstamped for
     ``rapidpipe publish``, and the job, published and bound, still exits 0. In an

@@ -16,10 +16,8 @@ from rapidpipe.vpo import products
 from rapidpipe.vpo.store import Store
 from tests.db import test_products_stuck as stuck
 from tests.db.proof.fixture import CURRENT
-from tests.db.test_products_stuck import FID, SCA, duty, stem  # noqa: F401 (duty: a fixture)
+from tests.db.test_products_stuck import BOUNDS, FID, SCA, duty, stem  # noqa: F401 (duty: a fixture)
 
-LOAD = {"name": "load-case", "store": "flight-expiring", "admit_per_pass": 100, "max_outstanding": 50}
-BOUNDS = {**stuck.BOUNDS, "load_case": LOAD}
 IMAGE = ("d:2", "sha256:" + "b" * 64, "new-revision")
 
 
@@ -41,9 +39,6 @@ class Pipeline(stuck.Pipeline):
                 "psfid": version["run"], **key, "psf_set": None, "filename": "psf.fits", "checksum": "0" * 32, "status": 1}]},
                 expects=[{"product": "psfs", "key": key, "binding": CURRENT}])
         return []
-
-    def unsettled(self, load, unrecorded):
-        return None
 
     def _bind(self, settings, body, record, was):
         """What the copied body names stands: the stores are tests/db/test_products_calibration.py's."""
@@ -74,14 +69,14 @@ class Route:
         return products.make_candidate(self.record, self.planner, label, store, "a test", "ben", dry, **named)
 
     def approve(self, *numbers: int, label: str = "v2", dry: bool = False, **by) -> dict:
-        return products.approve_arrivals(self.record, self.planner, BOUNDS, label, "a test", "ben", dry,
+        return products.approve_arrivals(self.record, label, "a test", "ben", dry,
                                          file_sets=[stem(n) for n in numbers], **by)
 
     def move(self, label: str = "v2", dry: bool = False) -> dict:
-        return products.move_current(self.record, self.planner, BOUNDS, label, "a test", "ben", dry)
+        return products.move_current(self.record, self.planner, label, "a test", "ben", dry)
 
     def retire(self, label: str = "v2", dry: bool = False) -> dict:
-        return products.retire_candidate(self.record, self.planner, BOUNDS, label, "a test", "ben", dry)
+        return products.retire_candidate(self.record, self.planner, label, "a test", "ben", dry)
 
     def arrive(self, n: int, delivered: str = "2026-12-14", rule: str = "process", mark: str = "process", program: int = 1) -> None:
         self.sql("INSERT INTO arrivals (file_set, delivered, catalogue_rows, filter, program, first_seen, baseline, kept_url,"
@@ -170,8 +165,8 @@ def test_a_set_is_refused_naming_its_key_and_the_image_unless_the_candidates_ima
     assert body(route, "v2")[0]["intake"] == {"jump_grow": 1}
 
 
-def test_each_labels_jobs_write_under_its_own_name_in_its_own_store_and_the_load_cases_in_flight_expiring(route):
-    route.arrive(1), route.arrive(2, rule="load-case-9")
+def test_each_labels_jobs_write_under_its_own_name_in_its_own_store(route):
+    route.arrive(1)
     route.one_pass()
     wrote = {}
 
@@ -182,14 +177,11 @@ def test_each_labels_jobs_write_under_its_own_name_in_its_own_store_and_the_load
     for store in products.STORES:
         label = f"in-{store}"
         route.candidate(label, store=store)
-        products.approve_arrivals(route.record, route.planner, BOUNDS, label, "a test", "ben", False,
-                                  file_sets=[stem(1)], load_case=True)
-        did = route.one_pass()["candidate"]
-        wrote[label], wrote[f"load-case-{label}"] = roots(did["run"]), roots(did["load_case"]["run"])
+        route.approve(1, label=label)
+        wrote[label] = roots(route.one_pass()["candidate"]["run"])
         route.end_jobs()
         route.retire(label)
-    assert wrote == {"v1": {"s3://flight-kept/v1"}, **{f"in-{s}": {f"s3://{s}/in-{s}"} for s in products.STORES},
-                     **{f"load-case-in-{s}": {f"s3://flight-expiring/load-case-in-{s}"} for s in products.STORES}}
+    assert wrote == {"v1": {"s3://flight-kept/v1"}, **{f"in-{s}": {f"s3://{s}/in-{s}"} for s in products.STORES}}
     for label, store in (("v1/under", "flight-kept"), ("l2", "flight-kept"), ("v3", "archive")):
         with pytest.raises(ValueError):                 # under another's root, among the SOC's copies, in no working store
             route.candidate(label, store=store)
@@ -225,15 +217,15 @@ def test_an_approved_arrival_is_admitted_at_the_candidates_run_and_an_unapproved
     assert route.approve(1)["already"] == 1
 
 
-def test_approval_is_by_rule_program_and_file_set_together_and_leaves_what_a_rule_holds_or_the_load_case_has(route):
+def test_approval_is_by_rule_program_and_file_set_together_and_leaves_what_a_rule_holds(route):
     route.arrive(1, program=5), route.arrive(2, program=6)
-    route.arrive(3, rule="november-cut", mark="hold", program=5), route.arrive(4, rule="load-case-9", program=5)
+    route.arrive(3, rule="november-cut", mark="hold", program=5)
     route.candidate()
 
     def by(**selection):
-        return products.approve_arrivals(route.record, route.planner, BOUNDS, "v2", "why", "ben", True, **selection)
+        return products.approve_arrivals(route.record, "v2", "why", "ben", True, **selection)
     did = by(programs=[5])
-    assert did["approved"] == 1 and sorted(did["left"].values()) == [1, 1] and "held by november-cut" in did["left"]
+    assert did["approved"] == 1 and did["left"] == {"held by november-cut": 1}
     assert by(programs=[5, 6])["approved"] == 2 and by(rules=["process"], programs=[6])["approved"] == 1
     for nothing in ({}, {"programs": [7]}):
         with pytest.raises(ValueError):
@@ -276,7 +268,7 @@ def test_a_redelivery_approved_is_admitted_once_at_that_delivery_and_its_intake_
     route.redeliver(1)
     assert route.one_pass()["admitted"] == 0
     route.candidate(image="production")
-    did = products.approve_arrivals(route.record, route.planner, BOUNDS, "v2", "why", "ben", False,
+    did = products.approve_arrivals(route.record, "v2", "why", "ben", False,
                                     rules=[products.LATER], file_sets=[stem(1)])
     assert did["approved"] == 1
     with pytest.raises(ValueError, match="another delivery"):               # an overlapping approval, before any pass
@@ -299,7 +291,7 @@ def test_a_redelivery_approved_and_not_yet_admitted_when_the_marker_moves_is_sti
     route.arrive(1)
     route.redeliver(1)
     route.candidate()
-    products.approve_arrivals(route.record, route.planner, BOUNDS, "v2", "why", "ben", False, rules=[products.LATER])
+    products.approve_arrivals(route.record, "v2", "why", "ben", False, rules=[products.LATER])
     route.move()
     route.one_pass()
     assert route.admitted("v2") == {stem(1): "2026-12-18"}
@@ -401,21 +393,6 @@ def test_an_intake_is_not_repeated_where_it_could_read_another_copy_than_the_one
     assert route.one_pass()["retried"] == []
 
 
-def test_the_load_case_is_worked_only_where_a_person_asked_for_it(route):
-    route.arrive(1, rule="load-case-9")
-    route.candidate()
-    did = route.one_pass()
-    assert did["load_case"]["images"] == did["candidate"]["load_case"]["images"] == 1
-    assert did["load_case"]["not_asked"] and route.admitted("v1") == route.admitted("v2") == {}
-
-    def ask(dry):
-        return products.approve_arrivals(route.record, route.planner, BOUNDS, "v2", "why", "ben", dry, load_case=True)["load_case"]
-    assert ask(True) == ask(False) == {"images": 1, "asked_already": False} and ask(False)["asked_already"]
-    did = route.one_pass()
-    assert did["candidate"]["load_case"]["admitted"] == 1 and did["load_case"]["not_asked"]
-    assert list(route.admitted("v2/load-case")) == [stem(1)] and route.admitted("v2") == {}
-
-
 def test_the_marker_moves_in_one_step_leaving_one_current_label_and_new_arrivals_go_to_it(route):
     route.arrive(1), route.arrive(2)
     route.candidate()
@@ -511,11 +488,9 @@ def test_from_an_empty_store_the_first_label_admits_a_candidate_follows_and_an_u
                                            "image_digest": "sha256:0", "calibration": {}, "store": "flight-kept"}
     settings = {**BOUNDS, "label": first}
     assert route.one_pass(settings)["label"] == first and route.labels() == {first: "current"}
-    route.arrive(1), route.arrive(2, rule="load-case-9")
-    did = route.one_pass(settings)
-    assert did["admitted"] == 1 and did["load_case"]["images"] == 1 and did["load_case"]["run"] is None
+    route.arrive(1)
+    assert route.one_pass(settings)["admitted"] == 1
     route.candidate("a-second")
     did = route.one_pass(settings)
     assert did["admitted"] == stuck.submitted(did) == 0 and did["candidate"]["run"] and "submitted" not in did["candidate"]
     assert route.sql("SELECT DISTINCT label FROM admissions") == [(first,)]
-    assert route.sql("SELECT count(*) FROM datasets WHERE name LIKE 'load-case%%'") == [(0,)]
