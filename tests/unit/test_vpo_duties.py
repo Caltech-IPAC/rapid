@@ -286,6 +286,15 @@ def test_a_file_set_that_gains_l2_is_a_new_version_stamped_when_the_search_answe
     assert catalogue.work(store, dry=False)["new_l2"] == 0 and len(Versions(store).read()) == 2
 
 
+def test_a_window_with_no_rows_is_a_pass_that_adds_nothing(tmp_path, soc):
+    store = Store(str(tmp_path))
+    soc.rows = [_row("a", "1, 2", "2026-12-17T01:00:00.0000000")]
+    catalogue.work(store, dry=False)
+    soc.rows, soc.at = [], soc.at + datetime.timedelta(minutes=5)
+    did = catalogue.work(store, dry=False)
+    assert (did["search_rows"], did["new_versions"], did["new_l2"], did["with_l2"]) == (0, 0, 0, 1)
+
+
 def test_a_row_that_a_new_one_moves_onto_the_next_page_is_recorded_once(tmp_path, soc, monkeypatch):
     import pandas as pd
 
