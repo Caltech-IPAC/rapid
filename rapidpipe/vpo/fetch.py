@@ -133,8 +133,9 @@ A pass, in order
 5. Stop taking new versions after ``MAX_VERSIONS`` (4,000) or once ``STOP_AFTER`` (2,700 s, three
    quarters of the hour) has passed, and let those in hand finish. So no pass outlives its
    interval. "Where it runs" has the timing these are set from.
-6. Return the line's ``did``: ``kept``, ``missing``, ``failed`` (versions
-   now failing), ``conflicts``, ``taken`` (this pass), ``backlog`` and ``oldest_hours``. A second
+6. Return the line's ``did``: ``kept``, ``missing``, ``failing`` (the versions
+   now failing or in conflict, by reason, :mod:`rapidpipe.vpo.failing`; each one's full reason is its row's),
+   ``conflicts``, ``taken`` (this pass), ``backlog`` and ``oldest_hours``. A second
    pass with nothing changed reads, finds nothing outstanding, writes nothing and returns zeros.
 
 The backlog figure
@@ -173,9 +174,9 @@ import urllib.parse
 import urllib.request
 from concurrent.futures import FIRST_COMPLETED, Executor, ProcessPoolExecutor, wait
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
-from rapidpipe.vpo import settings
+from rapidpipe.vpo import failing, settings
 from rapidpipe.vpo.store import Store
 
 DOOR = "https://mast.stsci.edu/search/roman/api/v0.1/retrieve_product?product_name={}_cal.asdf"
@@ -291,13 +292,21 @@ def outstanding(S: Any, record: dict[tuple, dict]) -> Any:
     return S.loc[[k not in done for k in keys]]            # .loc: with nothing selected, a bare [] is a list of no columns
 
 
-def figure(O: Any, record: dict[tuple, dict], now: datetime.datetime, first: datetime.datetime | None) -> dict:
-    """The backlog figure: how many outstanding, how many of them now failing, the oldest's age in hours."""
-    failing = sum(1 for v in O[VERSION].itertuples(index=False) if (record.get(_key(*v)) or {}).get("state") == "failed")
+def figure(O: Any, record: dict[tuple, dict], now: datetime.datetime, first: datetime.datetime | None,
+           held: Iterable[str] = ()) -> dict:
+    """The backlog figure: how many outstanding, what those failing fail on, the oldest's age in hours.
+    ``held`` are the file sets the pass left for a kept object in conflict (:func:`reconcile`)."""
     if O.empty:
-        return {"backlog": 0, "failed": failing, "oldest_hours": None}
+        return {"backlog": 0, "failing": {}, "oldest_hours": None}
+    reasons = []
+    for v in O[VERSION].itertuples(index=False):
+        row = record.get(_key(*v)) or {}
+        if row.get("state") == "failed":
+            reasons.append(row.get("reason"))
+        elif v.fileSetName in held:
+            reasons.append("conflict: a kept object with no record does not check against its own metadata")
     seen = O["first_seen"].fillna(first or now).min()
-    return {"backlog": len(O), "failed": failing, "oldest_hours": round((now - seen).total_seconds() / 3600, 1)}
+    return {"backlog": len(O), "failing": failing.summary(reasons), "oldest_hours": round((now - seen).total_seconds() / 3600, 1)}
 
 
 def _parent(root: str) -> str:
@@ -376,7 +385,7 @@ def run(store: Store, kept: Store, selections: dict[str, dict], dry: bool, now: 
                 except Exception as exc:  # a worker that died; the version stays outstanding
                     result = {"state": "failed", "reason": f"{type(exc).__name__}: {exc}"[:300]}
                 saved.write(_apply(record, task, result, did))
-    did.update(figure(outstanding(S, record), record, now, first))
+    did.update(figure(outstanding(S, record), record, now, first, held))
     if refused:
         raise Refused(f"{refused}; the pass stopped after {did['taken']} versions, backlog {did['backlog']}")
     return did

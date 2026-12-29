@@ -303,6 +303,7 @@ read, ``kept asdf`` or ``several copies``, which only a label with a newer image
 label's alerts: "The topic"),
 ``retried``, ``refused`` (resubmissions Batch refused, when there are any), ``failed_on`` (failed images, by whether their own job or their reference failed),
 ``not_retried`` (failed images nothing will retry),
+``failing`` (the failed images by reason, :mod:`rapidpipe.vpo.failing`; each one's full reason is its admissions row's),
 ``references`` (official, held, refused, failed), ``hours`` (first sight to
 finished products, admission to finished products and first sight to admission, each as
 ``n``, ``p50``, ``p90`` and ``max`` over finished images), ``backlog`` and ``oldest_hours``.
@@ -330,6 +331,7 @@ from typing import Any, Callable, Iterator
 from rapidpipe.products import storage
 from rapidpipe.products.storage import BROKEN_READ_NAMES
 from rapidpipe.science import inputs, references
+from rapidpipe.vpo import failing
 from rapidpipe.vpo import settings as environments
 from rapidpipe.vpo.store import Store
 
@@ -339,6 +341,8 @@ WHO = "rapidpipe-vpo-products"
 PENDING = ("launched", "running")
 #: The start of a failed image's reason when what failed is its field's reference, not a job of its own.
 ON_REFERENCE = "reference job "
+#: What sets one failed image's reason apart from another's that failed the same way: its job, its field and filter.
+_WHICH = re.compile(r"^(\w+) job \d+(?: of field \S+ filter \S+)?: ")
 #: The start of the ``refusal`` of a job whose submission cannot be told either way; it is not planned again.
 UNKNOWN = "SubmissionUnknown: "
 #: The ``refusal`` of a job that failed for a passing cause: a broken read from S3, whatever its exit
@@ -539,7 +543,8 @@ def figures(rows: list[dict], now: datetime.datetime, owed: frozenset[str] = fro
     """``states``, ``waiting_on`` (the waiting ones by what for, read from each one's recorded reason:
     a copy its label's image cannot read, :data:`ASDF_KEPT` or :data:`SEVERAL`, else its field's
     reference), ``failed_on`` (the failed ones, by whose job failed), ``not_retried`` (the failed
-    ones not in ``owed``, the file sets whose failed job is still to be tried again), ``hours``,
+    ones not in ``owed``, the file sets whose failed job is still to be tried again), ``failing``
+    (the failed ones by reason, the job and field that tell one from another left out), ``hours``,
     ``backlog`` and ``oldest_hours`` from the eligible arrivals, each with ``first_seen`` and, once
     admitted, ``admitted_at``, ``state``, ``reason`` and ``finished_at``."""
     def h(a, b):
@@ -557,6 +562,7 @@ def figures(rows: list[dict], now: datetime.datetime, owed: frozenset[str] = fro
                            "reference": len(waits) - waits.count(ASDF_KEPT) - waits.count(SEVERAL)},
             "failed_on": {"own job": counts["failed"] - on_reference, "reference": on_reference},
             "not_retried": sum(map(lost, rows)),
+            "failing": failing.summary(_WHICH.sub(r"\1: ", r.get("reason") or "") for r in rows if r.get("state") == "failed"),
             "hours": {"sight_to_products": _spread([h(r["finished_at"], r["first_seen"]) for r in done]),
                       "admission_to_products": _spread([h(r["finished_at"], r["admitted_at"]) for r in done]),
                       "sight_to_admission": _spread([h(r["admitted_at"], r["first_seen"]) for r in rows
@@ -680,7 +686,6 @@ def _lane(record: Any, planner: Any, version: dict, bounds: dict, dry: bool, now
         record.update(key, {f: v[:3] for f, v in found.items()}, now)
         rows = eligible()
         did["references"] = planner.references(version, counts.get("held", []))
-        did["failed"] = sorted({v[1] for v in found.values() if v[0] == "failed"})[:5]
     else:
         for r in new:
             r["admitted_at"], r["state"] = now, "admitted"
@@ -1787,9 +1792,15 @@ def _alone(store: Store, dry: bool, act: Callable[[Record, Pipeline, dict], dict
 
 
 def work(store: Store, dry: bool) -> dict:
-    """One pass of the duty (the VPO's ``work``): see the module's text."""
-    did = _alone(store, dry, lambda record, planner, settings: run(record, planner, settings, dry))
-    return {"nothing_done": "another products pass is running"} if did is None else did
+    """One pass of the duty (the VPO's ``work``): see the module's text. Beside another pass it does
+    nothing, and says what is outstanding and failing as a dry pass, which needs no lock, finds it."""
+    def act(dry):
+        return _alone(store, dry, lambda record, planner, settings: run(record, planner, settings, dry))
+    did = act(dry)
+    if did is None:
+        now = act(True)
+        return {"nothing_done": "another products pass is running", **{k: now[k] for k in ("failing", "backlog", "oldest_hours")}}
+    return did
 
 
 def command(store: Store, dry: bool, act: Callable[[Record, Pipeline, dict], dict]) -> dict:

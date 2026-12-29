@@ -34,6 +34,7 @@ import datetime
 import json
 from typing import Any
 
+from rapidpipe.vpo import failing
 from rapidpipe.vpo.store import Store
 
 NAME = "solar-system"
@@ -98,15 +99,15 @@ def work(store: Store, dry: bool) -> dict:
     record = written(dest, day)
     if record is not None:
         return {"day": day, "asked": False, "why": "the day is written", "objects": record.get("n_objects"),
-                **backlog(True, now)}
+                "failing": {}, **backlog(True, now)}
     asked = vpo.state(store, NAME).get("asked")
     if asked and asked[:10] == now.strftime("%Y-%m-%d"):
         return {"day": day, "asked": False, "why": f"JPL was asked at {asked} today; the next request is tomorrow's",
-                **backlog(False, now)}
+                "failing": failing.summary(["the day is not written and JPL was already asked today"]), **backlog(False, now)}
     if dry:
-        return {"day": day, "would_ask": True, **backlog(False, now)}
+        return {"day": day, "would_ask": True, "failing": {}, **backlog(False, now)}
     address = contact()
     vpo._record(store, NAME, asked=_stamp(now))   # before the request: a failed one counts too
     record = ingest(dest, day, address)
     return {"day": day, "asked": True, "objects": record.get("n_objects"), "table_bytes": record.get("table_bytes"),
-            **backlog(True, now)}
+            "failing": {}, **backlog(True, now)}

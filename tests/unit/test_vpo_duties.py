@@ -298,7 +298,7 @@ def test_a_segment_table_the_site_fails_to_serve_is_carried_and_named_and_the_se
         assert _table(tmp_path, "segments")[["segment_id", "poll"]].values.tolist() == [["1400.1.142.22", "20261220T000000Z"]]
     assert _table(tmp_path, "exposures").first_seen.notna().sum() == 1
     assert cli.main(["vpo", "status", "--root", str(tmp_path)]) == ExitCode.SUCCESS
-    assert "segments/1400.html (HTTP 500)" in capsys.readouterr().out
+    assert "HTTP 500: segments of programs 1400" in capsys.readouterr().out
 
 
 def test_a_program_with_no_stored_page_and_no_search_row_is_asked_for_again_after_all_its_pages_fail(tmp_path, soc):

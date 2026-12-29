@@ -341,7 +341,8 @@ def test_a_pass_started_while_another_runs_does_nothing_and_says_so(duty, monkey
     duty.arrive(1)
     with products.only_pass(duty.connect) as mine:
         assert mine
-        assert "another products pass" in products.work(Store(str(tmp_path)), dry=False)["nothing_done"]
+        did = products.work(Store(str(tmp_path)), dry=False)
+        assert "another products pass" in did["nothing_done"] and (did["backlog"], did["failing"]) == (1, {})
         assert duty.jobs("intake") == [] and duty.states() == {}
     did = products.work(Store(str(tmp_path)), dry=False)
     assert "nothing_done" not in did and did["submitted"]["intake"] == 1
