@@ -84,6 +84,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+from rapidpipe.vpo import failing
 from rapidpipe.vpo.store import Store
 
 SITE = "https://www.stsci.edu/roman-program-info"
@@ -98,8 +99,6 @@ SITE_LIMIT = 600
 #: Seconds one site page may take to answer. A program's four pages fit in the limit at this, so the
 #: programs a pass begins with are always finished and none is left out for good.
 SITE_TIMEOUT = 120
-#: How many failed pages a pass's line names; the poll's record has them all.
-NAMED = 20
 WINDOW_DAYS = 4
 #: HH:MM UTC, the duty's second due time: the first pass at or after it each day asks for every row.
 FULL_AT = "09:20"
@@ -418,6 +417,16 @@ def tables(store: Store, record: dict, versions: Any, baseline: bool) -> dict:
             "new_versions": added, "new_l2": new_l2, "newest_exposure": None if pd.isna(newest) else newest.isoformat(timespec="seconds")}
 
 
+def _failed_pages(pages: list[dict]) -> list[str]:
+    """A reason for each failed page: its error, its kind and every program whose page of that kind
+    failed so. The poll's record names each page."""
+    alike: dict[tuple, set[int]] = {}
+    for p in pages:
+        alike.setdefault((p["error"], p["kind"]), set()).add(p["program"])
+    return [f"{p['error']}: {p['kind'].rpartition('/')[2]} of programs {', '.join(map(str, sorted(alike[p['error'], p['kind']])))}"
+            for p in pages]
+
+
 def work(store: Store, dry: bool, full: bool = False) -> dict:
     """One pass of the duty (the VPO's ``work``), on the pipeline database."""
     from rapidpipe.db.connection import connect
@@ -441,9 +450,6 @@ def run(store: Store, versions: Any, dry: bool, full: bool = False) -> dict:
     did["full"] = record["full"] == record["poll"]
     did["pages_new"] = sum(1 for k in record["site"] if k["new"])
     did["pages_failed"], did["pages_unasked"] = len(record["failed"]), len(record["unasked"])
-    if record["failed"]:
-        names = [f"{p['kind'].rpartition('/')[2]}/{p['program']}.{p['suffix']} ({p['error']})" for p in record["failed"]]
-        more = [f"{len(names) - NAMED} more in poll/{record['poll']}.json"] if len(names) > NAMED else []
-        did["failed"] = names[:NAMED] + more
+    did["failing"] = failing.summary(_failed_pages(record["failed"]))
     did["search_rows"] = sum(p["rows"] for p in record["mast"])
     return did

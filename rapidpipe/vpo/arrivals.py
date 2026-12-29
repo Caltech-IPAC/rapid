@@ -89,7 +89,7 @@ One pass
 
 ``did``: ``added``, ``marked_again`` (by the rule that now governs), ``kept_since`` (rows whose kept
 copy appeared), ``joined`` (rows another catalogue row joined), ``rows`` (the record's size after
-the pass), ``backlog`` and ``oldest_hours``.
+the pass), ``failing`` (always empty: a row is written or the pass fails), ``backlog`` and ``oldest_hours``.
 
 The backlog figure
 ------------------
@@ -273,7 +273,7 @@ def reckon(E: Any, fetched: Any, R: Any, tie: float, rules: list[dict], first: A
     outstanding = pd.concat([add["first_seen"], rec.loc[again, "first_seen"]])
     figures = {"added": len(add), "marked_again": rec.loc[remark, "rule"].value_counts().to_dict(),
                "kept_since": int(kept_since.sum()), "joined": int(joined.sum()), "rows": len(R) + len(add),
-               "backlog": len(outstanding),
+               "failing": {}, "backlog": len(outstanding),
                "oldest_hours": round((now - outstanding.min()).total_seconds() / 3600, 1) if len(outstanding) else None}
     return add, change[CHANGES], figures
 
@@ -373,7 +373,7 @@ def run(store: Store, record: Any, rules: tuple[float, list[dict]], dry: bool, n
 
     E = record.listed()
     if E.empty:
-        return {"added": 0, "marked_again": {}, "kept_since": 0, "joined": 0, "rows": 0, "backlog": 0, "oldest_hours": None}
+        return {"added": 0, "marked_again": {}, "kept_since": 0, "joined": 0, "rows": 0, "failing": {}, "backlog": 0, "oldest_hours": None}
     now = pd.Timestamp(now or fetch._utcnow())
     fetched = record.kept()
     first = fetch.first_poll(store) or now

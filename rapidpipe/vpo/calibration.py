@@ -41,4 +41,4 @@ def work(store: Store, dry: bool) -> dict:
     kinds = record["kinds"].values()
     return {"context": record["context"], "named": sum(k["named"] for k in kinds),
             "copied": sum(k["copied"] for k in kinds), "index_written": record.get("index_written", False),
-            "backlog": sum(k["named"] - k["present"] - k["copied"] for k in kinds), "oldest_hours": None}
+            "failing": {}, "backlog": sum(k["named"] - k["present"] - k["copied"] for k in kinds), "oldest_hours": None}

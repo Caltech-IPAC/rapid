@@ -154,10 +154,10 @@ def test_a_failed_version_holds_no_other_and_a_later_pass_takes_it_once_its_sour
     _catalogue(store, [_row(n, f"2026-12-15T05:5{i}:01.000") for i, n in enumerate("abc")])
     archive.failing = {"b"}
     did = _pass(world)
-    assert (did["kept"], did["failed"], did["backlog"]) == (2, 1, 1)
+    assert (did["kept"], did["failing"]["count"], did["backlog"]) == (2, 1, 1)
     archive.failing = set()
     did = _pass(world)
-    assert (did["kept"], did["failed"], did["backlog"]) == (1, 0, 0)
+    assert (did["kept"], did["failing"], did["backlog"]) == (1, {}, 0)
     assert len(kept.keys("l2/")) == 3
 
 

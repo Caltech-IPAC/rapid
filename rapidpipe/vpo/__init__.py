@@ -27,13 +27,18 @@ status``. Each row's ``backlog`` text defines it, or says why a backlog has no m
 duty. How long since the last pass that worked is the duty's freshness, shown under that name,
 and is not a backlog.
 
+Every pass that looked says what the duty is failing on, as ``failing`` in its line's ``did`` and
+apart from the backlog in ``vpo status``: how many things, and the commonest reasons, a line each
+(:mod:`rapidpipe.vpo.failing`), empty when nothing is. A pass is ``ok`` with things failing: it did
+its work, and they are what is left of it.
+
 Everything about a duty is here: the rows of :data:`DUTIES` give each one's name, group, what it
 keeps, its backlog, how often it runs (an interval, or a day at an hour of UTC) and its work. The deployment knows no duty by name. It asks
 ``rapidpipe vpo due`` every minute and starts each duty named as its own unit, so duties cannot
 overlap themselves or hold each other up; which groups an environment runs is the one fact it
 supplies (``--groups`` or ``RAPIDPIPE_VPO_GROUPS``). The same call says which duties need
-attention: one that has gone three of its intervals without a pass that worked. A pass that
-fails is tried again an interval later and tells nobody until then, since most failures are a
+attention: one that has gone three of its intervals, or the time its row gives, without a pass that worked.
+A pass that fails is tried again an interval later and tells nobody until then, since most failures are a
 source that is briefly down. That list is all the deployment's alarm reads. A paused duty is
 neither due nor in need of attention.
 
@@ -71,7 +76,14 @@ class Duty:
     work: Callable[[Store, bool], dict]      # one pass; ``dry`` says what it would do and changes nothing
     backlog: str = ""                        # what its backlog counts, or why it has none
     at: str | None = None                    # HH:MM UTC: a daily duty's hour (``every`` is then a day)
+    attention: int | None = None             # seconds without a pass that worked before it needs attention; None: three intervals
 
+    @property
+    def patience(self) -> int:
+        return 3 * self.every if self.attention is None else self.attention
+
+
+DAILY = 27 * 3600     # a daily duty's attention: a pass missed or failed is noticed three hours after its hour
 
 DUTIES = {d.name: d for d in (
     Duty("catalogue", "supply", "what the SOC says exists: every program, segment and APT file of its site, and MAST's row "
@@ -86,12 +98,12 @@ DUTIES = {d.name: d for d in (
          "once under the catalogs bucket's ss/ (the job ingest-ss, whose work it calls); JPL is asked at most once a day",
          86400, solar_system.work,
          "today's catalogue once its hour has come and it is not written: 1 or 0, aged from the hour; past days are "
-         "never written, so nothing older is outstanding", solar_system.AT),
+         "never written, so nothing older is outstanding", solar_system.AT, DAILY),
     Duty("calibration", "supply", "the calibration reference files the pipeline reads (ePSF, pixel area, distortion) "
          "that the operational CRDS context names, copied once under the catalogs bucket's crds/ (the job sync-crds, "
          "whose work it calls)", 86400, calibration.work,
          "the files the operational context names that the store lacks after the pass (for a dry pass, those it would "
-         "copy); their age is not known, since CRDS records no time a file joined a context", calibration.AT),
+         "copy); their age is not known, since CRDS records no time a file joined a context", calibration.AT, DAILY),
     # arrivals every 300 s, as products: a kept copy waited 40 minutes on average for an hourly pass
     # (keep-current-replay, 2026-12-22), and a pass takes 4 s. It may run while a fetch pass does: the
     # fetch record is written a row a version, so a pass reads the copies kept so far and the next the rest.
@@ -152,14 +164,14 @@ def next_due(store: Store, duty: Duty, now: str | None = None) -> str:
 
 def health(store: Store, duty: Duty, now: str | None = None) -> tuple[str, bool]:
     """A duty's condition and whether a pass is due: ``paused``, ``new`` (no pass yet), ``ok``,
-    ``failed`` (its last pass, to be tried again when next due) or ``overdue`` (three intervals
-    since a pass that worked, or since the duty was first seen)."""
+    ``failed`` (its last pass, to be tried again when next due) or ``overdue`` (its
+    ``patience`` gone since a pass that worked, or since the duty was first seen)."""
     now, recorded = now or _now(), state(store, duty.name)
     if recorded["pause"]:
         return "paused", False
     last = recorded["last"]
     worked = recorded.get("worked") or recorded.get("seen")
-    if worked and _age(worked, now) > 3 * duty.every:
+    if worked and _age(worked, now) > duty.patience:
         condition = "overdue"
     else:
         condition = "new" if last is None else last["state"]
