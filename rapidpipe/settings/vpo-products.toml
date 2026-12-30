@@ -22,18 +22,18 @@ job_definition = "{env}-pipeline"
 production_definition = "{env}-pipeline-production"
 queue = "{env}-queue-prompt"
 
-# One pass admits at most admit_per_pass arrivals, and the run never has more than
-# max_outstanding Batch jobs launched or running: a pass submits at most the difference, every
-# stage counted (keep-current-admit's card: a mistake cannot submit the catalogue).
+# One pass admits at most admit_per_pass arrivals, and the run never has more than max_outstanding Batch jobs
+# launched or running: a pass submits at most the difference, every stage counted, so a mistake cannot submit
+# the catalogue.
 admit_per_pass = 400
 max_outstanding = 500
 
-# A candidate's own work (vpo candidate, vpo approve; rapidpipe.vpo.products, "The candidate") has bounds
-# of its own, counted apart from the current label's. admit_per_pass takes a whole approved batch in one
-# pass: the largest worked was 14,073 frames (keep-current-load, 2026-12-21). max_outstanding, 2,000 jobs,
-# takes at most 8,000 vCPU at the largest stage's 4 (reference), of the account's on-demand quota of 20,000
-# (read 2026-12-21). It replaces the run's own max_submissions_per_pass, which held the first such batch to
-# 500 submissions a pass, about 80 a minute, with never more than 1,565 jobs outstanding (2026-12-21).
+# A candidate's own work (vpo candidate, vpo approve; rapidpipe.vpo.products, "The candidate") has bounds of
+# its own, counted apart from the current label's. admit_per_pass takes a whole approved batch in one pass:
+# the largest worked was 14,073 frames (2026-12-21). max_outstanding, 2,000 jobs, takes at most 8,000 vCPU at
+# the largest stage's 4 (reference), of the account's on-demand quota of 20,000 (read 2026-12-21). It stands
+# in place of the run's own max_submissions_per_pass, which at 500 a pass holds such a batch to about 80
+# submissions a minute and never more than 1,565 jobs outstanding (2026-12-21).
 [candidate]
 admit_per_pass = 15000
 max_outstanding = 2000

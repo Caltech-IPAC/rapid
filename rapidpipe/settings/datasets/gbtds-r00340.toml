@@ -1,14 +1,13 @@
 # The overlay for dataset family r00340 (STScI's SOC GBTDS simulation, L2
 # ASDF), given at `rapidpipe run create --overlay`. It holds only the keys
-# whose value differs from the shipped defaults (base.toml, dev's
-# values) for this dataset, each with the measurement that earned it; a key
-# the base does not have is refused (rapidpipe.foundation.layers). Locations
-# and per-run values are not here: `intake.source_root` (the L2 prefix) and
+# whose value differs from the shipped defaults (base.toml) for this dataset,
+# each with the measurement that earned it; a key the base does not have is
+# refused (rapidpipe.foundation.layers). Locations and per-run values are not
+# here: `intake.source_root` (the L2 prefix) and
 # `reference.selection.before_mjd` (the bound: GBTDS has no passes, so the
-# reference is a field's first epochs) come by `--set` at `run create`.
-# The measurements are runbook part 11 step 1's, file
-# r0034001002001001005_0001_wfi08_f146 (F146, SCA 8, the 268.54 -28.54
-# pointing, pass 2).
+# reference is a field's first epochs) come by `--set` at `run create`. The WCS
+# and DQ measurements are of file r0034001002001001005_0001_wfi08_f146 (F146,
+# SCA 8, the 268.54 -28.54 pointing, pass 2).
 
 [intake]
 # The SOC simulations sit in a public bucket, read anonymously (as HLWAS).
@@ -21,32 +20,29 @@ unsigned = true
 # measured centroids (9,993 matched, scatter 0.05 px); through the L2 gWCS
 # they match at the chance rate of a 40 px shifted control.
 rederive_wcs = true
-# HLWAS's mask (#238's bits without SATURATED). The same flags populate this
-# frame (DO_NOT_USE, DEAD, NONLINEAR, NO_LIN_CORR, UNRELIABLE_FLAT; 0.077% of
-# pixels) and all 9 isolated pixels above 1000 DN/s carry one; SATURATED is
-# on 0.51%, the cores of the bulge's bright stars.
+# HLWAS's mask, without SATURATED. The same flags populate this frame
+# (DO_NOT_USE, DEAD, NONLINEAR, NO_LIN_CORR, UNRELIABLE_FLAT; 0.077% of pixels)
+# and all 9 isolated pixels above 1000 DN/s carry one; SATURATED is on 0.51%,
+# the cores of the bulge's bright stars.
 # DO_NOT_USE 1 + DEAD 1024 + HOT 2048 + NONLINEAR 65536 + NO_LIN_CORR 1048576 + UNRELIABLE_FLAT 33554432
 dq_mask_bits = 34671617
 
 [difference]
-# The bulge is confusion-limited: on run 62's six-epoch reference mosaic the
-# clipped deviation of the pixels is 14.8 DN/s, crowding not noise, so the
-# reference PSF's peak floor (400 of it, 5,901 DN/s) sits above its ceiling
-# (3,500) and no star of 81,239 detections passes; lowered to 20 to 200, the
-# stars pass but the ePSF builder cannot centre the crowded stamps (0.12 to
-# 0.40 px off after 10 shifts). Every difference failed "refpsf: 0 stars, 10
-# needed". ZOGY gets the science PSF for both images, as run 17 did.
+# The bulge is confusion-limited: on a six-epoch reference mosaic the clipped
+# deviation of the pixels is 14.8 DN/s, crowding not noise, so the reference
+# PSF's peak floor (400 of it, 5,901 DN/s) sits above its ceiling (3,500) and
+# no star of 81,239 detections passes; lowered to 20 to 200, the stars pass but
+# the ePSF builder cannot centre the crowded stamps (0.12 to 0.40 px off after
+# 10 shifts). The measurement fails with "refpsf: 0 stars, 10 needed", so the
+# differencers get the science PSF for both images.
 reference_psf = "science"
 
 [difference.sfft]
-# dev's [SFFT] socsims block (launchSingleSciencePipeline.ini, "--- socsims
-# ---"), as gbtds-r00340-fakesrc carries it: no cross-convolution, the
-# bright-source mask at 20000 DN/s within 30 px, no gain-match catalogs, no
-# segmentation. The base's OpenUniverse block fails this dataset's kernel
-# solve: every SFFT difference of r00340-gb3 (both epochs, science frames of
-# 144,464 SExtractor sources) raised "Singular matrix", exit 70 (run 157,
-# rapid-rebuild:95, sfft-block-base 2026-10-27); under this block GBTDS ran
-# SFFT through rapid 490 to 494. (Ben, 2026-11-07, sfft-singular)
+# No cross-convolution, the bright-source mask at 20000 DN/s within 30 px, no
+# gain-match catalogs, no segmentation. The base's block fails this dataset's
+# kernel solve: two epochs' SFFT differences, of science frames of 144,464
+# SExtractor sources, each raised "Singular matrix", exit 70; under this block
+# SFFT solves.
 crossconv_flag = false
 sfft_bsmask_value = "20000.0"
 sfft_bsmask_radius = "30.0"

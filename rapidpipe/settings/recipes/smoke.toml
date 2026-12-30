@@ -1,16 +1,16 @@
 # Recipe `smoke`: the four-file smoke of a pipeline image before it is
-# promoted, run 352's settings (2026-12-11). A recipe is one named settings
-# file given to `rapidpipe run create --overlay` over the shipped base,
-# holding every key in which its runs differ from the base, so no hand
-# `--set` list rides beside it; `rapidpipe run diff` compares a run with it.
-# The keys are the HLWAS overlay's (datasets/hlwas-r00342.toml, where each
-# key's measurement is recorded), unchanged.
+# promoted. A recipe is one named settings file given to `rapidpipe run create
+# --overlay` over the shipped base, holding every key in which its runs differ
+# from the base, so no hand `--set` list rides beside it; `rapidpipe run diff`
+# compares a run with it. The keys are the HLWAS overlay's
+# (datasets/hlwas-r00342.toml, where each key's measurement is recorded),
+# unchanged.
 #
 # A launch supplies beside it, because each belongs to one run or names a
 # place:
 #   intake.source_root            --set: SOC simulation r00342's L2 prefix
-#   reference.selection.before_mjd --set: the reference bound (61591.4056 for
-#                                 F146, runbook part 9 step 2's table)
+#   reference.selection.before_mjd --set: the reference bound, 61591.4056 for
+#                                 F146, midway between passes 3 and 4
 #   survey                        --survey HLWAS
 #   selection                     loop --stems: four F146 SCA 8 frames of
 #                                 pointing 001_0001

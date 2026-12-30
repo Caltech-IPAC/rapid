@@ -1,77 +1,74 @@
 # The overlay for Roman flight data, every program (MAST L2 ASDF, romancal
 # 1.0.2, roman_datamodels 1.0.0's wfi_image-2.0.0), given at `rapidpipe run
 # create --overlay`. Flight is one dataset; a trial or a test that uses this
-# file takes a dataset name of its own (Ben, 2026-11-14). It holds only the
-# keys whose value differs from the shipped defaults (base.toml,
-# dev's values) for flight, each with the measurement that earned it; a key
-# the base does not have is refused (rapidpipe.foundation.layers). Locations
-# and per-run values are not here: `intake.source_root` (the L2 prefix) and
-# `reference.selection.before_mjd` (the bound) come by `--set` at `run
-# create`. The measurements are runbook part 13 step flight-first's, program
-# 1049's ('RAPID CAR-198 Implementation') four F158 WFI02 epochs of
-# observation 2 visit 1 (2026-10-24 10:56 to 11:02 UTC, 60 s each),
-# r0104901001001002001_000N_wfi02_f158.
+# file takes a dataset name of its own. It holds only the keys whose value
+# differs from the shipped defaults (base.toml) for flight, each with the
+# measurement that earned it; a key the base does not have is refused
+# (rapidpipe.foundation.layers). Locations and per-run values are not here:
+# `intake.source_root` (the L2 prefix) and `reference.selection.before_mjd`
+# (the bound) come by `--set` at `run create`. Unless one says otherwise, the
+# measurements are of program 1049's ('RAPID CAR-198 Implementation') four F158
+# WFI02 epochs of observation 2 visit 1 (2026-10-24 10:56 to 11:02 UTC, 60 s
+# each), r0104901001001002001_000N_wfi02_f158.
 #
 # Read by the `soc-l2` reader unchanged: the same stem grammar, meta tree and
 # DQ flag definitions as the SOC simulations, meta.photometry present (ZPTMAG
-# 25.801), each file naming its CRDS ePSF (roman_wfi_epsf_0239 on all four).
-# No WCS key: the file's gWCS (tweakreg against Gaia, 31 to 39 matches, rmse
-# 0.013 to 0.015 px) puts Gaia DR3's stars at (-0.09 to -0.04, -0.06 to
-# -0.04) px once their proper motions carry them to the frames' epoch
-# (2026.81); at Gaia's own epoch 2016.0 they sit at (-0.08 to +0.16, -0.56
-# to -0.35) px, the field's median proper motion (-4.2, -3.7 mas/yr) over
-# 10.8 years, not the WCS: hence gaia_proper_motion below.
+# 25.801), each file naming its CRDS ePSF (roman_wfi_epsf_0239 on all four). No
+# WCS key: the file's gWCS (tweakreg against Gaia, 31 to 39 matches, rmse 0.013
+# to 0.015 px) puts Gaia DR3's stars at (-0.09 to -0.04, -0.06 to -0.04) px
+# once their proper motions carry them to the frames' epoch (2026.81); at
+# Gaia's own epoch 2016.0 they sit at (-0.08 to +0.16, -0.56 to -0.35) px, the
+# field's median proper motion (-4.2, -3.7 mas/yr) over 10.8 years, not the
+# WCS: hence gaia_proper_motion below.
 
 [intake]
 # Each file's own PROGRAM (meta.observation.program) is its exposures row's
-# program_id, so one flight dataset can hold several programs (Azalee,
-# 2026-11-05).
+# program_id, so one flight dataset can hold several programs.
 program_id = ""
-# The files carry the same roman_datamodels pixel flags as the SOC
-# simulations, so the bits mean the same. Without SATURATED the mask covers 0.231% of the pixels per file
-# (DO_NOT_USE 0.039%, DEAD 0.097%, HOT 0.100%, NONLINEAR 0.105%, NO_LIN_CORR
-# 0.116%, UNRELIABLE_FLAT 0.011%); 1.36% carry any flag, the largest
-# unmasked GW_AFFECTED_DATA 0.370% (the guide window), UNRELIABLE_SLOPE
-# 0.362% and OTHER_BAD_PIXEL 0.274%. SATURATED is on 0.001% to 0.002%, real
-# saturated cores, so HLWAS's reason for leaving it out (every star core
-# above about 100 DN/s flagged) does not hold here and this overlay masks
-# it, commissioning #238's default (Azalee, 2026-11-10). Of the 3,116 pixels above 10 sigma of their local
-# background at the same detector position in all four frames (hot pixels:
-# the sky moved with the dithers), the mask without SATURATED removes 2,644;
-# of the 472 left, 341 carry no flag and no one more bit removes more than
-# 72 (WARM), so no value here masks them.
+# The files carry the same roman_datamodels pixel flags as the SOC simulations,
+# so the bits mean the same. Without SATURATED the mask covers 0.231% of the
+# pixels per file (DO_NOT_USE 0.039%, DEAD 0.097%, HOT 0.100%, NONLINEAR
+# 0.105%, NO_LIN_CORR 0.116%, UNRELIABLE_FLAT 0.011%); 1.36% carry any flag,
+# the largest unmasked GW_AFFECTED_DATA 0.370% (the guide window),
+# UNRELIABLE_SLOPE 0.362% and OTHER_BAD_PIXEL 0.274%. SATURATED is on 0.001% to
+# 0.002%, real saturated cores, so HLWAS's reason for leaving it out (every
+# star core above about 100 DN/s flagged) does not hold here and this overlay
+# masks it. Of the 3,116 pixels above 10 sigma of their local background at the
+# same detector position in all four frames (hot pixels: the sky moved with the
+# dithers), the mask without SATURATED removes 2,644; of the 472 left, 341
+# carry no flag and no one more bit removes more than 72 (WARM), so no value
+# here masks them.
 # DO_NOT_USE 1 + SATURATED 2 + DEAD 1024 + HOT 2048 + NONLINEAR 65536 + NO_LIN_CORR 1048576 + UNRELIABLE_FLAT 33554432
 dq_mask_bits = 34671619
-# WFI12's guide-window ghost, a known effect the L2 DQ does not flag yet: a
-# box of near-zero signal (about half its pixels JUMP_DET) at fixed columns
-# 2647 to 2667, 2646 in part, in the guide window's rows moved up one row,
-# wherever the window sits. In all 96 WFI12 cal files of programs 1043
-# (2026-09-20 to 10-03) and 1049 (2026-10-24), windows at x 968 to 3671 and
-# y 196 to 3781, the box reads 0.02 of the background (at most 0.22) with
-# 37% to 64% of its pixels JUMP_DET, and the strips one pixel outside it are
-# clean but column 2646 (half the files) and 2645 (2 files, mildly). No
-# other SCA of program 1049's 288 files of 2026-10-24 shows one. The box is padded one pixel each way: columns 2645
-# to 2668, window rows plus 0 to 2. To be dropped once the L2 DQ flags the
-# ghost (Jacob, 2026-11-16). The window is read out on every SCA, guiding or
-# not: program 1049's 76 files of SCAs without a guide star (PGS<sca>00001)
-# show the same dark, JUMP_DET box at their reported (default) window, and
-# 1043's 8 unguided WFI12 files carry the ghost at theirs.
+# WFI12's guide-window ghost, a known effect the L2 DQ does not flag: a box of
+# near-zero signal (about half its pixels JUMP_DET) at fixed columns 2647 to
+# 2667, 2646 in part, in the guide window's rows moved up one row, wherever the
+# window sits. In all 96 WFI12 cal files of programs 1043 (2026-09-20 to 10-03)
+# and 1049 (2026-10-24), windows at x 968 to 3671 and y 196 to 3781, the box
+# reads 0.02 of the background (at most 0.22) with 37% to 64% of its pixels
+# JUMP_DET, and the strips one pixel outside it are clean but column 2646 (half
+# the files) and 2645 (2 files, mildly). No other SCA of program 1049's 288
+# files of 2026-10-24 shows one. The box is padded one pixel each way: columns
+# 2645 to 2668, window rows plus 0 to 2. To be dropped once the L2 DQ flags the
+# ghost. The window is read out on every SCA, guiding or not: program 1049's 76
+# files of SCAs without a guide star (PGS<sca>00001) show the same dark,
+# JUMP_DET box at their reported (default) window, and 1043's 8 unguided WFI12
+# files carry the ghost at theirs.
 gw_ghost = [{sca = 12, columns = [2645, 2668], rows = [0, 2]}]
-# The sky moves: the intake's gaia_dx_px / gaia_dy_px carry Gaia DR3's stars
-# by their proper motions to each frame's mid-exposure (runbook part 13 step
-# gaia-pm). Without it run 118's intake read the field's proper motion,
-# (-0.08 to +0.16, -0.56 to -0.35) px, as WCS offset; by hand the
-# propagation puts the WCS at (-0.09 to -0.04, -0.06 to -0.04) px.
+# The sky moves: the intake's gaia_dx_px / gaia_dy_px carry Gaia DR3's stars by
+# their proper motions to each frame's mid-exposure. Without it they read the
+# field's proper motion, (-0.08 to +0.16, -0.56 to -0.35) px, as WCS offset;
+# with it the WCS is at (-0.09 to -0.04, -0.06 to -0.04) px.
 gaia_proper_motion = true
 
 [intake.nominal_zptmag]
-# Commissioning 687c93b2's on-orbit values (Azalee, 2026-11-05): per filter,
-# the median over all 18 SCAs of -2.5 log10(conversion_megajanskys * 1e6 *
-# pixel_area / 3631) from meta.photometry, measured 2026-10-29 on 7283 of
-# 8453 commissioning ingest files (r0104301* and r0104302* excluded: an older
-# CRDS context, up to 0.29 mag off). SCAs differ from the median by up to
-# about 0.25 mag (0.39 to 0.42 mag across SCAs). The base's values, of unknown
-# provenance, run 0.1 to 0.6 mag above these. The sims keep the base's.
+# On-orbit values: per filter, the median over all 18 SCAs of -2.5
+# log10(conversion_megajanskys * 1e6 * pixel_area / 3631) from meta.photometry,
+# measured 2026-10-29 on 7283 of 8453 commissioning ingest files (r0104301* and
+# r0104302* excluded: an older CRDS context, up to 0.29 mag off). SCAs differ
+# from the median by up to about 0.25 mag (0.39 to 0.42 mag across SCAs). The
+# base's values, of unknown provenance, run 0.1 to 0.6 mag above these. The
+# simulations keep the base's.
 F062 = 26.04
 F087 = 25.73
 F106 = 25.78
@@ -82,55 +79,57 @@ F184 = 25.34
 F213 = 25.29
 
 [pixel_area_map]
-# Pixel area varies by 2.5% (WFI01) to 3.3% (WFI16) across a detector, and
-# the files name no map, so intake takes each from the area store's index
-# (Emily, 2026-11-20).
+# Pixel area varies by 2.5% (WFI01) to 3.3% (WFI16) across a detector, and the
+# files name no map, so intake takes each from the area store's index.
 lookup = true
 
 [reference.selection]
 # Coverage selection, with the base's coverage keys (half the pixels covered
-# once to build, stop at four deep everywhere) and a cap of 50 frames. On
-# jid6318 the field rule's 50 frames left 2.7% of pixels four deep; this
-# rule's 42 left 58.4% (Azalee, 2026-11-10).
+# once to build, stop at four deep everywhere) and a cap of 50 frames. On one
+# flight reference the field rule's 50 frames left 2.7% of pixels four deep;
+# this rule's 42 left 58.4%.
 selection_type = "coverage"
 max_frames = 50
 
 [reference.psfcat]
-# The PSF-fit catalog and its InfoBits 5, 6, 7 and 16, so a poor reference is graded status 0 and not made official (Azalee, 2026-11-10).
+# The PSF-fit catalog and its InfoBits 5, 6, 7 and 16, so a poor reference is
+# graded status 0 and not made official.
 enabled = true
-# DAOStarFinder's sharpness ceiling, a string as the base's; 1.8 set from the OpenUniverse sharpness distribution, which 1.0 cut a significant fraction of; flight only, the base keeps 1.0 for the simulations (Azalee, corrected 2026-11-11).
+# DAOStarFinder's sharpness ceiling, a string as the base's; 1.8 is set from
+# the OpenUniverse sharpness distribution, of which 1.0 cuts a significant
+# fraction; flight only, the base keeps 1.0 for the simulations.
 sharphi = "1.8"
 
 [reference.awaicgen]
 # Each reference input is scaled by the table above, not its own ZPTMAG, so
-# every frame of a filter gets one scale factor while the per-frame
-# calibration settles (Azalee, 2026-11-05). Commissioning's ini ships it
-# false; a flight run can turn it off with --set
+# every frame of a filter gets one scale factor while the per-frame calibration
+# settles. A flight run can turn it off with --set
 # reference.awaicgen.use_nominal_zptmag=false.
 use_nominal_zptmag = true
 # The pixel area [sr] in the nominal ZPTMAGs above, each the median over 18
 # SCAs of -2.5 log10(conversion_megajanskys * 1e6 * pixel_area / 3631): the
-# median meta.photometry.pixel_area over the 18 SCAs, whose areas fall in
-# three groups near 2.63, 2.72 and 2.80e-13 sr (program 1049, romancal
-# 1.2.0, Jacob, 2026-12-03; decision reference-surface-brightness).
+# median meta.photometry.pixel_area over the 18 SCAs, whose areas fall in three
+# groups near 2.63, 2.72 and 2.80e-13 sr (program 1049, romancal 1.2.0,
+# 2026-12-03; rapid_docs decision reference-surface-brightness).
 nominal_pixel_area = 2.7185e-13
 
-# [psf] fit_model: flight's PSF fits are to use commissioning's oversampled
-# (os3) ePSF stamp, imported beside the phase-averaged science PSF
-# ("oversampled"; needs crossconv_flag false, below). Flight keeps the base's
-# "native" until its science PSFs are imported again with their companions:
-# a job under "oversampled" without one is rejected (exit 65). The switch is
-# then a [psf] table here with fit_model = "oversampled" (Jacob, 2026-11-25;
-# rapid_docs decision-flight-psf-fit-oversampled).
+# [psf] fit_model: flight's PSF fits are to use the oversampled (os3) ePSF
+# stamp, imported beside the phase-averaged science PSF ("oversampled"; needs
+# crossconv_flag false, below). This overlay keeps the base's "native" until
+# its science PSFs are imported with their companions: a job under
+# "oversampled" without one is rejected (exit 65). The switch is then a [psf]
+# table here with fit_model = "oversampled" (rapid_docs
+# decision-flight-psf-fit-oversampled).
 
 [difference]
-# The cutover's scope, as the flight and HLWAS overlays share it: SFFT's
-# difference, its xsources and their packets, which is what commissioning
-# publishes. No sources records (the PSF-fit catalogs stay as files), no
-# ZOGY and no naive subtraction, whose products are diagnostics nothing
-# published reads (Ben, 2026-11-14).
+# Published here, as under the HLWAS overlay: SFFT's difference, its xsources
+# and their packets. No sources records (the PSF-fit catalogs stay as files),
+# no ZOGY and no naive subtraction, whose products are diagnostics nothing
+# published reads.
 skip_loading_sources_records = true
-# The 1043 per-filter reference PSF set, computed for any orientation so one file serves every roll, since 10 measured stars are too few for a reliable PSF, worse in crowded fields (Azalee, 2026-11-13).
+# The 1043 per-filter reference PSF set, computed for any orientation so one
+# file serves every roll, since 10 measured stars are too few for a reliable
+# PSF, worse in crowded fields.
 reference_psf = "precomputed"
 reference_psf_set = "1043_20260928"
 
@@ -141,33 +140,36 @@ run_zogy = false
 naive_diffimage_flag = false
 
 [difference.sci_image]
-# False is meant for in-flight data (Azalee, 2026-11-10).
+# Off for in-flight data.
 repair_extreme_artifact_pixels = false
 
 [difference.sfft]
-# The kernel-fit masking values, chosen by offline reruns of 20261021 req7
-# jid95 (PID 1062, F062, WFI06),
-# not measured on 1049: there the fit, on this base's OpenUniverse block,
-# gave a kernel sum of 1.050 (negative/positive 0.755), dominated by one
-# saturated star and by the zero-filled DQ-masked pixels, of which about
-# 500 to 1,250 inside source footprints carried 22% to 29% of the fit's
-# (sci - ref)^2. With zero margin 2 and isoarea 2000 / isofactor 2.0 the
-# kernel sum was 0.997 and the bright-star residuals largely gone; a star
-# whose missing saturated core leaves FLUX_MAX at 176 DN/s has ISOAREA
-# 143,000 px^2, radius 427 px. jid95 was tuned with SATURATED masked, as
-# this overlay's dq_mask_bits masks it (Azalee, 2026-11-10).
+# The kernel-fit masking values, chosen by offline reruns of one F062 WFI06
+# difference of program 1062, not measured on 1049: there the fit, on the
+# base's block, gave a kernel sum of 1.050 (negative/positive 0.755), dominated
+# by one saturated star and by the zero-filled DQ-masked pixels, of which about
+# 500 to 1,250 inside source footprints carried 22% to 29% of the fit's (sci -
+# ref)^2. With zero margin 2 and isoarea 2000 / isofactor 2.0 the kernel sum
+# was 0.997 and the bright-star residuals largely gone; a star whose missing
+# saturated core leaves FLUX_MAX at 176 DN/s has ISOAREA 143,000 px^2, radius
+# 427 px. The difference was tuned with SATURATED masked, as this overlay's
+# dq_mask_bits masks it.
 sfft_zero_margin = "2"
 sfft_bsmask_isoarea = "2000"
 sfft_bsmask_isofactor = "2.0"
-# The SOC simulations' value, not a flight measurement: no cross-convolution, SFFT's difference PSF is the science PSF (Azalee, 2026-11-10).
+# The SOC simulations' value, not a flight measurement: no cross-convolution,
+# SFFT's difference PSF is the science PSF.
 crossconv_flag = false
 
 [difference.gainmatch]
-# Thresholds that effectively remove the gain-match magnitude cut (AB scale, zprefimg added once) (Azalee, 2026-11-10).
+# Thresholds that effectively remove the gain-match magnitude cut (AB scale,
+# zprefimg added once).
 magrefthresmin = 10.0
 magrefthresmax = 30.0
 refmagkeep = 30.0
 
 [difference.psfcat_diffimage]
-# DAOStarFinder's sharpness ceiling; 1.8 admits more extended detections into the difference sources than the base's 1.0, set from the OpenUniverse sharpness distribution, which 1.0 cut a significant fraction of (Azalee, 2026-11-11).
+# DAOStarFinder's sharpness ceiling; 1.8 admits more extended detections into
+# the difference sources than the base's 1.0, set from the OpenUniverse
+# sharpness distribution, of which 1.0 cuts a significant fraction.
 sharphi = 1.8
