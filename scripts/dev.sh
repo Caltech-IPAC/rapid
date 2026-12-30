@@ -299,6 +299,9 @@ container_args() {  # target -> the engine's run arguments, one per line
       [ -n "${RAPIDPIPE_OUTPUTS_ROOT:-}" ] || die "the deployed target: export RAPIDPIPE_OUTPUTS_ROOT (an s3:// scratch prefix) first"
       printf '%s\n' -e RAPID_PARAMETER_PATH="${RAPID_PARAMETER_PATH:-/rapid/pipeline}" \
         -e RAPIDPIPE_OUTPUTS_ROOT="$RAPIDPIPE_OUTPUTS_ROOT" -e AWS_DEFAULT_REGION="$REGION"
+      if [ -n "${RAPIDPIPE_EXPIRING_ROOT:-}" ]; then
+        printf '%s\n' -e "RAPIDPIPE_EXPIRING_ROOT=$RAPIDPIPE_EXPIRING_ROOT"
+      fi
       if [ -n "${RAPIDPIPE_BATCH_JOB_QUEUE:-}" ]; then
         printf '%s\n' -e "RAPIDPIPE_BATCH_JOB_QUEUE=$RAPIDPIPE_BATCH_JOB_QUEUE"
       fi

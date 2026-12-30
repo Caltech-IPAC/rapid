@@ -66,7 +66,10 @@ The foundation verbs (foundation plan v5, milestone 0, and those added since) wr
   records a job and runs it; ``job run --job <id>``
   runs an existing job's next attempt. Both run the stage's ``run(job)``
   in this process under ``RAPIDPIPE_OUTPUTS_ROOT`` and publish it
-  (``rapidpipe.foundation.run_job``), printing the publisher's result;
+  (``rapidpipe.foundation.run_job``), printing the publisher's result; with
+  ``RAPIDPIPE_EXPIRING_ROOT`` set beside it, the files
+  ``rapidpipe.products.stores`` does not keep go under that root (every verb
+  that runs or submits a job passes both on);
 - ``job submit`` takes ``job local``'s arguments (or ``--job <id>`` in their
   place, a new attempt of an existing job) and ``--job-definition``, always,
   records the job and submits one Batch job running ``job run --job <id>``
@@ -218,7 +221,7 @@ from rapidpipe.foundation import account as run_account
 from rapidpipe.foundation import stop as run_stop
 from rapidpipe.foundation.bookkeeping import stopped_message
 from rapidpipe.foundation.local import failure_reason
-from rapidpipe.products import storage
+from rapidpipe.products import storage, stores
 from rapidpipe.exitcodes import ArgumentParser, CommandExit, ExitCode
 
 
@@ -697,10 +700,19 @@ def _stage_run(stage: str):
     return stage_run
 
 
+def _expiring_root(root: str) -> str | None:
+    """``RAPIDPIPE_EXPIRING_ROOT`` beside the outputs root ``root``; one that cannot be used exits 64."""
+    try:
+        return stores.expiring_root(os.environ, root)
+    except ValueError as exc:
+        raise CommandExit(int(ExitCode.USAGE), str(exc)) from exc
+
+
 def _run_job(args: argparse.Namespace) -> int:
     root = os.environ.get("RAPIDPIPE_OUTPUTS_ROOT")
     if not root:
         raise CommandExit(int(ExitCode.USAGE), "RAPIDPIPE_OUTPUTS_ROOT is not set")
+    expiring = _expiring_root(root)
 
     def connect_job():
         return connect(application_name=f"rapidpipe-job-{args.verb}")
@@ -738,7 +750,7 @@ def _run_job(args: argparse.Namespace) -> int:
             raise CommandExit(int(ExitCode.USAGE), f"job {job_id} recorded, not submitted: {exc}")
         _print_json({"job": job_id, "batch_job": batch_job})
         return int(ExitCode.SUCCESS)
-    result = foundation.run_job(connect_job, job_id, root, stage_run, exit_code=exit_code)
+    result = foundation.run_job(connect_job, job_id, root, stage_run, exit_code=exit_code, expiring_root=expiring)
     if stage == "packet" and result["published"] and result["group"] is not None:
         result["kafka"] = _send_own_set(connect_job, job_id)
     _print_json(result)
@@ -824,7 +836,7 @@ def _submit_item(connect_fn, run: int, settings: dict, item: dict, job_definitio
     return job_id
 
 
-def _run_item_here(connect_fn, run: int, root: str, item: dict) -> int:
+def _run_item_here(connect_fn, run: int, root: str, item: dict, expiring: str | None = None) -> int:
     """Record a planned job and run it in this process, as ``job local`` does; a failure is logged, not raised.
 
     Parameters
@@ -837,6 +849,8 @@ def _run_item_here(connect_fn, run: int, root: str, item: dict) -> int:
         ``RAPIDPIPE_OUTPUTS_ROOT``.
     item : dict
         ``{"stage", "scope", "inputs", "expects"}``.
+    expiring : str, optional
+        ``RAPIDPIPE_EXPIRING_ROOT``.
 
     Returns
     -------
@@ -850,7 +864,7 @@ def _run_item_here(connect_fn, run: int, root: str, item: dict) -> int:
         job_id = foundation.create_job(conn, run, stage, item["scope"], item["inputs"], item["expects"])
     logger.info("job %d (%s %s): running here", job_id, stage, json.dumps(item["scope"], sort_keys=True))
     try:
-        result = foundation.run_job(connect_fn, job_id, root, stage_run, exit_code=exit_code)
+        result = foundation.run_job(connect_fn, job_id, root, stage_run, exit_code=exit_code, expiring_root=expiring)
     except Exception as exc:  # noqa: BLE001 - the row is failed (run_job); the caller reads it
         logger.error("job %d (%s) failed, exit %d: %s; its key is held", job_id, stage, exit_code(exc),
                      failure_reason(exc))
@@ -880,13 +894,14 @@ def _reprocess(args: argparse.Namespace) -> int:
     root = os.environ.get("RAPIDPIPE_OUTPUTS_ROOT")
     if args.local and not root:
         raise CommandExit(int(ExitCode.USAGE), "RAPIDPIPE_OUTPUTS_ROOT is not set")
+    expiring = _expiring_root(root) if args.local else None
     logger = logging.getLogger("rapidpipe.cli")
     with connect_reprocess() as conn:
         settings = foundation.run_show(conn, args.run)["settings"]
     submit = wait = None                # a dry run records nothing; --local runs each job to its end
     if args.local:
         def submit(item: dict) -> int:
-            return _run_item_here(connect_reprocess, args.run, root, item)
+            return _run_item_here(connect_reprocess, args.run, root, item, expiring)
     elif not args.dry_run:
         batch = launch.batch_client()
 
@@ -980,6 +995,7 @@ def _loop(args: argparse.Namespace) -> int:
     root = os.environ.get("RAPIDPIPE_OUTPUTS_ROOT")
     if args.local and not root:
         raise CommandExit(int(ExitCode.USAGE), "RAPIDPIPE_OUTPUTS_ROOT is not set")
+    expiring = _expiring_root(root) if args.local else None
     once = args.once or args.dry_run or args.stage is not None
     with connect_loop() as conn:
         run = foundation.run_show(conn, args.run)
@@ -1010,7 +1026,7 @@ def _loop(args: argparse.Namespace) -> int:
         return contextlib.nullcontext(held[0])
 
     def submit_local(item: dict) -> int:      # job local's path: record, run here, publish
-        return _run_item_here(connect_loop, args.run, root, item)
+        return _run_item_here(connect_loop, args.run, root, item, expiring)
 
     def rerun(job_id: int, stage: str) -> None:          # always the prompt queue
         with connect_loop() as conn:
