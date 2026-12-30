@@ -11,7 +11,7 @@ in neither: it is in ``rapidpipe/settings/vpo/<name>.toml``, which may hold
   ``products`` duty makes on an empty record.
 
 The name is ``RAPIDPIPE_VPO_SETTINGS`` where it is set, and such a file must exist; else it is the
-environment's (:func:`environment`), and an environment with no file has no selection, no rule and no first
+environment's (:func:`rapidpipe.products.parameters.environment`), and an environment with no file has no selection, no rule and no first
 label of its own: its duties keep nothing, hold every arrival and make no label.
 """
 
@@ -21,20 +21,16 @@ import os
 import tomllib
 from pathlib import Path
 
+from rapidpipe.products import parameters
+
 FILES = Path(__file__).resolve().parents[1] / "settings" / "vpo"
 TABLES = {"selections": dict, "rules": list, "first_label": dict}
-
-
-def environment() -> str:
-    """The environment's name: the first component of ``RAPID_PARAMETER_PATH``, production's without it."""
-    from rapidpipe.products import parameters
-    return os.environ.get("RAPID_PARAMETER_PATH", "").strip("/").split("/")[0] or parameters.DEFAULT_ENVIRONMENT
 
 
 def chosen(name: str | None = None) -> Path | None:
     """The file of ``name`` (default: see the module's text), or None for an environment that has none."""
     name = name or os.environ.get("RAPIDPIPE_VPO_SETTINGS")
-    path = FILES / f"{name or environment()}.toml"
+    path = FILES / f"{name or parameters.environment()}.toml"
     if path.is_file():
         return path
     if name:

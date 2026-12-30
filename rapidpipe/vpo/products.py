@@ -332,7 +332,7 @@ import tomllib
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from rapidpipe.products import storage
+from rapidpipe.products import parameters, storage
 from rapidpipe.products.storage import BROKEN_READ_NAMES
 from rapidpipe.science import inputs, references
 from rapidpipe.vpo import failing
@@ -987,8 +987,6 @@ class Pipeline:
 
     def _bucket(self, parameter: str) -> str:
         import boto3
-
-        from rapidpipe.products import parameters
         return boto3.client("ssm").get_parameter(Name=parameters.full_name(parameter))["Parameter"]["Value"]
 
     def roots(self, version: dict) -> tuple[str, str | None]:
@@ -1789,7 +1787,7 @@ def _connections(store: Store) -> tuple[dict, Callable, "Pipeline"]:
 
     def pipeline():
         return connect(application_name=WHO)
-    return settings, pipeline, Pipeline(pipeline, store, environments.environment(), settings=settings)
+    return settings, pipeline, Pipeline(pipeline, store, parameters.environment(), settings=settings)
 
 
 def _alone(store: Store, dry: bool, act: Callable[[Record, Pipeline, dict], dict]) -> dict | None:

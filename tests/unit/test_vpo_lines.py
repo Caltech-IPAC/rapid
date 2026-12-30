@@ -93,7 +93,7 @@ def _passes(tmp_path, soc, fetching, arriving, jpl, crds):  # noqa: F811
 
     listed, _, arrive = arriving
     with pytest.MonkeyPatch.context() as patch:
-        patch.delenv("RAPID_PARAMETER_PATH")       # ``jpl`` names an environment, whose rules would join the test's
+        patch.setenv("RAPID_PARAMETER_PATH", "/no-file/pipeline")    # ``jpl`` names one whose rules would join the test's
         yield "arrivals", arrive()
         of_arrivals._put(listed, "exposures", [of_arrivals._row("a", "2026-12-14T11:00:00")])
         yield "arrivals", arrive(dry=True)

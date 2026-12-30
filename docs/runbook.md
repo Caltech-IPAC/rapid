@@ -32,9 +32,9 @@ export RAPIDPIPE_BATCH_JOB_QUEUE=rapid-queue-prompt
 rp() { $PY -m rapidpipe.cli.main "$@"; }
 ```
 
-What each variable is: the tool page, Where it runs. In a shell with
-`RAPID_PARAMETER_PATH` exported, the unit suite runs under `env -u
-RAPID_PARAMETER_PATH`.
+What each variable is: the tool page, Where it runs. A command that needs
+its environment and finds no `RAPID_PARAMETER_PATH` exits 64: none is
+assumed.
 
 ## A new database
 
