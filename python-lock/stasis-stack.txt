@@ -1,0 +1,36 @@
+# The Roman stack: the packages whose pins rpms/relock-python.sh takes from
+# the tracked STASIS delivery into stasis-constraints.txt (Ben, 2026-11-07
+# 19:06 UTC). The delivery's coherence is wanted on STScI's own stack; its
+# pins on housekeeping libraries (certifi, cryptography, urllib3, pillow,
+# lxml and their kind) would hold back patches, so everything not named here
+# floats to the newest at each relock. A name the delivery stops pinning
+# drops out of the constraints by itself and the relock's drift report says
+# so. One pip name per line.
+romancal
+roman-datamodels
+rad
+stcal
+stpipe
+romanisim
+crds
+pysiaf
+gwcs
+asdf
+asdf-astropy
+asdf-standard
+asdf-transform-schemas
+asdf-coordinates-schemas
+asdf-wcs-schemas
+stsci-imagestats
+stsci-stimage
+tweakwcs
+drizzle
+spherical-geometry
+numpy
+astropy
+photutils
+scipy
+pandas
+pyarrow
+matplotlib
+galsim

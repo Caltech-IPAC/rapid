@@ -1,0 +1,36 @@
+# The Python a test workflow runs in: the minor python-lock/environment-rapid.yml
+# names, rapidpipe from the checkout, and what requirements.txt names (and
+# pytest) at the versions python-lock/requirements-pip-rapid.txt pins, which are
+# the fleet's. The last step fails unless they are what is installed.
+#
+# uv does the install: pip took 50 to 60 s of every run on these two dozen
+# packages (2026-12-05). actions/setup-python is pinned by SHA, as in this
+# repository's workflows.
+name: locked-python
+description: Python and the pipeline's requirements at the fleet's locked versions
+
+runs:
+  using: composite
+  steps:
+    - name: read the Python minor
+      id: minor
+      shell: bash
+      run: |
+        minor=$(grep -oP '^\s*- python=\K[0-9]+\.[0-9]+' python-lock/environment-rapid.yml)
+        echo "python=$minor" >> "$GITHUB_OUTPUT"
+
+    - name: set up Python
+      uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+      with:
+        python-version: ${{ steps.minor.outputs.python }}
+
+    - name: install rapidpipe, requirements.txt and pytest under the lock
+      shell: bash
+      run: |
+        pip install uv
+        uv pip install --system -e . --no-deps
+        uv pip install --system -r requirements.txt pytest -c python-lock/requirements-pip-rapid.txt
+
+    - name: compare the installed versions with the lock
+      shell: bash
+      run: python scripts/check_locked_versions.py requirements.txt python-lock/requirements-pip-rapid.txt

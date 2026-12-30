@@ -81,17 +81,8 @@ jobs:
         run: |
           psql -v ON_ERROR_STOP=1 -f database/schema.sql
 
-      - name: set up Python
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
-        with:
-          python-version: "3.12"
-
-      - name: install rapidpipe's dependencies and pytest
-        # uv, as in unit-tests.yml: pip took 50 s of every run here.
-        run: |
-          pip install uv
-          uv pip install --system -e . --no-deps
-          uv pip install --system -r requirements.txt pytest
+      - name: install Python and the requirements at the fleet's locked versions
+        uses: ./.github/actions/locked-python
 
       - name: run tests/db and tests/cli against this database
         env:

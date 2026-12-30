@@ -1,7 +1,8 @@
 # Project and build configuration for the RAPID pipeline repository.
 #
-# requirements.txt stays the dependency authority: Dockerfiles install
-# from it, and this file does not restate or replace it. This file exists
+# requirements.txt says what the code needs, as floors, and this file reads
+# it. python-lock/ decides the versions the fleet's environment holds and CI
+# installs (python-lock/README.md). This file exists
 # so the repository is installable (pip install -e .) and packaged for
 # distribution; the CI/lint configuration is a separate concern this file
 # does not take on.

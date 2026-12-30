@@ -288,6 +288,10 @@ The distribution is `rapid-pipeline`; its import package is `rapidpipe`. The [fo
 
 Every stage runs under a job (`job local`, `job run`, below): one contract, `rapidpipe.foundation.JobContext`.
 
+## Python versions
+
+[`requirements.txt`](requirements.txt) names what the code needs, as floors. [`python-lock/`](python-lock/README.md) decides the versions: the team's image and this repository's test workflows run on its lock. To install the same versions elsewhere, `pip install -r requirements.txt` with that lock as constraints, on the Python it names.
+
 ## Container
 
 [`containers/rapid-pipeline`](containers/rapid-pipeline) holds the recipe that builds `rapidpipe` into a runnable image over a base environment supplying its dependencies. Which base image that is and where the built image is published are decided and owned outside this repository, in `rapid_systems`. See [`containers/README.md`](containers/README.md) for how to build the recipe locally.

@@ -11,6 +11,8 @@
 #
 # Checks, by pattern:
 #   1. any 12-digit AWS-account-like number     -> block unless allowlisted
+#      (a run of digits inside a lock file's sha256:<64 hex> or #<32 hex>
+#      digest is not one)
 #   2. /Users/<name> personal paths              -> block unless allowlisted
 #   3. ~/Vault, ~/Claude personal note paths     -> block unless allowlisted
 #   4. the RAPID operations database host IP     -> hard block, no allowlist
@@ -87,7 +89,7 @@ HITS
     done <<PATTERNS
 db-host|no|$DB_HOST
 ecr-alias|no|$ECR_ALIAS
-aws-account-12digit|yes|(?<![0-9.])[0-9]{12}(?![0-9])
+aws-account-12digit|yes|(?:sha256:[0-9a-f]{64}|#[0-9a-f]{32})(?![0-9a-f])(*SKIP)(*FAIL)|(?<![0-9.])[0-9]{12}(?![0-9])
 users-path|yes|/Users/[A-Za-z0-9_.-]+
 personal-notes-path|yes|~/(Vault|Claude)\b
 PATTERNS
