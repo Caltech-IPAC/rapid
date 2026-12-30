@@ -1,4 +1,5 @@
 {
+ "note": "Temporary: a copy of pysiaf's Roman detector geometry, kept until the pipeline's Python environment pins pysiaf 0.30.0 or later (it pins 0.29.0, the pre-flight positions). Then roman_footprint reads pysiaf and this file goes. Written by roman_footprint.make_apertures; do not edit by hand.",
  "source": {
   "pysiaf": "0.30.0",
   "release": "PRDOPSRSOC-016"
