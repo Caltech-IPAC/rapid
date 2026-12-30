@@ -222,8 +222,6 @@ xsource_flags = 0
 [packet]
 # Ports dev's alert production (alerts/providers.py and the ini's [ALERTS]);
 # rapid_docs decision-packets-from-xsources.
-# Read by no stage; the edge cut is the fixed 2 px margin of the prefilters.
-edge_pixels = 2
 # Cutouts are (2 * half width + 1) pixels square (dev providers.py STAMP_HALF_WIDTH).
 stamp_half_width = 64
 # Days before the trigger (dev PRV_WINDOW_DAYS, FORCED_WINDOW_DAYS).
@@ -261,9 +259,7 @@ forced_min_psf_light = 0.25
 max_alerts = 2000
 # The packets are made from the set's xsources (prefiltered by
 # [difference.xsources_database_prefilter]), xobjects and xmemberships only
-# (rapid_docs decision-packets-from-xsources). The alert_catalog key that
-# chose between them and the sources tables was retired with those tables
-# (Emily, 2026-11-11): a stored run body naming "sources" is refused.
+# (rapid_docs decision-packets-from-xsources).
 # The three catalog matches, each on by default (dev [ALERTS] ned_match and
 # siblings): a switched-on catalog must be official for the loop to plan a
 # packet job, and a match that cannot run at execution ships its field null
@@ -549,14 +545,13 @@ send = true
 # [reference.sextractor_refimage] deblend_nthresh/seeing_fwhm 32 and 0.25
 # (dev ce485e8f), [reference.infobits] (dev cb53d2c7, fdc7fa79).
 [reference.paths]
-# `dev`: rapid_sw = "/code", cfg_path = rapid_sw + "/cdf" (hard-coded in
+# `dev`: cfg_path = "/code/cdf" (hard-coded in
 # awsBatchSubmitJobs_runSingleReferenceImagePipeline.py); the SExtractor
 # parameter, filter and star/galaxy files are the packaged
 # cdf/rapidSexParamsRefImage.inp, cdf/rapidSexRefImageFilter.conv and
 # cdf/rapidSexRefImageStarGalaxyClassifier.nnw (referenceImageSubs.py
 # generateSExtractorReferenceImageCatalog). The pipeline image copies the
 # repository to /code.
-rapid_sw = "/code"
 cfg_path = "/code/cdf"
 # `dev` calls both by bare name on PATH (rapid-awaicgen and
 # rapid-sextractor RPMs install into /opt/rapid/bin).
@@ -625,16 +620,12 @@ ra_center = ""
 dec_center = ""
 
 [reference.awaicgen]
-# [AWAICGEN], every key `dev`'s launcher passes through, with `dev`'s
-# values. awaicgen_mosaic_size_x/_y, awaicgen_ra_center/_dec_center and
+# [AWAICGEN], the keys the stage reads, with `dev`'s values. awaicgen_mosaic_size_x/_y, awaicgen_ra_center/_dec_center and
 # awaicgen_mosaic_rotation are "to_be_filled_by_script" in the ini and are
 # filled from [mosaic] as `dev`'s launcher fills them.
 awaicgen_input_images_list_file = "refimage_sci_inputs.txt"
 awaicgen_input_uncert_list_file = "refimage_unc_inputs.txt"
-awaicgen_pixelscale_factor = 1.0
 awaicgen_pixelscale_absolute = 0.11
-awaicgen_mos_cellsize_factor = 0.5
-awaicgen_drizzle_factor = 1.0
 awaicgen_inv_var_weight_flag = 0
 # 0 where `dev` passes 1: the inputs already carry the mosaic pixel's area
 # (prep scales each to surface brightness per mosaic pixel), and awaicgen's
@@ -645,12 +636,9 @@ awaicgen_inv_var_weight_flag = 0
 awaicgen_pixelflux_scale_flag = 0
 awaicgen_simple_coadd_flag = 1
 awaicgen_num_threads = 2
-awaicgen_unc_sigfigs_retained = 1
 awaicgen_output_mosaic_image_file = "awaicgen_output_mosaic_image.fits"
 awaicgen_output_mosaic_cov_map_file = "awaicgen_output_mosaic_cov_map.fits"
 awaicgen_output_mosaic_uncert_image_file = "awaicgen_output_mosaic_uncert_image.fits"
-awaicgen_debug = 0
-awaicgen_verbose = 1
 # The reference-image zero point per filter (AB, the socsim medians; see
 # the ini's comment block), keyed by the RAPID filter name lower-cased;
 # either spelling of a frame's FILTER resolves (`dev`'s
@@ -694,11 +682,6 @@ min_separation = "1.5"
 output_psfcat_filename = "refimage_psfcat.txt"
 output_psfcat_finder_filename = "refimage_psfcat_finder.txt"
 output_psfcat_residual_filename = "refimage_psfcat_residual.fits"
-
-[reference.fake_sources]
-# [FAKE_SOURCES]. Fake-source injection into the reference inputs is a
-# test-only branch in `dev` and is not ported; true fails the job.
-inject_fake_sources_flag = false
 
 [reference.statistics]
 # New: seed for the clipped-statistics correction factor's Monte Carlo
@@ -862,16 +845,14 @@ reference_psf = "measured"
 reference_psf_set = ""
 
 [difference.paths]
-# `dev`: rapid_sw = "/code", cfg_path = rapid_sw + "/cdf" (hard-coded in
-# the script). The pipeline image copies the repository to /code.
-rapid_sw = "/code"
+# `dev`: cfg_path = "/code/cdf" (hard-coded in the script). The pipeline image copies the repository to /code.
 cfg_path = "/code/cdf"
 # The interpreter that runs py_zogy.py. `dev` hard-codes
 # /usr/bin/python3.11; empty means the interpreter running this stage
 # (the pipeline image's conda environment). New.
 python = ""
 zogy_code = "/code/modules/zogy/v21Aug2018/py_zogy.py"
-# `dev`: rapid_sw + "/c/bin/bkgest" and rapid_sw + "/c/include". The
+# `dev`: "/code/c/bin/bkgest" and "/code/c/include". The
 # pipeline image does not carry `dev`'s /code/c tree; its bkgest
 # comes from the rapid-cmodules RPM (rapid_systems
 # rpms/rapid-cmodules/rapid-cmodules.spec), which installs the binary at
@@ -957,15 +938,13 @@ zogy_output_scorrimage_file = "scorrimage.fits"
 # The catalog path alone (sfft_use_gainmatch_catalogs = true at 20000)
 # selects nothing and reproduces the socsims block to the digit. Moved here
 # from the HLWAS overlay (sfft-block-base), which carried it since sfft-core.
-# Must be true, as dev's (ab097bce): SFFT's positive difference image is
-# the only one registered in diffimages, so false fails the settings check.
+# SFFT always runs: its positive difference image is the only one
+# registered in diffimages.
 # The published rows are its image, uncertainty, PSF and positive PSF-fit
 # catalog; ZOGY's PSF-fit catalogs stay under the prefix as diagnostics.
 # SFFT has been the published differencer since dev b725007d (2026-04-20)
 # and the team's ruling (Ben, 2026-10-26); the measured trade against ZOGY
-# is in rapid_docs decisions.md (2026-10-26). [difference] diff_flavor,
-# which let a run publish ZOGY's image, is retired (Russ Laher, 2026-11-06).
-run_sfft = true
+# is in rapid_docs decisions.md (2026-10-26).
 crossconv_flag = true
 sfft_bsmask_value = "50.0"
 sfft_bsmask_radius = "100.0"
@@ -1014,8 +993,7 @@ subtract_from_reference = true
 filename_global_clippedmean_refimage_tbl = "global_clippedmean_reference_image.tbl"
 
 [difference.gainmatch]
-# [GAINMATCH] (socsims/rimtimsims thresholds). `dev`'s
-# upload_intermediate_products is not ported: the two catalogs are always kept, as dev's ini keeps them.
+# [GAINMATCH] (socsims/rimtimsims thresholds). The two catalogs are always kept.
 verbose = 1
 zero_point_sci_keyword = "ZPTMAG"
 magrefthresmin = 19.0
@@ -1055,9 +1033,6 @@ output_zogy_psfcat_residual_filename = "zogy_diffimage_masked_psfcat_residual.fi
 output_sfft_psfcat_filename = "sfftdiffimage_masked_psfcat.txt"
 output_sfft_psfcat_finder_filename = "sfftdiffimage_masked_psfcat_finder.txt"
 output_sfft_psfcat_residual_filename = "sfftdiffimage_masked_psfcat_residual.fits"
-output_naive_psfcat_filename = "naive_diffimage_masked_psfcat.txt"
-output_naive_psfcat_finder_filename = "naive_diffimage_masked_psfcat_finder.txt"
-output_naive_psfcat_residual_filename = "naive_diffimage_masked_psfcat_residual.fits"
 
 [difference.sumrat]
 # [SUMRAT]: ZTF's sumrat, sum(p) / sum(|p|) over a median-filtered stamp on
@@ -1192,11 +1167,6 @@ threshold_json = "threshold.json"
 survey_id = 0
 # Sources per model prediction batch.
 batch_size = 256
-
-[difference.fake_sources]
-# [FAKE_SOURCES]. Fake-source injection is not ported; true is refused
-# (exit 64) until it is.
-inject_fake_sources_flag = false
 
 [difference.statistics]
 # New: seed for the clipped-statistics correction factor's Monte Carlo

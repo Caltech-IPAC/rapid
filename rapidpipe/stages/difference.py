@@ -19,8 +19,8 @@ medians) -> NaN replacement and artifact repair -> subpixel offset of the
 reference by the medians -> ZOGY -> coverage mask, NaN restore, negation
 -> difference uncertainty -> SExtractor and Photutils catalogs, positive
 and negative. SFFT and the naive subtraction follow ZOGY and run as `dev`
-runs them (``[difference.sfft] run_sfft``, ``[difference.naive_diffimage]
-naive_diffimage_flag``).
+runs them (SFFT always, the naive subtraction under
+``[difference.naive_diffimage] naive_diffimage_flag``).
 ``[difference.zogy] run_zogy`` (shipped true) false skips ZOGY, its images and catalogs, as `dev`'s
 ``[ZOGY] run_zogy`` (f8cda2ee) does; the manifest's ``zogy_source_counts``
 is then null and ZOGY's two outcome bits are never set.
@@ -29,11 +29,9 @@ its sign's catalog-outcome bit in ``infobitssci`` and the job goes on; an
 SFFT sign with no catalog reads no xsources (rapid_docs
 decision-infobitssci-gate).
 SFFT is the published differencer: only its positive difference image is
-registered, as `dev`'s (ab097bce), so ``run_sfft = false`` fails the
-settings check, and ``[difference] diff_flavor``, which once let a run
-publish ZOGY's, is retired (a run body carrying it may say only
-``"sfft"``). A nonzero exit of either differencer fails the job as any tool's
-does (:class:`~rapidpipe.science.difference.tools.ToolFailed`), never a
+registered, as `dev`'s (ab097bce). A nonzero exit of either differencer
+fails the job as any tool's does
+(:class:`~rapidpipe.science.difference.tools.ToolFailed`), never a
 fallback to the other.
 
 The science noise (rebuild-only, :mod:`rapidpipe.science.effective_gain`):
@@ -467,21 +465,6 @@ def toolkit() -> Toolkit:
 
 def check_settings(settings: dict[str, Any]) -> None:
     """Validate the ``[difference]`` table; every problem is a ``ValueError``."""
-    if settings["fake_sources"]["inject_fake_sources_flag"]:
-        raise ValueError(
-            "[difference.fake_sources] inject_fake_sources_flag = true is not supported: "
-            "fake-source injection is not ported to the rebuild")
-    # Only SFFT's positive difference image is registered (dev ab097bce): a run body from
-    # before diff_flavor was retired may carry "sfft", never anything else.
-    flavor = settings.get("diff_flavor", "sfft")
-    if flavor != "sfft":
-        raise ValueError(
-            f"[difference] diff_flavor = {flavor!r}: retired; only SFFT's difference image is "
-            "registered")
-    if not settings["sfft"]["run_sfft"]:
-        raise ValueError(
-            "[difference.sfft] run_sfft = false: SFFT's difference image is the only one "
-            "registered, so the job would publish nothing; there is no fallback to ZOGY")
     _zero_point_override(settings)
     sources_prefilter(settings)
     skip = settings.get("skip_loading_sources_records", False)

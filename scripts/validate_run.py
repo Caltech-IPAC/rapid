@@ -51,7 +51,7 @@ jobs of ``--run``:
 
 Nothing here checks the object catalog any longer: the ``catalog`` check
 (of ``sources``, ``objects`` and ``memberships``) was cut on 2026-12-09
-because under ``[packet] alert_catalog = "xsources"`` those sets are
+because packets are made from the xsources, those sets are
 declared empty and it passed on zero rows, and nothing yet checks the
 ``xobjects`` and ``xmemberships`` catalog's contract.
 

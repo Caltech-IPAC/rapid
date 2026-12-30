@@ -61,12 +61,10 @@ arrives, never in those already sent.
 The packets are made from ``xsources``, ``xobjects`` and ``xmemberships``
 only (rapid_docs ``decision-packets-from-xsources``; :data:`ALERT_CATALOG`),
 each xsource read as a :class:`Source` by :func:`xsource_fields`. The
-``sources``, ``objects`` and ``memberships`` tables are not read: the
-``"sources"`` value of ``[packet] alert_catalog`` was retired with them
-(Emily, 2026-11-11), and a run body that still names it is refused
-(:func:`alert_catalog`). The index's ``aid`` and ``sid`` are the ``xaid``
-and ``xsid``; a packet's ``diaSourceId``, the trigger's and every previous
-detection's, is its xsource's set job and ``xsid`` packed into one ``long``
+``sources``, ``objects`` and ``memberships`` tables are not read. The
+index's ``aid`` and ``sid`` are the ``xaid`` and ``xsid``; a packet's
+``diaSourceId``, the trigger's and every previous detection's, is its
+xsource's set job and ``xsid`` packed into one ``long``
 (:func:`~rapidpipe.science.alerts.param_registry.dia_source_id`), since the
 ``xsid`` alone repeats between sets.
 
@@ -401,8 +399,7 @@ class AlertCatalog:
     """The tables a packet set is made from, and how their rows are read.
 
     ``alertable`` is the own set's trigger condition on the ``flags`` value.
-    One instance, :data:`ALERT_CATALOG`: the sources path it
-    was a choice against was retired with the ``sources`` table.
+    One instance, :data:`ALERT_CATALOG`.
     """
     parent: str
     objects: str
@@ -423,39 +420,6 @@ class AlertCatalog:
 #: xobjects and xmemberships; an xsource triggers when its SExtractor flags equal the value given.
 ALERT_CATALOG = AlertCatalog("xsources", "xobjects", "xmemberships", "xaid", "xsid", XSOURCE_COLUMNS,
                              "s.flags = %(flags)s")
-
-#: The one value ``[packet] alert_catalog`` may hold, kept only so a stored run body that names
-#: the retired ``"sources"`` path is refused by name rather than read against a dropped table.
-RETIRED_ALERT_CATALOG = "sources"
-
-
-def alert_catalog(settings: dict) -> str:
-    """The run's alert catalog, always ``"xsources"``; a body naming ``"sources"`` is refused.
-
-    Parameters
-    ----------
-    settings : dict
-        The run's settings body. A body without the key, stored before
-        it, reads the xsources like every other.
-
-    Returns
-    -------
-    str
-        ``"xsources"``.
-
-    Raises
-    ------
-    ValueError
-        When the body names ``"sources"`` (the path retired with the
-        table, Emily, 2026-11-11) or anything but ``"xsources"``.
-    """
-    name = settings["packet"].get("alert_catalog", ALERT_CATALOG.parent)
-    if name == RETIRED_ALERT_CATALOG:
-        raise ValueError("[packet] alert_catalog = \"sources\" was retired with the sources table:"
-                         " packets are made from the xsources only, and this run body cannot be replayed")
-    if name != ALERT_CATALOG.parent:
-        raise ValueError(f"[packet] alert_catalog must be {ALERT_CATALOG.parent!r}, got {name!r}")
-    return name
 
 
 def _finite(value) -> float | None:
@@ -853,7 +817,6 @@ def _read(job: JobContext) -> Read:
     ref_in = _one(inputs, "refimages", job.job)
     window_days = float(job.settings["packet"]["forced_window_days"])
     max_alerts = job.settings["packet"]["max_alerts"]
-    alert_catalog(job.settings)                  # refuses a body naming the retired sources path
     catalog = ALERT_CATALOG
     alertable_flags = int(job.settings["associate"]["xsource_flags"])
 

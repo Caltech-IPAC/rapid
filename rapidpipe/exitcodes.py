@@ -62,16 +62,6 @@ class ExitCode(IntEnum):
     """A declared input was absent, corrupt or incompatible once its
     storage was reached. Caller's action: fail, no retry."""
 
-    NOT_IMPLEMENTED = 69
-    """Reserved; no stage in this build returns it. Declared, not
-    implemented in this build: a stage with a real declaration that
-    validates its arguments, settings and input manifest like any other
-    stage, but whose science has not been ported yet
-    (sysexits' EX_UNAVAILABLE; chosen over 64, which would misreport a
-    correct invocation as a usage error, and 70, which calls for
-    investigation of something unexpected, when the absence is deliberate
-    and known). Caller's action: fail, no retry."""
-
     STAGE_ERROR = 70
     """Unclassified error (an unhandled exception); stop for investigation.
     Caller's action: fail, no retry."""

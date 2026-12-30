@@ -58,7 +58,7 @@ recorded predecessors, and ``--full`` is refused above
 for it and is not a read-only check of a run; ``inspect_run.py``, a report
 for eyes with no failure; and any check of the object catalog. The
 ``catalog`` check of ``sources``, ``objects`` and ``memberships`` was cut
-because under ``alert_catalog = "xsources"`` it examined nothing, and
+because packets are made from the xsources and it examined nothing, and
 nothing yet checks the contract of the ``xobjects`` and ``xmemberships``
 catalog.
 

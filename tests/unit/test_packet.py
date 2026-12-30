@@ -51,7 +51,7 @@ from rapidpipe.foundation import prefix
 from rapidpipe.science.catalogs.readers import catalog_reader
 from rapidpipe.science.statistics.sums import Sums
 from rapidpipe.stages.packet import (
-    CatalogInput, Read, TriggerFiles, WindowImage, _plain, _separation, alert_catalog, cap_triggers,
+    CatalogInput, Read, TriggerFiles, WindowImage, _plain, _separation, cap_triggers,
     covering, measure_forced, measure_triggers, neighbour, packet_outputs,
     reference_background_subtracted, reference_dates, reliability, reuse_read, set_reference_dates,
     sky_errors, trigger_files, window_reach, write_set, xsource_fields)
@@ -886,26 +886,6 @@ def test_a_fitted_xsource_carries_its_fit_and_zero_based_pixels():
     source = Source.from_row({**fields, "expid": 1, "sca": 8, "mjdobs": MJD[1], "ra": RA0,
                               "dec": DEC0, "band": "F184"})
     assert source.snr == 40.0                      # [packet] max_alerts ranks by the fit's S/N
-
-
-def test_alert_catalog_is_xsources_and_refuses_the_retired_sources_path():
-    """A body without the key, stored before it, reads the xsources like every other; one naming
-    the retired sources path is refused by name, never read against the dropped table."""
-    assert alert_catalog({"packet": {}}) == "xsources"
-    assert alert_catalog({"packet": {"alert_catalog": "xsources"}}) == "xsources"
-    with pytest.raises(ValueError, match="retired with the sources table"):
-        alert_catalog({"packet": {"alert_catalog": "sources"}})
-    with pytest.raises(ValueError, match="alert_catalog"):
-        alert_catalog({"packet": {"alert_catalog": "objects"}})
-
-
-def test_the_base_settings_carry_no_alert_catalog_key():
-    import tomllib
-    from pathlib import Path
-
-    base = Path(__file__).resolve().parents[2] / "rapidpipe" / "settings" / "foundation-thin.toml"
-    body = tomllib.loads(base.read_text())
-    assert "alert_catalog" not in body["packet"] and alert_catalog(body) == "xsources"
 
 
 def test_the_alert_catalog_reads_the_xsources_tables():

@@ -289,10 +289,6 @@ class _Checked:
 
 def check_settings(settings: dict[str, Any]) -> _Checked:
     """Validate the ``[reference]`` table; every problem is a ``ValueError``."""
-    if settings["fake_sources"]["inject_fake_sources_flag"]:
-        raise ValueError(
-            "[reference.fake_sources] inject_fake_sources_flag = true is not supported: "
-            "fake-source injection is not ported to the rebuild")
     enabled = settings["psfcat"]["enabled"]
     if not isinstance(enabled, bool):
         raise ValueError(f"[reference.psfcat] enabled must be true or false, got {enabled!r}")

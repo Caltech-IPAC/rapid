@@ -290,7 +290,6 @@ def test_a_frame_of_another_sca_is_coadded(tmp_path, frames):
     {"psfcat": {"enabled": "yes"}},
     {"psfcat": {"enabled": True, "fit_shape": "(17)"}},
     {"psfcat": {"enabled": True, "output_psfcat_filename": "refimage_psf.fits"}},
-    {"fake_sources": {"inject_fake_sources_flag": True}},
     {"selection": {"min_frames": 5, "max_frames": 4}},
     {"mosaic": {"ra_center": 10.0}},
     {"mosaic": {"cdelt1": -0.0001}},
