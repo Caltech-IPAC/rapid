@@ -247,6 +247,7 @@ asdf==6.0.0 \
     --hash=sha256:c78c59dc7e5ec93b23479ee0b45193d1ea5a9661b8a1512a4f5a4daeeceeb7c1
     # via
     #   -c stasis-constraints.txt
+    #   -r requirements.txt
     #   asdf-astropy
     #   asdf-coordinates-schemas
     #   astrocut
@@ -299,7 +300,7 @@ asdf-wcs-schemas==0.5.0 \
 astrocut==1.5.1 \
     --hash=sha256:abf84337c6d17ae1085b7ca5a7273769bcec569ea337a8caa69b2f032ef58c77 \
     --hash=sha256:dd7893da1dc5ba8559c31e9fd24d48c29a341d2cdb7baf9ce11cb6029eaf9b5b
-    # via -r requirements.in
+    # via -r fleet-extras.txt
 astropy==8.0.2 \
     --hash=sha256:000d6998bcf4f097257b3776f29f1dafde0967bf1b091edbad95df564eee4eea \
     --hash=sha256:0827b3f83edbae1bda32ad5ab92d0b85f78dc71cfc2fd5c843c30d57de96d4cb \
@@ -312,7 +313,7 @@ astropy==8.0.2 \
     --hash=sha256:fd67922cca66b7557b58dfcc2271f3871957d85e67c65e712a129ce04ad9ed51
     # via
     #   -c stasis-constraints.txt
-    #   -r requirements.in
+    #   -r requirements.txt
     #   asdf-astropy
     #   astrocut
     #   astropy-healpix
@@ -369,7 +370,7 @@ astroquery==0.4.12 \
     --hash=sha256:dd222dda7a200cd1851914b917236181c3ceffabb8fed9f7be6462396594bcde \
     --hash=sha256:eca8c441387c244c0b6f0c4f083aac32718031cbbb18d811454a011c2a4ed9fe
     # via
-    #   -r requirements.in
+    #   -r requirements.txt
     #   romanisim
     #   stpsf
 asttokens==3.0.2 \
@@ -391,11 +392,11 @@ attrs==26.1.0 \
 aws-glue-schema-registry==1.2.0 \
     --hash=sha256:bb3d422b54ea64730c08182853edbc7738dab369f9b47fab9f819d78ea11bf61 \
     --hash=sha256:c1b772afa9353a24c6d30bb455108e0276fabba5a2c9be6e8399916bd5db7ebe
-    # via -r requirements.in
+    # via -r fleet-extras.txt
 aws-msk-iam-sasl-signer-python==1.0.2 \
     --hash=sha256:310eb2db9ca0ff55ed06a24212739b87533e7f1cf6f34e43aabbd97a3b21290e \
     --hash=sha256:3432d88a7c6db4887ceb1130ebaed0113bfda48b79ea811537add5f1d25fa13f
-    # via -r requirements.in
+    # via -r requirements.txt
 babel==2.19.0 \
     --hash=sha256:6d49734aed1d595b2c065d012174df8c83964692f26fc461702281634dd7555b \
     --hash=sha256:fddd2cbbbac7c299af3c2880be23609c331bd94f0912baca6cb0abfe054dfc27
@@ -414,7 +415,7 @@ boto3==1.44.23 \
     --hash=sha256:9f0b1f57a34c8d134fd2ad8913c143c9e9ba472cbe32259ae0a19b0fe67b003e \
     --hash=sha256:f26832f5e8cc798122c6933390256bf08c741e3b28ec58054dad1947b0d2364f
     # via
-    #   -r requirements.in
+    #   -r requirements.txt
     #   aws-glue-schema-registry
     #   aws-msk-iam-sasl-signer-python
     #   s3path
@@ -949,13 +950,13 @@ crc32c==2.9.post0 \
     --hash=sha256:f9d838e95284eee955e50c75c806b5c566c3206c731c4b47e6af5bc136eaee38 \
     --hash=sha256:fb8bab3a7c63353a5d904e71a4bbb1d3c4584830f634b448cd62fd3b0ba97d66 \
     --hash=sha256:fe2baba912a8aa2e73567b2559c4343e1a205b316c200358223ec5bd860ca1ab
-    # via -r requirements.in
+    # via -r requirements.txt
 crds==14.0.6 \
     --hash=sha256:8fc10e628b2a274d83e3eaf7e9a5bfeac8c2bcdc940cdf37b1ed049dea50339f \
     --hash=sha256:b4f8a0dcb3a6eaf7191748d1eeb074d933b444ced2d985a65cfb9456efc61723
     # via
     #   -c stasis-constraints.txt
-    #   -r requirements.in
+    #   -r fleet-extras.txt
     #   romancal
     #   romanisim
     #   stpipe
@@ -1203,7 +1204,9 @@ fastavro==1.15.0 \
     --hash=sha256:e76b229090a96e682a7cb93d013fcac31eb081498a09bc9c062de6464465cf97 \
     --hash=sha256:f22ebe5044823041111cca14220b36ad90d03e3ba8b092561ea38354e06fa77d \
     --hash=sha256:fb834e58adb51986a2f1ff6ee40d3a9d0a8edba76b079da9e5ec7125d3a3e513
-    # via aws-glue-schema-registry
+    # via
+    #   -r requirements.txt
+    #   aws-glue-schema-registry
 fastjsonschema==2.22.3 \
     --hash=sha256:8330c91b027dcf941efcb7b1f0998515ff95d177ea15bbabdfe8671965620901 \
     --hash=sha256:f670b443830b75aca3f00b75949efa20f4b2a80302ec7a21505c28dd54cffd43
@@ -1312,7 +1315,7 @@ fitsio==1.4.2 \
     --hash=sha256:c36bbf775b5048c02e2bf07ead37dc2c188b6ec4faed693b81e352cc20e72084 \
     --hash=sha256:e1385cb175b09fe0190fa0a9057a1cae15e4a6a316de32a30982cba9b07e3a98 \
     --hash=sha256:f24192d972be9d9889b3debd4e72ba8cf473bdc39b742a55bfdf7c669a4e8393
-    # via -r requirements.in
+    # via -r fleet-extras.txt
 flatbuffers==26.12.11 \
     --hash=sha256:9b2ec241bf7e98b82efd06f422308af4a47e5dbe920997caa4debc7318d532ca \
     --hash=sha256:d66fbef33012bcb895eed8254f91ced8c3d5ef4ed6019ae3fe96195edd53e6b3
@@ -1570,7 +1573,7 @@ galsim==2.8.5 \
     --hash=sha256:fffe67e06d9e31e554a345fd24cde0ea596ab9a8aa4b5e74cfe1f6380dc462f0
     # via
     #   -c stasis-constraints.txt
-    #   -r requirements.in
+    #   -r requirements.txt
     #   romanisim
 google-crc32c==1.9.1 \
     --hash=sha256:0064698c7e3610f6ddbe957095891bea4b17cc74a72fa0f080c91938eb823f90 \
@@ -1610,6 +1613,7 @@ gwcs==1.0.3 \
     --hash=sha256:c7cc83b0a2faf4433d94a047065e1686ba0e94b736c6453083a82d5111fc114a
     # via
     #   -c stasis-constraints.txt
+    #   -r requirements.txt
     #   astrocut
     #   roman-datamodels
     #   romancal
@@ -1674,13 +1678,13 @@ hats==0.12.0 \
     --hash=sha256:afb02f740d4da0150c504ecbc40aa962a85a2eff230e3a68479aaee52e0eb455 \
     --hash=sha256:fb4734ae94c2c5f3f38429d34f434fc23b84527659b67e76e9c8bf41e66d1781
     # via
-    #   -r requirements.in
+    #   -r fleet-extras.txt
     #   hats-import
     #   lsdb
 hats-import==0.12.0 \
     --hash=sha256:d4d9532740bad0f5f0111f65dde6f3a511857f03f6abc5e820ba8fe89f432468 \
     --hash=sha256:e88ca532e8a8632e835c4e5ab451cb344ea2fbab2fa6026a4e5d510538118f58
-    # via -r requirements.in
+    # via -r fleet-extras.txt
 healpy==1.20.1 \
     --hash=sha256:000203dafd09f6cb864147b8308661b405a0f8a9dba10bc0842b7ddfb40717fe \
     --hash=sha256:00911a0547ee5ad6ccb5f9dfa63f05f844464effa9d41cbf9122ee529c7f8c8f \
@@ -1718,12 +1722,12 @@ healpy==1.20.1 \
     --hash=sha256:df8b677696c8f8629af9e5ded1c915ce2ba119eb6449d325be220ba8fc42a29f \
     --hash=sha256:e36bfa437f4c1225968b6b975e126511351e66b99405c3860329f22e5e7af538 \
     --hash=sha256:f80701159141adcd9ab527d12dfff4dfff2635cb8e023141282812816f1f8a7d
-    # via -r requirements.in
+    # via -r requirements.txt
 healsparse==1.16.1 \
     --hash=sha256:53c7c3304a6fbfc2eb0347494da4ed039fc03f0764d4b2c9714fafb910794990 \
     --hash=sha256:d64f8e98e8a77dd284c9bed6c4b3d569a158a688e27416c3a380dd7129f5c3f7
     # via
-    #   -r requirements.in
+    #   -r fleet-extras.txt
     #   skyproj
 hpgeom==1.8.0 \
     --hash=sha256:03216fd192934c1e21b18bae5e9f7330a713222daf9ee0c9341261d897f23822 \
@@ -1818,7 +1822,7 @@ ipykernel==7.4.0 \
 ipympl==0.10.0 \
     --hash=sha256:a09c4f0ff86490cc62aed45e53b912fb706e3ec3506c4a51ce4a670d6667f5ce \
     --hash=sha256:eda69602a010af2a42e8ebd069b0ee0dbe8df7fc69d7c1e8b99fece0a2fe613f
-    # via -r requirements.in
+    # via -r fleet-extras.txt
 ipython==9.19.1 \
     --hash=sha256:06158707d8bb83f0bb0f03cc358de185dcf2fe99187bbce03e9971c22616a7c5 \
     --hash=sha256:8d717edbe293adcb1b9fdeaad7ccfb1573f62d91bc10f0ae62604dbf31e6acac
@@ -1834,7 +1838,7 @@ ipywidgets==8.1.9 \
     --hash=sha256:bcccba38a6ec3253f7a39c943cea5b9ad01999ce071396171adbc51c6a6a8613 \
     --hash=sha256:f2b8cbcaae10252b809fbe4d7470db75c09b769a32cbf816d20e5ca6d3c5a79d
     # via
-    #   -r requirements.in
+    #   -r fleet-extras.txt
     #   ipympl
 isoduration==20.11.0 \
     --hash=sha256:ac2f9015137935279eac671f94f89eb00584f940f5dc49462a0c4ee692ba1bd9 \
@@ -1956,7 +1960,7 @@ jupyterlab==4.7.0 \
     --hash=sha256:90370f33a822029fb5729f40a392883088b416cad3ad4611f44893b87cd20f39 \
     --hash=sha256:e8b3b8fc9a95bfaaf8e25fea0d4bd5eb7735a62eab3cc13d54e04ff985486baf
     # via
-    #   -r requirements.in
+    #   -r fleet-extras.txt
     #   notebook
 jupyterlab-pygments==0.3.0 \
     --hash=sha256:721aca4d9029252b11cfa9d185e5b5af4d54772bb8072f9b7036f4170054d35d \
@@ -1975,7 +1979,7 @@ jupyterlab-widgets==3.0.17 \
 kafka-python==3.0.13 \
     --hash=sha256:27161a9f5e0620eb6ec88324e0b3bd16e86d85d204bd29f8b5e8da351f6d11d0 \
     --hash=sha256:a415f1d0bf3c890aef37de6d6f7aa5f1f2d41aad320e8f8ce97b284c6a287b9d
-    # via -r requirements.in
+    # via -r requirements.txt
 kete==3.3.0 \
     --hash=sha256:0e46521a6d77105f0efcfcd40e4dc4a8dd3127894931a316789232f040643a73 \
     --hash=sha256:477c51295b8fac5b185d4de762b7ede3dfe2c44ebdf21c9c32c047f485d1cf54 \
@@ -1983,7 +1987,7 @@ kete==3.3.0 \
     --hash=sha256:ef2da249ee4bec491a9a7b5c169071405272f92d3f04e96a34126754cd707645 \
     --hash=sha256:f64c19ebf9a6129efc499c746522adab663881c61c219ed79246d08a21f7af82 \
     --hash=sha256:fa46bf9ee5888ffd34c62fc419768560ed4caf71358149b25ea4008916debc86
-    # via -r requirements.in
+    # via -r requirements.txt
 keyring==25.7.0 \
     --hash=sha256:be4a0b195f149690c166e850609a477c532ddbfbaed96a404d4e43f8d5e2689f \
     --hash=sha256:fe01bd85eb3f8fb3dd0405defdeac9a5b4f6f0439edbb3149577f244a2e8245b
@@ -2196,7 +2200,7 @@ looseversion==1.3.0 \
 lsdb==0.12.0 \
     --hash=sha256:6b0b2b9f2f58d8f637a3ab71481947628448e42520bfa39e9cfb65d87e12f646 \
     --hash=sha256:8d53d85626a9b8d7f27d73992d95f7860cf6e01cc3faa8050353ea42f30866d8
-    # via -r requirements.in
+    # via -r fleet-extras.txt
 lsstdesc-coord==1.3.1 \
     --hash=sha256:06afe1621ef5da89f51e1225b1016f9ab640f6eb955bbab1231d60342e536336 \
     --hash=sha256:60f878c29e1f30a9b50bf60dca3c466dc9cfb2cbc71f0a27c575ced969de57ab
@@ -2639,7 +2643,7 @@ matplotlib==3.11.2 \
     --hash=sha256:fea03cf56568cc1cba08b470be6a0559e71c3a5b688d54b7179bb35ba23d0821
     # via
     #   -c stasis-constraints.txt
-    #   -r requirements.in
+    #   -r fleet-extras.txt
     #   hats-import
     #   ipympl
     #   kete
@@ -2695,7 +2699,9 @@ mocpy==0.21.0 \
     --hash=sha256:e549887d00434336e370a46076815cb9de0ef82199ebd55bd3b56da9074110fa \
     --hash=sha256:f1116195d0f509e40f8c039b1fc20ac9b3d6a621869b7c7ed3085fd375d2ed55 \
     --hash=sha256:f7041f0e6954962d650816012531c6aff0ed8c25611d9fab95f0eb74354871e8
-    # via hats
+    # via
+    #   -r requirements.txt
+    #   hats
 more-itertools==11.2.1 \
     --hash=sha256:35a7377edd1dd6608dcb2cdf534ded55ea32d49448875ad042cd3f879fb1ded0 \
     --hash=sha256:cbf08fd0af284dc69718b9b76a8e6203df624d70209ea511e4219d350c856f63
@@ -3077,7 +3083,7 @@ networkx==3.7 \
 notebook==7.7.0 \
     --hash=sha256:1d513b067d791010419cf343582ce7cb6e45a1555fc9fc7786286ebe3e83cb73 \
     --hash=sha256:57101923d0a2e5ab437b8debfecc4c9b5226e3b1b876c0fe7a35fc140e0043ef
-    # via -r requirements.in
+    # via -r fleet-extras.txt
 notebook-shim==0.2.4 \
     --hash=sha256:411a5be4e9dc882a074ccbcae671eda64cceb068767e9a3419096986560e1cef \
     --hash=sha256:b4b2cfa1b65d98307ca24361f5b30fe785b53c3fd07b7a47e89acb5e6ac638cb
@@ -3270,7 +3276,7 @@ numpy==2.5.4 \
     --hash=sha256:ffa6ce09a1c6a08e9667dd9c97aa0b14184e8d18f2a14b78b2a2328c9147f076
     # via
     #   -c stasis-constraints.txt
-    #   -r requirements.in
+    #   -r requirements.txt
     #   asdf
     #   asdf-astropy
     #   astropy
@@ -3358,7 +3364,7 @@ onnxruntime==1.32.0 \
     --hash=sha256:d7e0c45cc5f456ad7805e6dd256a7662736cda9c2fd17becae194eb3c2f6df72 \
     --hash=sha256:e36c187006e7a7c8b8d6d57f1a209dd63f52430dca6c282b177718ad6b841054 \
     --hash=sha256:efe7456952c243a05a53d5b8732953625144642c2f3989094277f6217f0c0c40
-    # via -r requirements.in
+    # via -r requirements.txt
 openpyxl==3.1.5 \
     --hash=sha256:5282c12b107bffeef825f4617dc029afaf41d0ea60823bbb665ef3079dc79de2 \
     --hash=sha256:cf0e3cf56142039133628b5acffe8ef0c12bc902d2aadd3e0fe5878dc08d1050
@@ -3512,7 +3518,7 @@ pandas==3.1.1 \
     --hash=sha256:fdd87cf4d59a3c45f17af6ec965d0bd10b9f15e1b5082d2da11a577439551bcd
     # via
     #   -c stasis-constraints.txt
-    #   -r requirements.in
+    #   -r fleet-extras.txt
     #   dask
     #   hats
     #   hats-import
@@ -3553,7 +3559,7 @@ photutils==3.1.1 \
     --hash=sha256:f772814d8680fe240a9dd66e6c7d02e5c83256308d461d2cd9386b57eeb49115
     # via
     #   -c stasis-constraints.txt
-    #   -r requirements.in
+    #   -r requirements.txt
     #   romancal
     #   romanisim
     #   stpsf
@@ -3917,7 +3923,7 @@ psycopg2-binary==2.9.13 \
     --hash=sha256:f4cdfe41149dcc5583a3b7a2f0ad433f75bb3afd1c7a7332e63df89b05e34666 \
     --hash=sha256:f818161d2302b3b3e9c75d5a1d0a5c5679e92e45cfec6432b9d5432dde5ff1f1 \
     --hash=sha256:feb7b1856f6ca805cc0e08739858f6cdfed8ce903390126af30343c62899a389
-    # via -r requirements.in
+    # via -r requirements.txt
 ptyprocess==0.7.0 \
     --hash=sha256:4b41f3967fce3af57cc7e94b888626c18bf37a083e3651ca8feeb66d492fef35 \
     --hash=sha256:5c5d0a3b48ceee0b48485e0c26037c0acd7d29765ca3fbb5cb3831d347423220
@@ -3981,6 +3987,7 @@ pyarrow==26.0.1 \
     --hash=sha256:f71221bbc7707e3fad920d0478db9350791d4714ec445299ee0d56559fbc156c
     # via
     #   -c stasis-constraints.txt
+    #   -r requirements.txt
     #   dask
     #   hats
     #   lsdb
@@ -4189,7 +4196,7 @@ pyfftw==0.15.1 \
     --hash=sha256:f4b42864e95f128a676e27a94025cce074d807a81d48ed423c65aa7403a7729a \
     --hash=sha256:fb5283238be3c797b7b91cbb1d549787b9d0495a7d48b828832a3c94fa557f48
     # via
-    #   -r requirements.in
+    #   -r fleet-extras.txt
     #   sfft
 pygments==2.21.1 \
     --hash=sha256:25abec17e464ad42ce80606a0f2f9d9097c59868e168ec41f28620c1d74f15e6 \
@@ -4208,12 +4215,12 @@ pysiaf==0.29.0 \
     --hash=sha256:e07acccab6e3cafd73ce48884edf4c5e6d6a888fcc06795b1f6fca9f03b2bfa7
     # via
     #   -c stasis-constraints.txt
-    #   -r requirements.in
+    #   -r fleet-extras.txt
     #   stpsf
 pytest==9.2.0 \
     --hash=sha256:07acdcf88ec174f907dc01af70bf52d49b014bbab03faeeade31c96b18c2e588 \
     --hash=sha256:97c4f3b1f3c7414aa36465e09b8220f1d03627993bd51b1282e193753c80557b
-    # via -r requirements.in
+    # via -r fleet-extras.txt
 python-dateutil==2.9.0.post0 \
     --hash=sha256:37dd54208da7e1cd875388217d5e00ebd4179249f90fb72437e91a35459a0ad3 \
     --hash=sha256:a8b2bc7bffae282281c8140a97d3aa9c14da0b136dfe83f850eea9a5f7470427
@@ -4437,11 +4444,12 @@ reproject==0.21.0 \
     --hash=sha256:83ea14d256a62d43372db89417132e8e83f05d7751c9bab58922ca50866570e6 \
     --hash=sha256:8525baaca84e949a69532c02ff491c23993e3bc22a59f694af576e473f2a9d2f \
     --hash=sha256:9ea76e3e7d0306f9e869c2633437494185f9e2eb833e83859d0be38871365c91
-    # via -r requirements.in
+    # via -r fleet-extras.txt
 requests==2.34.2 \
     --hash=sha256:2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0 \
     --hash=sha256:f288924cae4e29463698d6d60bc6a4da69c89185ad1e0bcc4104f584e960b9ed
     # via
+    #   -r requirements.txt
     #   astrocut
     #   astroquery
     #   crds
@@ -4472,7 +4480,7 @@ roman-datamodels==1.2.0 \
     --hash=sha256:e20614180f3f0b839aa30fe864bd1332047daf8d188b1e9666476509fd8c0883
     # via
     #   -c stasis-constraints.txt
-    #   -r requirements.in
+    #   -r requirements.txt
     #   romancal
     #   romanisim
 roman-technical-information==1.5.0 \
@@ -4484,7 +4492,7 @@ romancal==1.2.0 \
     --hash=sha256:cbfe5a21fc08221c000c847d4536cee5fdcb8fbf9c64b935deafface5334fd94
     # via
     #   -c stasis-constraints.txt
-    #   -r requirements.in
+    #   -r requirements.txt
 romanisim==0.16.0 \
     --hash=sha256:7809750bd7080482752867748b1a7e1568ba4084ed22bb4f06b2253934484527 \
     --hash=sha256:8189bbe6c5889737b5f0b7051fef15f152dba80ec2efa26925b2ab4067047661 \
@@ -4492,7 +4500,7 @@ romanisim==0.16.0 \
     --hash=sha256:eefda07a68d85692de0d78eaaaac948dee40c399b79981c1341ab8b8d40e6554
     # via
     #   -c stasis-constraints.txt
-    #   -r requirements.in
+    #   -r requirements.txt
     #   romancal
 rpds-py==2026.12.2 \
     --hash=sha256:018b16474b9d935917641e695165bfa2a6e45753635e730129defd5f420530d6 \
@@ -4667,7 +4675,7 @@ scikit-image==0.26.0 \
     --hash=sha256:f775f0e420faac9c2aa6757135f4eb468fb7b70e0b67fa77a5e79be3c30ee331 \
     --hash=sha256:fac96a1f9b06cd771cbbb3cd96c5332f36d4efd839b1d8b053f79e5887acde62
     # via
-    #   -r requirements.in
+    #   -r fleet-extras.txt
     #   stcal
 scipy==1.18.1 \
     --hash=sha256:011413b7426b75012840e35649e00fe0a2c3bae89fed433876e3a99251572efc \
@@ -4733,6 +4741,7 @@ scipy==1.18.1 \
     --hash=sha256:fdaf5ea890a6183d0565f51a61799d67081bd5b1cf03c5f4b3fd3732108625c9
     # via
     #   -c stasis-constraints.txt
+    #   -r requirements.txt
     #   astrocut
     #   dask-image
     #   gwcs
@@ -4814,7 +4823,7 @@ setuptools==84.2.1 \
 sfft==1.7.3 \
     --hash=sha256:936fa4a8df5d642bce3915fefa666a2ee96d24a937addf5e5a77c53a656d6090 \
     --hash=sha256:ca14b249841769f73135da4aef008f5d94d628e6beb670bbf532e3ab1ee5aa20
-    # via -r requirements.in
+    # via -r fleet-extras.txt
 shapely==2.2.0 \
     --hash=sha256:000c0ce2a3ba49427e6288b7add9de5d8525d4e65d6ebc8840103040d4d57b86 \
     --hash=sha256:0a63e6b68ec785ef3aae3935c4aa9fb8edccced94e23c79d5d85276442c60859 \
@@ -4884,7 +4893,7 @@ shapely==2.2.0 \
 sip-tpv==2.0 \
     --hash=sha256:12f69b5dcfb6324fee36f763017b3b91d792e63bf995e7b29d1efec2946d2862 \
     --hash=sha256:fd7fd6fc0a3f6f072d831b9859ab4fa2a320fdd2857a3b1116486f519645655d
-    # via -r requirements.in
+    # via -r requirements.txt
 six==1.17.0 \
     --hash=sha256:4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274 \
     --hash=sha256:ff70335d468e7eb6ec65b95b99d3a2836546063f63acc5171de367e834932a81
@@ -4915,7 +4924,7 @@ skyproj==2.6.2 \
     --hash=sha256:c3a05019bc3103c5cd9110f284d8bc2ad8fd1f790808aa22f77ea66e0c53c5b5 \
     --hash=sha256:c812fe3e63217c3ba00b6e513766b879744430b8d71672bd1ef82ead06a163ca \
     --hash=sha256:d885e0ba296319ca3a147a0caaae9746f315664be1267c236be00e353c6376aa
-    # via -r requirements.in
+    # via -r fleet-extras.txt
 slicerator==1.1.0 \
     --hash=sha256:167668d48c6d3a5ba0bd3d54b2688e81ee267dc20aef299e547d711e6f3c441a \
     --hash=sha256:44010a7f5cd87680c07213b5cabe81d1fb71252962943e5373ee7d14605d6046
@@ -4966,7 +4975,7 @@ sncosmo==2.13.4 \
     --hash=sha256:ee1c24a3ce8f5233bebd04eefd1670fa8c84f8fa633fd7a4db92c8de76e6ad74 \
     --hash=sha256:f6d582ae0da773e2b106395b05ae452dfdebef23f99db61b8d0ad169bae6d69c \
     --hash=sha256:fdab7d3751ce02b2ff8bfb244d666c8df9c5a0709020ed154f09c2f33d761911
-    # via -r requirements.in
+    # via -r fleet-extras.txt
 sortedcontainers==2.4.0 \
     --hash=sha256:25caa5a06cc30b6b83d11423433f65d1f9d76c4c6a0c90e3379eaa43b9bfdb88 \
     --hash=sha256:a163dcaede0f1c021485e957a39245190e74249897e2ae4b2aa38595db237ee0
@@ -5036,7 +5045,7 @@ stpipe==2.0.0 \
 stpsf==2.3.1 \
     --hash=sha256:473dfb6f56fcd4933f082b747fd0118331a825d93623a9f3ce07f0f286fa68c9 \
     --hash=sha256:58396ca822597b363a3d042dffbd1d44673a7104a0b7a13c85cbc527b3b94572
-    # via -r requirements.in
+    # via -r fleet-extras.txt
 stsci-imagestats==1.8.4 \
     --hash=sha256:108fde6fe5587ab5e0665b99cfe7f35af90ce5a7fd9a4b7901f16e799caf7921 \
     --hash=sha256:1cd5d4e1a46837c5d1c430e0d593edb95fa9b6d476d05a5a40101354b219f951 \
@@ -5093,7 +5102,7 @@ sympy==1.14.0 \
     --hash=sha256:d3d3fe8df1e5a0b42f0e7bdf50541697dbe7d23746e894990c030e2b05e72517 \
     --hash=sha256:e091cc3e99d2141a0ba2847328f5479b05d94a6635cb96148ccb3f34671bd8f5
     # via
-    #   -r requirements.in
+    #   -r requirements.txt
     #   sip-tpv
 synphot==1.9.1 \
     --hash=sha256:03f6bcaa97550fec760d6668613e353e54f246c42ab26ca5cd109baa27d80591 \
@@ -5314,36 +5323,36 @@ urllib3==2.8.1 \
     # via
     #   botocore
     #   requests
-wcwidth==0.9.6 \
-    --hash=sha256:0b5a38cef327b072e608a27f2bbe6a5110c3ebe5e9afc353122dc8129d788b93 \
-    --hash=sha256:12b8f1ff92432e94c5089c3a612eaaa1d1637be20409935b1ca19903cccab998 \
-    --hash=sha256:170328b904118978fcd41503e8d6336db448b23af31805a5d4e9d4c34cb91951 \
-    --hash=sha256:17ed780897b9dcc95eb71324425b2bc0500a6f4d4f2461db6ac4fd212daa3f3c \
-    --hash=sha256:184a2d155a4d4a3a751a4313f238fbcade384f8dac318ed3a10ddd8cef65e1de \
-    --hash=sha256:282021de86c9a0df4e256368e23fb3051e125a796e3e1c23a127a0f7facfe08c \
-    --hash=sha256:31c16847c5eac31d5d3a50236b01a34a4844173cc32d135733306ec8c832c431 \
-    --hash=sha256:588d1eca0332b5032ac36d659a429f6a0ed37e30a9160101d08352568d9f7349 \
-    --hash=sha256:651cfec43b0d5ac47a27df78223a669769339e50c2c65611c0372ead38d683d7 \
-    --hash=sha256:6f7d5697e8bf788c3f1a319ba702d2ed4d954c8c070a5249086e7d54399b4a21 \
-    --hash=sha256:75c7699f57541e954bf497fbaa81207c733e0c765f5b66c98b304b11ecc5bcd0 \
-    --hash=sha256:8250f11f3f4bf48fe4bacb076ebea90ccf68bd01e95fc93bf2899e28536f9d56 \
-    --hash=sha256:8851572a108e44d248e2b5c20d071c450056e66170398fac7b129284b30cb13a \
-    --hash=sha256:953708dc8962586891e3215843b153d2dd48d7ff661a6c87c3d0a937a9d4793e \
-    --hash=sha256:989db87979f31b8939a22e7cc97a2a6c022e1fd337edaf434503e0418459e37f \
-    --hash=sha256:a1e564ff7fc57c735e8d798048c2be7ccad6f6e8caa5e2e44979ec56b98aa85c \
-    --hash=sha256:a848982eaa43024f13ca2a44f63cf9d56df272ebdebd4b70ac1214a7bcd47434 \
-    --hash=sha256:ace2d1ec80464ae5bd0e4413da13e2abc8ed170dbc0fc1c08455bfc6be12d6e4 \
-    --hash=sha256:b5ed974aa361ba250d70d00aa03d6d5ba3badfb3c966c9243cc10c3ef7e0621d \
-    --hash=sha256:c5e4449bd63103afe44692665091b286ad9527a49d29d0cf83804c44135de22f \
-    --hash=sha256:d4493dd567eb04b8475cd61c8ec0bbc1594de859250d5f1a5aae5bb4f19d0d89 \
-    --hash=sha256:d71521ccee1bf117a6cc7d1fed8c8d926e908e5b8cda9bc6f84fef386be7233b \
-    --hash=sha256:e673703e345d569ba3eca824db26387ce8d5ffeabc86fb702cbf1f508cb79242 \
-    --hash=sha256:e9dd836195f96d88671ca00e6ae1df2023c86017210bf6357daebd3ce7f2ebdc \
-    --hash=sha256:eab8b5b9a702918a4ecfc9461005020a6fc358df583c4be25fb198455624bd65 \
-    --hash=sha256:eb5cc04dfb8aaa825148fbad9c1641bc0ab839a9bd451c7c7c4c680a58f68915 \
-    --hash=sha256:ecc548b03f4746bc1d9a58e2f2905a8a2f466a1de3750dac49038edf8a5387cd \
-    --hash=sha256:f5abf60c3663c16585af59769d54413db6325e74e5bce43708c99cf61e4c85fc \
-    --hash=sha256:fa1f2b5e307ddaa6ca2aa2d8ecc035a1770cc7ce50589a27f7eba007748498e2
+wcwidth==0.9.7 \
+    --hash=sha256:09f11ec454a353c2d7b59fdf5724b74c687f8a284a5b040ea98de62da46cf64e \
+    --hash=sha256:0dce73515789fed7d7afb5dad267aa87fa289ac4f4818d1bf2fe3b6ad0d223e7 \
+    --hash=sha256:162be8bf3bde0e5400e0bac6de3ae27a2b817d9fe6c64f31586b1c6a3cf7d17a \
+    --hash=sha256:20721afafffb4ed5eb16dc3b12e3fa1ab0616ac40522604b22c33f7b26f424a2 \
+    --hash=sha256:236ab37bbb7946062fa7ef4872ce504abbb178e98ccebe6dba80c774adfc5867 \
+    --hash=sha256:29767ca60ca0639b9410854fcb640954c86bc1e2df7b74d5010a23f4c85a7b72 \
+    --hash=sha256:356889beb7130574ee3c3aa84a863cd9b2de1a7d166c40a9c106165ff9b661b4 \
+    --hash=sha256:35a780c91032804a31d6cb85c8d05ebeaea48c8ade547cbf182100ef4ba9c031 \
+    --hash=sha256:4979e6bfddb9d96ab13d323c4e3d40e1b12523794082edf38f33641064390048 \
+    --hash=sha256:4aa25658465d42136294a2decd50e65802eac1bca8bbb84ca8ff32ae042609a5 \
+    --hash=sha256:50bd5d88f533b5c38a7a2b5f4b6e8420e130aa7f249c9e4072d4eb5fbceb3c85 \
+    --hash=sha256:519018769da1e72b091f659d4d60e0c903a71e013e023bc8d1a06d99317d2a9c \
+    --hash=sha256:52d62cae9e39a2fb6106cfaa091c909abdcb1ef775e65589d4ef06bae283cb9d \
+    --hash=sha256:5a048794839999285ea9e132aa6e4158ff05cac547a66d46d23dd551e7a46f4f \
+    --hash=sha256:5b0e09bedad4d3e94c959460638cc02c6af747089cbcafa5a81c2546123cecb7 \
+    --hash=sha256:6c788badde1b6c063cfb82d3b3dd3d3c6773b02f42589bf19f441d208d0d7817 \
+    --hash=sha256:70ccebb2db658dc34368fa9207040a90d95ed2e1344bb7b1c24123b1d59059a6 \
+    --hash=sha256:871343479698a6483f8ab7e35496587370483ebeea21aa00dcaeaa2c64216860 \
+    --hash=sha256:8acab7e002a49c49aaf5b0677689ce84140516d3a61f000b30c8cc364b6f618c \
+    --hash=sha256:9016ddf273b7e7a32619e5872ba7472b72077b95ad5c01eeff49e4e9b87696b9 \
+    --hash=sha256:bf9a9ffffd937b4e4bed5991f8d4c7f007628bfcad64b6d2ad24de52b87a353f \
+    --hash=sha256:c04f8b9e17de812a2d4c5eceb34babcfef42ad034d6eb73f8c3f66aa8005c113 \
+    --hash=sha256:d31ad6d69df9857f87c9c7ffcafd85e05cd11e9438256c870febe14b64479222 \
+    --hash=sha256:d5ede472359d622463296d14d9bd53fe9940d918060486b11a8ec6dfd5131525 \
+    --hash=sha256:dcc53f795760987020e10d4221716caebc5787cdec8b4ffd7b6068568ee2f4dd \
+    --hash=sha256:e0d324a5fd743080c5c4e6790949573f40062641c51b59373b247000d1907555 \
+    --hash=sha256:edbf685409b190792980f53cfeaa76a63e3c1142e59a771a733fc2e017177782 \
+    --hash=sha256:f707889fc092936b053628867f2a9196beecc9afcb6c628c81728dad8cd46c3d \
+    --hash=sha256:fc2c293fec9761b1cf48d21fd78ec3374f41daee01516a1476fd0416826ec871
     # via prompt-toolkit
 webcolors==26.12.1 \
     --hash=sha256:e4a3403af39480235f5ff5f8419f45c1d6979ceb928b54fbf49d08796df868d3 \
@@ -5697,4 +5706,4 @@ zstandard==0.26.0 \
     --hash=sha256:f8ef86226896ecfe9071cb8cb0570c923036eedf52e2701171de6f0bd3d7188d \
     --hash=sha256:fe34197f93a054e3fd1504bef7cea8f3f2f96322b498b640c1b982044c3d5342 \
     --hash=sha256:ffd9ee6428c49d5fdcc460584114bd52ef84d56897d085d3542d3e91072d283f
-    # via -r requirements.in
+    # via -r requirements.txt
