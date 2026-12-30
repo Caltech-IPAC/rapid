@@ -140,6 +140,10 @@ over its finite pixels with no DQ flag: ``GAINEFF`` [e-/DN] and ``RDNOIEFF``
 ``read_noise_eff`` and the manifest's ``effective_gain``. A file without
 those arrays, or too few usable pixels, has neither keyword and null
 columns. No HDU keeps a ``GAIN`` or ``RDNOISE`` card.
+
+A copy with injected sources is marked in its ASDF tree, and every HDU of the
+FITS file made from it carries the mark as ``INJECTED``
+(:mod:`rapidpipe.science.injection.mark`).
 """
 
 from __future__ import annotations
@@ -170,6 +174,7 @@ from rapidpipe.science.alerts.crossmatch import (
 from rapidpipe.science.catalogs.readers import cone_of_corners, gaia_reader
 from rapidpipe.science.astrometry import gaia_offset
 from rapidpipe.science.intake import asdf_to_fits, exposure_identifiers, gzip_file, kept_to_fits
+from rapidpipe.science.injection import mark as injection_mark
 from rapidpipe.science.limmag import limiting_magnitude
 from rapidpipe.science.spatial import (
     healpix_indexes, image_centre_and_corners, overlapping_fields, tessellation_field)
@@ -278,6 +283,7 @@ def run(job: JobContext) -> None:
             # No GAIN or RDNOISE in the file, so no tool adds the Poisson noise a second time.
             effective_gain.update_fits_keywords(fits_path, extnames=("PRIMARY", "SCI"), gain=gain_eff,
                                                 readout_noise=read_noise_eff, units="DN")
+        injection_mark.write([fits_path], injection_mark.read([asdf_path]))
         lap("effective_gain")
         with step("gzip"):
             gzip_file(fits_path, job.path / fits_name, int(settings["gzip_level"]))

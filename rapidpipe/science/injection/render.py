@@ -12,8 +12,8 @@ any value of the file's ``meta``.
 - **The brightness** is set by the file's own photometry; the gain of the ``photom`` reference it names sets the
   noise alone.
 - **The noise** is seeded from the catalogue version and the file set, so the same inputs give the same pixels.
-- **The mark** is the catalogue version, in a top-level entry of the copy's ASDF tree beside the SOC's ``roman``:
-  ``rapid: {injected: "<version>"}``. Every copy has it, one that no source falls on included.
+- **The mark** (``rapidpipe.science.injection.mark``) is the catalogue version, in a top-level entry of the
+  copy's ASDF tree beside the SOC's ``roman``: ``rapid: {injected: "<version>"}``. Every copy has it, one that no source falls on included.
 
 The truth has a row for every catalogue source whose position is on the image, present or absent then. A source
 up to ``catalogue.EDGE`` pixels outside is rendered, since its light reaches the image, and has no row.
@@ -30,7 +30,7 @@ from typing import Any
 import numpy as np
 
 from rapidpipe.science.alerts.calibration import NJY_ZERO_POINT
-from rapidpipe.science.injection import catalogue
+from rapidpipe.science.injection import catalogue, mark
 
 #: The arrays of an L2 file an injected source changes.
 CHANGED = ("data", "err", "var_poisson")
@@ -179,14 +179,9 @@ def render(source: Path, out: Path, file_set: str, exposure: str, fid: int, rows
         if drawn.any():
             psf = make_psf(reference("epsf", epsf), frame["wcs"])
             inject(roman, frame, x[drawn], y[drawn], njy[drawn], psf, gain, noise_seed(version, file_set))
-        af.tree["rapid"] = {"injected": version}
+        af.tree[mark.ASDF_ENTRY] = {mark.ASDF_KEY: version}
         af.write_to(out)
     return truth_rows(rows, x, y, njy, drawn, frame, epsf, version)
-
-
-def injected(tree: Any) -> str | None:
-    """The catalogue version an L2 file's ASDF tree is marked with; None for a file as delivered."""
-    return tree.get("rapid", {}).get("injected")
 
 
 def write_truth(truth: list[dict], version: str, path: Path) -> None:

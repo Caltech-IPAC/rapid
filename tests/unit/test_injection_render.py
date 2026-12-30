@@ -21,7 +21,7 @@ from astropy.time import Time
 
 from rapidpipe.cli import inject
 from rapidpipe.exitcodes import CommandExit, ExitCode
-from rapidpipe.science.injection import catalogue, render
+from rapidpipe.science.injection import catalogue, mark, render
 
 N = 200
 FILE_SET = "r0104305005001005001_0001_wfi08_f158"
@@ -135,7 +135,7 @@ def test_an_absent_source_adds_nothing_and_has_its_truth_row(tmp_path):
     original, copy, truth = make(tmp_path, [source(1, 100, 100, "new", t0=START.mjd + 1)])
     assert not added(original, copy).any()
     assert (truth[1]["flux_njy"], truth[1]["dnps"], truth[1]["mag_ab"], truth[1]["rendered"]) == (0, 0, None, False)
-    assert render.injected(copy) == "1"                 # a copy nothing was added to is marked all the same
+    assert mark.read([tmp_path / "copy.asdf"]) == "1"      # a copy nothing was added to is marked all the same
 
 
 def test_a_source_off_the_image_has_no_truth_row(tmp_path):
@@ -145,7 +145,7 @@ def test_a_source_off_the_image_has_no_truth_row(tmp_path):
 
 def test_only_the_rendered_arrays_and_the_mark_differ(tmp_path):
     original, copy, _ = make(tmp_path, [source(1, 100, 100)])
-    assert render.injected(original) is None and render.injected(copy) == "1"
+    assert mark.read([tmp_path / "copy-original.asdf"]) is None and mark.read([tmp_path / "copy.asdf"]) == "1"
     a, b = original["roman"], copy["roman"]
     changed = {k for k in a if k != "meta" and not np.array_equal(a[k], b[k])}
     assert changed == set(render.CHANGED)

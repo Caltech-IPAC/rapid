@@ -94,6 +94,9 @@ Choices to know (reference page):
 
 - ``FID`` is not stamped; the row carries ``fid``. The header carries
   ``RPRUN``, ``RPJOB``, ``RPATTMPT`` and ``RPSTAGE``.
+- A reference with a marked frame among those coadded carries the mark,
+  ``INJECTED``, in every FITS file it writes
+  (:mod:`rapidpipe.science.injection.mark`).
 - The row's ``checksum`` is the published mosaic's MD5, taken after its
   header is stamped, so it matches the stored object.
 - The Photutils reference catalog is made only with ``[psfcat]
@@ -155,6 +158,7 @@ from rapidpipe.science.difference import refpsf
 from rapidpipe.science.difference.psfcat import psf_catalog
 from rapidpipe.science.difference.sextractor import parse_ascii_text_sextractor_catalog
 from rapidpipe.science.difference.tools import ToolRunner
+from rapidpipe.science.injection import mark
 from rapidpipe.science.reference import awaicgen, catalog, header, infobits, measure, prep, psfcat
 from rapidpipe.products import coverage
 from rapidpipe.science.spatial import field_center, healpix_indexes
@@ -1039,6 +1043,7 @@ def run(job: JobContext) -> None:
             "coverage_target": checked.min_coverage_fraction} if covered is not None else {}))
     header.add_keywords_to_reference_image_header(o(names["image"]), stamp)
     header.add_keywords_to_reference_image_header(o(names["uncertainty"]), stamp)
+    mark.write(sorted(out_dir.glob("*.fits")), mark.read(f.path for f in coadded))
 
     def url(name: str) -> str:
         return job.prefix + o(name).relative_to(job.path).as_posix()
