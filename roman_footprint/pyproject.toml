@@ -1,0 +1,27 @@
+# The footprint package on its own, without the pipeline:
+#   pip install "git+https://github.com/Caltech-IPAC/rapid#subdirectory=roman_footprint"
+# and with what a coverage map needs:
+#   pip install "roman-footprint[coverage] @ git+https://github.com/Caltech-IPAC/rapid#subdirectory=roman_footprint"
+# The pipeline's own install (the repository's pyproject.toml) carries the same package.
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "roman-footprint"
+version = "0.1.0"
+description = "Where a Roman WFI exposure falls on the sky: detector corners and space-time coverage maps"
+requires-python = ">=3.11"
+license = {text = "BSD-3-Clause"}
+dependencies = ["numpy"]
+
+[project.optional-dependencies]
+coverage = ["astropy", "mocpy", "pyarrow"]
+
+[tool.setuptools]
+packages = ["roman_footprint"]
+package-dir = {"roman_footprint" = "."}
+
+[tool.setuptools.package-data]
+roman_footprint = ["apertures.json"]

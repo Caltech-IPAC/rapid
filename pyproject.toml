@@ -32,7 +32,7 @@ rapidpipe = "rapidpipe.cli.main:main"
 # __init__.py) holding the helpers rapidpipe imports:
 # modules.rubrat (science/difference/realbogus.py) and
 # database.modules.utils.roman_tessellation_db (science/spatial.py).
-packages.find = {include = ["rapidpipe*", "rapid_alert_packet*", "modules*", "database*"]}
+packages.find = {include = ["rapidpipe*", "rapid_alert_packet*", "roman_footprint*", "modules*", "database*"]}
 
 [tool.setuptools.package-data]
 # rapidpipe/settings/ holds non-Python settings data (base.toml,
@@ -45,6 +45,9 @@ rapidpipe = ["settings/*.toml", "settings/datasets/*.toml", "settings/recipes/*.
 # own pyproject.toml; its schema/ holds the alert schema's .avsc files,
 # which rapidpipe.science.alerts writes and reads.
 rapid_alert_packet = ["schema/*/*/*.avsc"]
+# roman_footprint/ is the footprint package, installable on its own from its
+# own pyproject.toml; apertures.json is the detector geometry it reads.
+roman_footprint = ["apertures.json"]
 
 [tool.pytest.ini_options]
 # The test directories are not named after the import package: a
