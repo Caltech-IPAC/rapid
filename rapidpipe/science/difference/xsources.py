@@ -1,54 +1,45 @@
-"""`dev`'s ``xsources``: the SFFT difference image's SExtractor sources, with their extra columns.
+"""``xsources``: the SFFT difference image's SExtractor sources, with their extra columns.
 
-`dev` builds them in two places, and this module holds both:
+Making them has two steps, and this module holds both:
 
-- The science pipeline's ``compute_extra_cols_sxtractor`` adds extra
-  columns to the positive and the negative SExtractor catalog of the SFFT
-  difference image. The pixel columns ``sumrat``, ``nneg`` and ``nbad``
-  come from :mod:`.columns`, at the one-based ``XWIN_IMAGE`` and
-  ``YWIN_IMAGE``. Next come the PhotUtils-style columns
+- Extra columns are measured for the positive and the negative SExtractor
+  catalog of the SFFT difference image (:func:`extra_columns`). The pixel
+  columns ``sumrat``, ``nneg`` and ``nbad`` come from :mod:`.columns`, at
+  ``XWIN_IMAGE`` and ``YWIN_IMAGE``. Next come the PhotUtils-style columns
   (:func:`photutils_columns`): DAOStarFinder's ``sharpness``,
   ``roundness1`` and ``roundness2`` at the peak of the convolved image
   nearest the source, and a PSF fit's ``flux_fit``, ``snr_fit``,
-  ``reduced_chi2``, ``n_pixels_fit``, ``flags`` and ``cfit``. These are
-  computed only for the sources that pass the database prefilter and lie
-  inside the image (:func:`fit_selection`, `dev`'s
-  ``photutils_cols_prefilter_only``). Last, RuBR-AT's ``rb_score`` and
-  ``rb_label``, from :func:`rb_input` through the classifier of
-  :mod:`.realbogus`.
-- The loader ``loadSECatIntoDBSourcesTable.py`` keeps a source that lies
-  inside the image more than two pixels from its edge
-  (:func:`positions_within_image`) and passes the prefilter
+  ``reduced_chi2``, ``n_pixels_fit``, ``flags`` and ``cfit``. Under
+  ``photutils_cols_prefilter_only`` these are computed only for the
+  sources that pass the database prefilter and lie inside the image
+  (:func:`fit_selection`). Last, RuBR-AT's ``rb_score`` and ``rb_label``,
+  from :func:`rb_input` through the classifier of :mod:`.realbogus`.
+- A source is kept when it lies inside the image more than two pixels
+  from its edge (:func:`positions_within_image`) and passes the prefilter
   (:func:`prefilter`: sumrat, rb and the 3 px aperture's S/N, each cut
-  only where its value is finite). It maps the source onto the
-  ``xsources`` columns (:func:`xsource_rows`) with a tessellation field and
-  HEALPix indices of its own. An imported epoch's extra columns are the
-  ones `dev` wrote into its catalogs, read back as the loader reads them
-  (:func:`catalog_extra_columns`).
+  only where its value is finite), and is mapped onto the ``xsources``
+  columns with a tessellation field and HEALPix indices of its own
+  (:func:`xsource_rows`). An imported epoch's extra columns are the ones
+  its catalogs hold (:func:`catalog_extra_columns`).
 
-Five things differ from `dev`:
+How a value is held and what a fault does:
 
-- A missing value is NaN in memory and null in ``xsources``, where `dev`
-  loads its text catalog's ``-999`` as NULL. The rows loaded are the same.
-  The published catalogs carry the columns as `dev`'s do
-  (:func:`append_catalog_columns`, ``-999`` where not computed, each
-  position's header naming its convention) and a Parquet copy (:func:`catalog_parquet`, null where not
-  computed; rapid_docs decision-sfft-catalog-extra-columns), its extra
-  positions, ``X_FIT``, ``Y_FIT``, ``X_DAO_PEAK`` and ``Y_DAO_PEAK``,
-  zero-based there, where `dev`'s are one-based.
-- The features reach the classifier at full precision, where `dev`
-  reads them back from its text catalog (``.6f``), as for ``sources``
-  (:mod:`.realbogus`).
-- A failure fails the job, where `dev` prints a warning and loads the
-  catalog without its extra columns and so without the sumrat cut
-  (rapid_docs ``decisions.md``, xsources). A value that cannot be computed
-  is not a failure: it is null, as `dev` loads its ``-999``.
+- A missing value is NaN in memory and null in ``xsources``. The published
+  text catalogs hold ``-999`` where a value was not computed, each
+  position's header line naming its convention
+  (:func:`append_catalog_columns`), and their Parquet copy holds null
+  (:func:`catalog_parquet`; rapid_docs
+  decision-sfft-catalog-extra-columns). ``X_FIT``, ``Y_FIT``,
+  ``X_DAO_PEAK`` and ``Y_DAO_PEAK`` are zero-based in both.
+- The features reach the classifier at full precision, not as the text
+  catalog rounds them (``.6f``).
+- A failure fails the job, since a catalog without its extra columns would
+  be loaded without the sumrat cut (rapid_docs ``decisions.md``,
+  xsources). A value that cannot be computed is not a failure: it is null.
 - The PSF fit masks an uncertainty pixel of 0 or less as it masks a
-  non-finite one, where photutils raises on it for the whole catalog in
-  `dev` (which then loads none of the extra columns).
+  non-finite one: photutils raises on it for the whole catalog.
 - ``xsources`` keeps the PSF fit's zero-based ``x_fit`` and ``y_fit`` as
-  ``xfit`` and ``yfit``, and not SExtractor's ``AWIN_WORLD`` and
-  ``BWIN_WORLD`` (rapid_docs decision-xsources-xfit).
+  ``xfit`` and ``yfit`` (rapid_docs decision-xsources-xfit).
 """
 
 from __future__ import annotations
@@ -67,11 +58,11 @@ from rapidpipe.science.load.catalogs import healpix_arrays, tessellation_ids
 
 logger = logging.getLogger(__name__)
 
-#: `dev`'s ``XSOURCES_EDGE_MARGIN_PIXELS``: a source whose nearest pixel is within this many
+#: A source whose nearest pixel is within this many
 #: pixels of the image edge is dropped.
 EDGE_MARGIN = 2
 
-#: The PhotUtils-style columns, `dev`'s ``sxtractor_photutils_cols`` (``flags`` is the fit's).
+#: The PhotUtils-style columns (``flags`` is the fit's).
 PHOTUTILS_COLUMNS = ("sharpness", "roundness1", "roundness2", "x_dao_peak", "y_dao_peak",
                      "dao_flags", "flux_fit", "snr_fit", "reduced_chi2", "n_pixels_fit",
                      "flags", "cfit", "x_fit", "y_fit", "x_err", "y_err")
@@ -90,7 +81,7 @@ SEXTRACTOR_COLUMNS = (
     ("FLAGS", "flags"),
 )
 
-#: SExtractor's position uncertainties (not in `dev`'s table): catalog name, column.
+#: SExtractor's position uncertainties: catalog name, column.
 #: The windowed position's variances and covariance [pixel^2] and its error
 #: ellipse on the sky [deg]; a value that is not finite is null, and so is
 #: every value of a column the catalog does not have.
@@ -100,11 +91,10 @@ POSITION_ERROR_COLUMNS = (
     ("ERRTHETAWIN_WORLD", "errthetawinworld"),
 )
 
-#: SExtractor's windowed second moments [pixel^2] (not in `dev`'s table), null as above.
+#: SExtractor's windowed second moments [pixel^2], null as above.
 MOMENT_COLUMNS = (("X2WIN_IMAGE", "x2win"), ("Y2WIN_IMAGE", "y2win"), ("XYWIN_IMAGE", "xywin"))
 
-#: The extra columns of ``xsources``: computed name, column, integer-valued
-#: (`dev`'s loader's ``extra_cols``, in its order).
+#: The extra columns of ``xsources``: computed name, column, integer-valued.
 EXTRA_COLUMNS = (
     ("rb_score", "rb", False), ("nneg", "nneg", True), ("nbad", "nbad", True),
     ("sumrat", "sumrat", False), ("sharpness", "sharpness", False),
@@ -114,19 +104,18 @@ EXTRA_COLUMNS = (
     ("flags", "flagsfit", True), ("cfit", "cfit", False), ("rb_label", "rblabel", True),
 )
 
-#: The PSF fit's centroid (not in `dev`'s table; rapid_docs decision-xsources-xfit):
+#: The PSF fit's centroid (rapid_docs decision-xsources-xfit):
 #: extra column, column. Zero-based [pixels], null where the source was not fitted.
 FIT_POSITION_COLUMNS = (("x_fit", "xfit"), ("y_fit", "yfit"))
 
 
-#: `dev`'s fill value for an extra column it could not compute (its ini's four
-#: ``fill_value`` keys, all -999.0), which its XSources loader loads as null.
+#: A SExtractor text catalog's value for an extra column that was not computed, in a published
+#: catalog and in an imported one; ``xsources`` holds null for it.
 CATALOG_FILL_VALUE = -999.0
 
-#: The extra columns appended to a published SFFT SExtractor catalog, `dev`'s
-#: ``compute_extra_cols_sxtractor`` order under its shipped ``[EXTRA_CATALOG_COLS]``
+#: The extra columns appended to a published SFFT SExtractor catalog, in order
 #: (rapid_docs decision-sfft-catalog-extra-columns): computed name, catalog name,
-#: integer-valued, its header description (`dev`'s ``extra_catalog_col_descriptions``).
+#: integer-valued, its header description.
 #: ``rb_score`` and ``rb_label`` are written only when the classifier scored the catalog.
 CATALOG_COLUMNS = (
     ("sharpness", "SHARPNESS", False, "PhotUtils DAOStarFinder sharpness"),
@@ -154,7 +143,7 @@ CATALOG_COLUMNS = (
 #: Each pixel position of a published SFFT SExtractor catalog and its convention, which its
 #: header line's description and its Parquet field's ``base`` metadata name: SExtractor's
 #: own one-based; the extra columns' zero-based, as in memory and as ``xsources``' ``xfit``
-#: and ``yfit``, where `dev`'s are one-based (rapid_docs decision-sfft-catalog-extra-columns).
+#: and ``yfit`` (rapid_docs decision-sfft-catalog-extra-columns).
 CATALOG_POSITION_BASES = {
     **{name: "one" for name in ("X_IMAGE", "Y_IMAGE", "XWIN_IMAGE", "YWIN_IMAGE", "XPEAK_IMAGE", "YPEAK_IMAGE")},
     "X_DAO_PEAK": "zero", "Y_DAO_PEAK": "zero", "X_FIT": "zero", "Y_FIT": "zero",
@@ -163,7 +152,7 @@ _HEADER_LINE = re.compile(r"(?P<lead>#\s*\d+\s+(?P<name>\S+)\s+)(?P<text>.*?)(?P
 
 
 def read_catalog(path: Path):
-    """A SExtractor ``ASCII_HEAD`` catalog as an astropy ``Table``, as `dev`'s loader reads it.
+    """A SExtractor ``ASCII_HEAD`` catalog as an astropy ``Table``.
 
     Parameters
     ----------
@@ -182,7 +171,7 @@ def read_catalog(path: Path):
 
 
 def positions_within_image(x, y, naxis1: int, naxis2: int) -> np.ndarray:
-    """`dev`'s ``sxtractor_positions_within_image``: inside the image and off its edge.
+    """Which positions are inside the image and off its edge.
 
     Parameters
     ----------
@@ -212,7 +201,7 @@ def positions_within_image(x, y, naxis1: int, naxis2: int) -> np.ndarray:
 
 def prefilter(n: int, sumrat=None, rb=None, snr=None, *, sumrat_threshold: float | None = None,
               rb_threshold: float | None = None, snr_threshold: float | None = None) -> np.ndarray:
-    """`dev`'s ``prefilter_database_records``: each cut only where its value is finite.
+    """The database prefilter: each cut made only where its value is finite.
 
     Parameters
     ----------
@@ -240,7 +229,7 @@ def prefilter(n: int, sumrat=None, rb=None, snr=None, *, sumrat_threshold: float
 
 
 def aperture_snr(catalog) -> np.ndarray:
-    """``FLUX_APER_1 / FLUXERR_APER_1``, the 3 px aperture's S/N both `dev` cuts use.
+    """``FLUX_APER_1 / FLUXERR_APER_1``, the 3 px aperture's S/N, which the prefilter cuts on.
 
     Parameters
     ----------
@@ -259,7 +248,7 @@ def aperture_snr(catalog) -> np.ndarray:
 
 
 def _unfiltered_daofinder(fwhm: float):
-    """`dev`'s ``make_unfiltered_daofinder``: a DAOStarFinder whose sharpness and roundness filters are off."""
+    """A DAOStarFinder whose sharpness and roundness filters are off."""
     from photutils.detection import DAOStarFinder
 
     try:
@@ -272,7 +261,7 @@ def _unfiltered_daofinder(fwhm: float):
 
 def snap_to_daofind_peak(data: np.ndarray, xpix, ypix, fwhm: float,
                          snap_radius: int = 1) -> tuple[np.ndarray, np.ndarray]:
-    """`dev`'s ``snap_to_daofind_peak``: each pixel moved to the convolved image's maximum nearby.
+    """Each pixel moved to the convolved image's maximum nearby.
 
     Parameters
     ----------
@@ -313,7 +302,7 @@ def snap_to_daofind_peak(data: np.ndarray, xpix, ypix, fwhm: float,
 
 
 def daofind_columns(data: np.ndarray, xpix, ypix, fwhm: float) -> dict[str, np.ndarray]:
-    """`dev`'s ``compute_daofind_cols_at_pixels``: sharpness, roundness1 and roundness2 at given pixels.
+    """DAOStarFinder's sharpness, roundness1 and roundness2 at given pixels.
 
     Parameters
     ----------
@@ -338,12 +327,12 @@ def daofind_columns(data: np.ndarray, xpix, ypix, fwhm: float) -> dict[str, np.n
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         try:
-            # Private photutils API, as dev uses it: find_stars drops a source with any
+            # Private photutils API: find_stars drops a source with any
             # non-finite quantity, losing its finite ones.
             finder.xycoords = xycoords
             catalog = finder._get_raw_catalog(data)
             return {name: np.array(getattr(catalog, name), dtype=np.float64) for name in names}
-        except Exception as exc:  # dev's fallback, source by source through the public API
+        except Exception as exc:  # source by source through the public API
             logger.warning("xsources: DAOStarFinder._get_raw_catalog failed (%s); per source", exc)
         h = max(finder.kernel.shape) // 2
         m = 2 * h + 1
@@ -363,7 +352,7 @@ _FIT_INPUTS: dict[str, Any] | None = None
 
 
 def _fit_chunk(index: np.ndarray) -> dict[str, np.ndarray]:
-    """`dev`'s ``_fit_psf_chunk``: each source of ``index`` fitted alone, from :data:`_FIT_INPUTS`."""
+    """Each source of ``index`` fitted alone, from :data:`_FIT_INPUTS`."""
     from astropy.table import QTable
     from photutils.psf import ImagePSF, PSFPhotometry
 
@@ -374,7 +363,7 @@ def _fit_chunk(index: np.ndarray) -> dict[str, np.ndarray]:
     if oversampling == 1:
         model = ImagePSF(psf, flux=np.sum(psf), x_0=(psf_nx - 1) / 2, y_0=(psf_ny - 1) / 2)
     else:
-        # Not dev: an oversampled stamp ([psf] fit_model = "oversampled"), at unit flux.
+        # An oversampled stamp ([psf] fit_model = "oversampled"), at unit flux.
         model = ImagePSF(psfmodel.unit_flux(psf, oversampling), flux=1.0,
                          x_0=(psf_nx - 1) / 2 / oversampling, y_0=(psf_ny - 1) / 2 / oversampling,
                          oversampling=oversampling)
@@ -405,7 +394,7 @@ def photutils_columns(data: np.ndarray, error: np.ndarray, psf: np.ndarray, x0, 
                       fwhm: float, fit_shape: Sequence[int], aperture_radius: float,
                       snap_radius: int = 1, xy_bounds=None,
                       num_processes: int = 1, oversampling: int = 1) -> dict[str, np.ndarray]:
-    """`dev`'s ``compute_photutils_cols_for_diff_image``, on arrays and zero-based positions.
+    """The PhotUtils-style columns of a difference image's sources, at zero-based positions.
 
     Parameters
     ----------
@@ -430,7 +419,7 @@ def photutils_columns(data: np.ndarray, error: np.ndarray, psf: np.ndarray, x0, 
     num_processes : int, optional
         Forked processes the fits are split among; the results do not depend on it.
     oversampling : int, optional
-        ``psf``'s oversampling (:func:`rapidpipe.science.psfmodel.oversampling`); 1, `dev`'s
+        ``psf``'s oversampling (:func:`rapidpipe.science.psfmodel.oversampling`); 1, a
         detector-sampled stamp, unless ``[psf] fit_model`` is ``"oversampled"``.
 
     Returns
@@ -487,8 +476,7 @@ def photutils_columns(data: np.ndarray, error: np.ndarray, psf: np.ndarray, x0, 
     out["y_dao_peak"][index] = ysnap
 
     # An uncertainty of 0 or less cannot weight a pixel, and photutils raises for the whole
-    # call on one inside any fit box, where dev's caller then loses every column of the
-    # catalog; masked like a non-finite pixel, it costs only the sources it touches, whose
+    # call on one inside any fit box; masked like a non-finite pixel, it costs only the sources it touches, whose
     # values are NaN, null in xsources, when nothing is left to fit.
     with np.errstate(invalid="ignore"):
         mask = ~np.isfinite(data) | ~(error > 0)
@@ -523,7 +511,7 @@ def photutils_columns(data: np.ndarray, error: np.ndarray, psf: np.ndarray, x0, 
 
 def fit_selection(catalog, pixel: dict[str, np.ndarray], naxis1: int, naxis2: int, *,
                   sumrat_threshold: float | None, snr_threshold: float | None) -> np.ndarray:
-    """`dev`'s ``_select_sources_passing_prefilter``: the sources the PSF fit is run on.
+    """The sources the PSF fit is run on.
 
     Parameters
     ----------
@@ -551,7 +539,7 @@ def fit_selection(catalog, pixel: dict[str, np.ndarray], naxis1: int, naxis2: in
 
 def extra_columns(catalog, data: np.ndarray, error: np.ndarray, psf: np.ndarray,
                   settings: dict[str, Any], oversampling: int = 1) -> tuple[dict[str, np.ndarray], int]:
-    """`dev`'s ``compute_extra_cols_sxtractor`` but RuBR-AT, which the stage adds (:func:`rb_input`).
+    """A SExtractor catalog's extra columns but RuBR-AT's, which the stage adds (:func:`rb_input`).
 
     Parameters
     ----------
@@ -610,8 +598,8 @@ def prefilter_table(settings: dict[str, Any]) -> dict[str, Any]:
     Returns
     -------
     dict
-        The table; a run body stored before the split has the shared
-        ``[difference.database_prefilter]`` instead, which this returns
+        The table, or for a stored run body without it the shared
+        ``[difference.database_prefilter]`` it holds instead
         (rapid_docs decisions.md, sources-prefilter).
     """
     if "xsources_database_prefilter" in settings:
@@ -632,14 +620,14 @@ def rb_input(extra: dict[str, np.ndarray]):
     ----------
     extra : dict of str to numpy.ndarray
         :func:`extra_columns`' columns. A source not fitted has NaN
-        ``x_fit`` and is not scored (``rb_label`` -1), as in `dev`.
+        ``x_fit`` and is not scored (``rb_label`` -1).
 
     Returns
     -------
     pyarrow.Table
         ``id`` (the row index) and the classifier's columns: the fitted
-        zero-based position, ``flux_err`` as ``flux_fit / snr_fit`` (`dev`'s
-        recovery), ``n_pixels_fit``, the fit's ``flags`` and DAOStarFinder's three.
+        zero-based position, ``flux_err`` as ``flux_fit /
+        snr_fit``, ``n_pixels_fit``, the fit's ``flags`` and DAOStarFinder's three.
     """
     import pyarrow as pa
 
@@ -653,14 +641,13 @@ def rb_input(extra: dict[str, np.ndarray]):
 
 
 def catalog_extra_columns(catalog) -> dict[str, np.ndarray]:
-    """The extra columns `dev`'s pipeline wrote into a SExtractor catalog, as its XSources loader reads them.
+    """The extra columns a SExtractor catalog already holds, as an imported one does.
 
     Parameters
     ----------
     catalog : astropy.table.Table
         A catalog as :func:`read_catalog` gives it, with the upper-case extra
-        columns ``compute_extra_cols_sxtractor`` appends (``FLAGS_FIT`` for
-        the fit's ``flags``), or without them where `dev` could not add them.
+        columns (``FLAGS_FIT`` for the fit's ``flags``), or without them.
 
     Returns
     -------
@@ -668,9 +655,9 @@ def catalog_extra_columns(catalog) -> dict[str, np.ndarray]:
         Each of :data:`EXTRA_COLUMNS`' and :data:`FIT_POSITION_COLUMNS`' computed
         names, one float per row, NaN where the column is absent, holds
         :data:`CATALOG_FILL_VALUE` or is not finite. ``x_fit`` and ``y_fit``
-        are zero-based: `dev` writes them one-based, so 1 is subtracted
-        unless the column's header line says ``(zero-based)``, as a catalog
-        the difference job writes does (rapid_docs decision-xsources-xfit).
+        are zero-based: 1 is subtracted unless the column's header line says
+        ``(zero-based)``, as a catalog the difference job writes does; an
+        imported catalog's are one-based and its header does not say so (rapid_docs decision-xsources-xfit).
     """
     out = {}
     for name in [n for n, _, _ in EXTRA_COLUMNS] + [n for n, _ in FIT_POSITION_COLUMNS]:
@@ -681,13 +668,13 @@ def catalog_extra_columns(catalog) -> dict[str, np.ndarray]:
         values = np.ma.filled(np.ma.asarray(catalog[source], dtype=np.float64), np.nan)
         values[(values == CATALOG_FILL_VALUE) | ~np.isfinite(values)] = np.nan
         if name in ("x_fit", "y_fit") and "(zero-based)" not in (catalog[source].description or ""):
-            values = values - 1.0                     # dev's one-based position
+            values = values - 1.0                     # an imported catalog's one-based position
         out[name] = values
     return out
 
 
 def catalog_columns(extra: dict[str, np.ndarray]) -> dict[str, tuple[np.ndarray, bool, str]]:
-    """The extra columns as a published SFFT SExtractor catalog holds them, in `dev`'s order.
+    """The extra columns as a published SFFT SExtractor catalog holds them, in :data:`CATALOG_COLUMNS`' order.
 
     Parameters
     ----------
@@ -713,7 +700,7 @@ def catalog_columns(extra: dict[str, np.ndarray]) -> dict[str, tuple[np.ndarray,
 
 
 def append_catalog_columns(path: Path, extra: dict[str, np.ndarray]) -> list[str]:
-    """`dev`'s ``append_sxtractor_cols``: the extra columns appended to a SExtractor ``ASCII_HEAD`` catalog.
+    """The extra columns appended to a SExtractor ``ASCII_HEAD`` catalog.
 
     Each column gets a header line numbered on from the last column and a
     value on every row, right-justified in 12 characters: real values
@@ -805,7 +792,7 @@ def catalog_parquet(catalog, extra: dict[str, np.ndarray]):
 def xsource_rows(catalog, extra: dict[str, np.ndarray], *, isdiffpos: bool, key: dict, pid: int,
                  mjdobs: float, naxis1: int, naxis2: int,
                  thresholds: dict[str, float | None]) -> tuple[dict[str, np.ndarray], int]:
-    """`dev`'s loader on one catalog: the kept sources as ``xsources`` columns.
+    """One catalog's kept sources as ``xsources`` columns.
 
     Parameters
     ----------

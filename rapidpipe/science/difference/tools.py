@@ -1,15 +1,12 @@
 """Running external tools: a thin, injectable wrapper around subprocess.
 
-`dev`'s ``execute_command`` and ``execute_command_in_shell``
-(``modules/utils/rapid_pipeline_subs.py``) run a tool with stdout and
-stderr merged, print the arguments, the return code and the output, and
-return the return code; `dev`'s pipeline never checks it, so a tool that
-fails surfaces later as a missing or unreadable output file, or not at
-all when it left a partial one. The port diverges: :meth:`ToolRunner.run`
-and :meth:`ToolRunner.run_shell` raise :class:`ToolFailed` on a nonzero
-exit unless the caller passes ``check=False``. No stage passes it: SFFT,
-the one tool `dev` carries on past (with ZOGY), is the published
-differencer since the differencer switch, so its failure fails the job.
+A tool runs with stdout and stderr merged; its arguments, return code and
+output are logged. :meth:`ToolRunner.run` and :meth:`ToolRunner.run_shell`
+raise :class:`ToolFailed` on a nonzero exit unless the caller passes
+``check=False``, so a failure is reported where it happens and not later
+as a missing or partial output file. No stage passes ``check=False``:
+SFFT is the published differencer, so its failure fails the job as any
+other tool's does.
 
 Tests pass a fake with the same two methods; nothing else in the science
 package touches subprocess.
@@ -50,7 +47,7 @@ class ToolRunner:
     """Runs an external tool in a given working directory."""
 
     def run(self, args: Sequence[str], *, cwd: Path, check: bool = True) -> int:
-        """`dev` ``execute_command``: run ``args``, return the exit code; nonzero raises unless ``check`` is false."""
+        """Run ``args``, return the exit code; nonzero raises unless ``check`` is false."""
         args = [str(a) for a in args]
         logger.info("execute_command: code_to_execute_args = %s", args)
         completed = subprocess.run(
@@ -63,7 +60,7 @@ class ToolRunner:
         return completed.returncode
 
     def run_shell(self, command: str, *, cwd: Path, check: bool = True) -> int:
-        """`dev` ``execute_command_in_shell``: run a bash command string, as :meth:`run`."""
+        """Run a bash command string, as :meth:`run`."""
         logger.info("execute_command: bash_command = %s", command)
         completed = subprocess.run(
             command, cwd=str(cwd), shell=True, executable="/bin/bash",

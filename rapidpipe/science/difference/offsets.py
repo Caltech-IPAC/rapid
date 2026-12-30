@@ -1,12 +1,9 @@
 """The subpixel offset applied to the gain-matched reference before ZOGY.
 
-`dev`: ``apply_subpixel_orthogonal_offsets``
-(``modules/utils/rapid_pipeline_subs.py``). The image is upsampled by six,
-shifted by the nearest whole upsampled pixel, and summed back down; CRPIX
-is corrected by the offset. Applied only when 0.1 < |dx| < 5.0 or
-0.1 < |dy| < 5.0 pixels. The pixel loops are `dev`'s, kept as written for
-an exact port (they are slow on a full 4089x4089 image; vectorising them
-is a later improvement).
+The image is upsampled by six, shifted by the nearest whole upsampled
+pixel, and summed back down; CRPIX is corrected by the offset. Applied
+only when 0.1 < |dx| < 5.0 or 0.1 < |dy| < 5.0 pixels. The pixel loops
+are slow on a full 4089x4089 image.
 """
 
 from __future__ import annotations
@@ -20,7 +17,7 @@ logger = logging.getLogger(__name__)
 
 
 def apply_subpixel_orthogonal_offsets(fits_file, dx, dy, output_fits_file=None) -> None:
-    """`dev` ``apply_subpixel_orthogonal_offsets``; positive offsets shift left and down."""
+    """Shift the image by ``dx``, ``dy`` pixels; positive offsets shift left and down."""
     logger.info("Sub apply_subpixel_orthogonal_offsets: dx = %s, dy = %s fits_file = %s",
                 dx, dy, fits_file)
 

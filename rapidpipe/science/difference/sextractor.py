@@ -1,19 +1,10 @@
 """SExtractor: the command line, the catalogs the stage makes, parsing.
 
-`dev`: ``build_sextractor_command_line_args``,
-``parse_ascii_text_sextractor_catalog`` and ``generateScienceImageCatalog``
-(``modules/utils/rapid_pipeline_subs.py``), and the difference-image
-catalog blocks and FWHM statistics inline in
-``awsBatchSubmitJobs_runSingleSciencePipeline.py``.
-
-`dev` passes each option as the string its job configuration holds; the
-settings tables (``[sextractor_sciimage]``, ``[sextractor_gainmatch]``,
-``[sextractor_diffimage]``) carry those strings unchanged, keyed as
-`dev`'s configparser keys them (lower case, ``sextractor_`` prefix). `dev`
-mutates one shared dictionary per table across calls; each function here
-takes a copy and sets the same keys `dev` sets before its call, which
-gives the same command line because `dev` resets or reverts every key it
-changes.
+The settings tables (``[sextractor_sciimage]``, ``[sextractor_gainmatch]``,
+``[sextractor_diffimage]``) hold each option as its command-line string,
+keyed by the option's name in lower case with the prefix ``sextractor_``.
+Each function that runs SExtractor takes a copy of its table and sets the
+keys of its own call, so no call changes another's.
 """
 
 from __future__ import annotations
@@ -30,10 +21,10 @@ from rapidpipe.science.difference.tools import ToolRunner
 
 logger = logging.getLogger(__name__)
 
-#: `dev`'s option order. FLAG_IMAGE and FLAG_TYPE are read from the
-#: dictionary but omitted from the command line ("OMIT FLAGS" in `dev`),
-#: unless FLAG_IMAGE names a file (rebuild-only, rapid_docs decision
-#: difference-dq-flags): then both follow the others.
+#: The options, in command-line order. FLAG_IMAGE and FLAG_TYPE are read
+#: from the dictionary but omitted from the command line unless FLAG_IMAGE
+#: names a file (rapid_docs decision difference-dq-flags): then both follow
+#: the others.
 _SEXTRACTOR_OPTIONS = (
     "CATALOG_NAME", "CATALOG_TYPE", "PARAMETERS_NAME", "DETECT_TYPE",
     "DETECT_MINAREA", "DETECT_MAXAREA", "THRESH_TYPE", "DETECT_THRESH",
@@ -54,7 +45,7 @@ _SEXTRACTOR_OPTIONS = (
 )
 _READ_BUT_OMITTED = ("FLAG_IMAGE", "FLAG_TYPE")
 
-#: The settings' FLAG_IMAGE value that names no file, as `dev` ships it.
+#: The settings' FLAG_IMAGE value that names no file, as the base settings ship it.
 FLAG_IMAGE_PLACEHOLDER = "fill_in_by_launch_script"
 
 
@@ -65,16 +56,16 @@ def _key(option: str) -> str:
 def build_sextractor_command_line_args(
     sextractor_dict: Mapping[str, str], executable: str = "sex",
 ) -> list[str]:
-    """`dev` ``build_sextractor_command_line_args``.
+    """The SExtractor argument list, every option from ``sextractor_dict``.
 
     The first positional argument is the input image, or
     ``detection,input`` when a detection image is given (the string
-    ``"None"`` means none, as in `dev`).
+    ``"None"`` means none).
     """
     detection_image = sextractor_dict["sextractor_detection_image"]
     input_image = sextractor_dict["sextractor_input_image"]
     for option in _READ_BUT_OMITTED:
-        sextractor_dict[_key(option)]  # `dev` reads these; a missing key fails there too.
+        sextractor_dict[_key(option)]  # A missing key fails, whether or not the option is passed.
 
     args = [executable]
     if detection_image == "None":
@@ -95,7 +86,7 @@ def build_sextractor_command_line_args(
 def parse_ascii_text_sextractor_catalog(
     catalog_filename, params_filename, params_to_parse: Sequence[str],
 ) -> list[list[str]]:
-    """`dev` ``parse_ascii_text_sextractor_catalog``: selected columns as strings.
+    """The catalog's selected columns, as strings.
 
     Parameter names like ``FLUX_APER(6)`` are addressed as ``FLUX_APER_6``.
     """
@@ -120,12 +111,10 @@ def parse_ascii_text_sextractor_catalog(
 
 
 def fwhm_from_catalog(catalog_filename, params_filename, label: str) -> tuple[float, int]:
-    """The image FWHM in arcseconds from its catalog, with `dev`'s fallback of 2 pixels.
+    """The image FWHM in arcseconds from its catalog, 2 pixels' worth when it has none.
 
-    `dev` computes this inline twice (science and reference image): the
-    point-source FWHM of :func:`rapidpipe.science.difference.fwhm.catalog_fwhm_stats`
-    in pixels (dev 1822789e), times the WFI plate scale (dev 095c45d8,
-    46fc651a), replaced by 2 pixels' worth when it is NaN or negative.
+    The point-source FWHM of :func:`rapidpipe.science.difference.fwhm.catalog_fwhm_stats`
+    in pixels, times the WFI plate scale, replaced by 2 pixels' worth when it is NaN or negative.
     Returns ``(fwhm_arcsec, nsources)``.
     """
     vals = parse_ascii_text_sextractor_catalog(
@@ -153,7 +142,7 @@ def generate_science_image_catalog(
     filename_sciimage_catalog: str,
     executable: str = "sex",
 ) -> None:
-    """`dev` ``generateScienceImageCatalog``."""
+    """The science image's SExtractor catalog, written as ``filename_sciimage_catalog``."""
     d = dict(sextractor_sciimage_dict)
     d["sextractor_detection_image"] = "None"
     d["sextractor_input_image"] = filename_sciimage_image
@@ -165,7 +154,7 @@ def generate_science_image_catalog(
     runner.run(build_sextractor_command_line_args(d, executable), cwd=work_dir)
 
 
-#: The catalog columns `dev` parses from every difference-image catalog.
+#: The catalog columns parsed from every difference-image catalog.
 DIFFIMAGE_PARAMS = ("XWIN_IMAGE", "YWIN_IMAGE", "FLUX_APER_6")
 
 
@@ -184,14 +173,13 @@ def difference_image_catalog(
     executable: str = "sex",
     flag_image: str | None = None,
 ) -> int:
-    """One `dev` difference-image SExtractor block; returns the source count.
+    """One difference-image SExtractor catalog; returns the source count.
 
     ZOGY and SFFT catalogs override ``WEIGHT_TYPE`` to ``NONE,MAP_RMS`` and
     ``FILTER`` to ``N`` for the call; the naive catalogs do not, and run
-    with the table's own values (`dev` reverts the overrides after each
-    ZOGY/SFFT call, so the naive calls see the configured ones).
-    ``overrides`` (`dev`'s ``[SEXTRACTOR_DIFFIMAGE_SFFT]`` or
-    ``[SEXTRACTOR_DIFFIMAGE_NAIVE]``, as :func:`detection_overrides` gives
+    with the table's own values.
+    ``overrides`` (``[sextractor_diffimage_sfft]`` or
+    ``[sextractor_diffimage_naive]``, as :func:`detection_overrides` gives
     them) are laid over last. ``flag_image``, the job's DQ flag image, is
     passed as ``FLAG_IMAGE`` with the table's ``FLAG_TYPE``; the parameter
     file's ``IMAFLAGS_ISO`` needs one (rapid_docs decision difference-dq-flags).
@@ -221,7 +209,7 @@ def difference_image_catalog(
 
 def detection_overrides(override_table: Mapping[str, str] | None, crossconv_flag: bool,
                         cfg_path: str) -> dict[str, str]:
-    """`dev` ``sfftDetectionSubs.sfft_sextractor_dict``'s overrides, as a dictionary.
+    """The detection overrides of the SFFT or naive passes, as a dictionary.
 
     The keys of ``override_table`` to lay over ``[sextractor_diffimage]`` for
     the SFFT (or naive) passes: none when the table is empty, or when SFFT

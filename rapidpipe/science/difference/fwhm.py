@@ -1,21 +1,17 @@
 """An image's FWHM from its SExtractor catalog, measured on point sources.
 
-`dev`: ``pipeline/psfFwhmSubs.py`` (``select_point_sources``,
-``fwhm_mode``, ``catalog_fwhm_stats``, dev commit 1822789e) and
-``ROMAN_WFI_PLATESCALE`` (``modules/utils/rapid_pipeline_subs.py``,
-c479ddfc). The FWHM feeds ``SEEING_FWHM`` of the gain-match SExtractor
-runs, in arcseconds since dev commit 095c45d8.
+The FWHM feeds ``SEEING_FWHM`` of the gain-match SExtractor runs, in
+arcseconds.
 
 The median ``FWHM_IMAGE`` over all sources is pulled up by galaxies, so
-`dev` keeps the point sources (``FLAGS == 0``, ``FLUX_AUTO /
-FLUXERR_AUTO >= 50``, ``ELONGATION <= 1.3``) and takes the mode of their
-FWHM, the peak of a 0.05-pixel histogram smoothed over five bins.
+only the point sources are kept (``FLAGS == 0``, ``FLUX_AUTO /
+FLUXERR_AUTO >= 50``, ``ELONGATION <= 1.3``) and the FWHM is the mode of
+theirs, the peak of a 0.05-pixel histogram smoothed over five bins.
 Fallbacks, each logged as a warning: fewer than 50 point sources, their
 median; fewer than 10, the median over all sources.
 
-`dev`'s ``catalog_fwhm_stats`` also returns a percentile of the same
-sample, used only by the reference image's quality bits; it is
-:func:`fwhm_percentile` here, which the difference stage does not call.
+:func:`fwhm_percentile` is a percentile of the same sample, used only by
+the reference image's quality bits; the difference stage does not call it.
 """
 
 from __future__ import annotations
@@ -26,7 +22,7 @@ import numpy as np
 
 logger = logging.getLogger(__name__)
 
-#: Roman WFI plate scale, arcseconds per pixel (`dev` ``util.ROMAN_WFI_PLATESCALE``).
+#: Roman WFI plate scale, arcseconds per pixel.
 ROMAN_WFI_PLATESCALE = 0.11
 
 POINT_SOURCE_CATALOG_PARAMS = ["FWHM_IMAGE", "FLAGS", "FLUX_AUTO", "FLUXERR_AUTO", "ELONGATION"]
@@ -42,7 +38,7 @@ MODE_SMOOTHING_BINS = 5
 def select_point_sources(fwhm, flags, flux, fluxerr, elongation,
                          min_snr: float = MIN_POINT_SOURCE_SNR,
                          max_elongation: float = MAX_POINT_SOURCE_ELONGATION) -> np.ndarray:
-    """True for the sources that pass `dev`'s point-source cut."""
+    """True for the sources that pass the point-source cut."""
     fwhm = np.asarray(fwhm, dtype=float)
     flags = np.asarray(flags, dtype=float)
     flux = np.asarray(flux, dtype=float)
@@ -102,7 +98,7 @@ def catalog_fwhm_stats(catalog_rows, label: str = "image",
 
 def fwhm_percentile(catalog_rows, percentile: float,
                     min_count: int = MIN_POINT_SOURCE_COUNT) -> float:
-    """`dev`'s ``pctlpix``: the percentile of ``FWHM_IMAGE`` over ``medpix``'s sample, pixels.
+    """The percentile of ``FWHM_IMAGE`` over ``medpix``'s sample, pixels.
 
     The point sources, or every source with a positive FWHM when there are
     fewer than ``min_count`` point sources; NaN for an empty sample.
