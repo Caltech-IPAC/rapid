@@ -167,6 +167,9 @@ The foundation verbs wrap ``rapidpipe.foundation``:
   (a name not registered exits 64, naming the registered ones; a name
   registered twice exits 1); ``dataset list`` prints the registered
   datasets as JSON;
+- ``inject --source --catalogue --version --calibration --destination`` renders a synthetic catalogue's
+  sources into a copy of one L2 file and writes the copy and its truth, once (``rapidpipe.cli.inject``);
+  no run and no database;
 - ``vpo status``, ``vpo show DUTY``, ``vpo run DUTY [--dry]``, ``vpo pause DUTY --why TEXT`` and
   ``vpo resume DUTY`` are the duties of regular operations (``rapidpipe.vpo``): small
   same-shaped passes, each of which keeps one thing up to date and can be paused alone;
@@ -213,7 +216,7 @@ import psycopg2
 from rapidpipe import __version__
 from rapidpipe import foundation, launch
 from rapidpipe import log as rapidpipe_log
-from rapidpipe.cli import vpo
+from rapidpipe.cli import inject, vpo
 from rapidpipe.db.connection import ConnectionConfigError, ConnectionUnavailable, connect
 from rapidpipe.foundation import gate, layers, loop, publish_kafka, reprocess
 from rapidpipe.foundation import account as run_account
@@ -545,6 +548,7 @@ def _build_parser() -> argparse.ArgumentParser:
     dataset_subparsers.add_parser("list", help="Print the registered datasets as JSON.",
                                   description="Print every registered dataset as JSON, ordered by name.")
 
+    inject.add_parser(subparsers)
     vpo.add_parser(subparsers)
 
     return parser
@@ -1269,6 +1273,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if args.command == "vpo":
             return vpo.command(args)
+        if args.command == "inject":
+            return inject.command(args)
         if args.command in ("run", "job", "official", "publish", "loop", "reprocess", "exposure", "dataset"):
             return _foundation_command(args)
     except Exception as exc:  # noqa: BLE001 - the classified-error boundary

@@ -1,4 +1,5 @@
-# Imported by scripts/rapid_l2_injections.py. Runs on the host, never in the pipeline image.
+# An alternative PSF for rapidpipe.science.injection.render, which draws with the ePSF reference a file names;
+# nothing on main imports this. Runs on the host, never in the pipeline image.
 
 """
 Empirical ePSF library model for romanisim L2 injection.
