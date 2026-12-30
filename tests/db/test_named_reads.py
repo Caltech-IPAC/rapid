@@ -182,10 +182,15 @@ def test_validate_runs_checks_pass_and_its_members_are_the_tables(connect, tmp_p
 
 def test_completeness_reads_the_run_s_official_sets_from_their_files(connect, tmp_path):
     """The detections are every row of the official sets' xsources.parquet, by xsid, the ones the
-    database does not hold too; the packets the rows of the official sets' index files; the sets a
-    packet job read its manifest's. ``expids`` narrows all three; a superseded set is not read."""
+    database does not hold too; the alerts the rows of the official sets' index files; each image has its
+    official difference and packet set, and its exposure's name. ``expids`` narrows all; a superseded set is not read."""
     w, run, made = _proof_run(connect, tmp_path, {"intake": {}})
     w.difference(run, 1, 1, expects=None)                     # published, never bound
+    with w.conn.cursor() as cur:
+        for expid in (1, 2):
+            cur.execute("INSERT INTO exposure_ids (expid, dataset, name) OVERRIDING SYSTEM VALUE VALUES (%s, %s, %s)",
+                        (expid, DATASET, f"exposure-{expid}"))
+    w.conn.commit()
     flagged = made["differences"][(1, 1)]
     path = tmp_path / "world" / f"job-{flagged}" / "attempt-1" / "xsources.parquet"
     rows = pq.read_table(path).to_pylist()
@@ -196,13 +201,16 @@ def test_completeness_reads_the_run_s_official_sets_from_their_files(connect, tm
     assert sorted(zip(data["sources"]["job"], data["sources"]["sid"])) == sorted(want)
     (extra,) = data["sources"][data["sources"]["sid"] == 99].to_dict("records")
     assert (extra["flags"], extra["fluxfit"], extra["in_field"]) == (4, 1.5, True)   # no fit: the aperture's
-    packets = data["packets"]
+    packets = data["alerts"]
     assert set(packets["job"]) == set(made["packets"].values()) and not packets["sent"].any()
     assert sorted(zip(packets["source_job"], packets["sid"])) == sorted(w.rows(
         "SELECT source_job, sid FROM set_alerts(ARRAY(SELECT job FROM packets_official))"))
-    assert data["read_sets"] == {made["packets"][k]: {made["differences"][k]} for k in made["packets"]}
+    images = data["images"].set_index(["expid", "sca"])
+    assert images["job"].dropna().astype(int).to_dict() == made["differences"]
+    assert images["packet_job"].dropna().astype(int).to_dict() == made["packets"]
+    assert images["exposure"].to_dict() == {k: f"exposure-{k[0]}" for k in made["differences"]}
     one = completeness.load(w.conn, run, {2})
-    assert set(one["sources"]["expid"]) == set(one["packets"]["expid"]) == {2}
+    assert set(one["sources"]["expid"]) == set(one["alerts"]["expid"]) == {2}
 
 
 def _alerts(conn, job: int) -> list[tuple]:

@@ -8,8 +8,10 @@ the pointing read from the stem its intake job took the file from (the
 (``Roman_TDS_index_<filter>_<pointing>_<sca>.txt``: one row per object,
 one-based ``x``, ``y``, ``realized_flux`` in counts, ``mag``) and the
 published L2 files' headers and truth tables, and writes nothing but its
-own tables. The match, the joins to sources and packets and the per-bin
-table are ``completeness.py``'s (``match``, ``join``, ``bins``, ``history``).
+own tables. The run's sources and packets are read as ``completeness.py`` reads
+them, and the match is ``rapidpipe.science.injection.score``'s. ``history`` counts, for
+each packet of an alerted transient after its first, the earlier alerted epochs its
+``prvDiaSources`` hold.
 
 The injected set of an epoch is its index's transient rows with realised
 counts above zero inside the frame; its AB magnitude is ``mag`` + 2.5
@@ -60,11 +62,14 @@ import math
 import sys
 import tempfile
 import time
+from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
+
+from rapidpipe.science.injection import score
 
 _SPEC = importlib.util.spec_from_file_location("completeness", Path(__file__).resolve().parent / "completeness.py")
 completeness = importlib.util.module_from_spec(_SPEC)
@@ -77,7 +82,118 @@ NPIX = 4088
 INDEX = ("openuniverse2024/roman/full/RomanTDS/truth/{filter}/{pointing}/"
          "Roman_TDS_index_{filter}_{pointing}_{sca}.txt")
 INDEX_BUCKET = "nasa-irsa-simulations"
+#: The bright-footprint bit of a source's ``flags``.
+BRIGHT_FOOTPRINT = 16384
 CLASSES = ("transient", "bright", "galaxy", "star", "other")
+
+
+def join(matched: pd.DataFrame, sources: pd.DataFrame, packets: pd.DataFrame) -> pd.DataFrame:
+    """Left joins: a truth row's detection, then its packet; ``detected``, ``alerted``, ``sent``,
+    ``flux_ratio``, ``flags``, ``rb``."""
+    src = sources.rename(columns={"ra": "src_ra", "dec": "src_dec"})[
+        ["job", "sid", "fluxfit", "flags", "rb", "in_field", "src_ra", "src_dec"]]
+    pk = packets.rename(columns={"job": "packet_job", "source_job": "job"})[
+        ["job", "sid", "packet_job", "object_job", "aid", "sent", "trigger_mjd"]]
+    out = matched.merge(src, on=["job", "sid"], how="left").merge(pk, on=["job", "sid"], how="left")
+    out["detected"] = out["job"].notna()
+    out["in_field"] = out["in_field"].fillna(False).astype(bool) & out["detected"]
+    out["alerted"] = out["packet_job"].notna()
+    out["sent"] = out["sent"].fillna(False).astype(bool) & out["alerted"]
+    out["flux_ratio"] = out["fluxfit"] / out["dnps"]
+    return out
+
+
+def bins(rows: pd.DataFrame, by: list[str] | None = None, mag: str = "mag_ab") -> pd.DataFrame:
+    """Per bin of ``mag`` (and ``by``): injected, detected, alerted, sent, the fractions, the median
+    offset and flux ratio of the detections."""
+    rows = rows.assign(mag_bin=np.floor(rows[mag] / score.BIN) * score.BIN)
+    keys = (by or []) + ["mag_bin"]
+    g = rows.groupby(keys)
+    table = pd.DataFrame({
+        "injected": g.size(), "detected": g["detected"].sum(), "alerted": g["alerted"].sum(),
+        "sent": g["sent"].sum(), "in_field": g["in_field"].sum(),
+        "median_offset_arcsec": g["offset_arcsec"].median(),
+        "median_flux_ratio": g["flux_ratio"].median()}).reset_index()
+    for c in ("detected", "alerted", "sent"):
+        table[f"f_{c}"] = table[c] / table["injected"]
+    table["f_alerted_in_field"] = g.apply(lambda t: t.loc[t["in_field"], "alerted"].mean(),
+                                          include_groups=False).to_numpy()
+    return table
+
+
+def history(rows: pd.DataFrame, records: dict, read_sets: dict) -> pd.DataFrame:
+    """One row per alerted injected source's later packet: ``expected``, ``present``, ``missing``,
+    ``late`` earlier alerted epochs, and ``undetected`` earlier injected epochs.
+
+    ``records`` maps ``(packet_job, sid)`` to the set of ``prvDiaSources`` (source job, sid) pairs,
+    their ``diaSourceId`` decoded; ``read_sets``
+    maps a packet job to the source-set jobs it recorded reading.
+    """
+    out = []
+    for src_id, g in rows.groupby("src_id"):
+        g = g.sort_values("mjd")
+        alerted = g[g["alerted"]]
+        for i, (_, r) in enumerate(alerted.iterrows()):
+            if i == 0:
+                continue
+            earlier = alerted.iloc[:i]
+            prv = records.get((int(r["packet_job"]), int(r["sid"])), set())
+            read = read_sets.get(int(r["packet_job"]), set())
+            present = sum((int(e["job"]), int(e["sid"])) in prv for _, e in earlier.iterrows())
+            absent = [e for _, e in earlier.iterrows() if (int(e["job"]), int(e["sid"])) not in prv]
+            missing = sum(int(e["job"]) in read for e in absent)
+            out.append({"src_id": src_id, "packet_job": int(r["packet_job"]), "sid": int(r["sid"]),
+                        "expid": int(r["expid"]), "expected": len(earlier), "present": present,
+                        "missing": missing, "late": len(absent) - missing,
+                        "undetected": int((~g["detected"] & (g["mjd"] < r["mjd"])).sum()),
+                        "objects": int(alerted.iloc[: i + 1]["aid"].nunique())})
+    return pd.DataFrame(out, columns=["src_id", "packet_job", "sid", "expid", "expected", "present",
+                                      "missing", "late", "undetected", "objects"])
+
+
+def _records(conn_rows: list[dict]) -> dict:
+    """``prvDiaSources`` (source job, sid) pairs per (packet job, sid), decoded from the packet files by
+    their locators."""
+    import fastavro
+
+    from rapidpipe.foundation.prefix import discard, get
+    from rapidpipe.science.alerts.param_registry import dia_source_pair
+
+    by_file = defaultdict(list)
+    for r in conn_rows:
+        by_file[r["filename"]].append(r)
+
+    def decode(item):
+        filename, rows = item
+        path = get(filename)
+        data = path.read_bytes()
+        discard(path)
+        header_end = next(fastavro.block_reader(io.BytesIO(data))).offset
+        got = {}
+        for r in rows:
+            chunk = data[:header_end] + data[r["byte_offset"]:r["byte_offset"] + r["byte_length"]]
+            (rec,) = list(fastavro.reader(io.BytesIO(chunk)))
+            got[(r["job"], r["sid"])] = {dia_source_pair(p["diaSourceId"]) for p in rec["prvDiaSources"] or []}
+        return got
+
+    out = {}
+    with ThreadPoolExecutor(8) as pool:
+        for got in pool.map(decode, by_file.items()):
+            out.update(got)
+    return out
+
+
+def sets_read(q, jobs) -> dict[int, set[int]]:
+    """The source sets each of the packet jobs ``jobs`` recorded reading, from its attempt's manifest."""
+    from rapidpipe.foundation.published import reads
+
+    rows = q("SELECT id, manifest ->> 'prefix' AS prefix FROM jobs WHERE id = ANY(%s)",
+             (sorted({int(j) for j in jobs}),))
+    client = completeness._client(r["prefix"] for r in rows)
+    with ThreadPoolExecutor(completeness.FILE_READS) as pool:
+        listed = pool.map(lambda r: {e["source_job"] for e in reads(r["prefix"], client)
+                                     if e["product"] == "sources"}, rows)
+        return {r["id"]: s for r, s in zip(rows, listed)}
 
 
 def pointing(stem: str) -> int:
@@ -135,7 +251,7 @@ def classify(packets: pd.DataFrame, index_rows: pd.DataFrame, radius_arcsec: flo
                 if kind == "transient":
                     mask = mask & (t["realized_flux"] > 0).to_numpy()
                 found[kind] = (near & mask[None, :]).any(axis=1)
-        bright = ((p["flags"].astype("int64") & completeness.BRIGHT_FOOTPRINT) != 0).to_numpy()
+        bright = ((p["flags"].astype("int64") & BRIGHT_FOOTPRINT) != 0).to_numpy()
         label = np.full(len(p), "other", dtype=object)
         for kind, hit in (("star", found.get("star")), ("galaxy", found.get("galaxy")),
                           ("bright", bright), ("transient", found.get("transient"))):
@@ -146,7 +262,7 @@ def classify(packets: pd.DataFrame, index_rows: pd.DataFrame, radius_arcsec: flo
 
 
 def purity_bins(p: pd.DataFrame) -> pd.DataFrame:
-    p = p.assign(mag_bin=np.floor(p["mag"] / completeness.BIN) * completeness.BIN)
+    p = p.assign(mag_bin=np.floor(p["mag"] / score.BIN) * score.BIN)
     t = p.pivot_table(index="mag_bin", columns="class", values="sid", aggfunc="count", fill_value=0)
     for c in CLASSES:
         if c not in t:
@@ -201,7 +317,7 @@ def main(argv: list[str] | None = None) -> int:
         metrics = pd.DataFrame(q(
             "SELECT expid, sca, metric, value FROM job_metrics WHERE run = %s AND stage = 'difference'"
             " AND state = 'published' AND metric IN ('n_candidates', 'container_seconds')", (a.run,)))
-        read_sets = completeness.sets_read(q, packets["job"])
+        read_sets = sets_read(q, packets["job"])
 
     client = storage.s3_client(unsigned=True)
 
@@ -239,11 +355,11 @@ def main(argv: list[str] | None = None) -> int:
                        in zip(images, epochs)], ignore_index=True)
     truth["src_id"] = truth["object_id"]
     truth["group"] = groups(truth, starts, in_reference, reference_end)
-    rows = completeness.join(completeness.match(truth, sources, radius), sources, packets)
+    rows = join(score.match(truth.assign(ra=truth["ra_c"], dec=truth["dec_c"]), sources, radius), sources, packets)
     evaluated = rows[rows["group"] == "evaluated"]
-    table = completeness.bins(evaluated)
-    per_group = completeness.bins(rows, ["group"])
-    per_sca = completeness.bins(evaluated, ["sca"])
+    table = bins(evaluated)
+    per_group = bins(rows, ["group"])
+    per_sca = bins(evaluated, ["sca"])
 
     packets = packets.merge(sources[["job", "sid", "ra", "dec", "fluxfit", "flags"]]
                             .rename(columns={"job": "source_job"}), on=["source_job", "sid"], how="left")
@@ -272,7 +388,7 @@ def main(argv: list[str] | None = None) -> int:
         keys = {(int(j), int(s)) for j, s in zip(evaluated.loc[evaluated["detected"], "job"],
                                                  evaluated.loc[evaluated["detected"], "sid"])}
         want = packets[[(int(j), int(s)) in keys for j, s in zip(packets["source_job"], packets["sid"])]]
-        hist = completeness.history(evaluated, completeness._records(want.to_dict("records")), read_sets)
+        hist = history(evaluated, _records(want.to_dict("records")), read_sets)
 
     rows.to_parquet(out_dir / "truth.parquet")
     table.to_parquet(out_dir / "bins.parquet")
