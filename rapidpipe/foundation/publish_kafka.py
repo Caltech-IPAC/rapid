@@ -146,7 +146,7 @@ in :data:`ACK_TIMEOUT_S` stops a ``publish`` pass there; either way
 those sets again.
 
 Settings: the ``[kafka]`` table of a settings file (``--settings``, by
-default the shipped ``rapidpipe/settings/foundation-thin.toml``; the run's
+default the shipped ``rapidpipe/settings/base.toml``; the run's
 own body for a packet job) names the SSM parameters that hold the
 bootstrap servers, the topic and the maximum request size, never their
 values, and ``send``, false for a run none of whose sets is ever sent. The cluster's auth is IAM (``SASL_SSL``/``OAUTHBEARER`` with

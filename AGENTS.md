@@ -98,7 +98,7 @@ is a design question for `foundation.md`, not a test to relax.
 | `launch/` | `__init__.py`: `submit` (a recorded job to AWS Batch as `job run --job <id>`). No retry and no attempt bookkeeping. |
 | `cli/` | The `rapidpipe` command-line tool: `main.py` holds the foundation verbs (`run create`, `run show`, `run diff`, `run stop`, `run cleanup`, `run account`, `job show`, `job local`, `job run`, `job submit`, `job wait`, `official change`, `official undo`, `publish`, `loop`, `reprocess`, `exposure id`, `dataset create`, `dataset list`); `vpo.py` holds the `vpo` verbs, the duties of regular operations (`rapidpipe.vpo`); `rapidpipe <verb> --help` is the reference for each, and README.md's The command line lists them. |
 | `exitcodes.py` | A bare top-level module, not a subpackage: `ExitCode`, the one exit-code vocabulary, and `ArgumentParser` (parse failures exit 64). Stdlib-only, so every subpackage, `science` included, may import it. |
-| `settings/` | `foundation-thin.toml`, a foundation run's base settings body (`run create`'s default `--settings`), one table per stage (the reference stage's as subtables, one per `dev` ini section); `datasets/<dataset>.toml`, one overlay per dataset holding only the keys that differ, each with its measurement (`run create --overlay`, `rapidpipe.foundation.layers`); `vpo-arrivals.toml` and `vpo-products.toml`, what the duties run with in every environment, and `vpo/<name>.toml`, one environment's own selections, rules and first label (`rapidpipe.vpo.settings`). |
+| `settings/` | `base.toml`, a foundation run's base settings body (`run create`'s default `--settings`), one table per stage (the reference stage's as subtables, one per `dev` ini section); `datasets/<dataset>.toml`, one overlay per dataset holding only the keys that differ, each with its measurement (`run create --overlay`, `rapidpipe.foundation.layers`); `vpo-arrivals.toml` and `vpo-products.toml`, what the duties run with in every environment, and `vpo/<name>.toml`, one environment's own selections, rules and first label (`rapidpipe.vpo.settings`). |
 
 ## The schema
 
@@ -124,8 +124,8 @@ a `tests/db` test, not only a mocked `tests/unit` one.
 | Suite | Workflow | Runs against |
 |---|---|---|
 | `tests/unit` | `unit-tests.yml` | No database; `rapidpipe.db`/`rapidpipe.foundation` import `psycopg2` but tests never connect. Run locally: `python -m pytest tests/unit -q` in any interpreter that has `pip install -r requirements.txt pytest`; requirements.txt is the one dependency authority (pyproject.toml reads it, the CI workflows install from it). No per-checkout venv is needed or assumed. |
-| `tests/db` | `foundation.yml` | Real PostgreSQL 18 + Q3C service container, `schema.sql` applied first: the schema, the publisher, change groups and the procedure proof (`tests/db/proof/`). Fails, never skips, when `PGHOST` is unset; any throwaway PostgreSQL 18 serves locally. |
-| `tests/cli` | `foundation.yml` | The verbs against the same database: argv in, exit code/stdout/stderr/database state out. |
+| `tests/db` | `database-tests.yml` | Real PostgreSQL 18 + Q3C service container, `schema.sql` applied first: the schema, the publisher, change groups and the procedure proof (`tests/db/proof/`). Fails, never skips, when `PGHOST` is unset; any throwaway PostgreSQL 18 serves locally. |
+| `tests/cli` | `database-tests.yml` | The verbs against the same database: argv in, exit code/stdout/stderr/database state out. |
 | n/a | `container.yml` | Builds `containers/rapid-pipeline` against a public stand-in base image and smoke-tests `--version`, `--help`, the imports of the kept helpers outside `rapidpipe/` and the presence of the `/code` script and config files. Proves the build recipe only, not the production science environment, and is the one build that skips the consumer gate. |
 | n/a | `public-safety.yml` | `scripts/check-public-safety.sh`, see above. |
 
@@ -141,7 +141,7 @@ The stages' fake external tools are `tests/support/fakedifftools.py` and
 ## Settings and secrets
 
 A run's settings body is resolved once, at `run create`, from
-`rapidpipe/settings/foundation-thin.toml`, the dataset's overlay and the
+`rapidpipe/settings/base.toml`, the dataset's overlay and the
 `--set`s (`rapidpipe.foundation.layers`); a key the base lacks is refused.
 Algorithm parameters (including random
 seeds) belong in settings; deployment locations and credentials never do.

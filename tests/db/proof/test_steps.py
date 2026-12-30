@@ -5,7 +5,7 @@ back from the database through the official views and the ``packets``
 table. Steps 1, 2 and 13 are the amendment of 2026-10-24's: association
 in the difference job over an append-only per-field catalog, two epochs of
 one field in flight at once. Steps 3, 5, 7 and 9 need the real stages and
-are milestone 3. Run by foundation.yml against database/schema.sql.
+are milestone 3. Run by database-tests.yml against database/schema.sql.
 """
 
 from __future__ import annotations

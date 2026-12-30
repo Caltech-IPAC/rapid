@@ -455,6 +455,26 @@ def test_run_show_toml_writes_a_base_that_run_create_stores_as_the_same_body_and
     assert code == ExitCode.USAGE and not (tmp_path / "none.toml").exists()
 
 
+def test_a_run_whose_layers_record_names_files_no_longer_shipped_is_shown_and_compared(capsys, conn):
+    """The names in ``runs.layers`` are a record: no verb opens a layer by one."""
+    from rapidpipe.cli.main import _SHIPPED_SETTINGS
+    from rapidpipe.foundation import create_run
+    from rapidpipe.foundation.layers import resolve
+
+    recipe = _SHIPPED_SETTINGS.parent / "recipes" / "flight.toml"
+    body, record = resolve(_SHIPPED_SETTINGS, recipe)
+    for layer, name in zip(record["layers"], ("foundation-thin.toml", "rally-kepler.toml"), strict=True):
+        assert not list(_SHIPPED_SETTINGS.parent.rglob(name))
+        layer["name"] = name
+    run = str(create_run(conn, "tester", "made before the files were renamed", "abc123", body, SURVEY, DATASET,
+                         layers=record))
+    code, out, err = _run(capsys, "run", "show", run)
+    shown = json.loads(out)
+    assert (code, err) == (ExitCode.SUCCESS, "") and (shown["settings"], shown["layers"]) == (body, record)
+    assert _run(capsys, "run", "diff", run, "--overlay", str(recipe)) == (ExitCode.SUCCESS, "", "")
+    assert _run(capsys, "run", "diff", run, run) == (ExitCode.SUCCESS, "", "")
+
+
 def _never_batch():
     raise AssertionError("Batch was asked")
 

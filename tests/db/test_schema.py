@@ -1,6 +1,6 @@
 """The foundation schema, database/schema.sql (foundation plan v5, Part 1).
 
-Run by .github/workflows/foundation.yml against a database the schema was
+Run by .github/workflows/database-tests.yml against a database the schema was
 applied to; db-migrations.yml ignores this module, so the migration stream
 and the foundation schema never collect each other's tests.
 """

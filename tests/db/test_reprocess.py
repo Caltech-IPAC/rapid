@@ -12,7 +12,7 @@ chain with nothing after it recorded; a file with no official row is
 run records nothing. :func:`~rapidpipe.foundation.reprocess.reprocess_selection`
 reprocesses every file its selection admits, each key's bindings moving once
 to the file's new jobs. The stages stand in through ``execute``, which writes
-each stage's minimal rows and publishes them. Run by foundation.yml against
+each stage's minimal rows and publishes them. Run by database-tests.yml against
 database/schema.sql.
 """
 

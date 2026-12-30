@@ -66,7 +66,7 @@ from tests.support.fakedifftools import cdf_dir
 from tests.support.fakereftools import FRAMES, RTID, write_frames
 
 REPO = Path(__file__).resolve().parents[2]
-THIN = tomllib.loads((REPO / "rapidpipe/settings/foundation-thin.toml").read_text())
+THIN = tomllib.loads((REPO / "rapidpipe/settings/base.toml").read_text())
 RFID = 4242
 FID, SCA = 8, 1   # W146; the synthetic frames' SCA_NUM
 
@@ -745,7 +745,7 @@ def test_psfs_expects_other_than_the_measured_sets_18_keys_are_rejected_65(tmp_p
 
 
 def test_the_flight_overlays_reference_table_turns_the_catalog_on_with_sharphi_1_8():
-    flight, _ = resolve(REPO / "rapidpipe/settings/foundation-thin.toml",
+    flight, _ = resolve(REPO / "rapidpipe/settings/base.toml",
                         REPO / "rapidpipe/settings/datasets/flight.toml")
     assert reference.check_settings(flight["reference"]).psfcat is True
     assert flight["reference"]["psfcat"]["sharphi"] == "1.8" and THIN["reference"]["psfcat"]["sharphi"] == "1.0"

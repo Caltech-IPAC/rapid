@@ -10,7 +10,7 @@ run's, and an input version the earlier run never recorded is ``new``. Under
 a run that is not live, its jobs published unbound are counted ``unbound`` and
 need no attention. The comparison reads the dataset's five most recent earlier
 runs with a published job and names them; a sixth-oldest is not read. Run by
-foundation.yml against database/schema.sql.
+database-tests.yml against database/schema.sql.
 """
 
 from __future__ import annotations

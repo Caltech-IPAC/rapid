@@ -3,7 +3,7 @@
 
 [first_label]
 label = "v1"
-why = "production's first label: the science set and the live arrivals, at rally-kepler's settings with L2's jump flag masked"
+why = "production's first label: the science set and the live arrivals, at the flight recipe's settings with L2's jump flag masked"
 dataset = "v1"
 # Flight data of every program, as database/schema.sql and settings/datasets/flight.toml name it: the label
 # holds two programs, so no one field's name (Kepler, CAR198) fits.

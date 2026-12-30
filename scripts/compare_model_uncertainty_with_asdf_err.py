@@ -50,7 +50,7 @@ meta.cal_step.flux is COMPLETE is refused unless ``--allow-flux-complete``
 says its data are DN/s regardless.
 
 The settings are resolved as ``rapidpipe run create`` resolves them: the
-shipped ``foundation-thin.toml`` (or ``--settings``), an optional dataset
+shipped ``base.toml`` (or ``--settings``), an optional dataset
 overlay (``--overlay``, e.g. ``rapidpipe/settings/datasets/flight.toml``) and
 ``--set TABLE.key=value`` overrides.  The conversion uses ``[intake]``
 sip_degree, sip_max_pix_error, nominal_zptmag, dq_mask_bits, jump_grow and gw_ghost;
@@ -82,7 +82,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-SHIPPED_SETTINGS = REPO_ROOT / "rapidpipe" / "settings" / "foundation-thin.toml"
+SHIPPED_SETTINGS = REPO_ROOT / "rapidpipe" / "settings" / "base.toml"
 N_SIGMA = 3.0          # Clipping of the science-image statistics, as in the difference stage
 HDU_INDEX = 1          # SCI HDU of the converted FITS file
 
@@ -406,7 +406,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("asdf_file", help="Roman L2 _cal.asdf file (DN/s)")
     parser.add_argument("--settings", default=str(SHIPPED_SETTINGS),
-                        help="base settings body (default: the shipped foundation-thin.toml)")
+                        help="base settings body (default: the shipped base.toml)")
     parser.add_argument("--overlay", default=None, help="dataset overlay, e.g. datasets/flight.toml")
     parser.add_argument("--set", dest="sets", action="append", default=[], metavar="TABLE.key=value",
                         help="settings override, as rapidpipe run create --set; repeatable")

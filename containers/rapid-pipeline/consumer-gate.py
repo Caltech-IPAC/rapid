@@ -158,7 +158,7 @@ def shipped_settings() -> dict:
     import rapidpipe
     from rapidpipe.foundation import layers
 
-    return layers.resolve(Path(rapidpipe.__file__).parent / "settings" / "foundation-thin.toml")[0]
+    return layers.resolve(Path(rapidpipe.__file__).parent / "settings" / "base.toml")[0]
 
 
 def fetch(inputs: Path) -> int:

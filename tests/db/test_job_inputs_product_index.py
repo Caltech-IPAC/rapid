@@ -3,7 +3,7 @@
 Contract: on ``job_inputs`` as it stood before, with
 ``job_inputs_job_idx (job, kind)`` and without ``job_inputs_job_product_idx``,
 the file leaves the table with exactly ``schema.sql``'s indexes, each with
-its definition: the new index made and the old one dropped. Run by foundation.yml
+its definition: the new index made and the old one dropped. Run by database-tests.yml
 against database/schema.sql, the earlier state made from it inside the
 test's transaction, which is rolled back.
 """

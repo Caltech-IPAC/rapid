@@ -1304,7 +1304,7 @@ class Pipeline:
         from rapidpipe.foundation import bookkeeping, layers, official
         from rapidpipe.vpo import fetch
         check_place(settings["label"], settings.get("store"))
-        base = SETTINGS.parent / "foundation-thin.toml"
+        base = SETTINGS.parent / "base.toml"
         source = fetch._parent(self.store.root).rstrip("/") + "/l2/"
         sets = [*settings.get("sets", []), f'intake.source_root="{source}"']
         body, record = layers.resolve(base, SETTINGS.parent / "recipes" / f"{settings['recipe']}.toml", sets)
@@ -1546,7 +1546,7 @@ def _cut(counts: list[int], room: int) -> list[int]:
 
 def _base() -> dict:
     """The settings base this code ships."""
-    return tomllib.loads((SETTINGS.parent / "foundation-thin.toml").read_text())
+    return tomllib.loads((SETTINGS.parent / "base.toml").read_text())
 
 
 def _differences(before: dict, after: dict) -> list[str]:

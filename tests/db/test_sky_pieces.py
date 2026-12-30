@@ -7,7 +7,7 @@ memberships and forced photometry are in its piece; a job's row names the
 cells its rows are in; each statement a stage sends opens only the pieces of
 the cells it names; jobs that publish at once found each object once; the
 publisher's reconcile read and the packet stage's reads return what the plain
-conditions on the whole tables return. Run by foundation.yml against
+conditions on the whole tables return. Run by database-tests.yml against
 database/schema.sql.
 """
 

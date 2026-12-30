@@ -3,7 +3,7 @@
 # `<SOC stem>_cal_lite.fits.gz` (the 2026-08-07 fake-source set), the
 # files Russ Laher's 10/20 and 10/21/2026 runs read; given at `rapidpipe run
 # create --overlay`. It holds only the keys whose value differs from the
-# shipped defaults (foundation-thin.toml, dev's values) for this dataset,
+# shipped defaults (base.toml, dev's values) for this dataset,
 # each with the measurement that earned it; a key the base does not have is
 # refused (rapidpipe.foundation.layers). `intake.source_root` (the copy's
 # prefix) and `reference.selection.before_mjd` come by `--set` at `run

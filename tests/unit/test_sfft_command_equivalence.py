@@ -143,7 +143,7 @@ def test_the_isofactor_is_passed_only_with_the_isoarea():
 
 
 def _shipped_command(overlay):
-    sfft = resolve(SETTINGS / "foundation-thin.toml", overlay)[0]["difference"]["sfft"]
+    sfft = resolve(SETTINGS / "base.toml", overlay)[0]["difference"]["sfft"]
     return build_sfft_command_args(
         PY, CODE, SCI, REF, SCICAT, REFCAT, SCIPSF, REFPSF, SCISEGM, REFSEGM, OPENUNIVERSE,
         bool(sfft["crossconv_flag"]), sfft["sfft_bsmask_value"], sfft["sfft_bsmask_radius"],

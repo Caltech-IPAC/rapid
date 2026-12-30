@@ -9,7 +9,7 @@ row for one ``(dataset, name)`` is refused by the table; one identity
 serves every dataset, so the same name in two datasets gets two ids; an id
 stored before the table existed, which the dated file records as it stands,
 may repeat across datasets and never within one; resolving a name the table
-already holds consumes no id. Run by foundation.yml
+already holds consumes no id. Run by database-tests.yml
 against database/schema.sql.
 """
 

@@ -1,7 +1,7 @@
 # The overlay for OpenUniverse 2024's Roman time-domain survey (roman_imsim
 # `simple_model` ASDF files, one per filter, pointing and SCA), given at
 # `rapidpipe run create --overlay`. It holds only the keys whose value
-# differs from the shipped defaults (foundation-thin.toml, dev's values) for
+# differs from the shipped defaults (base.toml, dev's values) for
 # this dataset, each with the measurement that earned it (runbook part 11
 # step 2). `intake.source_root` (the `simple_model/`
 # prefix) comes by `--set` at `run create`.

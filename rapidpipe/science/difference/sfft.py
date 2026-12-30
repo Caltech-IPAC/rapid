@@ -18,7 +18,7 @@ into the main conda environment the stage itself runs under (see
 activation step, using the stage's own interpreter --- the same
 convention ``[paths] python`` uses for ZOGY. `dev`'s values remain
 selectable, e.g. for a venv-based image; see ``[sfft]`` in
-``rapidpipe/settings/foundation-thin.toml`` (``[difference.*]``).
+``rapidpipe/settings/base.toml`` (``[difference.*]``).
 """
 
 from __future__ import annotations

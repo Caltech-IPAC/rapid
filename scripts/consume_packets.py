@@ -40,7 +40,7 @@ Usage::
 
 with the database named as for every rapidpipe command and the topic as
 ``rapidpipe publish`` names it (the ``[kafka]`` table of ``--settings``,
-by default the shipped ``foundation-thin.toml``).
+by default the shipped ``base.toml``).
 """
 
 from __future__ import annotations
@@ -65,7 +65,7 @@ from rapidpipe.science.alerts.assemble import load_schema
 #: Index files read at once.
 INDEX_READS = 16
 
-SHIPPED = Path(__file__).resolve().parents[1] / "rapidpipe" / "settings" / "foundation-thin.toml"
+SHIPPED = Path(__file__).resolve().parents[1] / "rapidpipe" / "settings" / "base.toml"
 
 
 def stamped_sets(conn, run: int) -> list[dict]:

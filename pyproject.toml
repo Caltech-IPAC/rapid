@@ -35,7 +35,7 @@ rapidpipe = "rapidpipe.cli.main:main"
 packages.find = {include = ["rapidpipe*", "rapid_alert_packet*", "modules*", "database*"]}
 
 [tool.setuptools.package-data]
-# rapidpipe/settings/ holds non-Python settings data (foundation-thin.toml,
+# rapidpipe/settings/ holds non-Python settings data (base.toml,
 # the dataset overlays under datasets/ and the recipes under recipes/), not
 # an importable subpackage, so it needs an explicit package-data entry
 # rather than being picked up by packages.find above.

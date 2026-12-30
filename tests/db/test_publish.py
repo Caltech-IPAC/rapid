@@ -1,6 +1,6 @@
 """The publisher (foundation plan v5, Part 1 statement 6; the amendment of 2026-10-24).
 
-Run by foundation.yml against database/schema.sql; db-migrations.yml ignores it.
+Run by database-tests.yml against database/schema.sql; db-migrations.yml ignores it.
 """
 
 from __future__ import annotations

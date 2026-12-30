@@ -61,7 +61,7 @@ the flag image is not uploaded.
 
 Scope: ``{"expid", "sca", "fid"}``, the epoch's key without the dataset
 (the run's). Settings: the run's ``[difference]`` table, whose subtables
-are `dev`'s ini sections (``rapidpipe/settings/foundation-thin.toml``).
+are `dev`'s ini sections (``rapidpipe/settings/base.toml``).
 
 Inputs, every one an ``input`` row, read in one short transaction and
 fetched with :func:`rapidpipe.foundation.prefix.get`:
