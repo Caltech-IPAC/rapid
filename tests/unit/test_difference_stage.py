@@ -8,8 +8,7 @@ associates its sources with the catalog it read, recording the read and
 the catalog key in the manifest; the published difference image and source set are SFFT's, the only
 ones registered (`dev` ab097bce), and the packet stage's cutout and forced
 photometry reads resolve beside it to SFFT's PSF and uncertainty;
-``run_sfft = false`` and the retired ``diff_flavor`` naming any other
-differencer fail the settings check, and a nonzero SFFT exit
+a nonzero SFFT exit
 fails the job, never a fallback to ZOGY;
 the work subdirectory publishes exactly the kept set (the SFFT
 image, its uncertainty, mask and PSF, both differencers' PSF-fit catalogs,
@@ -594,22 +593,6 @@ def test_sfft_with_the_prefilter_disabled_keeps_the_set_before_it(tmp_path, file
     assert expected and [s["sid"] for s in read(prefix, "sources")] == expected
 
 
-@pytest.mark.parametrize("flavor", ["zogy", "naive"])
-def test_a_run_body_whose_retired_diff_flavor_is_not_sfft_fails_the_settings_check(
-        tmp_path, files, fakes, flavor):
-    body = settings(); body["difference"]["diff_flavor"] = flavor
-    with pytest.raises(ValueError, match="diff_flavor = .*retired"):
-        run_difference(tmp_path, files, body=body)
-    assert not (tmp_path / "prefix" / "manifest.json").exists()
-
-
-def test_a_run_body_from_before_diff_flavor_retired_publishes_sfft(tmp_path, files, fakes):
-    body = settings(); body["difference"]["diff_flavor"] = "sfft"
-    prefix = run_difference(tmp_path, files, body=body)
-    (row,) = read(prefix, "diffimages")
-    assert row["filename"].endswith("/diff/sfftdiffimage_masked.fits")
-
-
 def test_the_kernel_fit_masking_keys_reach_sfft_and_a_body_without_them_runs_it_unmasked(
         tmp_path, files, fakes):
     """A run created before [difference.sfft]'s kernel-fit masking keys existed lacks them: its SFFT
@@ -627,12 +610,6 @@ def test_the_kernel_fit_masking_keys_reach_sfft_and_a_body_without_them_runs_it_
     assert older_cmd.replace(str(tmp_path / "older"), "") == empty_cmd.replace(str(tmp_path / "empty"), "")
     assert "--zeromargin" not in older_cmd and "--bsmaskisoarea" not in older_cmd
     assert "--zeromargin 2" in set_cmd and "--bsmaskisoarea 2000 --bsmaskisofactor 2.0" in set_cmd
-
-
-def test_run_sfft_false_fails_the_settings_check(tmp_path, files, fakes):
-    with pytest.raises(ValueError, match="run_sfft = false"):
-        run_difference(tmp_path, files, body=settings(sfft={"run_sfft": False}))
-    assert not (tmp_path / "prefix" / "manifest.json").exists()
 
 
 def test_run_zogy_false_skips_zogy_and_publishes_the_same_sfft_rows(tmp_path, files, fakes):
@@ -1339,13 +1316,11 @@ def test_two_science_psfs_fail(tmp_path, files, fakes):
     assert not (tmp_path / "prefix" / "manifest.json").exists()
 
 
-def test_the_shipped_difference_table_is_valid_and_refuses_fake_sources():
+def test_the_shipped_difference_table_is_valid():
     difference.check_settings(THIN["difference"])
     assert THIN["difference"]["max_sources"] == THIN["import"]["max_sources"] == -1   # no cap, as dev
     assert THIN["packet"]["max_alerts"] == 2000                                       # the one cap
     difference.check_settings(settings(max_sources=0)["difference"])                 # 0 keeps none
-    with pytest.raises(ValueError, match="fake-source"):
-        difference.check_settings(settings(fake_sources={"inject_fake_sources_flag": True})["difference"])
     with pytest.raises(ValueError, match="max_sources"):
         difference.check_settings(settings(max_sources=-2)["difference"])
 

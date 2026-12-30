@@ -24,14 +24,13 @@ from rapidpipe import foundation
 # The vocabulary
 # ======================================================================
 
-def test_the_eight_values():
+def test_the_seven_values():
     assert {m.name: int(m) for m in ExitCode} == {
         "SUCCESS": 0,
         "FAILURE": 1,
         "INCOMPLETE": 2,
         "USAGE": 64,
         "INPUT_REJECTED": 65,
-        "NOT_IMPLEMENTED": 69,
         "STAGE_ERROR": 70,
         "TRANSIENT_FAILURE": 75,
     }
