@@ -1,13 +1,14 @@
 # RAPID single pipeline env: the interpreter layer. conda-forge supplies
 # python and pip and nothing else (Ben, 2026-11-07 08:41 UTC, STASIS's shape);
-# every other package is a pip requirement in requirements.in, locked into
-# requirements-pip-rapid.txt against the tracked STASIS delivery's pins.
-# rpms/relock-python.sh solves this file into conda-linux-64-rapid.lock.
+# every other package is a pip requirement in requirements.txt or
+# fleet-extras.txt, locked into requirements-pip-rapid.txt against the tracked
+# STASIS delivery's pins. scripts/relock.py solves this file into
+# conda-linux-64-rapid.lock.
 #
 # python is pinned to its minor, 3.14: the newest bugfix-phase minor the
 # tracked delivery ships with wheels behind it (Ben, 2026-11-07 21:12 UTC; a
 # per-env choice, not fleet policy). The minor picks the delivery's
-# latest-py<minor> yaml, and rpms/smoke-test.sh's `Python 3.14.` check
+# latest-py<minor> yaml, and rapid_systems' rpms/smoke-test.sh's `Python 3.14.` check
 # moves with it. The patch and pip float: each relock takes conda-forge's
 # newest (Ben, 2026-11-07 19:06 UTC, given the current vulnerabilities).
 name: rapid

@@ -1,0 +1,106 @@
+# Solves the Python lock again (scripts/relock.py) and proposes a changed one
+# as a pull request, merged only once both test suites pass on it. rapid_systems
+# then builds the fleet's Python RPM from it, taking only a commit of main both
+# suites passed on (python-lock/README.md).
+#
+# Weekly, Tuesday 22:00 UTC, ahead of rapid_systems' own weekly run (Wednesday
+# 04:00 UTC); and by hand, with a branch whose requirements changed as base_ref:
+# the pull request then targets that branch and is left for its author to merge.
+#
+# The workflow's own token does everything. GitHub starts no push or
+# pull_request run for what that token does, but does start a dispatched one,
+# so both suites are dispatched: on the candidate's branch, and on main after
+# the merge.
+#
+# actions/checkout is pinned by SHA, as in this repository's other workflows.
+name: relock-python
+
+on:
+  schedule:
+    - cron: '0 22 * * TUE'
+  workflow_dispatch:
+    inputs:
+      base_ref:
+        description: "Branch to relock, and to propose the new lock to"
+        default: main
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: relock-python
+  cancel-in-progress: false
+
+jobs:
+  relock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write        # push the candidate, merge it
+      pull-requests: write
+      actions: write         # dispatch the suites
+      checks: read           # gh run watch
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BASE_REF: ${{ inputs.base_ref || 'main' }}
+      BRANCH: automation/relock-python-${{ github.run_id }}
+    steps:
+      - name: check out the base branch
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
+        with:
+          ref: ${{ env.BASE_REF }}
+
+      - name: relock
+        id: relock
+        run: |
+          set -euo pipefail
+          pip install --quiet uv
+          uv run --no-project --with packaging python -m scripts.relock | tee "$RUNNER_TEMP/report"
+          { echo '```'; cat "$RUNNER_TEMP/report"; echo '```'; } | tee "$RUNNER_TEMP/body.md" >> "$GITHUB_STEP_SUMMARY"
+          case "$(tail -1 "$RUNNER_TEMP/report")" in
+            "relock: changed") echo "changed=true" >> "$GITHUB_OUTPUT" ;;
+            "relock: unchanged") ;;
+            *) echo "::error::the relock reported no outcome"; exit 1 ;;
+          esac
+
+      - name: open the candidate's pull request
+        if: steps.relock.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          scripts/check-public-safety.sh
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch -c "$BRANCH"
+          git commit -a -m "python-lock: relock of $(date -u +%F)"
+          git push origin "$BRANCH"
+          gh pr create --base "$BASE_REF" --head "$BRANCH" \
+            --title "python-lock: relock of $(date -u +%F)" --body-file "$RUNNER_TEMP/body.md"
+
+      - name: run both suites on the candidate
+        if: steps.relock.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          suites="unit-tests database-tests"
+          for suite in $suites; do gh workflow run "$suite.yml" --ref "$BRANCH"; done
+          for suite in $suites; do
+            run=""
+            for _ in $(seq 30); do
+              run=$(gh run list --workflow "$suite.yml" --branch "$BRANCH" --event workflow_dispatch \
+                      --json databaseId --jq '.[0].databaseId // empty')
+              [ -n "$run" ] && break
+              sleep 10
+            done
+            [ -n "$run" ] || { echo "::error::no $suite run started on $BRANCH"; exit 1; }
+            gh run watch "$run" --exit-status --interval 15 > /dev/null \
+              || { echo "::error::$suite did not pass on the candidate: run $run"; exit 1; }
+            echo "$suite passed on the candidate: run $run" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+
+      - name: merge, and run both suites on main
+        if: steps.relock.outputs.changed == 'true' && env.BASE_REF == 'main'
+        run: |
+          set -euo pipefail
+          gh pr merge "$BRANCH" --rebase --delete-branch --match-head-commit "$(git rev-parse HEAD)"
+          gh workflow run unit-tests.yml --ref main
+          gh workflow run database-tests.yml --ref main
