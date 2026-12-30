@@ -176,7 +176,7 @@ class Duty:
 
 @pytest.fixture()
 def duty(connect, tmp_path, monkeypatch):
-    for name in ("RAPID_PARAMETER_PATH", "RAPID_DB_SECRET_ID", "RAPIDPIPE_BATCH_JOB_NAME_PREFIX"):
+    for name in ("RAPID_DB_SECRET_ID", "RAPIDPIPE_BATCH_JOB_NAME_PREFIX"):
         monkeypatch.delenv(name, raising=False)
     made = Duty(connect, tmp_path)
     try:

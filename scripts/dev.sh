@@ -42,7 +42,7 @@
 # writes products under the work folder's out/ and points a packet job's
 # Kafka send at a closed local port, so nothing reaches the team's topic; the
 # deployed target sets
-# RAPID_PARAMETER_PATH to the caller's, or /rapid/pipeline (production's tree), so the container reaches the
+# RAPID_PARAMETER_PATH to the caller's, which must be set, so the container reaches the
 # deployed database under the host's instance role (docs/runbook.md, The
 # environment), and takes RAPIDPIPE_OUTPUTS_ROOT from the
 # caller's environment. A run against the deployed database is a real run:
@@ -296,7 +296,8 @@ container_args() {  # target -> the engine's run arguments, one per line
       ;;
     deployed)
       [ -n "${RAPIDPIPE_OUTPUTS_ROOT:-}" ] || die "the deployed target: export RAPIDPIPE_OUTPUTS_ROOT (an s3:// scratch prefix) first"
-      printf '%s\n' -e RAPID_PARAMETER_PATH="${RAPID_PARAMETER_PATH:-/rapid/pipeline}" \
+      [ -n "${RAPID_PARAMETER_PATH:-}" ] || die "the deployed target: export RAPID_PARAMETER_PATH (the environment's parameter tree, /<environment>/pipeline) first"
+      printf '%s\n' -e RAPID_PARAMETER_PATH="$RAPID_PARAMETER_PATH" \
         -e RAPIDPIPE_OUTPUTS_ROOT="$RAPIDPIPE_OUTPUTS_ROOT" -e AWS_DEFAULT_REGION="$REGION"
       if [ -n "${RAPIDPIPE_EXPIRING_ROOT:-}" ]; then
         printf '%s\n' -e "RAPIDPIPE_EXPIRING_ROOT=$RAPIDPIPE_EXPIRING_ROOT"

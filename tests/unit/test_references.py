@@ -41,6 +41,7 @@ def no_remembered_bucket(monkeypatch):
     monkeypatch.setattr(references, "_buckets", {})
     monkeypatch.delenv(references.BUCKET_VARIABLE, raising=False)
     monkeypatch.delenv("AWS_BATCH_JOB_ID", raising=False)
+    monkeypatch.setenv("RAPID_PARAMETER_PATH", "/rapid/pipeline")
 
 
 class NoSsm:

@@ -150,7 +150,7 @@ class World:
 
 @pytest.fixture()
 def world(connect, tmp_path, monkeypatch):
-    for name in ("RAPID_PARAMETER_PATH", "RAPID_DB_SECRET_ID", "RAPIDPIPE_BATCH_JOB_NAME_PREFIX"):
+    for name in ("RAPID_DB_SECRET_ID", "RAPIDPIPE_BATCH_JOB_NAME_PREFIX"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("RAPIDPIPE_VPO_SETTINGS", "dev")
     monkeypatch.setenv(references.BUCKET_VARIABLE, "catalogs")

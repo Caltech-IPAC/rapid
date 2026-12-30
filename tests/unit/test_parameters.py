@@ -4,13 +4,16 @@ Contracts: in production's environment the shipped names are the paths
 production's parameters have; in another environment each is under that
 environment; a name a run's settings give whole is used as written in any
 environment; a host reader with no store setting reads its default under
-its environment. Each is asserted on the name the reader itself asks SSM
+its environment; a process told no environment is refused. Each is asserted on the name the reader itself asks SSM
 for, with ``PGHOST`` set and unset: where the database is does not say
 which environment this is.
 """
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -47,7 +50,7 @@ def a_host_process(request, monkeypatch):
     monkeypatch.setattr(references, "_buckets", {})
     monkeypatch.setattr(launch, "_environments", {})
     for name in (references.BUCKET_VARIABLE, realbogus.BUCKET_VARIABLE, *publish_kafka.ENVIRONMENT.values(),
-                 "AWS_BATCH_JOB_ID", "RAPID_PARAMETER_PATH", "PGHOST"):
+                 "AWS_BATCH_JOB_ID", "PGHOST"):
         monkeypatch.delenv(name, raising=False)
     if request.param == "PGHOST set":
         monkeypatch.setenv("PGHOST", "db.invalid")
@@ -62,10 +65,8 @@ def asked(settings):
     return ssm.asked
 
 
-@pytest.mark.parametrize("path", [None, "/rapid/pipeline"])
-def test_in_productions_environment_the_shipped_names_are_productions_paths(monkeypatch, path):
-    if path:
-        monkeypatch.setenv("RAPID_PARAMETER_PATH", path)
+def test_in_productions_environment_the_shipped_names_are_productions_paths(monkeypatch):
+    monkeypatch.setenv("RAPID_PARAMETER_PATH", "/rapid/pipeline")
     assert sorted(asked(SHIPPED)) == sorted(PRODUCTION)
 
 
@@ -88,3 +89,11 @@ def test_a_host_reader_with_no_store_setting_reads_its_default_under_its_environ
     ssm = Ssm()
     references.kernel_set({}, ssm)      # as ``store ingest-ss`` asks, on the admin host
     assert ssm.asked == ["/example/pipeline/s3/catalogs-bucket"]
+
+
+def test_a_process_told_no_environment_is_refused_and_told_which_variable_to_set(tmp_path):
+    """A process of its own, so nothing here supplies one."""
+    untold = {k: v for k, v in os.environ.items() if k not in ("RAPID_PARAMETER_PATH", "RAPIDPIPE_VPO_SETTINGS")}
+    done = subprocess.run([sys.executable, "-m", "rapidpipe.cli.main", "vpo", "show", "fetch", "--root", str(tmp_path)],
+                          env=untold, capture_output=True, text=True)
+    assert done.returncode == 64 and "set RAPID_PARAMETER_PATH" in done.stderr

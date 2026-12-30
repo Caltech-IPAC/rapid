@@ -115,7 +115,7 @@ F213 = 25.4
 # and never reads the parameter; a person's shell and the daily supply job read
 # it. The name is under the environment the reader runs in
 # (rapidpipe.products.parameters: the first component of RAPID_PARAMETER_PATH,
-# rapid without it); one starting with / is used as written. root, a full s3://
+# which must be set); one starting with / is used as written. root, a full s3://
 # or file:// prefix holding the three, replaces both for a run (--set): a local
 # walkthrough's directory.
 root = ""

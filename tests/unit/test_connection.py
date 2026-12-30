@@ -132,6 +132,7 @@ def test_environment_fallback_when_nothing_explicit_is_passed(monkeypatch):
 def test_missing_environment_variable_raises_a_clear_error_naming_it(monkeypatch):
     _set_pg_env(monkeypatch)
     monkeypatch.delenv("PGHOST", raising=False)
+    monkeypatch.delenv("RAPID_PARAMETER_PATH", raising=False)      # the parameter tree is asked next
     with pytest.raises(conn_mod.ConnectionConfigError, match="PGHOST"):
         with conn_mod.connect(sleep=lambda _s: None):
             pass
