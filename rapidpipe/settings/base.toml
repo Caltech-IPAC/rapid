@@ -845,9 +845,10 @@ run_zogy = true
 # Gain matching's fallback x/y RMS when too few sources match.
 astrometric_uncert_x = 0.05
 astrometric_uncert_y = 0.05
-# ZOGY's astrometric-uncertainty inputs (dx = dy), registered as
-# dxrmsfin/dyrmsfin. 0.0 gives ZOGY no astrometric uncertainty, whatever RMS
-# gain matching measured.
+# ZOGY's astrometric-uncertainty inputs (dx = dy), recorded in the job's
+# manifest as zogy_astrometric_sigma. 0.0 gives ZOGY no astrometric
+# uncertainty, whatever RMS gain matching measured; that measured RMS is what
+# diffimmeta registers as dxrmsfin and dyrmsfin.
 astrometric_sigma = 0.0
 post_zogy_keep_diffimg_lower_cov_map_thresh = 0.5
 zogy_sn_sr_from_uncertainty_maps = true

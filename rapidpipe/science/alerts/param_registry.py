@@ -133,7 +133,7 @@ IMPLEMENTED = Status.IMPLEMENTED
 STUB = Status.STUB
 NOT_USED = Status.NOT_USED
 
-# PhotUtils PSFPhotometry bitwise fit-condition flags (sources.flags,
+# PhotUtils PSFPhotometry bitwise fit-condition flags (xsources.flagsfit,
 # psfFitFlags), as defined in photutils/psf/flags.py for photutils 3.1
 # (requirements.txt allows any 3.x, so revisit these on upgrades):
 # 2 fitted position outside image bounds, 4 non-positive flux, 8 possible
@@ -208,9 +208,9 @@ DIA_SOURCE_PARAMS = (
                     IMPLEMENTED, "xsources (job, xsid), packed by dia_source_id()",
                     getter=lambda d: dia_source_id(d.source_job, d.sid)),
     Param("expId",         "long",             "RAPID pipeline exposure identifier",
-                    IMPLEMENTED, "sources.expid",  attr="expid"),
+                    IMPLEMENTED, "xsources.expid",  attr="expid"),
     Param("detector",      "int",              "Detector (SCA) number",
-                    IMPLEMENTED, "sources.sca",    attr="sca"),
+                    IMPLEMENTED, "xsources.sca",    attr="sca"),
     # Left out until it is settled where in the schema it belongs. If added: per detection, not
     # once per alert, since an object's detections may come from more than one dataset once
     # association spans them, and expId, pid and diaSourceId are unique only within their own.
@@ -267,15 +267,15 @@ DIA_SOURCE_PARAMS = (
     # forced psfFlux is. The records keep the stored sign (the object
     # statistics sign it themselves, lightcurve.signed_flux).
     Param("psfFlux",       ["null", "float"],  "Flux from PSF-fit on difference image [nJy]",
-                    IMPLEMENTED, "sources.fluxfit, in nJy by zeroPoint and pixelAreaFactor",
+                    IMPLEMENTED, "xsources.fluxfit, in nJy by zeroPoint and pixelAreaFactor",
                     getter=lambda d: d.fluxfit if d.isdiffpos or d.fluxfit is None else -d.fluxfit),
     Param("psfFluxErr",    ["null", "float"],  "Uncertainty in psfFlux [nJy]",
-                    IMPLEMENTED, "sources.fluxerr, calibrated as psfFlux", attr="fluxerr"),
+                    IMPLEMENTED, "xsources.fluxfit / xsources.snrfit, calibrated as psfFlux", attr="fluxerr"),
     Param("snr",           ["null", "float"],  "Signal-to-noise ratio (psfFlux / psfFluxErr), signed as psfFlux",
                     IMPLEMENTED, "computed: fluxfit / fluxerr",
                     getter=lambda d: d.snr if d.isdiffpos or d.snr is None else -d.snr),
     Param("isNegative",    "boolean",          "Source is from negative subtraction (ref-sci)",
-                    IMPLEMENTED, "sources.isdiffpos (inverted)",
+                    IMPLEMENTED, "xsources.isdiffpos (inverted)",
                     getter=lambda d: not d.isdiffpos),
     # The trigger's forced photometry (rapid_docs decision-trigger-forced-photometry): measured by
     # the packet stage (packet.measure_triggers) at (x, y) on the trigger's own images, each
@@ -334,11 +334,11 @@ DIA_SOURCE_PARAMS = (
     Param("psfQfit",          ["null", "float"],  "PSF-fit quality parameter (stub)",
                     STUB, "not stored: xsources has no qfit column"),
     Param("psfCfit",          ["null", "float"],  "PSF-fit chi parameter",
-                    IMPLEMENTED, "sources.cfit", attr="cfit"),
+                    IMPLEMENTED, "xsources.cfit", attr="cfit"),
     Param("psfRChi2",        ["null", "float"],  "Reduced chi-square of PSF fit",
-                    IMPLEMENTED, "sources.redchi", attr="redchi"),
+                    IMPLEMENTED, "xsources.redchi", attr="redchi"),
     Param("psfNdata",       ["null", "int"],    "Number of pixels used in PSF fit",
-                    IMPLEMENTED, "sources.npixfit", attr="npixfit"),
+                    IMPLEMENTED, "xsources.npixfit", attr="npixfit"),
     # The three below are DAOStarFinder's detection statistics, not PSF-fit results: the
     # difference stage computes them at the peak of the smoothed difference image within one
     # pixel of the source (rapidpipe.science.difference.xsources.daofind_columns), null for a
@@ -360,9 +360,9 @@ DIA_SOURCE_PARAMS = (
     Param("peak",          ["null", "float"],  "Peak pixel value in source stamp (stub) [DN]",
                     STUB, "not stored: xsources has no peak column"),
     # Param("psfChi2",       ["null", "float"],  "Chi-square of PSF fit (stub)",
-    #                 NOT_USED, "overlaps sources.redchi (reduced chi2) -- decide whether to derive or rename"),
+    #                 NOT_USED, "overlaps xsources.redchi (reduced chi2) -- decide whether to derive or rename"),
     # Param("psfNdata",      ["null", "int"],    "Number of data points in PSF fit (stub)",
-    #                 NOT_USED, "overlaps sources.npixfit -- decide whether to alias or rename"),
+    #                 NOT_USED, "overlaps xsources.npixfit -- decide whether to alias or rename"),
 
     # --- Classification (all stubs) -----------------------------------------
     Param("extendedness",  ["null", "float"],  "Probability of being extended (stub)",
@@ -476,13 +476,13 @@ DIA_SOURCE_PARAMS = (
 
     # --- Roman-specific identifiers & tiling ------------------------------------
     Param("field",         "int",              "Roman field identifier",
-                    IMPLEMENTED, "sources.field"),
+                    IMPLEMENTED, "xsources.field"),
     Param("hp6",           "int",              "HEALPix index at nside=64 (order 6)",
-                    IMPLEMENTED, "sources.hp6"),
+                    IMPLEMENTED, "xsources.hp6"),
     Param("hp9",           "int",              "HEALPix index at nside=512 (order 9)",
-                    IMPLEMENTED, "sources.hp9"),
+                    IMPLEMENTED, "xsources.hp9"),
     Param("diffImageId",   "long",             "Processing ID for difference image",
-                    IMPLEMENTED, "sources.pid", attr="pid"),
+                    IMPLEMENTED, "xsources.pid", attr="pid"),
 
     # Roman observation ID hierarchy (meta.observation in the L2 ASDF files):
     # program > plan > pass > segment > observation > visit > exposure.

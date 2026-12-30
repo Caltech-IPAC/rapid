@@ -9,7 +9,7 @@
   // Before the first open, on the workstation:
   //   export RAPID_DEV_IMAGE=$(scripts/dev.sh image pull)
   //   export RAPIDPIPE_OUTPUTS_ROOT=s3://<scratch bucket>/rapidpipe/<your prefix>
-  // (rapid_systems docs/workstation-submission.md names the bucket and queue).
+  // (docs/runbook.md, The environment, has the rest of the variables).
   "name": "rapid (pipeline image, deployed database)",
   "image": "${localEnv:RAPID_DEV_IMAGE}",
 
