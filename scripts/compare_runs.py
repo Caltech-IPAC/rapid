@@ -43,9 +43,9 @@ for, not the default.
 Injected is a property of the dataset: ``completeness.py`` finds each run's
 truth under its dataset's ``catalog/`` prefix, and when both runs have one, the
 injected tables follow, computed by its ``measure`` over the shared epochs:
-per epoch the truth rows, detected and false positives (packets on sources
-not in the truth), each run's mean and highest false positives per epoch,
-and detected per magnitude bin. Exits 2 when one run's dataset has a truth
+per epoch the truth rows, detected and false positives (alerts on no truth
+position), each run's mean and highest false positives per epoch,
+and detected per half magnitude of expected change. Exits 2 when one run's dataset has a truth
 and the other's has none, naming them.
 
 The drift gate, ``--spread F``: F (TOML) gives each of :data:`DRIFT`'s columns
@@ -65,6 +65,8 @@ import math
 import statistics
 import sys
 from pathlib import Path
+
+from rapidpipe.science.injection import score
 
 
 def _script(name: str):
@@ -108,7 +110,7 @@ REFERENCE_FRAMES = ("SELECT d.job, md5(string_agg(i.scope ->> 'file', ',' ORDER 
 
 #: The drift gate's columns: over the shared epochs, the median packets, core, ring and difference
 #: seconds per epoch (the null table's), the injected sources detected by a source scoring at least
-#: ``[packet] rb_threshold``, and the mean false positives per epoch (``completeness.false_positives``).
+#: ``[packet] rb_threshold``, and the mean false positives per epoch (alerts on no truth position).
 DRIFT = ["packets", "core", "ring", "detected at the threshold", "false positives", "difference s"]
 
 
@@ -273,7 +275,7 @@ def reference_frames(cur, jobs: dict) -> dict:
     return {epoch[job]: digest for job, digest in cur.fetchall()}
 
 
-def drift_row(rows: dict, epochs: list, measured: dict | None, threshold: float | None) -> dict:
+def drift_row(rows: dict, epochs: list, measured: tuple | None, threshold: float | None) -> dict:
     """One run's :data:`DRIFT` row from its null rows over ``epochs`` and, for an injected run, its
     ``completeness.measure``; a column the run cannot give is ``None``."""
     heads = [h for h, _ in NULL_COLUMNS]
@@ -285,10 +287,10 @@ def drift_row(rows: dict, epochs: list, measured: dict | None, threshold: float 
     row = {c: median(c) for c in ("packets", "core", "ring", "difference s")}
     row["detected at the threshold"] = row["false positives"] = None
     if measured is not None:
-        r = measured["rows"]
+        r, images = measured
         if threshold is not None:
             row["detected at the threshold"] = int((r["detected"] & (r["rb"].astype(float) >= threshold)).sum())
-        row["false positives"] = float(completeness.false_positives(measured["ep"]).mean())
+        row["false positives"] = float(images["alerts_elsewhere"].mean())
     return row
 
 
@@ -309,15 +311,15 @@ def gate_table(drift: dict, spread: dict, judged: int) -> str:
     return "\n".join(lines)
 
 
-def injected_tables(measured: dict, names: dict) -> str:
-    """Per epoch truth, detected and false positives; each run's mean and highest; detected per bin.
-    ``names`` gives each run's (expid, SCA) its (name, SCA), so the two runs' epochs line up."""
+def injected_tables(measured: dict) -> str:
+    """Per epoch truth, detected and false positives; each run's mean and highest; detected per bin, from each
+    run's ``completeness.measure``."""
     lines = ["| epoch | run | truth | detected | false positives |", "|---|---|---|---|---|"]
     eps = {}
-    for run, m in measured.items():
-        ep = m["ep"].assign(fp=completeness.false_positives(m["ep"]))
-        ep["name"] = [names[run][(e, s)][0] for e, s in zip(ep["expid"], ep["sca"])]
-        eps[run] = ep.set_index(["name", "sca"])
+    for run, (rows, images) in measured.items():
+        detected = rows.groupby(["exposure", "sca"])["detected"].sum().rename("detected")
+        eps[run] = images.set_index(["exposure", "sca"]).join(detected).rename(
+            columns={"opportunities": "truth", "alerts_elsewhere": "fp"})
     for e in sorted(set().union(*(ep.index for ep in eps.values()))):
         for run, ep in eps.items():
             if e in ep.index:
@@ -325,17 +327,18 @@ def injected_tables(measured: dict, names: dict) -> str:
                 lines.append(f"| {e[0]} sca {e[1]} | {run} | "
                              + " | ".join(_cell("", r[c] if r[c] == r[c] else None)
                                           for c in ("truth", "detected", "fp")) + " |")
-    for run, m in measured.items():
-        rows, fp = m["rows"], eps[run]["fp"]
+    for run, (rows, _) in measured.items():
+        fp = eps[run]["fp"]
         lines.append(f"| all | {run} | {len(rows)} | {int(rows['detected'].sum())} |"
                      f" mean {fp.mean():.1f}, highest {fp.max():.0f} |")
-    tables = {run: m["table"].set_index("mag_bin") for run, m in measured.items()}
+    tables = {run: score.summary(rows[~rows["control"]], ("change_bin",)).dropna(subset=["change_bin"])
+              .set_index("change_bin") for run, (rows, _) in measured.items()}
     names = list(tables)
     bins = sorted(set().union(*(t.index for t in tables.values())))
     lines += ["", "| AB bin | " + " | ".join(f"run {n} detected of injected" for n in names) + " |",
               "|---|" + "---|" * len(names)]
     for b in bins:
-        cells = [f"{t.loc[b, 'detected']:.0f} of {t.loc[b, 'injected']:.0f}" if b in t.index else "—"
+        cells = [f"{t.loc[b, 'detected']:.0f} of {t.loc[b, 'opportunities']:.0f}" if b in t.index else "—"
                  for t in tables.values()]
         lines.append(f"| {b:.1f} | " + " | ".join(cells) + " |")
     return "\n".join(lines)
@@ -378,7 +381,7 @@ def main(argv: list[str] | None = None) -> int:
                 counts[run] = detection_counts(cur, mine, a.seen_once)
                 frames[run] = reference_frames(cur, mine)
             conn.commit()
-    print(f"runs {a.run_a} ({data[a.run_a]['run']['dataset']}) and {a.run_b} ({data[a.run_b]['run']['dataset']}):"
+    print(f"runs {a.run_a} ({data[a.run_a]['dataset']}) and {a.run_b} ({data[a.run_b]['dataset']}):"
           f" {len(epochs)} shared epochs")
     print(f"unshared: run {a.run_a} only {only_a or 'none'}; run {a.run_b} only {only_b or 'none'}")
     if not epochs:
@@ -386,12 +389,12 @@ def main(argv: list[str] | None = None) -> int:
     table = {}
     for run in (a.run_a, a.run_b):
         diff = inspect_run.by_stage(rows[run]).get("difference", {})
-        packets = data[run]["packets"].groupby(["expid", "sca"]).size().to_dict()
+        packets = data[run]["alerts"].groupby(["expid", "sca"]).size().to_dict()
         table[run] = {e: null_row({**diff.get(jobs[run][e], {}).get("values", {}), **counts[run][e],
                                    "packets": packets.get((ids[run][e], e[1]), 0)}) for e in epochs}
     print("\n" + null_table(table, epochs))
     print("\n" + reference_table(table, by_reference(epochs, frames[a.run_a], frames[a.run_b])))
-    files = {run: completeness.truth_files(data[run]["intake"]) for run in (a.run_a, a.run_b)}
+    files = {run: completeness.truth_files(data[run]["settings"]["intake"]) for run in (a.run_a, a.run_b)}
     measured = {run: None for run in files}
     if not all(files.values()) and any(files.values()):
         have = [r for r, f in files.items() if f]
@@ -400,15 +403,14 @@ def main(argv: list[str] | None = None) -> int:
               file=sys.stderr)
         return 2
     if all(files.values()):
-        measured = {run: completeness.measure(data[run], files[run], epochs={(ids[run][e], e[1]) for e in epochs},
-                                              with_history=False) for run in (a.run_a, a.run_b)}
-        print("\n" + injected_tables(measured, {run: {(e, s): (n, s) for (n, s), e in ids[run].items()}
-                                                 for run in ids}))
+        measured = {run: completeness.measure(data[run], files[run], epochs=set(epochs), with_files=False)
+                    for run in (a.run_a, a.run_b)}
+        print("\n" + injected_tables(measured))
     if spread is None:
         return 0
     drift = {}
     for run in (a.run_a, a.run_b):
-        body = data[run]["run"]["settings"].get("settings", data[run]["run"]["settings"])
+        body = data[run]["settings"]
         drift[run] = drift_row(table[run], epochs, measured[run], body.get("packet", {}).get("rb_threshold"))
     print("\n" + gate_table(drift, spread, a.run_b))
     bad = red(drift[a.run_b], spread)

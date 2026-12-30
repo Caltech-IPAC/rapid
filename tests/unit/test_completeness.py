@@ -1,21 +1,9 @@
-"""scripts/completeness.py: the truth joined to a run's sources and packets.
+"""scripts/completeness.py: a truth read, keyed by the run's ids and moved to the pipeline's positions.
 
-Contracts: a detected source without a packet stays detected and is not
-alerted; a truth row with no source inside the radius is not detected; a
-packet on an injected source is classed injected, one on a bright-flagged
-source bright, the rest other; the shift through the corrected WCS moves
-the truth by the translation; an earlier alerted epoch absent from a later
-packet's history is missing when the packet read its source set and late
-when it did not; a source in the reference epochs is binned by its change
-against their mean, one injected after the bound by its own magnitude; a
-truth written with exposure names is matched to the run's ids through the
-dataset's exposure_ids, and one written with packed ids through the legacy
-mapping, with the same counts; a file of each kind read together each keeps
-its ids; a packed id that names two of the dataset's
-exposures is refused, naming both, and nothing is mapped by guess; the
-loosest rb cut is the lowest at which the alerts an image are at or under
-the target, or, when none is, the cut of the lowest rate reached, and a
-null score passes no finite cut.
+Contracts: a truth written with exposure names is matched to the run's ids through the dataset's exposure_ids,
+and one written with packed ids through the legacy mapping; a file of each kind read together each keeps its
+ids; a packed id that names two of the dataset's exposures is refused, naming both; the catalogue is told from
+the truth beside it; the shift through the corrected WCS moves the truth by the translation.
 """
 
 from __future__ import annotations
@@ -54,96 +42,20 @@ IDS = {NAMES[0]: 4001, NAMES[1]: 4002}
 PACKED = {NAMES[0]: 4040101, NAMES[1]: 5040101}
 
 
-def sources_frame():
-    # source 1 at truth 0, source 2 at truth 1 (0.05 arcsec away), nothing near truth 2; source 3 a bright star
-    return pd.DataFrame([
-        {"job": 50, "sid": 1, "expid": 4001, "sca": 8, "ra": 10.0 + 100 * PX, "dec": 100 * PX, "fluxfit": 100.0,
-         "flags": 0, "rb": 0.9, "in_field": True},
-        {"job": 50, "sid": 2, "expid": 4001, "sca": 8, "ra": 10.0 + 300 * PX + 0.05 / 3600, "dec": 200 * PX,
-         "fluxfit": 10.0, "flags": 0, "rb": 0.2, "in_field": False},
-        {"job": 50, "sid": 3, "expid": 4001, "sca": 8, "ra": 11.0, "dec": 0.5, "fluxfit": 5000.0,
-         "flags": completeness.BRIGHT_FOOTPRINT, "rb": None, "in_field": True}])
-
-
-def packets_frame(sids=(1, 3)):
-    return pd.DataFrame([{"job": 60, "source_job": 50, "sid": s, "object_job": 50, "aid": 900 + s,
-                          "expid": 4001, "sca": 8, "trigger_mjd": 61592.0, "sent": True} for s in sids])
-
-
-def test_detected_without_a_packet_stays_detected_not_alerted():
-    truth = completeness.corrected_positions(truth_frame(), (0.0, 0.0))
-    s = sources_frame()
-    rows = completeness.join(completeness.match(truth, s, 0.3), s, packets_frame()).sort_values("src_id")
-    assert rows["detected"].tolist() == [True, True, False]
-    assert rows["alerted"].tolist() == [True, False, False]
-    assert rows["sent"].tolist() == [True, False, False]
-    assert np.isclose(rows["offset_arcsec"].iloc[1], 0.05, atol=1e-3)
-
-
-def test_purity_classes():
-    truth = completeness.corrected_positions(truth_frame(), (0.0, 0.0))
-    s = sources_frame()
-    rows = completeness.join(completeness.match(truth, s, 0.3), s, packets_frame())
-    keys = {(int(j), int(i)) for j, i in zip(rows.loc[rows["detected"], "job"], rows.loc[rows["detected"], "sid"])}
-    p = packets_frame((1, 2, 3)).merge(s[["job", "sid", "fluxfit", "flags"]].rename(columns={"job": "source_job"}),
-                                       on=["source_job", "sid"])
-    p = p.assign(flags=[0, 0, completeness.BRIGHT_FOOTPRINT])
-    classed = completeness.purity(p, keys - {(50, 2)}, {(4001, 8): 26.861})
-    assert classed.set_index("sid")["class"].to_dict() == {1: "injected", 2: "other", 3: "bright"}
-
-
 def test_shift_moves_the_truth_by_the_translation():
-    truth = truth_frame()
+    truth = truth_frame(key="exposure")
     moved = completeness.corrected_positions(truth, (0.12, -0.99))
-    assert np.allclose((moved["ra_c"] - truth["ra"]) / PX, -0.12, atol=1e-6)
-    assert np.allclose((moved["dec_c"] - truth["dec"]) / PX, 0.99, atol=1e-6)
+    assert np.allclose((moved["ra"] - truth["ra"]) / PX, -0.12, atol=1e-6)
+    assert np.allclose((moved["dec"] - truth["dec"]) / PX, 0.99, atol=1e-6)
 
 
-def test_a_source_in_the_reference_epochs_is_binned_by_its_change_against_them():
-    zp = 26.861
-    rows = [{"src_id": s, "mjd": m, "mag_ab": mag, "zp": zp} for s, m, mag in [
-        (0, 1.0, 20.0), (0, 2.0, 20.0), (0, 5.0, 19.0),     # in the reference at 20, brightens to 19
-        (1, 1.0, 22.0), (1, 5.0, 22.0),                      # static: no change to see
-        (2, 5.0, 24.0)]]                                     # injected after the bound only
-    t = completeness.difference_flux(pd.DataFrame(rows), 3.0).set_index(["src_id", "mjd"])
-    change = 10 ** (-0.4 * 19.0) - 10 ** (-0.4 * 20.0)
-    assert np.isclose(t.loc[(0, 5.0), "mag_diff"], -2.5 * np.log10(change))
-    assert np.isclose(t.loc[(0, 5.0), "dnps_diff"], change * 10 ** (0.4 * zp))
-    assert np.isinf(t.loc[(1, 5.0), "mag_diff"])
-    assert np.isclose(t.loc[(2, 5.0), "mag_diff"], 24.0)
-    unbounded = completeness.difference_flux(pd.DataFrame(rows), None)
-    assert np.allclose(unbounded["mag_diff"], unbounded["mag_ab"])
-
-
-def test_history_missing_against_late():
-    rows = pd.DataFrame([
-        {"src_id": 0, "mjd": 1.0, "detected": True, "alerted": True, "job": 50, "sid": 1, "packet_job": 60,
-         "aid": 7, "expid": 1},
-        {"src_id": 0, "mjd": 2.0, "detected": True, "alerted": True, "job": 51, "sid": 2, "packet_job": 61,
-         "aid": 7, "expid": 2},
-        {"src_id": 0, "mjd": 3.0, "detected": True, "alerted": True, "job": 52, "sid": 3, "packet_job": 62,
-         "aid": 7, "expid": 3}])
-    records = {(61, 2): set(), (62, 3): {(50, 1), (40, 2)}}   # (40, 2): sid 2 of another set
-    read = {61: {50}, 62: {50}}            # 62 never read set 51: published after its read
-    h = completeness.history(rows, records, read).set_index("packet_job")
-    assert h.loc[61, ["expected", "present", "missing", "late"]].tolist() == [1, 0, 1, 0]
-    assert h.loc[62, ["expected", "present", "missing", "late"]].tolist() == [2, 1, 0, 1]
-
-
-def test_a_truth_with_names_and_one_with_packed_ids_match_the_runs_ids_with_the_same_counts():
+def test_a_truth_with_names_and_one_with_packed_ids_match_the_run_s_ids():
     named = completeness.truth_ids(truth_frame(2, key="exposure"), IDS)
     assert named["expid"].tolist() == [4001] * 3 + [4002] * 3 and named["exposure"].tolist()[0] == NAMES[0]
     legacy = truth_frame(2, key="exposure").drop(columns="exposure")
     legacy["expid"] = [PACKED[n] for n in [NAMES[0]] * 3 + [NAMES[1]] * 3]
-    packed = completeness.truth_ids(legacy, IDS)
-    assert packed["expid"].tolist() == named["expid"].tolist()
-    assert packed["exposure"].tolist() == [str(PACKED[NAMES[0]])] * 3 + [str(PACKED[NAMES[1]])] * 3
-    s = sources_frame()
-    counts = [completeness.join(completeness.match(completeness.corrected_positions(t, (0.0, 0.0)), s, 0.3),
-                                s, packets_frame())[["detected", "alerted"]].sum().tolist()
-              for t in (named.astype({"expid": int}), packed.astype({"expid": int}))]
-    assert counts[0] == counts[1] == [2, 1]
-    # A name the dataset has no id for keeps none: its rows are unprocessed, never matched by guess.
+    assert completeness.truth_ids(legacy, IDS)["expid"].tolist() == named["expid"].tolist()
+    # A name the dataset has no id for keeps none, never one by guess.
     stranger = completeness.truth_ids(pd.DataFrame({"exposure": ["r0034201009001004001_0001"], "sca": [8]}), IDS)
     assert stranger["expid"].isna().all()
 
@@ -153,8 +65,18 @@ def test_a_packed_id_file_read_beside_a_named_file_keeps_its_ids(tmp_path):
     legacy = named[named["exposure"] == NAMES[0]].drop(columns="exposure").assign(expid=PACKED[NAMES[0]])
     legacy.to_parquet(tmp_path / "legacy.parquet")
     named[named["exposure"] == NAMES[1]].to_parquet(tmp_path / "named.parquet")
-    truth = completeness.read_truth([tmp_path / "legacy.parquet", tmp_path / "named.parquet"], IDS)
-    assert truth["expid"].tolist() == [4001] * 3 + [4002] * 3
+    truth, none = completeness.read_truth([tmp_path / "legacy.parquet", tmp_path / "named.parquet"], IDS)
+    assert truth["expid"].tolist() == [4001] * 3 + [4002] * 3 and none is None
+
+
+def test_the_catalogue_is_told_from_the_truth_beside_it(tmp_path):
+    truth_frame(key="exposure").to_parquet(tmp_path / "truth.parquet")
+    pd.DataFrame({"src_id": [0, 1, 2], "mag": 23.0}).to_parquet(tmp_path / "catalogue.parquet")
+    files = [tmp_path / "catalogue.parquet", tmp_path / "truth.parquet"]
+    truth, catalogue = completeness.read_truth(files, IDS)
+    assert len(truth) == 3 and catalogue["mag"].tolist() == [23.0] * 3
+    with pytest.raises(ValueError, match="2 catalogues"):
+        completeness.read_truth([*files, files[0]], IDS)
 
 
 def test_a_packed_id_that_names_two_exposures_of_the_dataset_is_refused_naming_both():
@@ -169,21 +91,3 @@ def test_a_packed_id_two_names_pack_to_names_the_exposure_stored_under_that_very
     """An exposure stored before the serial kept its packed id; a later name packing alike got a new one."""
     plans = {"r0104301001001001001_0001": 1010101, "r0104302001001001001_0001": 7000003}
     assert completeness.legacy_ids(plans, {1010101}) == {1010101: 1010101}
-
-
-def test_the_loosest_cut_is_the_lowest_holding_the_alerts_an_image_at_or_under_the_target():
-    scores = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, np.nan, 0.6]       # 8 alerts on 2 images
-    assert completeness.loosest_cut(scores, 2, 4.0) == (-np.inf, 4.0)
-    assert completeness.loosest_cut(scores, 2, 2.0) == (0.3, 2.0)   # 0.4, 0.5, 0.6, 0.6 pass
-    assert completeness.loosest_cut(scores, 2, 1.5) == (0.4, 1.5)
-
-
-def test_a_target_no_cut_reaches_gives_the_lowest_rate_reached():
-    assert completeness.loosest_cut([0.5, 0.5, np.nan], 1, 0.0) == (0.5, 0.0)
-    assert completeness.loosest_cut([np.nan, np.nan], 1, 1.0) == (-np.inf, 2.0)
-
-
-def test_a_null_score_passes_only_no_cut():
-    s = [0.2, np.nan, 0.9]
-    assert completeness.above(s, -np.inf).tolist() == [True, True, True]
-    assert completeness.above(s, 0.2).tolist() == [False, False, True]

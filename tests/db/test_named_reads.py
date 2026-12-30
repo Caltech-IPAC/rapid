@@ -182,8 +182,8 @@ def test_validate_runs_checks_pass_and_its_members_are_the_tables(connect, tmp_p
 
 def test_completeness_reads_the_run_s_official_sets_from_their_files(connect, tmp_path):
     """The detections are every row of the official sets' xsources.parquet, by xsid, the ones the
-    database does not hold too; the packets the rows of the official sets' index files; the sets a
-    packet job read its manifest's. ``expids`` narrows all three; a superseded set is not read."""
+    database does not hold too; the alerts the rows of the official sets' index files; each image has its
+    official difference, packet set and reference's frames. ``expids`` narrows all; a superseded set is not read."""
     w, run, made = _proof_run(connect, tmp_path, {"intake": {}})
     w.difference(run, 1, 1, expects=None)                     # published, never bound
     flagged = made["differences"][(1, 1)]
@@ -196,13 +196,18 @@ def test_completeness_reads_the_run_s_official_sets_from_their_files(connect, tm
     assert sorted(zip(data["sources"]["job"], data["sources"]["sid"])) == sorted(want)
     (extra,) = data["sources"][data["sources"]["sid"] == 99].to_dict("records")
     assert (extra["flags"], extra["fluxfit"], extra["in_field"]) == (4, 1.5, True)   # no fit: the aperture's
-    packets = data["packets"]
+    packets = data["alerts"]
     assert set(packets["job"]) == set(made["packets"].values()) and not packets["sent"].any()
     assert sorted(zip(packets["source_job"], packets["sid"])) == sorted(w.rows(
         "SELECT source_job, sid FROM set_alerts(ARRAY(SELECT job FROM packets_official))"))
-    assert data["read_sets"] == {made["packets"][k]: {made["differences"][k]} for k in made["packets"]}
+    images = data["images"].set_index(["expid", "sca"])
+    assert images["job"].dropna().astype(int).to_dict() == made["differences"]
+    assert images["packet_job"].dropna().astype(int).to_dict() == made["packets"]
+    built = set(data["members"].itertuples(index=False, name=None))
+    assert built == set(w.rows("SELECT rfid, rid FROM refimimages_official"))
+    assert set(data["frames"]["rid"]) == {rid for _, rid in built} and data["frames"].notna().all(axis=None)
     one = completeness.load(w.conn, run, {2})
-    assert set(one["sources"]["expid"]) == set(one["packets"]["expid"]) == {2}
+    assert set(one["sources"]["expid"]) == set(one["alerts"]["expid"]) == {2}
 
 
 def _alerts(conn, job: int) -> list[tuple]:
