@@ -14,8 +14,7 @@ layout, the SIP fit, the DQ mask and the HDU order are the SOC reader's,
 unchanged; the truth tables become binary-table HDUs after the images.
 
 What the adapter supplies, each from a measurement on
-``TDS/simple_model/R062/10032/roman_tds_R062_10032_wfi17_simple.asdf``
-(runbook part 11 step 2):
+``TDS/simple_model/R062/10032/roman_tds_R062_10032_wfi17_simple.asdf``:
 
 - Not the pixel origin. GalSim's images are one-based and the file's gWCS
   takes GalSim's pixel coordinates (the truth index's ``x, y`` too): 69
@@ -36,8 +35,8 @@ What the adapter supplies, each from a measurement on
   all are undefined. The pointing (the index into the survey's observing
   sequence, past 32,767 in the TDS) is not one: it stays in the file name,
   the source key and the file's own meta, never ``OBSERVTN``, which the
-  intake writes to the ``smallint`` ``exposures.observation`` (run 173's four
-  pointings above 32,767 failed there).
+  intake writes to the ``smallint`` ``exposures.observation``, which cannot
+  hold a pointing above 32,767.
 """
 
 from __future__ import annotations

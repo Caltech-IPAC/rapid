@@ -1,52 +1,37 @@
-"""Per-frame preparation of the reference inputs, as `dev` does it.
+"""Per-frame preparation of the reference inputs.
 
-`dev`: the loop over input frames in ``generateReferenceImage``
-(``pipeline/referenceImageSubs.py``). Each delivered frame is gunzipped,
+Each delivered frame is gunzipped,
 its HDU 1 read, the data divided by ``EXPTIME`` (``BUNIT`` DN/s) and
-scaled by ``10 ** (0.4 * (zprefimg - ZPTMAG))`` so the coadd sits on the
-filter's reference zero point, and written as a PRIMARY-HDU FITS file with
-HDU 1's header. The uncertainty image is `dev`'s simple model,
+scaled so the coadd sits on the filter's reference zero point, and written
+as a PRIMARY-HDU FITS file with HDU 1's header.
+
+The scale factor takes every frame to one surface brightness unit, flux in
+a mosaic pixel (rapid_docs decision reference-surface-brightness):
+``10 ** (0.4 * (zprefimg - ZPTMAG)) * A_mosaic / A``. ``ZPTMAG`` is a
+point-source zero point and carries a pixel area ``A``: the frame's own WCS
+pixel area for its header ``ZPTMAG``, the run's ``[reference.awaicgen]
+nominal_pixel_area`` for the nominal one. awaicgen's simple coadd averages
+its inputs as intensities, so a factor that left ``A`` in would count each
+SCA's pixel area twice; ``A_mosaic``, the square of
+``awaicgen_pixelscale_absolute``, puts the mosaic pixel's area in instead,
+and awaicgen runs with ``awaicgen_pixelflux_scale_flag`` 0.
+
+Under ``use_nominal_zptmag``, given the per-filter nominal zero point table,
+each frame is scaled by its filter's nominal ZPTMAG in place of its header
+``ZPTMAG``, so every frame of a filter gets the same scale factor; the
+header value is still what :class:`PreparedFrame` records for the
+``zptmag_rms`` grade.
+
+The uncertainty image is written with the reformatted file's header. A frame
+whose file has an ``ERR`` HDU (DN) takes ``ERR / exptime * scale`` (rapid_docs
+decision reference-err-uncertainty); one without takes the simple model,
 ``sqrt(|data_norm| * exptime / gain + rn ** 2 / gain ** 2) / exptime * scale``,
-written with the reformatted file's header. The arithmetic below is
-`dev`'s, operation for operation, so the float32 results are the same,
-but for one departure: the read noise is in electrons, so its variance is
-divided by ``gain ** 2`` to DN**2, as `dev`'s difference stage does since
-d5ea8844 (``differenceImageSubs.py``); `dev`'s reference stage still adds
-``rn ** 2`` in electrons**2 to a DN variance (inert only at gain 1).
+the read noise in electrons, so its variance is divided by ``gain ** 2`` to
+DN**2.
 
-Rebuild-only (rapid_docs decision reference-err-uncertainty): a frame
-whose file has an ``ERR`` HDU (DN) takes ``ERR / exptime * scale`` as its
-uncertainty image instead of the simple model, which then serves only
-frames without one.
-
-Commissioning's ``use_nominal_zptmag`` (687c93b2, 8a4a172d) is one
-addition: given the per-filter nominal zero point table, each frame is
-scaled by its filter's nominal ZPTMAG in place of its header ``ZPTMAG``,
-so every frame of a filter gets the same scale factor; the header value is
-still what :class:`PreparedFrame` records for the ``zptmag_rms`` grade.
-
-The other departs from `dev` (rapid_docs decision
-reference-surface-brightness): every frame is scaled to one surface
-brightness unit, flux in a mosaic pixel, by ``10 ** (0.4 * (zprefimg -
-ZPTMAG)) * A_mosaic / A``. ``ZPTMAG`` is a point-source zero point and
-carries a pixel area ``A``: the frame's own WCS pixel area for its header
-``ZPTMAG``, the run's ``[reference.awaicgen] nominal_pixel_area`` for the
-nominal one.
-`dev`'s factor leaves the area in, and awaicgen's simple coadd averages
-its inputs as intensities, so each SCA's pixel area was counted twice;
-``A_mosaic``, the square of ``awaicgen_pixelscale_absolute``, puts the
-mosaic pixel's area in instead, and awaicgen runs with
-``awaicgen_pixelflux_scale_flag`` 0.
-
-`dev` also accumulates the JD range and the total exposure time; the
-caller does that from :class:`PreparedFrame`.
-
-The filter-name map and :func:`rapid_filter_name` are `dev`'s
-(``modules/utils/rapid_pipeline_subs.py``); the single copy lives in
-:mod:`rapidpipe.products.filters` and is re-exported here
-under its original name, since this module used to define it.
-:func:`get_reference_image_zeropoint` is `dev`'s too, ported because that
-module imports boto3 at module scope.
+The caller accumulates the JD range and the total exposure time from
+:class:`PreparedFrame`. The filter-name map and its functions live in
+:mod:`rapidpipe.products.filters` and are re-exported here.
 """
 
 from __future__ import annotations
@@ -74,7 +59,7 @@ logger = logging.getLogger(__name__)
 
 
 def get_reference_image_zeropoint(awaicgen_dict: Mapping[str, Any], filter_name: str | None) -> float:
-    """`dev` ``get_reference_image_zeropoint``.
+    """The reference zero point of a frame's filter [mag].
 
     ``zprefimg_<filter>`` for the frame's filter in either spelling, else the
     scalar ``zprefimg``; :class:`KeyError` when neither is configured.
@@ -103,13 +88,13 @@ def get_reference_image_zeropoint(awaicgen_dict: Mapping[str, Any], filter_name:
 
 
 def convert_mjd_to_jd(mjd: float) -> float:
-    """`dev` ``convert_mjd_to_jd``."""
+    """The Julian date of an MJD."""
     jd = mjd + 2400000.5
     return jd
 
 
 def gunzip(path: Path) -> Path:
-    """`dev`'s ``gunzip -f``: ``x.fits.gz`` -> ``x.fits`` beside it; the ``.gz`` removed.
+    """Unzip a file, overwriting: ``x.fits.gz`` -> ``x.fits`` beside it; the ``.gz`` removed.
 
     A name not ending ``.gz`` is returned unchanged.
     """
@@ -154,7 +139,7 @@ def mosaic_pixel_area_deg2(awaicgen_dict: Mapping[str, Any]) -> float:
 
 @dataclass(frozen=True)
 class FrameHeader:
-    """The HDU 1 keywords `dev` reads from each input frame, and its WCS pixel area."""
+    """The HDU 1 keywords read from each input frame, and its WCS pixel area."""
 
     exptime: float
     zptmag: float
@@ -183,7 +168,7 @@ def read_frame_header(path: Path) -> FrameHeader:
 
 @dataclass(frozen=True)
 class PreparedFrame:
-    """One reformatted input: its two files and what `dev` accumulates from it."""
+    """One reformatted input: its two files and what the caller accumulates from it."""
 
     reformatted: str          # file name in the work directory
     reformatted_unc: str
@@ -226,13 +211,12 @@ def reformat_frame(work_dir: Path, input_filename: str, awaicgen_dict: Mapping[s
                    nominal_zptmag: Mapping[str, float] | None = None,
                    reference_pixel_area: float | None = None,
                    surface_brightness: bool = True) -> PreparedFrame:
-    """`dev`'s per-frame block: reformat, normalise, scale, and the uncertainty image.
+    """Reformat, normalise and scale one frame, and write its uncertainty image.
 
     ``input_filename`` is the delivered ``.fits.gz`` (or ``.fits``) in
     ``work_dir``; it is gunzipped and the unzipped file removed afterwards,
-    as `dev` removes it "to save disk space". Output names are `dev`'s:
-    ``<name>_reformatted.fits`` and ``<name>_reformatted_unc.fits``.
-    Given ``nominal_zptmag`` (commissioning's ``use_nominal_zptmag``), the
+    to save disk space. The outputs are ``<name>_reformatted.fits`` and ``<name>_reformatted_unc.fits``.
+    Given ``nominal_zptmag`` (``use_nominal_zptmag``), the
     frame is scaled by its filter's nominal ZPTMAG, not its header's, and
     ``reference_pixel_area`` [deg^2], the area in that nominal ZPTMAG (the
     run's ``nominal_pixel_area``), is the ``A`` in the factor; otherwise
@@ -240,9 +224,8 @@ def reformat_frame(work_dir: Path, input_filename: str, awaicgen_dict: Mapping[s
     (zprefimg - ZPTMAG)) * A_mosaic / A`` (module docstring).
     The uncertainty image is the file's ``ERR`` in DN/s times the factor
     when the file has an ``ERR`` HDU, else the simple model.
-    ``surface_brightness`` false drops ``A_mosaic / A`` and gives `dev`'s
-    factor, for a run body stored before ``nominal_pixel_area`` existed
-    (whose awaicgen still runs with ``-sf 1``).
+    ``surface_brightness`` false drops ``A_mosaic / A``, for a stored run
+    body without ``nominal_pixel_area``, whose awaicgen runs with ``-sf 1``.
     """
     refimage_input_filename = input_filename
     fname_input = str(gunzip(work_dir / refimage_input_filename))
@@ -263,8 +246,8 @@ def reformat_frame(work_dir: Path, input_filename: str, awaicgen_dict: Mapping[s
     exptime = hdr["EXPTIME"]
 
     hdr["BUNIT"] = "DN/s"
-    # Rebuild-only: no GAIN or RDNOISE in a reformatted file, nor intake's GAINEFF and RDNOIEFF,
-    # which no longer describe a frame scaled to the reference zero point.
+    # No GAIN or RDNOISE in a reformatted file, nor intake's GAINEFF and RDNOIEFF, which do not
+    # describe a frame scaled to the reference zero point.
     remove_gain_keywords(hdr, ("GAIN", "RDNOISE", "GAINEFF", "RDNOIEFF"))
 
     data_norm = np.array(data) / exptime
@@ -307,7 +290,7 @@ def reformat_frame(work_dir: Path, input_filename: str, awaicgen_dict: Mapping[s
     data = hdul[0].data
 
     if err is not None:
-        # Rebuild-only: the L2 file's own ERR (DN), in DN/s and scaled as the frame is.
+        # The L2 file's own ERR (DN), in DN/s and scaled as the frame is.
         uncertainty_source = "err"
         data_unc = (err / exptime) * flux_scale_factor
     else:
@@ -338,7 +321,7 @@ def reformat_frame(work_dir: Path, input_filename: str, awaicgen_dict: Mapping[s
 
 def write_list_files(work_dir: Path, awaicgen_dict: Mapping[str, Any],
                      frames: list[PreparedFrame], max_n_images_to_coadd: int) -> None:
-    """`dev`'s two awaicgen list files, one reformatted file name per line."""
+    """awaicgen's two list files, one reformatted file name per line."""
     for key, attr in (("awaicgen_input_images_list_file", "reformatted"),
                       ("awaicgen_input_uncert_list_file", "reformatted_unc")):
         with (work_dir / awaicgen_dict[key]).open("w") as f:
