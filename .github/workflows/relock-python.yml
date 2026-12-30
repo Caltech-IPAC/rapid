@@ -18,6 +18,7 @@ name: relock-python
 on:
   schedule:
     - cron: '0 22 * * TUE'
+  push: {branches: [one-python-lock/3-trial]}
   workflow_dispatch:
     inputs:
       base_ref:
@@ -43,7 +44,7 @@ jobs:
       checks: read           # gh run watch
     env:
       GH_TOKEN: ${{ github.token }}
-      BASE_REF: ${{ inputs.base_ref || 'main' }}
+      BASE_REF: ${{ 'one-python-lock/3-trial' }}
       BRANCH: automation/relock-python-${{ github.run_id }}
     steps:
       - name: check out the base branch
