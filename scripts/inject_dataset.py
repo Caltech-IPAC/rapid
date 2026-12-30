@@ -110,14 +110,10 @@ import numpy as np  # noqa: E402
 from rapidpipe.foundation.loop import STEM, Selection, list_stems, stem_ids  # noqa: E402
 from rapidpipe.stages.intake import FIDS  # noqa: E402
 from rapidpipe.products import storage  # noqa: E402
+from rapidpipe.science.injection.catalogue import place  # noqa: E402
 
 #: Pixels kept clear of the edge when drawing positions (the packet stamp is 129 px).
 MARGIN = 100
-#: The injection's on-image test keeps a source within this many pixels outside the image.
-DEV_EDGE = 50.0
-#: A position is placed only where the stored WCS's forward transform at its pixel returns it to within this
-#: many arcseconds (about a pixel): the inverse folds positions 0.6 to 1 degree off the image back onto it.
-ROUND_TRIP_ARCSEC = 0.1
 #: The intake's filter names by the stem's ``fNNN``.
 FILTER_NAMES = {"f062": "R062", "f087": "Z087", "f106": "Y106", "f129": "J129", "f146": "W146",
                 "f158": "H158", "f184": "F184", "f213": "K213"}
@@ -161,24 +157,6 @@ def catalog_json(sources: list[dict]) -> dict:
                                "parameters": {"period": 10.0, "amplitude": 0.0, "magnitude": s["mag"],
                                               "phase": 0.0}}
             for s in sources}
-
-
-def place(image: dict, ra, dec) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """The zero-based pixels ``image``'s ``to_pixel`` gives RA/Dec and which of them are placed: within
-    ``DEV_EDGE`` of the image and returned by its ``to_sky`` to within ``ROUND_TRIP_ARCSEC`` of the position.
-    The round trip drops the positions far off the image that the inverse folds back onto it."""
-    ra, dec = np.atleast_1d(np.asarray(ra, float)), np.atleast_1d(np.asarray(dec, float))
-    x, y = (np.atleast_1d(np.asarray(v, float)) for v in image["to_pixel"](ra, dec))
-    ny, nx = image["shape"]
-    on = (np.isfinite(x) & np.isfinite(y) & (x >= -DEV_EDGE) & (x < nx + DEV_EDGE)
-          & (y >= -DEV_EDGE) & (y < ny + DEV_EDGE))
-    if on.any():
-        ra2, dec2 = (np.radians(np.atleast_1d(np.asarray(v, float))) for v in image["to_sky"](x[on], y[on]))
-        ra1, dec1 = np.radians(ra[on]), np.radians(dec[on])
-        hav = np.sin((dec2 - dec1) / 2) ** 2 + np.cos(dec1) * np.cos(dec2) * np.sin((ra2 - ra1) / 2) ** 2
-        sep = np.degrees(2 * np.arcsin(np.sqrt(np.clip(hav, 0, 1)))) * 3600
-        on[np.flatnonzero(on)[~(sep <= ROUND_TRIP_ARCSEC)]] = False
-    return x, y, on
 
 
 def truth_rows(sources: list[dict], image: dict, dataset: str, psf: str = "crds",
