@@ -10,6 +10,10 @@ in neither: it is in ``rapidpipe/settings/vpo/<name>.toml``, which may hold
 - ``[first_label]``: ``label``, ``why``, ``dataset``, ``survey`` and ``store`` of the version the
   ``products`` duty makes on an empty record.
 
+The selections and the rules are read only while the environment's scope record has never had an entry
+(:func:`rapidpipe.vpo.scope.chosen`): once it has, the record is what the two duties work from, and
+``rapidpipe vpo scope seed`` is what writes this file into it. The first label is read from here either way.
+
 The name is ``RAPIDPIPE_VPO_SETTINGS`` where it is set, and such a file must exist; else it is the
 environment's (:func:`rapidpipe.products.parameters.environment`), and an environment with no file has no selection, no rule and no first
 label of its own: its duties keep nothing, hold every arrival and make no label.

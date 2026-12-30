@@ -128,8 +128,9 @@ pass or by a person's ``rapidpipe vpo retry RUN`` (:func:`retry`), whichever com
 the label's own job definition, its output a new attempt's. A passing cause (:data:`PASSING`) is one that
 has been seen to pass: a read from S3 that broke off, or a container that died without recording why.
 Every other cause is a person's to read first, and is not retried. One rule serves both
-(:func:`_retry`): the job is what an admitted, unfinished image waits on; that image is still marked
-``process`` or approved; its run is not stopped; it has had no try beyond its first
+(:func:`_retry`): the job is what an admitted, unfinished image waits on, whatever that image's mark
+has become since (an arrival admitted to a label finishes there, and a hold stops only admissions);
+its run is not stopped; it has had no try beyond its first
 (``attempts.tries``: one Batch took, one it refused and one that cannot be told count alike, whoever
 asked); Batch has ended its last submission; and there is room under the lane's ceiling, new work
 first. A person who names a job goes past the cause and the count, and past nothing else. A pass
@@ -666,7 +667,7 @@ def _lane(record: Any, planner: Any, version: dict, bounds: dict, dry: bool, now
                if r.get("kept_url")} if names_copy(version) else {}
     outstanding = planner.outstanding(version)
     room = max(0, int(bounds["max_outstanding"]) - outstanding)
-    again = (_wanted(rows, key) & set(stems)) - set(barred)
+    again = set(stems) - set(barred)
 
     def to_retry(jobs: list[dict]) -> set[int]:
         return planner.owed(version, jobs, again)
@@ -680,7 +681,7 @@ def _lane(record: Any, planner: Any, version: dict, bounds: dict, dry: bool, now
         found = planner.states(version, stems, counts.get("held", []))
         return {f: ("waiting", barred[f], None, None) if f in unread and v[0] == "admitted" else v for f, v in found.items()}
     found = look()
-    did["retried"], left = _retry(planner, version, key, rows, found, room - sum(did["submitted"].values()), dry,
+    did["retried"], left = _retry(planner, version, found, room - sum(did["submitted"].values()), dry,
                                   barred=barred, refused=refused)
     if refused[before:]:
         did["refused"] = refused[before:]
@@ -698,18 +699,13 @@ def _lane(record: Any, planner: Any, version: dict, bounds: dict, dry: bool, now
     return {**did, **figures(rows, now, owed)}
 
 
-def _wanted(rows: list[dict], key: str) -> set[str]:
-    """Of the lane's arrivals ``rows``, the file sets still marked process or approved under ``key``."""
-    return {r["file_set"] for r in rows if r["mark"] == "process" or key in (r.get("approved_for") or [])}
-
-
-def _retry(planner: Any, version: dict, key: str, rows: list[dict], found: dict[str, tuple], room: int, dry: bool,
+def _retry(planner: Any, version: dict, found: dict[str, tuple], room: int, dry: bool,
            named: list[int] | None = None, barred: dict[str, str] | None = None,
            refused: list[dict] | None = None) -> tuple[list[dict], dict]:
     """Submit again the failed jobs of ``version``'s run that are owed it, at most ``room``, or
-    those of ``named``: see the module's text, "A failed job". ``rows`` are the lane's arrivals under
-    ``key``, ``found`` their states and ``barred`` those whose intake is never repeated, with the
-    reason (:func:`unreadable`). Returns those submitted (those that would be, with ``dry``)
+    those of ``named``: see the module's text, "A failed job". ``found`` are the states of the lane's
+    admitted arrivals and ``barred`` those whose intake is never repeated, with the reason
+    (:func:`unreadable`). Returns those submitted (those that would be, with ``dry``)
     and the rest as ``{"owed": ids still to be tried, "why": {id: the reason not}}``. A resubmission
     Batch refuses (:class:`Refused`) is added to ``refused`` where a list is given, the duty's, and
     while that list holds any, from this lane or an earlier one of the pass, nothing more is
@@ -719,7 +715,6 @@ def _retry(planner: Any, version: dict, key: str, rows: list[dict], found: dict[
     for stem, state in found.items():
         if state[3] is not None:
             waiting.setdefault(state[3], set()).add(stem)
-    wanted = _wanted(rows, key)
     done, why, owed = [], {}, set()
     jobs = planner.job_rows(version, sorted(waiting) if named is None else named)
     asked = [j["job"] for j in jobs if j["state"] == "failed" and (named or j["exit_code"] == 75 or PASSING.match(j["cause"]))]
@@ -732,8 +727,6 @@ def _retry(planner: Any, version: dict, key: str, rows: list[dict], found: dict[
             why[n] = f"it is {job['state']}, not failed"
         elif n not in waiting:
             why[n] = "no unfinished image waits on it"
-        elif not waiting[n] & wanted:
-            why[n] = "its image is no longer marked process"
         elif job["stage"] == "intake" and (held := waiting[n] & set(barred or {})):
             why[n] = barred[min(held)]
         elif n in active:                       # Batch's own repeat of an exit 75, or an end not yet known
@@ -1772,7 +1765,7 @@ def retry_run(record: Any, planner: Any, settings: dict, run: int, named: list[i
     stems = sorted({r["file_set"] for r in rows if r.get("admitted_at")})
     found = planner.states(version, stems, [])
     room = int(bounds["max_outstanding"]) - planner.outstanding(version)
-    done, left = _retry(planner, version, key, rows, found, room, dry, named,
+    done, left = _retry(planner, version, found, room, dry, named,
                         unreadable(record, version, rows, stems))
     reasons = list(left["why"].values())
     return {"run": run, "dry": dry, "retried": done, "left": (

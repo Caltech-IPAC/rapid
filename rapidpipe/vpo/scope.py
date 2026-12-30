@@ -38,7 +38,8 @@ The same conditions are read twice, as an environment's settings file is today:
 The commands
 ------------
 ``rapidpipe vpo scope add NAME --mark process|hold [conditions] --why TEXT [--before ENTRY] [--dry]``,
-``vpo scope end NAME --why TEXT [--dry]`` and ``vpo scope show [--all]``. Add and end print one line of
+``vpo scope end NAME --why TEXT [--dry]``, ``vpo scope show [--all]`` and, once, ``vpo scope seed``
+("Which is in force"). Add and end print one line of
 JSON and exit 65 when refused; show prints the entries in force, in order, each with ``governs_now``, the
 arrivals that carry its name now, by mark (:func:`in_force`). A new entry is last in the order unless ``--before`` names the entry
 it is read ahead of: a hold meant to take arrivals from a process entry goes before it.
@@ -46,6 +47,39 @@ it is read ahead of: a hold meant to take arrivals from a process entry goes bef
 A change takes effect at each duty's next pass, which reads the record once, at its start: the fetch
 duty's for what is kept, the arrivals duty's for the marks. A hold stops new admissions once the
 arrivals duty has next marked. No lock keeps a command out of a pass.
+
+Which is in force: the record or the settings file
+--------------------------------------------------
+The fetch and arrivals duties work from the record where it has ever had an entry, an ended one
+included, and from the environment's settings file (:mod:`rapidpipe.vpo.settings`) where it never has
+(:func:`chosen`, read once at a pass's start). So ending the last entry leaves an empty scope, nothing
+fetched and no mark set by an entry, and does not bring the file back. Each of the two duties' lines
+says which its pass worked from (``scope``: ``record`` or ``file``), which ``vpo status`` shows, and
+``vpo scope show`` says which the next pass will.
+
+The first entry therefore replaces the file whole, so on an environment whose file chooses anything an
+add is refused until the file is in the record: ``rapidpipe vpo scope seed --why TEXT [--dry]``
+(:func:`seed`), once. It writes the file's choices as entries (:func:`from_file`): each rule becomes an
+entry of its name, date and place; a rule that marks ``process`` takes the conditions of the one
+selection that has all of its own and the same time bounds, since the entry is read as both; a
+selection no rule has becomes an entry of the selection's name, last, dated the day of the seed. A file
+one set of conditions cannot say (a rule that marks ``process`` with no such selection, a condition an
+entry has no name for) is refused, and that environment stays on its file.
+
+A seed, dry or not, compares the two readers on what the environment holds now, the catalogue's
+versions, the kept copies and the stored marks (:func:`compare`), and says every difference:
+
+- ``fetch``: how many versions the file's selections take and the record's would, with those the record
+  alone would take (``would_take``) and those it would leave (``would_leave``);
+- ``marks``: each arrival whose mark, rule, rule date or marking time the record's reader would set
+  otherwise than the file's reader at its own next pass. Those of a selection that had no rule are
+  expected, and are listed under their entry (``take_their_entrys_name``): the shipped last rule marked
+  them ``process``, and they take the entry's name, its date and a new marking time with the mark
+  unchanged. Any other is listed under ``other``. ``due_either_way`` counts the rows either reader's
+  next pass writes anyway (a new arrival, a kept copy that appeared), which are no difference.
+
+A seed with a version under ``would_take`` or ``would_leave``, or an arrival under ``other``, says
+``refused`` and writes nothing.
 
 What an add says, dry or not (:func:`would`):
 
@@ -66,14 +100,15 @@ import datetime
 import re
 from typing import Any
 
-from rapidpipe.vpo import arrivals, fetch
+from rapidpipe.vpo import arrivals, fetch, settings
 
 MARKS = arrivals.MARKS
 #: What an entry may name with a list of accepted values, and what each value is.
 LISTED = {"program": int, "filter": str, "detector": int, "exposure_type": str}
 TIMES = ("exposure_start_after", "exposure_start_before", "exposure_start_at_or_before")
-#: The fetch selection's name for a condition, where it is not the entry's.
+#: The fetch selection's name for a condition, where it is not the entry's, and the entry's for the selection's.
 CATALOGUE = {"filter": "optical_element"}
+ENTRY = {v: k for k, v in CATALOGUE.items()}
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 COLUMNS = ["name", "added_at", "mark", "conditions", "position", "rule_date", "added_by", "added_why",
            "ended_at", "ended_by", "ended_why"]
@@ -126,6 +161,19 @@ def selection(entry: dict) -> dict:
 def selections(entries: list[dict]) -> dict[str, dict]:
     """What the fetch duty keeps: the entries that mark ``process``, by name."""
     return {e["name"]: selection(e) for e in entries if e["mark"] == "process"}
+
+
+def chosen(record: Any) -> tuple[str, dict[str, dict], list[dict]]:
+    """What the fetch and arrivals duties work from, read once at a pass's start: ``("record",
+    selections, own rules)`` of the entries in force where the record has ever had an entry, and
+    ``("file", ...)`` of the environment's settings file where it never has. A record whose every
+    entry is ended gives no selection and no own rule, and the file is not read."""
+    every = record.entries(ended=True)
+    if not every:
+        body = settings.load()
+        return "file", body["selections"], body["rules"]
+    held = [e for e in every if e["ended_at"] is None]
+    return "record", selections(held), rules(held)
 
 
 class Record:
@@ -235,6 +283,9 @@ def add_entry(record: Any, name: str, mark: str, conditions: dict, why: str, who
     shipped = [r["name"] for r in arrivals.load_rules(own=[])[1]]
     if name in shipped:
         raise ValueError(f"{name} is a shipped rule's name ({', '.join(shipped)})")
+    if not record.entries(ended=True) and any(settings.load()[table] for table in ("selections", "rules")):
+        raise ValueError("this environment's scope is still its settings file, which a first entry would replace "
+                         "whole: 'rapidpipe vpo scope seed' writes the file into the record first")
     held = record.entries()
     names = [e["name"] for e in held]
     if name in names:
@@ -268,3 +319,93 @@ def end_entry(record: Any, name: str, why: str, who: str, dry: bool) -> dict:
     return {"entry": name, "ended": not dry, "dry": dry, "mark": entry["mark"], "conditions": entry["conditions"],
             "added_at": entry["added_at"], "added_by": entry["added_by"], "governs_now": record.governed().get(name, {}),
             "kept": "its kept copies stay", "takes_effect": EFFECT}
+
+
+def from_file(body: dict, today: datetime.date) -> tuple[list[dict], list[str]]:
+    """A settings file's choices (:func:`rapidpipe.vpo.settings.load`) as entries, in the order their
+    marks are decided, and the names of those made from a selection no rule has: see the module's text,
+    "Which is in force". Refused where one set of conditions cannot say the file."""
+    on = {name: check({ENTRY.get(k, k): [int(re.sub(r"\D", "", str(d))) for d in v] if k == "detector" else v
+                       for k, v in chosen.items() if k != "on"})
+          for name, chosen in body["selections"].items() if chosen.get("on", False)}
+    entries = []
+    for made in body["rules"]:
+        process = made.get("mark") == "process"
+        mine = check({k: v for k, v in made.items() if k not in ("name", "date", "mark", *(arrivals.FLAGS if process else ()))})
+        if process:
+            pairs = [n for n, s in on.items() if all(s.get(k) == v for k, v in mine.items()) and all(s.get(t) == mine.get(t) for t in TIMES)]
+            if len(pairs) != 1:
+                raise ValueError(f"rule {made['name']} marks process, and {len(pairs)} selections that are on have its conditions "
+                                 "and its time bounds: one set of conditions cannot say it, so this file is not seeded")
+            mine = on.pop(pairs[0])
+        entries.append({"name": made["name"], "mark": made["mark"], "conditions": mine,
+                        "rule_date": datetime.date.fromisoformat(str(made["date"]))})
+    entries += [{"name": name, "mark": "process", "conditions": conditions, "rule_date": today} for name, conditions in on.items()]
+    return [{**e, "position": float(at)} for at, e in enumerate(entries, 1)], list(on)
+
+
+def compare(marks: Any, store: Any, body: dict, entries: list[dict], unnamed: list[str]) -> dict:
+    """What the record's reader would decide with ``entries`` beside what the file's reader (``body``) decides,
+    on what ``marks`` holds now (an :class:`rapidpipe.vpo.arrivals.Record`: the catalogue's versions, the kept
+    copies and the stored marks): see the module's text, "Which is in force". ``unnamed`` are the entries made
+    from a selection no rule has."""
+    import pandas as pd
+
+    E = marks.listed()
+    if E.empty:
+        raise ValueError("no catalogue yet: there is nothing to compare the two readers on")
+
+    def taken(chosen: dict[str, dict]) -> set[tuple]:
+        return {fetch._key(*v) for v in fetch.select(E, chosen)[fetch.VERSION].itertuples(index=False)}
+    by_file, by_record = taken(body["selections"]), taken(selections(entries))
+    now = pd.Timestamp(fetch._utcnow())
+    R = marks.read()
+    R = arrivals._prepare(R if len(R) else arrivals._empty_record())
+    told = ["file_set", "delivered", "mark", "rule", "rule_date", "marked_at"]
+    stored = {(f, d): m for f, d, *m in R[told].itertuples(index=False, name=None)}
+    kept, first = marks.kept(), pd.Timestamp(fetch.first_poll(store) or now)
+    writes: dict[str, dict] = {}
+    for reader, own in (("file", body["rules"]), ("record", rules(entries))):
+        tie, ordered = arrivals.load_rules(own=own)
+        add, change, _ = arrivals.reckon(E, kept, R, tie, ordered, first, fetch._parent(store.root), now)
+        writes[reader] = {(f, d): m for frame in (add, change) for f, d, *m in frame[told].itertuples(index=False, name=None)}
+    last, named, other = ordered[-1]["name"], {name: [] for name in unnamed}, []
+    for key in sorted(set(writes["file"]) | set(writes["record"])):
+        was, becomes = (writes[reader].get(key) or stored[key] for reader in ("file", "record"))
+        if was == becomes:
+            continue
+        if becomes[1] in named and was[1] == last and was[0] == becomes[0]:
+            named[becomes[1]].append([key[0], str(key[1])])
+        else:
+            other.append({"file_set": key[0], "delivered": str(key[1]), "file": " ".join(map(str, was[:3])),
+                          "record": " ".join(map(str, becomes[:3]))})
+    return {"fetch": {"file": len(by_file), "record": len(by_record), "would_take": [list(v) for v in sorted(by_record - by_file)],
+                      "would_leave": [list(v) for v in sorted(by_file - by_record)]},
+            "marks": {"arrivals": len(stored) + len(set(writes["file"]) - set(stored)),
+                      "take_their_entrys_name": {name: {"count": len(rows), "arrivals": rows} for name, rows in named.items()},
+                      "other": other, "due_either_way": len(writes["file"])}}
+
+
+def seed(record: Any, marks: Any, store: Any, why: str, who: str, dry: bool, today: datetime.date | None = None) -> dict:
+    """Write the environment's settings file into its record as entries, once, on a record that has never had
+    one: the entries and the comparison of the two readers, the same said dry or not; refused, nothing written,
+    where the record's reader would fetch or mark otherwise than the module's text allows ("Which is in force")."""
+    if record.entries(ended=True):
+        raise ValueError("the record has had an entry: a seed is its first write, once")
+    path, body = settings.chosen(), settings.load()
+    entries, unnamed = from_file(body, today or datetime.datetime.now(datetime.timezone.utc).date())
+    if not entries:
+        raise ValueError(f"nothing to seed: the settings file ({path.stem if path else 'none'}) chooses no data")
+    said = {"seeded": not dry, "dry": dry, "from": path.stem,
+            "entries": [{k: e[k] for k in ("name", "mark", "conditions", "rule_date")} for e in entries],
+            **compare(marks, store, body, entries, unnamed), "takes_effect": EFFECT}
+    differs = len(said["fetch"]["would_take"]) + len(said["fetch"]["would_leave"]), len(said["marks"]["other"])
+    if any(differs):
+        said["refused"] = (f"the record's reader would fetch {differs[0]} versions otherwise than the file's and mark "
+                           f"{differs[1]} arrivals otherwise than a seed may")
+        if not dry:
+            raise ValueError(f"{said['refused']}: nothing written; --dry lists them")
+    if not dry:
+        for entry in entries:
+            record.add({**entry, "added_by": who, "added_why": why})
+    return said

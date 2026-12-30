@@ -81,8 +81,11 @@ For an ASDF copy ``bytes`` equals ``source_bytes`` and the stored bytes' MD5 is 
 
 The selections
 --------------
-The environment's own (:mod:`rapidpipe.vpo.settings`; an environment that names none keeps nothing),
-one table for each named selection under ``[selections]``:
+The environment's own, read once at a pass's start: the entries of its scope record that mark
+``process``, where that record has ever had an entry, and else its settings file's
+(:func:`rapidpipe.vpo.scope.chosen`; an environment that names none keeps nothing). The pass line's
+``scope`` says which, ``record`` or ``file``. In the file, one table for each named selection under
+``[selections]``:
 
 - ``on``: true or false;
 - a column of the catalogue's record (``catalogue_l2``: ``program``, ``pass``, ``optical_element``,
@@ -138,7 +141,8 @@ A pass, in order
    interval, as one with many files does (749 s the longest, 2026-12-25 to 29), is followed by
    the next at once: what arrived meanwhile waits for the overrun and nothing is lost. "Where it
    runs" has the timing these are set from.
-6. Return the line's ``did``: ``kept``, ``missing``, ``failing`` (the versions
+6. Return the line's ``did``: ``scope`` (``record`` or ``file``: where the pass read its selections),
+   ``kept``, ``missing``, ``failing`` (the versions
    now failing or in conflict, by reason, :mod:`rapidpipe.vpo.failing`; each one's full reason is its row's),
    ``conflicts``, ``taken`` (this pass), ``backlog`` and ``oldest_hours``. A second
    pass with nothing changed reads, finds nothing outstanding, writes nothing and returns zeros.
@@ -340,11 +344,12 @@ def _parent(root: str) -> str:
 def work(store: Store, dry: bool) -> dict:
     """One pass of the duty (the VPO's ``work``), on the pipeline database: see the module's text."""
     from rapidpipe.db.connection import connect
-    from rapidpipe.vpo import catalogue
+    from rapidpipe.vpo import catalogue, scope
 
     with connect(application_name="rapidpipe-vpo-fetch") as conn:
+        source, selections, _ = scope.chosen(scope.Record(conn))
         E = catalogue.Versions(conn).read()
-        return run(store, Store(_parent(store.root)), load_selections(), dry, E=E, saved=Record(conn))
+        return {**run(store, Store(_parent(store.root)), selections, dry, E=E, saved=Record(conn)), "scope": source}
 
 
 def run(store: Store, kept: Store, selections: dict[str, dict], dry: bool, now: datetime.datetime | None = None,

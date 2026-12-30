@@ -142,7 +142,7 @@ image on the admin host, with the environment the duties are given
 (rapid_systems' README, `rapidctl run`); `vpo` below stands for that.
 
 ```sh
-vpo scope show                      # the entries in force, in order, each with the arrivals it governs now
+vpo scope show                      # what the duties work from, and the entries in force, in order, each with the arrivals it governs now
 vpo scope add cosmos --mark process --program 1049 --program 1091 --program 1095 \
     --exposure-type WFI_IMAGE --exposure-start-after 2026-11-28T18:55:00 \
     --why "the COSMOS field's sky images since the November pause" --dry
@@ -173,6 +173,36 @@ vpo scope end cosmos --why "its visits are over" --dry
 - **A change** is an end and an add: an entry is never edited, and an
   ended one stays in the record with who ended it, when and why (`vpo
   scope show --all`). Ending an entry deletes no kept copy.
+- **The record or the settings file.** The fetch and arrivals duties work
+  from the record once it has had an entry, and until then from the
+  environment's settings file (`rapidpipe/settings/vpo/<name>.toml`).
+  Each says which in its line, so `vpo status` shows `scope=record` or
+  `scope=file` on both, and `vpo scope show` says which the next pass
+  will. The file is never read again: with every entry ended the scope is
+  empty, nothing is fetched and no entry marks anything; the shipped
+  rules still mark, so a first version whose copy is kept stays
+  `process`, and a field is stopped by a hold entry, not by ending its
+  own.
+- **A hold and work already admitted.** A hold stops admissions. An
+  arrival already admitted to a label finishes there, and a job of it
+  that failed for a passing cause is still tried once more.
+
+**The seed, once an environment.** While the record has never had an
+entry, a first `vpo scope add` would replace the settings file whole, so
+it is refused where that file chooses data. `vpo scope seed --why "..."
+--dry` writes the file into the record instead: each rule as an entry of
+its name and date, each selection no rule has as an entry of the
+selection's name. Its line compares the two readers on the catalogue,
+the kept copies and the stored marks: `fetch`, the versions each takes,
+with `would_take` and `would_leave`, which must be empty; `marks`, the
+arrivals the record would mark otherwise, where
+`take_their_entrys_name` lists those of a selection that had no rule
+(they take the entry's name, its date and a new marking time, their mark
+unchanged) and `other` must be empty. A seed with anything under
+`would_take`, `would_leave` or `other` says `refused` and writes
+nothing. A file one set of conditions cannot say (`dev`'s, whose live
+selection ends where its rule does not) is refused, and that
+environment stays on its file.
 
 **A field whose files are already delivered** (the dry run's
 `already_delivered` is not zero). Its copies are kept over several fetch
