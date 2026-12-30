@@ -1,11 +1,8 @@
 """bkgest: local background subtraction of the science image and the resampled reference.
 
-`dev`: the bkgest blocks inline in
-``awsBatchSubmitJobs_runSingleSciencePipeline.py`` and
-``pipeline/referenceBackgroundSubs.py`` (dev 4350bb5d). The science image
-(its PV-header copy) is background-subtracted. With ``[bkgest]
-subtract_from_reference`` (dev's default since 4350bb5d, paired with
-``[swarp] swarp_subtract_back = "N"``), the resampled reference is
+The science image (its PV-header copy) is background-subtracted. With
+``[bkgest] subtract_from_reference`` (paired with ``[swarp]
+swarp_subtract_back = "N"``), the resampled reference is
 background-subtracted in place by the same estimator, so the estimator's
 bias in crowded fields and around bright stars is common-mode and cancels
 in the difference. SWarp writes 0 where the reference has no coverage and
@@ -36,7 +33,7 @@ def build_bkgest_command(
     table: str | None = None,
     output: str | None = None,
 ) -> list[str]:
-    """`dev`'s bkgest argument list; option values are the configured strings.
+    """The bkgest argument list; option values are the configured strings.
 
     ``table`` and ``output`` default to the science image's names.
     """
@@ -83,10 +80,9 @@ def subtract_reference_background(
 ) -> int:
     """Background-subtract the resampled reference in place; return the uncovered pixel count.
 
-    `dev`'s block: the uncovered pixels set to NaN in a copy, bkgest on the
-    copy, the uncovered pixels given back their original values, the
-    header marked ``REFBKGSB``. A bkgest that writes nothing fails the job,
-    as in `dev`.
+    The uncovered pixels are set to NaN in a copy, bkgest runs on the copy,
+    the uncovered pixels are given back their original values and the
+    header is marked ``REFBKGSB``. A bkgest that writes nothing fails the job.
     """
     uncovered = uncovered_pixels(work_dir / reference_cov_map)
     with fits.open(work_dir / reference_image) as hdul:

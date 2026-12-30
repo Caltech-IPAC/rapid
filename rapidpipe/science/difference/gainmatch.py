@@ -1,19 +1,16 @@
 """Gain matching of the science and resampled reference images.
 
-`dev`: ``gainMatchScienceAndReferenceImages`` and ``SourceMatchRefSci``
-(``pipeline/differenceImageSubs.py``). SExtractor catalogs of the
-background-subtracted science image and the resampled reference are
-matched; the median flux ratio of isolated, point-like, unsaturated
-reference sources gives the scale factor, and the matched offsets give the
-x and y RMS and median separations. When too few sources match, the scale
-factor falls back to the zero points and the offsets to the configured
-astrometric uncertainties (RMS) and 0.0 (medians).
+SExtractor catalogs of the background-subtracted science image and the
+resampled reference are matched; the median flux ratio of isolated,
+point-like, unsaturated reference sources gives the scale factor, and the
+matched offsets give the x and y RMS and median separations. When too few
+sources match, the scale factor falls back to the zero points and the
+offsets to the configured astrometric uncertainties (RMS) and 0.0
+(medians).
 
-`dev` hard-codes the SExtractor parameter, filter and classifier files
-under ``/code/cdf``; here they sit under the stage's ``cfg_path`` setting,
-whose default is that same directory. `dev`'s S3 upload of the two
-catalogs is not ported (no S3 here); the catalogs stay in the work
-directory, which the stage publishes.
+The SExtractor parameter, filter and classifier files are under the
+stage's ``cfg_path`` setting. The two catalogs stay in the work directory,
+which the stage publishes.
 """
 
 from __future__ import annotations
@@ -55,7 +52,7 @@ def gain_match_science_and_reference_images(
     cfg_path: str,
     executable: str = "sex",
 ) -> tuple[float, float, float, float, float]:
-    """`dev` ``gainMatchScienceAndReferenceImages``.
+    """The gain match: the reference's scale factor and its offsets from the science image.
 
     Returns ``(scalefac, dxrmsfin, dyrmsfin, dxmedianfin, dymedianfin)``.
     ``gainmatch`` is the ``[gainmatch]`` settings table (typed values).
@@ -221,7 +218,7 @@ def gain_match_science_and_reference_images(
         fluxscinearest_val = np.array(fluxscinearest)
 
         if nmtchsciref >= numsrcgmatchmin:
-            # Matched science fluxes are those != -999; dev selects > 0.
+            # An unmatched source's science flux is -999; a flux of 0 or less gives no ratio either.
             idxgood_val = np.where(fluxscinearest_val > 0)
             medradsep = np.median(dscirefnear_val[idxgood_val])
             flxrat_val = fluxrefkeep_val[idxgood_val] / fluxscinearest_val[idxgood_val]
@@ -263,7 +260,7 @@ def gain_match_science_and_reference_images(
 
 def source_match_ref_sci(xf_val, yf_val, xp_val, yp_val, fluxsci_val, nrefcat,
                          radscirefmatch, verbose):
-    """`dev` ``SourceMatchRefSci``: nearest science match per reference source.
+    """The nearest science match per reference source.
 
     Returns ``(mdnear, mfluxsci, nmtch, dxrms, dyrms, dxmedian, dymedian)``;
     unmatched entries of the first two are -999. Offsets are reference

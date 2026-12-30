@@ -1,20 +1,19 @@
 """The difference-image uncertainty image.
 
-`dev`: ``compute_diffimage_uncertainty`` (``pipeline/differenceImageSubs.py``).
 Science source-excess photon noise, reference photon noise over the
 coverage, and the difference image's clipped variance, in quadrature;
 NaNs replaced by the clipped standard deviation. It is the SExtractor
 weight image and the Photutils error image for the difference catalogs.
 
-`dev` calls it with ``sca_gain * exptime`` as the gain argument.
+The images are in DN/s, so the stage passes the gain times EXPTIME [e- per
+DN/s] as ``sca_gain``.
 
-Rebuild-only (rapid_docs difference page): given ``science_err_filename``,
-the reformatted L2 ``ERR`` image (DN/s), the science term is the source part
-of its variance, ``max(err**2 - err_bkg**2, 0)``, where ``err_bkg**2`` is the
-3-sigma clipped median of ``err**2``: the sky and read noise in ``err`` are
-already in the difference image's clipped variance, so only what sources add
-above them is taken. The stage then passes the effective gain times EXPTIME
-as ``sca_gain``, for the reference term.
+Given ``science_err_filename``, the reformatted L2 ``ERR`` image (DN/s),
+the science term is the source part of its variance, ``max(err**2 -
+err_bkg**2, 0)``, where ``err_bkg**2`` is the 3-sigma clipped median of
+``err**2``: the sky and read noise in ``err`` are already in the
+difference image's clipped variance, so only what sources add above them
+is taken. The gain is then the effective gain, for the reference term.
 """
 
 from __future__ import annotations

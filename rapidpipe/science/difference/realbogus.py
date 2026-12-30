@@ -1,27 +1,18 @@
-"""`dev`'s RuBR-AT real/bogus columns of the SFFT PSF-fit catalog: ``rb_score``, ``rb_label``.
+"""RuBR-AT's real/bogus columns of the SFFT PSF-fit catalogs: ``rb_score``, ``rb_label``.
 
-`dev`'s ``compute_rb`` (``rapid_data_analysis.py``), as
-``_compute_extra_catalog_cols`` (``rapid_pipeline_subs.py``) calls it for the
-SFFT PSF-fit catalog (``compute_extra_cols_photutils``): the classifier of
-``modules/rubrat`` (vendored verbatim from `dev`) scores every source from a
-64 x 64 stack of the background-subtracted science image, the resampled
+The classifier of ``modules/rubrat`` scores every source from a 64 x 64
+stack of the background-subtracted science image, the resampled
 gain-matched reference and the difference image the catalog was fitted on,
 with the nine catalog features ``canonical_9.json`` names. The label is 1 at
 or above the model's ``threshold.json``, 0 below, -1 for a source not scored
 (its position not finite or off the image, a non-finite cutout pixel or
 feature, the classifier's ``rb_status``).
 
-Three things differ from `dev`:
-
-- An unscored source's ``rb_score`` is NaN, where `dev` writes its
-  ``fill_value`` -999 into the text catalog and its loader loads NULL; the
-  catalog here is the parquet file, as for :mod:`.columns`, whose NaN the
-  source set loads as null.
-- The features are read from the parquet catalog at full precision, where
-  `dev` reads them back from its text catalog (``x_fit`` to 4 decimals,
-  ``flux_fit`` to 6).
-- A classifier failure fails the job, as every fault in the stage does;
-  `dev` skips the columns with a warning.
+An unscored source's ``rb_score`` is NaN in the parquet catalog, which the
+source set loads as null. The features are read from the parquet catalog,
+at full precision, and not from the text one, whose ``x_fit`` has 4
+decimals and ``flux_fit`` 6. A classifier failure fails the job, as every
+fault in the stage does.
 
 The classifier runs in the stage's own process on ``onnxruntime``
 (:func:`load_classifier`; its telemetry is off for the process, set by
@@ -32,19 +23,21 @@ Keras are not in the pipeline environment (rapid_docs ``decisions.md``,
 job and scores every catalog with it; :func:`main` is the hand tool over
 one job directory's files.
 
-New, not `dev`'s (ort-settings, rapid_docs exercise 2026-11 "onnxruntime
-settings"): the session runs on the job's own vCPUs (:func:`session_options`):
+The session runs on the job's own vCPUs (:func:`session_options`):
 ``intra_op_num_threads`` is the vCPU count Batch gave the container
 (:func:`job_vcpus`, 1 where none is found, never the host's core count),
 ``inter_op_num_threads`` 1 and the pool does not spin; graph optimisation
 stays onnxruntime's default ``ORT_ENABLE_ALL`` and execution
-``ORT_SEQUENTIAL``. onnxruntime's default, one pool thread per host core,
-cost run 187 66.6 ms per score against 46.5 at one thread
-(ort-threads-batch). :class:`OnnxSession` counts its ``run`` calls, rows
-and seconds, which the stage records per scoring call.
+``ORT_SEQUENTIAL``. onnxruntime's default, one pool thread per physical
+core of the host, cost 66.6 ms per score against 46.5 at one thread
+(medians over the same 110 differences, GBTDS simulation r00340 with
+injected sources, F146, SCA 3, each r6i host shared with about eight other
+jobs; rapid_docs log 2026-11-08, "onnxruntime settings"). :class:`OnnxSession` counts
+its ``run`` calls, rows and seconds, which the stage records per scoring
+call.
 
 The model is a directory of four files (``SHA256SUMS`` beside the three
-`dev`'s ``[RUBRAT]`` names) at the prefix :func:`model_prefix` resolves:
+of :data:`MODEL_FILES`) at the prefix :func:`model_prefix` resolves:
 ``[difference.rubrat] model_prefix`` when set, else the bucket the SSM
 parameter ``model_bucket_parameter`` holds and the key ``model_key``, as
 the ``[kafka]`` table names its deployment values; a Batch job is given
@@ -75,17 +68,17 @@ from rapidpipe.science import references
 #: the parameter ``model_bucket_parameter`` names.
 BUCKET_VARIABLE = "RAPIDPIPE_MODEL_BUCKET"
 
-#: The columns appended to the catalog, `dev`'s ``rb_catalog_col_names``.
+#: The columns appended to the catalog.
 RB_COLUMNS = ("rb_score", "rb_label")
 
-#: The model files, `dev`'s ``[RUBRAT]`` keys but ``model``, the ONNX file where `dev` names its
-#: Keras ``checkpoint``.
+#: The ``[difference.rubrat]`` keys that name the model's files: the ONNX model, the feature
+#: scaler and the threshold.
 MODEL_FILES = ("model", "feats_scaler", "threshold_json")
 
-#: `dev`'s ``_rb_filter_aliases``: the database filter name the FITS header carries.
+#: The classifier's name for a filter the FITS header names otherwise.
 FILTER_ALIASES = {"W146": "F146"}
 
-#: `dev`'s ``_rb_column_aliases``: the classifier's column, the catalog's.
+#: The classifier's column, the catalog's.
 CATALOG_COLUMNS = {
     "xcentroid": "x_fit", "ycentroid": "y_fit", "flux_fit": "flux_fit", "flux_err": "flux_err",
     "cfit": "cfit", "reduced_chi2": "reduced_chi2", "x_err": "x_err", "y_err": "y_err",
@@ -103,12 +96,12 @@ class Model:
 
     @property
     def version(self) -> str:
-        """`dev`'s ``rb_version``: the last path component of the prefix."""
+        """The model's identifier: the last path component of the prefix."""
         return version_of(self.prefix)
 
 
 def version_of(prefix: str) -> str:
-    """The model's identifier, `dev`'s rule: the prefix's last path component."""
+    """The model's identifier: the prefix's last path component."""
     return prefix.rstrip("/").rsplit("/", 1)[-1]
 
 
@@ -142,7 +135,7 @@ def fetch_model(prefix: str, rubrat: dict[str, Any], get: Callable[[str], Path])
 
 
 def filter_of(l2_image: Path) -> str:
-    """The L2 image's ``FILTER``, from its image HDU, else its primary (`dev` ``get_l2_image_metadata``)."""
+    """The L2 image's ``FILTER``, from its image HDU, else its primary."""
     from astropy.io import fits
 
     from rapidpipe.science.limmag import image_hdu_index
@@ -161,7 +154,7 @@ def job_vcpus(environ=os.environ, timeout: float = 2.0) -> tuple[int, str]:
     set in every Batch container on EC2) reports the container's CPU limit in
     units of 1,024 per vCPU, ``Limits.CPU``; that is the job's ``VCPU`` ask.
     The cgroup does not carry it: ``cpu.max`` is ``max`` and ``cpu.weight``
-    100 in a 1-vCPU and a 16-vCPU Batch container alike (runs 189, 197).
+    100 in a 1-vCPU and a 16-vCPU Batch container alike.
     Without the endpoint (a local job), or where it reports no limit, the
     count is 1, the shipped ask: ``(1, "default")``.
     """
@@ -220,8 +213,8 @@ class _Input:
 
 
 class OnnxClassifier(RealBogusClassifier):
-    """`dev`'s ``RealBogusClassifier`` on an ONNX model: its ``__init__``'s checks, and an
-    :class:`OnnxSession` on the CPU where it loads the Keras checkpoint, on ``vcpus``
+    """``RealBogusClassifier`` on an ONNX model: its ``__init__``'s checks, and an
+    :class:`OnnxSession` on the CPU where the base class loads a Keras checkpoint, on ``vcpus``
     threads (:func:`session_options`; ``None``: :func:`job_vcpus`). ``settings`` is what
     the session runs with, as the stage records it."""
 
@@ -278,7 +271,7 @@ def summary_path(output: Path) -> Path:
 
 def score(classifier, science: np.ndarray, reference: np.ndarray, difference: np.ndarray,
           catalog, filter_name: str) -> dict[str, np.ndarray]:
-    """`dev` ``compute_rb`` on arrays and a joined PSF-fit catalog (a ``pyarrow.Table``).
+    """The real/bogus score of each row, from arrays and a joined PSF-fit catalog (a ``pyarrow.Table``).
 
     Positions are the catalog's zero-based ``x_fit``, ``y_fit``. Returns
     ``rb_score`` (NaN where not scored), ``rb_label`` and ``rb_status``,

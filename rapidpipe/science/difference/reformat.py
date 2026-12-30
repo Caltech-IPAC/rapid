@@ -1,23 +1,22 @@
-"""Reformat the delivered science image and model its uncertainty.
+"""Reformat the delivered science image and make its uncertainty and flag images.
 
-`dev`: ``reformat_simdata_fits_file_and_compute_uncertainty_image_via_simple_model``
-(``pipeline/differenceImageSubs.py``). Moves the image from HDU 1 to the
-primary HDU, pads it from 4088x4088 to 4089x4089 with one row and one
-column of the clipped mean, divides by EXPTIME (units DN/s), and writes a
-simple-model uncertainty image (photon noise and read noise only), both
-as float32 with FITS checksums.
+The image moves from HDU 1 to the primary HDU, is padded from 4088x4088
+to 4089x4089 with one row and one column of the clipped mean and divided
+by EXPTIME (units DN/s), and is written with a simple-model uncertainty
+image (photon noise and read noise only), both as float32 with FITS
+checksums.
 
-Two departures from `dev` (rebuild-only): neither file carries ``GAIN`` or
-``RDNOISE`` (:mod:`rapidpipe.science.effective_gain`: SExtractor would add
-the Poisson noise a second time), intake's ``GAINEFF`` becoming the gain
-times EXPTIME [e- per DN/s] for the DN/s image, and
-:func:`reformat_err_image_as_uncertainty_image` makes the uncertainty image
-from the L2 file's own ``ERR`` instead of the simple model, when intake
-derived an effective gain from it.
+Neither file carries ``GAIN`` or ``RDNOISE``
+(:mod:`rapidpipe.science.effective_gain`: SExtractor would add the
+Poisson noise a second time); intake's ``GAINEFF`` becomes the gain times
+EXPTIME [e- per DN/s] for the DN/s image.
+:func:`reformat_err_image_as_uncertainty_image` makes the uncertainty
+image from the L2 file's own ``ERR`` instead of the simple model, when
+intake derived an effective gain from it.
 
-A third, :func:`write_dq_flag_image` (rapid_docs decision
-difference-dq-flags), writes the L2 file's ``DQ`` on the same padded grid
-as the flag image every difference-image SExtractor run takes.
+:func:`write_dq_flag_image` (rapid_docs decision difference-dq-flags)
+writes the L2 file's ``DQ`` on the same padded grid as the flag image
+every difference-image SExtractor run takes.
 """
 
 from __future__ import annotations

@@ -1,8 +1,8 @@
 """FITS image utilities several difference steps share.
 
-`dev`: ``scale_image_data`` (``modules/utils/rapid_pipeline_subs.py``),
-used for the gain-matched reference and its uncertainty, and for every
-negative difference and significance image (a scale by -1).
+:func:`scale_image_data` makes the gain-matched reference and its
+uncertainty, and every negative difference and significance image (a
+scale by -1).
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ from astropy.io import fits
 
 
 def scale_image_data(input_fits_file, scale_factor: float, output_fits_file) -> None:
-    """`dev` ``scale_image_data``: primary-HDU data times a factor, as float32."""
+    """Primary-HDU data times a factor, as float32."""
     hdul = fits.open(input_fits_file)
 
     data = hdul[0].data

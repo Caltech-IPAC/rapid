@@ -1,22 +1,24 @@
 """The difference job's quality numbers, from arrays the job already holds.
 
-New, not `dev`'s: `dev` records no per-image quality numbers beyond the
-gain-matching and catalog counts. These are the measurements made by hand
-on run 17 (rapid_docs ``system/measurements.md``, run 17's difference detections, 2026-10-23), which
-would have shown the null test's detections to be artefacts on the first
-run; the difference stage records them under ``metrics`` in its manifest
-and the ``job_metrics`` view exposes them. Every value is a number; a
-measurement this module cannot make (too few stars, no sources) is absent
-from the dict it returns, never zero.
+They show whether a difference's detections are artefacts: a PSF
+mismatch, bad pixels, a misregistration. The difference stage records them
+under ``metrics`` in its manifest and the ``job_metrics`` view exposes
+them. Every value is a number; a measurement this module cannot make (too
+few stars, no sources) is absent from the dict it returns, never zero.
+
+The figures below are measured on SOC simulation r00342, pointing
+``001_0001``, F146, SCA 8, on ZOGY's difference (October 2026; rapid_docs
+``system/measurements.md``, measurement-difference-images), pass 4 where
+no other is named.
 
 The star list is the reference PSF measurement's own finder output
 (:class:`rapidpipe.science.difference.refpsf.ReferencePsf` ``found``,
 DAOStarFinder at 8 sigma on the resampled, background-subtracted
-reference), so no finder runs twice; under ``[difference] reference_psf =
-"science"``, which measures nothing, it is the reference mosaic's
-SExtractor catalog mapped onto the science grid, the registration stars
-:func:`residual_stars`' choice among it (the difference stage's
-``_catalog_stars``). All positions are on the science grid, 0-based pixels.
+reference), so no finder runs twice; where ZOGY is not given the measured
+PSF (another ``[difference] reference_psf`` mode, or a measurement that
+failed) it is the reference mosaic's SExtractor catalog mapped onto the
+science grid, the registration stars :func:`residual_stars`' choice among
+it (the difference stage's ``_catalog_stars``). All positions are on the science grid, 0-based pixels.
 
 - :func:`residuals`: ``core_fraction`` and ``ring_fraction``, the
   difference's sum within :data:`CORE_RADIUS_PX` and between it and
@@ -26,20 +28,20 @@ SExtractor catalog mapped onto the science grid, the registration stars
   :data:`LIST_STARS` brightest finder stars that have no other within
   :data:`ISOLATION_PX` and lie :data:`MARGIN_PX` from an edge, a star whose
   own second-moment sigma is below :data:`DEFECT_SIGMA_PX` set aside as a
-  defect pixel; ``n_residual_stars`` beside them. Run 17 pass 4: +0.030,
-  -0.027 over 26 stars.
+  defect pixel; ``n_residual_stars`` beside them. With the science PSF
+  given to ZOGY for both images: +0.030, -0.027 over 26 stars.
 - :func:`registration`: ``registration_dx_px`` and ``registration_dy_px``,
   the median centroid of the science image minus the reference's at the
-  reference PSF's stars, ``n_registration_stars`` beside them. Run 17 pass
-  4: -0.017, +0.014.
+  reference PSF's stars, ``n_registration_stars`` beside them:
+  -0.017, +0.014.
 - :func:`usable_fraction`: the difference image's pixels that are finite
   and at or above the coverage threshold, over all its pixels, so fewer
   detections cannot hide less sky.
 - :func:`source_counts`: ``n_sources``, ``n_sources_snr_gt20`` (fit flux
   over its error) and ``on_reference_star_fraction``, the share of the
   sources within :data:`ON_STAR_PX` of a reference mosaic catalog source
-  mapped onto the science grid through the two WCSs (run 17 pass 4: 74%
-  against the finder's list).
+  mapped onto the science grid through the two WCSs (74% against
+  the finder's list, with the science PSF given for both images).
 - :func:`xsource_counts`: ``n_xsources_read_positive``, the rows of the
   positive SExtractor catalog before the edge cut and the prefilter, and
   ``n_xsources_snr_gt20``, the kept positive xsources whose PSF-fit S/N
@@ -50,18 +52,18 @@ SExtractor catalog mapped onto the science grid, the registration stars
   a bright reference source's footprint (below), flagged by the stage and
   counted as ``n_in_bright_footprint`` (all kept sources) and
   ``bright_footprint_fraction`` (of the sources above S/N
-  :data:`BRIGHT_SNR`); flag, not fix (Ben, 2026-10-24).
+  :data:`BRIGHT_SNR`); such a source is flagged and kept.
 - :func:`star_sigma`: the median second-moment sigma of stars on an image
   (``sci_star_sigma_px``, the registration stars on the science image,
   beside the ePSF's ``sci_psf_sigma_px``).
 - :func:`near_bright_count`: ``n_sources_near_bright_px``, the uncapped
   PSF-fit sources within :data:`NEAR_BRIGHT_PX` of a reference pixel above
-  :data:`BRIGHT_PIXEL_LEVEL` (the fixes' task 4 measure: 28 on run 44
-  pass 4).
+  :data:`BRIGHT_PIXEL_LEVEL` (23).
 - :func:`ring_count`: ``n_sources_ring_snr_gt20``, the uncapped sources
   above S/N :data:`BRIGHT_SNR` whose nearest of the :data:`RING_TOP_STARS`
-  brightest finder stars is :data:`RING_PX` away (the fixes' task 3
-  measure, 10 to 20 px: 190 under the truncated stamp, 3 after).
+  brightest finder stars is :data:`RING_PX` away
+  (10 to 20 px: 190 with a reference PSF stamp truncated at 15 px, 3 with the
+  science PSF's wings joined on, :mod:`.refpsf`).
 
 **The bright footprint.** Every reference mosaic catalog source whose
 aperture S/N (``FLUX_APER(4)``, the 6 px diameter, over its error) exceeds
@@ -69,19 +71,17 @@ aperture S/N (``FLUX_APER(4)``, the 6 px diameter, over its error) exceeds
 ``max(FOOTPRINT_MIN_PX, FOOTPRINT_R15_PX * 10 ** (0.2 * (15 - m)))`` on the
 science grid, ``m = zero point - 2.5 log10 FLUX_AUTO`` the source's AB
 magnitude on the reference's own zero point, so the radius grows as the
-square root of the flux. Derived on run 46's F146 SCA 8 passes 4 to 6
-(``001_0001``, jobs 19864 to 19866, 825 such sources on the grid): every
-source above S/N 20 near a bright source lies within that law's envelope
-(at m 12.8, 22.8 and 24.0 px from the star; at m 15.4, 9.7 px; at m 17
-to 18, 4.6 to 6.4 px; the faint ones on the star's core, under 2.5 px),
-and the law flags 21 of 23, 15 of 19 and 11 of 15 of them, the re-count's
-bright-star counts exactly (runbook part 10 step 5). The diffraction-spike
-arms lie inside the disc at every measured star, so the footprint is a
-disc. The sources it holds are 50 to 56% of all kept sources there: faint
-sources on bright stars, a measurement, not a failure.
+square root of the flux. Derived on passes 4 to 6 (825 such sources on the
+grid): every source above S/N 20 near a bright source lies within that
+law's envelope (at m 12.8, 22.8 and 24.0 px from the star; at m 15.4, 9.7
+px; at m 17 to 18, 4.6 to 6.4 px; the faint ones on the star's core, under
+2.5 px), and the law flags 21 of 23, 15 of 19 and 11 of 15 of them. The
+diffraction-spike arms lie inside the disc at every measured star, so the
+footprint is a disc. The sources it holds are 50 to 56% of all kept sources
+there: faint sources on bright stars, a measurement, not a failure.
 
-The constants are that measurement's, not settings: no measured case has needed
-a different one. This module may import leaf modules only.
+The constants are those measurements', not settings: no measured case has
+needed a different one. This module may import leaf modules only.
 """
 
 from __future__ import annotations
@@ -294,7 +294,7 @@ def ring_count(x: np.ndarray, y: np.ndarray, flux: np.ndarray, flux_err: np.ndar
 
 
 def centroid(image: np.ndarray, x: float, y: float, iterations: int = 20) -> tuple[float, float]:
-    """The Gaussian-weighted iterative centroid near ``(x, y)`` (run 17's measure)."""
+    """The Gaussian-weighted iterative centroid near ``(x, y)``."""
     h = CENTROID_HALF
     ny, nx = image.shape
     for _ in range(iterations):

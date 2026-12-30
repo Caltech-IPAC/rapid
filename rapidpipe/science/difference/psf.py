@@ -1,10 +1,8 @@
 """PSF normalisation and transposition.
 
-`dev`: ``normalize_image`` and ``transpose_image_data``
-(``modules/utils/rapid_pipeline_subs.py``). The science PSF is normalised
-to unit sum before ZOGY (the reference PSF is already normalised); for
-rimtimsim data, recognised by ``"rimtimsim"`` in the science file name,
-the normalised science PSF is also transposed.
+The science PSF is normalised to unit sum before ZOGY (the reference PSF
+is already normalised); for rimtimsim data, recognised by ``"rimtimsim"``
+in the science file name, the normalised science PSF is also transposed.
 """
 
 from __future__ import annotations
@@ -18,7 +16,7 @@ logger = logging.getLogger(__name__)
 
 
 def normalize_image(fits_file, hdu_index: int, output_fits_file=None) -> None:
-    """`dev` ``normalize_image``: divide by the sum; record NRMLZSUM."""
+    """Divide by the sum; record NRMLZSUM."""
     logger.info("Normalizing image in input FITS file = %s", fits_file)
 
     with fits.open(fits_file) as hdul:
@@ -40,7 +38,7 @@ def normalize_image(fits_file, hdu_index: int, output_fits_file=None) -> None:
 
 
 def transpose_image_data(fits_file, output_fits_file=None) -> None:
-    """`dev` ``transpose_image_data``: primary-HDU data transposed."""
+    """Transpose the primary HDU's data."""
     logger.info("Transposing image in FITS file = %s", fits_file)
 
     hdul = fits.open(fits_file)

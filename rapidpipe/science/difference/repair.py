@@ -1,8 +1,5 @@
 """NaN replacement and restoration, and extreme-artifact repair.
 
-`dev`: ``replace_nans_with_value`` and ``restore_nans``
-(``modules/utils/rapid_pipeline_subs.py``), and
-``repair_extreme_artifact_pixels`` (``pipeline/artifactRepairSubs.py``).
 ZOGY's inputs have their NaNs replaced (images by 0.0, uncertainty images
 by the clipped standard deviation); the positions are restored as NaN in
 the masked outputs afterwards.
@@ -19,7 +16,7 @@ logger = logging.getLogger(__name__)
 
 
 def replace_nans_with_value(fits_file, value):
-    """`dev` ``replace_nans_with_value``: in place; returns (rows, cols) or None."""
+    """Replace NaNs by ``value`` in place; returns (rows, cols) or None."""
     logger.info("Replacing NaNs, if any, with value = %s in image of FITS file = %s", value, fits_file)
 
     hdul = fits.open(fits_file)
@@ -42,7 +39,7 @@ def replace_nans_with_value(fits_file, value):
 
 
 def restore_nans(fits_file, nan_indices) -> None:
-    """`dev` ``restore_nans``: set the given pixels back to NaN, in place."""
+    """Set the given pixels back to NaN, in place."""
     if nan_indices:
         logger.info("Restoring NaNs in image of FITS file = %s", fits_file)
 
@@ -67,7 +64,7 @@ def repair_extreme_artifact_pixels(fits_file,
                                    max_box_half_width=8,
                                    min_clean_neighbours=5,
                                    hdu_index=0):
-    """`dev` ``repair_extreme_artifact_pixels``: in place; returns the count repaired.
+    """Repair extreme pixels in place; returns the count repaired.
 
     Pixels with ``|value| >= threshold`` (cosmic rays, hot and dead pixels)
     are replaced by the median of their clean neighbours, growing the box
