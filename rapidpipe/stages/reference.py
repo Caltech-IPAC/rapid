@@ -1,17 +1,10 @@
-"""``reference``: a field's reference image coadded from the L2 images its job names, as `dev` does it.
+"""``reference``: a field's reference image coadded from the L2 images its job names.
 
-Ported from `origin/dev`'s reference-image pipeline (ppid 12):
-``pipeline/awsBatchSubmitJobs_runSingleReferenceImagePipeline.py`` and
-``pipeline/referenceImageSubs.py`` (``generateReferenceImage``,
-``generateSExtractorReferenceImageCatalog``,
-``addKeywordsToReferenceImageHeader``, ``compute_cov5percent``), with the
-mosaic geometry `dev`'s launcher
-(``awsBatchSubmitJobs_launchSingleReferenceImagePipeline.py``) fills in.
 It runs as ``rapidpipe job local|run|submit --stage reference`` under
 :class:`rapidpipe.foundation.local.JobContext`: ``run(job)`` reads what
 its job's recorded inputs name, writes the files and ``manifest.json``
-under ``job.path`` and returns; the caller publishes. The steps run in
-`dev`'s order, each one a function in ``rapidpipe.science.reference``:
+under ``job.path`` and returns; the caller publishes. The steps, each one a
+function in ``rapidpipe.science.reference``:
 
 per frame: gunzip -> HDU 1 -> DN/s -> scale to the filter's reference
 zero point -> simple-model uncertainty (``prep``) -> awaicgen list files ->
@@ -20,21 +13,20 @@ uncertainty and image statistics (``measure``) -> SExtractor on the mosaic
 with the uncertainty as weight, and its FWHM statistics (``catalog``) ->
 with ``[reference.psfcat] enabled``, the reference PSF, the Photutils
 PSF-fit catalog and the limiting magnitudes (``psfcat``) ->
-the InfoBits and status (``infobits``, dev cb53d2c7) -> the header stamp
+the InfoBits and status (``infobits``) -> the header stamp
 on the mosaic and its uncertainty image (``header``).
 
 Scope: ``{"field": <tessellation id>, "fid": <filter id>, "sca": <SCA>}``.
-Settings: the run's ``[reference]`` table, whose subtables are `dev`'s
-ini sections (``rapidpipe/settings/base.toml``).
+Settings: the run's ``[reference]`` table
+(``rapidpipe/settings/base.toml``).
 
 Inputs, every one an ``input`` row of product ``l2files`` whose key has the
-scope's ``fid``, of any SCA (`dev`'s launcher takes every L2 file whose
+scope's ``fid``, of any SCA (the loop names L2 files whose
 ``overlapfields`` list the field; the scope's ``sca`` is the first SCA the
 reference serves): the frames, read through
 :func:`rapidpipe.foundation.prefix.get` by the row's ``filename``, ordered
 by ``mjdobs``, then by the distance of the row's centre (``ra0``, ``dec0``)
-from the mosaic's centre, then by the L2 file name (`dev`'s launcher orders
-by mjdobs, then distance, and leaves an exact tie to the database), never by
+from the mosaic's centre, then by the L2 file name, which settles an exact tie, never by
 ``rid``, which follows the run's intake order. At least ``[selection]
 min_frames``; frames past ``max_frames`` in that order are not coadded and
 are named in the manifest. Every frame's HDU 1 ``FILTER``,
@@ -54,8 +46,8 @@ measured fraction below ``min_coverage_fraction``, fails the job before a
 manifest, exit 65 with the fraction as its reason. A reference that passes
 carries ``COVFRAC``, ``COVDEPTH`` and ``COVTARG`` in its header; the
 manifest's ``reference.coverage`` names the selected and skipped
-``rid``\\ s, the estimate and the measured fraction. A run's body from
-before ``selection_type`` existed lacks it and reads ``"nframes"``; the
+``rid``\\ s, the estimate and the measured fraction. An older run's body
+lacks ``selection_type`` and reads ``"nframes"``; the
 coverage keys are read only under ``"coverage"``.
 
 With ``[reference.psfcat] enabled`` the job also names ``psfs`` inputs of
@@ -82,8 +74,8 @@ from the table's own identity sequence, so the child rows can carry it),
 ``refimimages`` (one row per coadded L2
 row), ``refimcatalogs`` (the mosaic catalog, ``cattype`` 1, which the
 packet stage reads for reference-star matches, and the PSF-fit catalog,
-``cattype`` 2, when it was made), ``refimmeta`` (one row, `dev`'s RefImMeta
-columns: :func:`refimmeta_row`, ``npucatsources`` the PSF-fit catalog's
+``cattype`` 2, when it was made), ``refimmeta`` (one row of the
+reference's measurements: :func:`refimmeta_row`, ``npucatsources`` the PSF-fit catalog's
 sources when it was attempted) and, when ``"measured"`` measured its
 PSF, ``psfs``: 18 ``reference`` rows, one per SCA, sharing
 ``refimage_psf.fits`` and its MD5, under ``psf_set``
@@ -93,44 +85,40 @@ set, writes none, and the manifest's ``unbound`` leaves those expected
 keys out of the binding. A reference graded status 0 (a fatal InfoBit) is
 published with the manifest's ``refused`` naming its fatal bits: its rows
 load and its binding, the ``psfs`` keys with it, is refused, so the job
-counts as failed and no difference is made against it (Azalee,
-2026-11-10). The manifest also records
-`dev`'s refimmeta measurements under ``reference`` and ``metrics``, one
+counts as failed and no difference is made against it. The manifest also records
+the refimmeta measurements under ``reference`` and ``metrics``, one
 flat dict of named numbers (the compact stars' width, the coverage
 histogram, the extremes, awaicgen's wall seconds; :func:`rapidpipe.science.reference.measure.quality_metrics`).
 
-Departures from `dev` (reference page):
+Choices to know (reference page):
 
-- ``FID`` is not stamped; the row carries ``fid``. The foundation's
-  ``RPRUN``, ``RPJOB``, ``RPATTMPT`` and ``RPSTAGE`` are stamped instead.
-- The row's ``checksum`` is the published (stamped) mosaic's MD5. `dev`
-  records the MD5 before its header is stamped, so its checksum never
-  matches its own object.
+- ``FID`` is not stamped; the row carries ``fid``. The header carries
+  ``RPRUN``, ``RPJOB``, ``RPATTMPT`` and ``RPSTAGE``.
+- The row's ``checksum`` is the published mosaic's MD5, taken after its
+  header is stamped, so it matches the stored object.
 - The Photutils reference catalog is made only with ``[psfcat]
   enabled`` (the flight overlay), so in the base the grade sets
   none of its bits (5, 6, 7, 16); its PSF follows ``[difference]
-  reference_psf`` instead of one fixed reference PSF file per filter.
-  Fake-source injection is not ported (``true`` is refused).
+  reference_psf``.
 - A status-0 reference is published but not made official, so no
-  difference is made against it (Azalee, 2026-11-10).
-- Commissioning's ``[awaicgen] use_nominal_zptmag`` (687c93b2, 8a4a172d):
-  when true, each frame is scaled by its filter's nominal ZPTMAG from the
+  difference is made against it.
+- With ``[awaicgen] use_nominal_zptmag`` true, each frame is scaled by
+  its filter's nominal ZPTMAG from the
   run's ``[intake.nominal_zptmag]`` table instead of its header's, and the
   stamp's ``ZPSOURCE`` and the manifest's ``zptmag_source`` say
   ``nominal``; ``zptmag_rms`` still reads the header values.
 - A frame whose file has an ``ERR`` HDU gives awaicgen its ``ERR`` in
-  DN/s, scaled as the frame is, as its uncertainty image, where `dev`
-  always takes the simple model; the manifest's ``uncertainty_sources``
+  DN/s, scaled as the frame is, as its uncertainty image, and any other
+  frame the simple model; the manifest's ``uncertainty_sources``
   counts the frames of each (rapid_docs decision
   reference-err-uncertainty).
 - Every frame is scaled to surface brightness per mosaic pixel, with
   ``ZPTMAG``'s pixel area taken out (its WCS pixel area, or under the
   nominal ZPTMAG ``[awaicgen] nominal_pixel_area``), and awaicgen runs
-  with ``awaicgen_pixelflux_scale_flag`` 0 where `dev` passes 1
+  with ``awaicgen_pixelflux_scale_flag`` 0
   (rapid_docs decision reference-surface-brightness).
-- `dev` never checks a tool's exit code; this stage fails when awaicgen
-  or SExtractor leaves no output, and when the catalog has no source
-  with a usable FWHM (`dev`'s ``nanmin`` raises there).
+- The stage fails when awaicgen or SExtractor leaves no output, and when
+  the catalog has no source with a usable FWHM.
 - The mosaic catalog's ``MAG_ZEROPOINT`` is ``zprefimg``, the ``MAGZP``
   the coadd was scaled to, set at run time (:func:`catalog_settings`),
   where the settings table leaves it 0.
@@ -173,7 +161,7 @@ from rapidpipe.science.spatial import field_center, healpix_indexes
 
 logger = logging.getLogger(__name__)
 
-#: `refimcatalogs.cattype` of the mosaic SExtractor catalog (as dev registers it).
+#: `refimcatalogs.cattype` of the mosaic SExtractor catalog.
 CATALOG_TYPE = 1
 #: `refimcatalogs.cattype` of the mosaic's Photutils PSF-fit catalog.
 PSFCAT_CATALOG_TYPE = 2
@@ -195,7 +183,7 @@ REFIMCATALOGS_SCHEMA = pa.schema([
     ("rfid", pa.int32()), ("cattype", pa.int16()), ("filename", pa.string()),
     ("checksum", pa.string()),
 ])
-#: `dev`'s RefImMeta columns and types (``rapidOpsTables.sql``); ``npucatsources`` is null with no PSF-fit catalog attempted.
+#: The ``refimmeta`` columns and types (schema.sql); ``npucatsources`` is null with no PSF-fit catalog attempted.
 REFIMMETA_SCHEMA = pa.schema([
     ("rfid", pa.int32()), ("field", pa.int32()), ("hp6", pa.int32()), ("hp9", pa.int32()),
     ("fid", pa.int16()), ("nframes", pa.int16()), ("mjdobsmin", pa.float64()),
@@ -278,7 +266,7 @@ class _Checked:
     infobits: dict[str, Any]
     use_nominal_zptmag: bool
     selection_type: str
-    nominal_pixel_area: float | None = None          # [sr]; None: a body from before it, `dev`'s scaling
+    nominal_pixel_area: float | None = None          # [sr]; None: an older body, scaled by zero point alone
     min_coverage_depth: float | None = None          # the coverage keys: set only under "coverage"
     min_coverage_fraction: float | None = None
     max_coverage_depth: float | None = None
@@ -308,7 +296,7 @@ def check_settings(settings: dict[str, Any]) -> _Checked:
     if max_frames < min_frames:
         raise ValueError(f"[reference.selection] max_frames ({max_frames}) is less than "
                          f"min_frames ({min_frames})")
-    # A run's body from before the coverage selection lacks its keys: "nframes", as the loop reads it.
+    # An older run's body lacks the coverage selection's keys: "nframes", as the loop reads it.
     selection_type = settings["selection"].get("selection_type", "nframes")
     if selection_type not in coverage.SELECTION_TYPES:
         raise ValueError(f"[reference.selection] selection_type must be one of {coverage.SELECTION_TYPES}, "
@@ -356,8 +344,8 @@ def check_settings(settings: dict[str, Any]) -> _Checked:
     if not isinstance(use_nominal_zptmag, bool):
         raise ValueError(f"[reference.awaicgen] use_nominal_zptmag must be true or false, "
                          f"got {use_nominal_zptmag!r}")
-    # Decision reference-surface-brightness: the area in the nominal ZPTMAG. A run body stored
-    # before the key has none and keeps `dev`'s scaling, with the -sf 1 it stored.
+    # Decision reference-surface-brightness: the area in the nominal ZPTMAG. An older run body
+    # has no such key: its inputs are scaled by zero point alone, with the -sf 1 it stores.
     nominal_pixel_area = settings["awaicgen"].get("nominal_pixel_area")
     if nominal_pixel_area is not None:
         if isinstance(nominal_pixel_area, bool) or not isinstance(nominal_pixel_area, (int, float)) \
@@ -368,7 +356,7 @@ def check_settings(settings: dict[str, Any]) -> _Checked:
     if "image.fits" not in settings["awaicgen"]["awaicgen_output_mosaic_image_file"]:
         raise ValueError(
             "[reference.awaicgen] awaicgen_output_mosaic_image_file must contain 'image.fits' "
-            "(`dev` names the catalog by replacing it with 'refimsexcat.txt')")
+            "(the catalog is named by replacing it with 'refimsexcat.txt')")
     return _Checked(
         min_frames=min_frames, max_frames=max_frames,
         naxis1=_positive_int(settings, "mosaic", "naxis1"),
@@ -561,7 +549,7 @@ def read_frames(rows: list[tuple[int, str, float, float]], unit_filter: str, che
     """The frames to coadd, and the ``rid``\\ s past ``max_frames``.
 
     The order is ``mjdobs``, then the distance of each row's ``(ra0, dec0)`` from ``centre``
-    (the mosaic's), then the file name: `dev`'s launcher's key with the name settling an exact
+    (the mosaic's), then the file name, which settles an exact
     tie, so the kept frames and their order do not follow the ``rid`` the run's intake assigned.
     """
     least = checked.min_frames if checked.selection_type == "nframes" else 1
@@ -661,7 +649,7 @@ def estimate_coverage(job: JobContext, frames: list[Frame], checked: _Checked,
 def refimmeta_row(*, rfid: int, field: int, fid: int, ra_center: float, dec_center: float,
                   mjdobs: list[float], measurements: measure.MosaicMeasurements,
                   fwhm: catalog.FwhmStatistics, npucatsources: int | None = None) -> dict[str, list]:
-    """The reference's one ``refimmeta`` row, as `dev`'s ``registerCompletedJobsInDB.py`` registers it.
+    """The reference's one ``refimmeta`` row.
 
     Parameters
     ----------
@@ -905,7 +893,7 @@ def run(job: JobContext) -> None:
     kit = toolkit()
     paths = settings["paths"]
 
-    # Commissioning's use_nominal_zptmag (8a4a172d): the one table intake falls back to.
+    # use_nominal_zptmag: the one table intake falls back to.
     nominal_zptmag = job.settings["intake"]["nominal_zptmag"] if checked.use_nominal_zptmag else None
     covered = None
     if checked.selection_type == "coverage":
@@ -927,7 +915,7 @@ def run(job: JobContext) -> None:
     scratch = Path(tempfile.mkdtemp(prefix=f"rapidpipe-reference-{job.job}-{job.attempt}-",
                                     dir=str(_scratch_root())))
     try:
-        # Per-frame preparation (dev: refimage_generation subdirectory).
+        # Per-frame preparation, in the scratch directory.
         prepared: list[prep.PreparedFrame] = []
         jdstart, jdend, total_exptime = 999999999.0, 0.0, 0.0
         # Surface brightness per mosaic pixel (decision reference-surface-brightness); under the
@@ -935,7 +923,7 @@ def run(job: JobContext) -> None:
         surface_brightness = checked.nominal_pixel_area is not None
         if not surface_brightness:
             logger.warning("reference: the run body has no [reference.awaicgen] nominal_pixel_area; "
-                           "scaling the inputs as `dev` does")
+                           "scaling the inputs by their zero points alone")
         reference_pixel_area = (checked.nominal_pixel_area * (180.0 / math.pi) ** 2
                                 if surface_brightness and nominal_zptmag is not None else None)
         with step("prepare"):

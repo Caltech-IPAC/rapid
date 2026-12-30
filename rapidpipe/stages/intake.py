@@ -15,7 +15,7 @@ The stage first checks that the scope's ``expid`` is that name's id, and
 exits 65 when it is not (a hand-typed scope naming another exposure's id,
 or a name no id was resolved for): the one way two exposures could still
 meet under one id. It then fetches ``<source_root><file>_cal.asdf`` (anonymously when
-``unsigned``), converts it with `dev`'s ``build_fits_file``
+``unsigned``), converts it to FITS
 (:mod:`rapidpipe.science.intake`), gzips it at ``gzip_level``, measures the
 limiting magnitude with the science PSF of the ``psfs`` set the job names
 as an input (refusing the file, before a manifest, when the PSF names an
@@ -28,14 +28,15 @@ SCA of an exposure; a row nothing binds is not written). The row's
 ``program_id`` is the file's own ``PROGRAM`` (``meta.observation.program``)
 when ``[intake] program_id`` is ``""``, flight's value, so one run can hold
 several flight programs; a simulation's dataset sets its fixed negative id
-there instead (the base's -1, `dev`'s SOCSIMS). The sign is guarded: a set
+there instead (the base's -1, the SOC GBTDS simulation's). The sign is guarded: a set
 value that is not negative, or a file's ``PROGRAM`` that is not positive,
 fails the job. A ``program_id`` with no ``surveys`` row is written, with a
 warning. Its
 Roman observation identifiers (``execution_plan``, ``pass``, ``segment``,
 ``observation``, ``visit``, ``exposure``, ``visit_id``, ``observation_id``)
-are the converted header's (:func:`rapidpipe.science.intake.exposure_identifiers`,
-`dev`'s e212d40d and e05e29a1), null for a reader whose header lacks them. The calibrated file
+are the converted header's
+(:func:`rapidpipe.science.intake.exposure_identifiers`), null for a reader
+whose header lacks them. The calibrated file
 carries the gWCS and the whole ``meta`` tree, so its ``_wcs.asdf`` sidecar
 is not read.
 
@@ -46,25 +47,24 @@ with the file's own ``meta``; its SCA and filter are the key's. The key's
 exposure's name (the stem up to and including its exposure number, so
 program, plan, pass, segment, observation, visit and exposure,
 :func:`rapidpipe.foundation.loop.stem_ids`), the same for every SCA of the
-exposure as `dev`'s one ``Exposures`` row per exposure is, and carrying no
-meaning (rapid_docs exposure-id; Ben, 2026-11-14). The manifest records the
+exposure, and carrying no meaning (rapid_docs exposure-id). The manifest records the
 file's provenance: its observation identifiers, romancal's version and the
 Gaia fit's summary.
 
-``[intake] reader`` names the input format. ``soc-l2`` (the default,
-`dev`'s) is the above. ``openuniverse`` reads OpenUniverse 2024's
+``[intake] reader`` names the input format. ``soc-l2`` (the default)
+is the above. ``openuniverse`` reads OpenUniverse 2024's
 ``<source_root><filter>/<pointing>/<file>_simple.asdf``
 (:mod:`rapidpipe.science.intake_openuniverse`): the stem is
 ``roman_<survey>_<filter>_<pointing>_wfi<sca>``, the file's own filter and
 detector must agree with it, and the exposure's name is the stem up to the
 pointing, the index into the survey's observing sequence (one exposure per
 pointing). ``rimtimsim`` reads RimTimSim's ``<source_root><stem>.fits.gz``,
-`dev`'s converted ``lite`` files (:mod:`rapidpipe.science.intake_rimtimsim`):
+converted ``lite`` files (:mod:`rapidpipe.science.intake_rimtimsim`):
 the stem is ``rimtimsim_WFI_<filter>_SCA<NN>_<exposure>_lite``, the file's
 own filter and SCA must agree with it, and the exposure's name is the
-filter and exposure number. ``socsims-lite`` reads `dev`'s socsims lite
-files, the SOC simulation as `dev`'s converter wrote it (fake sources and
-`dev`'s TAN-SIP WCS), ``<source_root><stem>_cal_lite.fits.gz`` with the SOC
+filter and exposure number. ``socsims-lite`` reads the
+socsims lite files, the SOC simulation as the same converter wrote it (fake
+sources and a TAN-SIP WCS), ``<source_root><stem>_cal_lite.fits.gz`` with the SOC
 stem, by the same module: the key and the name are the SOC reader's, the
 observation identifiers the stem's.
 ``kept`` reads the ``fetch`` duty's kept copy of a SOC L2 file
@@ -74,14 +74,14 @@ observation identifiers the stem's.
 newest delivery), with the SOC stem and checks. What the copy is decides how
 it is read (:func:`kept_convert`): the SOC's ASDF (``.asdf``, unchanged) as
 ``soc-l2`` reads it, so the products are those of the SOC's own file; RAPID's
-unmasked conversion of it (``.fits.gz``, kept before 2026-12-24) by
+unmasked conversion of it (``.fits.gz``) by
 :func:`rapidpipe.science.intake.kept_to_fits`, which sets the run's maker cards
 and applies the DQ mask and the ghost box as the ASDF conversion does
-(vpo-fetch task 4: six flight frames, every byte equal) and cannot re-derive
+(on six flight frames, every byte equal) and cannot re-derive
 the WCS: ``rederive_wcs`` needs the ASDF. ``kept-fits`` is the same reader
-under its earlier name, which the settings of older runs carry.
+under the name the settings of older runs carry.
 
-``[intake] dq_mask_bits`` is commissioning #238's DQ mask (0, the base,
+``[intake] dq_mask_bits`` is the DQ mask (0, the base,
 masks nothing; flight's overlay sets 34671619, SATURATED included): the conversion sets ``SCI``, ``ERR`` and
 ``VAR_*`` NaN where ``DQ`` has any of the bits. The manifest's ``dq``
 records the bits (an integer) and three pixel counts of the science image: the file's
@@ -89,13 +89,13 @@ own NaN (``nan_input``), the masked pixels (``masked``) and the NaN written
 (``nan_output``, their union); ``metrics.masked_fraction`` is ``masked``
 over the image's pixels.
 
-``[intake] jump_grow`` (rebuild-only; 0, the base, adds nothing) adds to
+``[intake] jump_grow`` (0, the base, adds nothing) adds to
 that mask every pixel within so many pixels, rows and columns, of one ``DQ``
 flags JUMP_DET (1: its 3 x 3), whether or not the bits name the flag;
 ``dq.jump_grow`` then records it and the counts above include the pixels.
 Only ``soc-l2`` files and their kept copies are read this way.
 
-``[intake] gw_ghost`` (rebuild-only; empty, the base, masks nothing) lists
+``[intake] gw_ghost`` (empty, the base, masks nothing) lists
 guide-window ghost boxes the L2 DQ does not flag, one per SCA: fixed
 columns over the rows of the exposure's own guide window
 (``meta.guide_star.window_ystart``/``window_ystop``) plus row offsets
@@ -109,7 +109,7 @@ overlay boxes WFI12's known ghost until the L2 DQ flags it.
 
 ``[intake] crpix_shift`` is a translation of the WCS, ``[dx, dy]`` pixels
 added to ``CRPIX1`` and ``CRPIX2`` of every HDU that carries them, before
-anything reads the header (``[0, 0]``, `dev`'s behaviour, moves nothing): a
+anything reads the header (``[0, 0]``, the base, moves nothing): a
 dataset whose WCS sits off its own stars by a constant measured offset
 carries the correction on its overlay. When the job names the dataset's
 Gaia ``catalogs`` product as an input (the loop does once one is official),
@@ -120,7 +120,7 @@ WCS, measured minus predicted (:mod:`rapidpipe.science.astrometry`).
 first carries each star by its proper motion from the copy's ``ref_epoch``
 to the frame's mid-exposure, for a sky that moves (flight).
 
-``[intake] rederive_wcs`` (false, `dev`'s behaviour: the file's gWCS) is
+``[intake] rederive_wcs`` (false, the base: the file's gWCS) is
 the GBTDS WCS fix: the stage reads the distortion reference the file
 names (``meta.ref_file.distortion``) by name from the pipeline's reference
 store (:mod:`rapidpipe.science.references`), never from CRDS, and fails
@@ -132,8 +132,8 @@ context's ``0076`` puts the frame about 1,770 px away. The manifest's
 ``wcs`` records the reference, the store it was read from and the shift the fix made at the image
 centre (``metrics.wcs_shift_dx_px`` and ``_dy_px``).
 
-The effective gain and readout noise (rebuild-only,
-:mod:`rapidpipe.science.effective_gain`) are derived from the converted
+The effective gain and readout noise
+(:mod:`rapidpipe.science.effective_gain`) are derived from the converted
 file's own ``ERR`` and ``VAR_POISSON`` (and ``VAR_RNOISE`` or ``VAR_FLAT``),
 over its finite pixels with no DQ flag: ``GAINEFF`` [e-/DN] and ``RDNOIEFF``
 [e-] in its PRIMARY and SCI headers, the ``l2files`` row's ``gain_eff`` and
@@ -184,7 +184,7 @@ STEM = re.compile(r"r(?P<program>\d{5})(?P<execution_plan>\d{2})(?P<pass>\d{3})(
 #: The filters table's fids by RAPID filter name (schema.sql).
 FIDS = {"F184": 1, "H158": 2, "J129": 3, "K213": 4, "R062": 5, "Y106": 6, "Z087": 7, "W146": 8}
 
-#: The readers of the ``fetch`` duty's kept copies: one reader, and its name before it read ASDF copies.
+#: The readers of the ``fetch`` duty's kept copies: one reader, and the name older runs' settings carry.
 KEPT_READERS = ("kept", "kept-fits")
 
 #: Rows of a converted file are good: the conversion finished.
@@ -216,13 +216,13 @@ def run(job: JobContext) -> None:
         raise ValueError(f"[intake] gw_ghost needs a guide window, which only soc-l2 files and their"
                          f" kept copies carry, not {reader!r}'s")
     ghost_setting = {"gw_ghost": gw_ghost} if gw_ghost else {}
-    # A run made before the key has none in its settings: 0, as before.
+    # An older run's settings lack the key: 0.
     jump_grow = int(settings.get("jump_grow", 0))
     if jump_grow and reader not in SOC_READERS:
         raise ValueError(f"[intake] jump_grow reads L2's JUMP_DET flag, which only soc-l2 files and their"
                          f" kept copies carry, not {reader!r}'s")
     grow_setting = {"jump_grow": jump_grow} if jump_grow else {}
-    # A run made before the [pixel_area_map] table has none in its settings: no lookup, as before.
+    # An older run's settings lack the [pixel_area_map] table: no lookup.
     area_settings = job.settings.get("pixel_area_map", {"lookup": False})
     if area_settings["lookup"] and reader not in SOC_READERS:
         raise ValueError(f"[pixel_area_map] lookup chooses a map by a file's detector and start time, "
@@ -351,7 +351,7 @@ def run(job: JobContext) -> None:
 
 def kept_convert(kept_path: Path, fits_path: Path, **conversion) -> dict:
     """A kept copy as the intake's FITS file, by what the copy is: the SOC's ASDF through the SOC
-    file's own conversion, RAPID's older FITS conversion through ``kept_to_fits``.
+    file's own conversion, RAPID's FITS conversion through ``kept_to_fits``.
 
     An ASDF copy is keyed by its file date. It is opened here under the SOC's name, ``fits_path``'s
     with ``.asdf``, since the conversion writes the name it opens (``ORIGFILE``, ``meta filename``).
@@ -652,7 +652,7 @@ def _science_psf(job: JobContext, fid: int, sca: int) -> Path:
 
 
 def _l2file(job: JobContext, header, key: dict, fits_name: str, limmag: float) -> dict:
-    digest = hashlib.md5()  # dev's checksum column: the MD5 of the gzipped file
+    digest = hashlib.md5()  # the checksum column: the MD5 of the gzipped file
     with (job.path / fits_name).open("rb") as stream:
         for block in iter(lambda: stream.read(1 << 20), b""):
             digest.update(block)
