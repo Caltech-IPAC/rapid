@@ -132,6 +132,66 @@ area maps and kete's kernels from the bucket the parameter
 - **A day missing under `ss/`** is left to the next day's pass. JPL is
   asked once a day, and never in a loop by hand.
 
+## The scope: adding and ending a field
+
+Which delivered L2 production fetches and processes is its scope record,
+named entries in the pipeline database (`rapidpipe/vpo/scope.py`): a
+field is added or ended by a command, with no pull request, image or
+promotion. A `vpo` verb is run where the duties run, in production's
+image on the admin host, with the environment the duties are given
+(rapid_systems' README, `rapidctl run`); `vpo` below stands for that.
+
+```sh
+vpo scope show                      # the entries in force, in order, each with the arrivals it governs now
+vpo scope add cosmos --mark process --program 1049 --program 1091 --program 1095 \
+    --exposure-type WFI_IMAGE --exposure-start-after 2026-11-28T18:55:00 \
+    --why "the COSMOS field's sky images since the November pause" --dry
+vpo scope end cosmos --why "its visits are over" --dry
+```
+
+- **An entry** is a name, a mark (`process` or `hold`) and one set of
+  conditions: `--program`, `--filter`, `--detector`, `--exposure-type`
+  (each repeated for more values) and `--exposure-start-after`,
+  `--exposure-start-before` or `--exposure-start-at-or-before` (UTC). The
+  fetch duty keeps every version the conditions of a process entry match;
+  the arrivals duty marks an arrival by the first entry, in order, whose
+  conditions match, and a process entry marks only a file set's first
+  version with a kept copy. A hold entry changes marks and not the fetch.
+- **Read the dry run first.** `--dry` changes nothing and prints what the
+  add prints: `governs`, the arrivals already delivered that the entry
+  would govern, by their present mark and rule; `fetch`, the versions it
+  would take that are not kept, with an estimate of their size from the
+  copies kept so far (the catalogue lists no size, so `bytes` is
+  `unknown`); and `no_end`, true when no upper bound on the exposure's
+  start is given, so that later arrivals join it.
+- **Order.** A new entry is read last. A hold meant to take arrivals from
+  a process entry is added with `--before` that entry; a dry run whose
+  `governs` counts nothing says another entry is read first.
+- **When it holds.** At each duty's next pass, five minutes at most: the
+  fetch duty's for what is kept, the arrivals duty's for the marks. A hold
+  stops new admissions once the arrivals duty has next marked.
+- **A change** is an end and an add: an entry is never edited, and an
+  ended one stays in the record with who ended it, when and why (`vpo
+  scope show --all`). Ending an entry deletes no kept copy.
+
+**A field whose files are already delivered** (the dry run's
+`already_delivered` is not zero). Its copies are kept over several fetch
+passes and marked as they appear, so the products duty, left running,
+admits the field a part at a time and builds references from each part.
+To admit it in one pass:
+
+1. `vpo pause products --why "adding <field>"`.
+2. `vpo scope add <field> ... --why ...`, after its dry run.
+3. Wait until its files are kept and marked: in `vpo scope show` the
+   entry's `governs_now` reaches the dry run's `already_delivered` as
+   `process`, less any version the fetch duty records missing at source
+   (`vpo status`, the fetch duty's backlog and what it is failing on).
+4. `vpo resume products`. Its next pass admits the field, up to
+   `admit_per_pass`; a larger field takes that many a pass.
+
+Nothing else waits meanwhile but new arrivals of the other entries, which
+are fetched and marked as ever and admitted at the resume.
+
 ## The check
 
 After every run, `rp run account --run $RUN` (the loop page, The run's

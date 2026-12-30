@@ -88,7 +88,8 @@ one table for each named selection under ``[selections]``:
 - a column of the catalogue's record (``catalogue_l2``: ``program``, ``pass``, ``optical_element``,
   ``detector``, ``exposure_type``, ``calibration_software_version``, ``crds_context``) with a list
   of accepted values (any of);
-- ``exposure_start_after`` and ``exposure_start_before`` (UTC, exclusive).
+- ``exposure_start_after`` and ``exposure_start_before`` (UTC, exclusive), and
+  ``exposure_start_at_or_before`` (inclusive).
 
 Every selection takes only rows with L2 (``l2``). A version is taken when any selection that is
 on matches it, and it is taken once. A selection with no conditions takes every L2 version, so
@@ -241,6 +242,8 @@ def select(E: Any, selections: dict[str, dict]) -> Any:
                 match &= E["exposure_start_time"] > pd.Timestamp(value)
             elif column == "exposure_start_before":
                 match &= E["exposure_start_time"] < pd.Timestamp(value)
+            elif column == "exposure_start_at_or_before":
+                match &= E["exposure_start_time"] <= pd.Timestamp(value)
             elif column not in E:
                 raise ValueError(f"selection {name}: {column} is not a column of the catalogue's record")
             else:

@@ -19,6 +19,11 @@ LABEL`` closes it instead.
 ``vpo retry RUN [--job N ...] [--dry]`` submits again the failed jobs of a run the ``products`` duty
 works, by the duty's own rule (``rapidpipe.vpo.products``, "A failed job"), or the jobs named; it prints
 one line of JSON, each job with its cause and earlier tries, and exits 65 when refused.
+Which delivered L2 the environment fetches and processes is its scope record (``rapidpipe.vpo.scope``):
+``vpo scope add NAME --mark process|hold [conditions] --why TEXT [--before ENTRY] [--dry]`` adds a named
+entry and says what it would govern and fetch, ``vpo scope end NAME --why TEXT [--dry]`` ends one, each
+one line of JSON and exit 65 when refused, and ``vpo scope show [--all]`` prints the entries in force,
+in the order the marks are decided, each with the arrivals it governs now, or every entry ever added. A change takes effect at each duty's next pass.
 """
 
 from __future__ import annotations
@@ -124,6 +129,43 @@ def add_parser(subparsers: Any) -> None:
     again.add_argument("--job", type=int, action="append", dest="jobs", metavar="N", help="A job by id; repeat for more.")
     again.add_argument("--dry", action="store_true", help="Name each job it would submit, its cause and its tries, and change nothing.")
     again.add_argument("--root", help="The duties' store (default RAPIDPIPE_VPO_ROOT).")
+    scope = verbs.add_parser(
+        "scope", help="Which delivered L2 this environment fetches and processes: add an entry, end one, show those in force.",
+        description="The scope record: named entries, each one set of conditions and a mark. The fetch duty keeps every "
+                    "version the conditions of an entry marking process match; the arrivals duty marks by the first "
+                    "entry, in order, whose conditions match. An entry is never edited: it is ended and another added. "
+                    "A change takes effect at each duty's next pass.")
+    scope.set_defaults(scope_parser=scope)
+    acts = scope.add_subparsers(dest="act")
+    add = acts.add_parser(
+        "add", help="Add an entry, and say what it would govern and fetch.",
+        description="Add the entry NAME: the arrivals its conditions match are marked --mark under its name, and for "
+                    "process the fetch duty keeps the versions they match. An entry marks process only a file set's "
+                    "first version with a kept copy. It says the arrivals already delivered that it would govern, by "
+                    "their present mark, the versions to fetch and their size where known, and whether it has no end. "
+                    "Where arrivals are already delivered, the runbook's procedure pauses the products duty first.")
+    add.add_argument("name", help="The entry's name, which its marks carry.")
+    add.add_argument("--mark", required=True, choices=("process", "hold"), help="What it marks the arrivals it governs.")
+    add.add_argument("--program", action="append", type=int, dest="program", metavar="N", help="Of this program; repeat for more.")
+    add.add_argument("--filter", action="append", dest="filter", metavar="NAME", help="In this filter, as F158; repeat for more.")
+    add.add_argument("--detector", action="append", type=int, dest="detector", metavar="N", help="On this detector, 1 to 18; repeat for more.")
+    add.add_argument("--exposure-type", action="append", dest="exposure_type", metavar="TYPE", help="Of this exposure type, as WFI_IMAGE; repeat for more.")
+    add.add_argument("--exposure-start-after", metavar="TIME", help="Exposures that start after TIME (UTC, as 2026-11-28T18:55:00).")
+    add.add_argument("--exposure-start-before", metavar="TIME", help="Exposures that start before TIME (UTC).")
+    add.add_argument("--exposure-start-at-or-before", metavar="TIME", help="Exposures that start at or before TIME (UTC).")
+    add.add_argument("--before", metavar="ENTRY", help="Read it just ahead of this entry in the order the marks are "
+                                                       "decided; default: last. A hold over part of a process entry goes before it.")
+    end = acts.add_parser(
+        "end", help="End an entry: it stays in the record as it was.",
+        description="End the entry NAME. Its kept copies stay; its arrivals are marked again by what is then in force.")
+    end.add_argument("name", help="The entry's name.")
+    for sub in (add, end):
+        sub.add_argument("--why", required=True, help="The reason, recorded on the entry with who and when.")
+        sub.add_argument("--dry", action="store_true", help="Say what would be done and change nothing.")
+    show = acts.add_parser("show", help="Print the entries in force, in the order the marks are decided.",
+                           description="Print the entries in force, in the order the marks are decided, as JSON, each with "
+                                       "governs_now: the arrivals that carry its name now, by mark.")
+    show.add_argument("--all", action="store_true", dest="ended", help="Every entry ever added, the ended ones too.")
 
 
 def _store(args: argparse.Namespace) -> Store:
@@ -219,8 +261,36 @@ def on_products(args: argparse.Namespace) -> int:
     return int(ExitCode.SUCCESS)
 
 
+def on_scope(args: argparse.Namespace) -> int:
+    """The verbs on the scope record: add and end print one line of JSON, show the entries."""
+    from rapidpipe.db.connection import connect
+    from rapidpipe.vpo import scope
+    if args.act is None:
+        args.scope_parser.print_help()
+        return int(ExitCode.USAGE)
+    with connect(application_name="rapidpipe-vpo-scope") as conn:
+        record = scope.Record(conn)
+        try:
+            if args.act == "show":
+                print(json.dumps({"entries": scope.in_force(record, args.ended)}, indent=1, default=str), flush=True)
+                return int(ExitCode.SUCCESS)
+            if args.act == "add":
+                conditions = {key: value for key in (*scope.LISTED, *scope.TIMES) if (value := getattr(args, key)) is not None}
+                said = scope.add_entry(record, args.name, args.mark, conditions, args.why, getpass.getuser(), args.dry, args.before)
+            else:
+                said = scope.end_entry(record, args.name, args.why, getpass.getuser(), args.dry)
+        except ValueError as refused:
+            conn.rollback()
+            raise CommandExit(int(ExitCode.INPUT_REJECTED), str(refused)) from refused
+        conn.commit()
+    print(json.dumps(said, sort_keys=True, default=str), flush=True)
+    return int(ExitCode.SUCCESS)
+
+
 def command(args: argparse.Namespace) -> int:
     verb = getattr(args, "verb", None)
+    if verb == "scope":
+        return on_scope(args)
     if verb in ("candidate", "approve", "current", "retire", "retry"):
         return on_products(args)
     if verb == "run" and args.full and args.duty != "catalogue":
