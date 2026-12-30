@@ -76,3 +76,6 @@ onnxruntime>=1.31
 # LINCC's Gaia leaves over HTTP with requests (imported at module scope;
 # the pipeline image's conda environment carries it through astroquery).
 requests>=2.31
+# roman_footprint builds its space-time coverage maps (roman_footprint.coverage) with mocpy, imported when a
+# map is built; nothing in rapidpipe imports it. Wheels exist for manylinux and macOS arm64.
+mocpy>=0.17
