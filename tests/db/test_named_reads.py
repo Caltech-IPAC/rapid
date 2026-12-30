@@ -183,9 +183,14 @@ def test_validate_runs_checks_pass_and_its_members_are_the_tables(connect, tmp_p
 def test_completeness_reads_the_run_s_official_sets_from_their_files(connect, tmp_path):
     """The detections are every row of the official sets' xsources.parquet, by xsid, the ones the
     database does not hold too; the alerts the rows of the official sets' index files; each image has its
-    official difference, packet set and reference's frames. ``expids`` narrows all; a superseded set is not read."""
+    official difference and packet set, and its exposure's name. ``expids`` narrows all; a superseded set is not read."""
     w, run, made = _proof_run(connect, tmp_path, {"intake": {}})
     w.difference(run, 1, 1, expects=None)                     # published, never bound
+    with w.conn.cursor() as cur:
+        for expid in (1, 2):
+            cur.execute("INSERT INTO exposure_ids (expid, dataset, name) OVERRIDING SYSTEM VALUE VALUES (%s, %s, %s)",
+                        (expid, DATASET, f"exposure-{expid}"))
+    w.conn.commit()
     flagged = made["differences"][(1, 1)]
     path = tmp_path / "world" / f"job-{flagged}" / "attempt-1" / "xsources.parquet"
     rows = pq.read_table(path).to_pylist()
@@ -203,9 +208,7 @@ def test_completeness_reads_the_run_s_official_sets_from_their_files(connect, tm
     images = data["images"].set_index(["expid", "sca"])
     assert images["job"].dropna().astype(int).to_dict() == made["differences"]
     assert images["packet_job"].dropna().astype(int).to_dict() == made["packets"]
-    built = set(data["members"].itertuples(index=False, name=None))
-    assert built == set(w.rows("SELECT rfid, rid FROM refimimages_official"))
-    assert set(data["frames"]["rid"]) == {rid for _, rid in built} and data["frames"].notna().all(axis=None)
+    assert images["exposure"].to_dict() == {k: f"exposure-{k[0]}" for k in made["differences"]}
     one = completeness.load(w.conn, run, {2})
     assert set(one["sources"]["expid"]) == set(one["alerts"]["expid"]) == {2}
 
