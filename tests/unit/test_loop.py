@@ -1899,7 +1899,7 @@ def test_a_local_loop_sent_sigusr1_mid_job_runs_the_passs_packet_and_nothing_els
     monkeypatch.setattr(cli, "_stage_run", lambda stage: stage)
     monkeypatch.setattr(cli, "_send_own_set", lambda connect, job: {"sent": True})
 
-    def run_job(connect, job, root, stage_run, exit_code):
+    def run_job(connect, job, root, stage_run, exit_code, expiring_root):
         if stage_run == "intake":
             os.kill(os.getpid(), signal.SIGUSR1)          # asked while the intake runs here
         return {"job": job, "published": True, "group": 5, "refusal": None, "live": True}

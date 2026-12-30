@@ -22,6 +22,12 @@ prefix before publishing and removes it once the upload has succeeded (a
 stage or upload that fails leaves it, for a person); the next attempt number is one more than the
 highest present, so two concurrent attempts of one job are not supported
 there (Batch runs one at a time).
+
+Given an expiring root beside the outputs root, :func:`run_job` uploads the files
+:mod:`rapidpipe.products.stores` does not keep under the attempt's same path below that
+root, and the rest to the attempt's prefix. Every URL a job records stays under its own
+prefix. With one root or two, the manifest's ``files`` lists every file of the attempt
+with its bytes and the store it went to.
 """
 
 from __future__ import annotations
@@ -51,6 +57,7 @@ from rapidpipe.foundation.bookkeeping import Stopped, admit
 from rapidpipe.foundation.official import NotFound
 from rapidpipe.foundation.prefix import attempts, local_path, put
 from rapidpipe.foundation.publish import publish
+from rapidpipe.products import stores
 
 __all__ = ["JobContext", "failure_reason", "local_path", "named_exit_code", "run_job"]
 
@@ -141,8 +148,13 @@ def named_exit_code(exc: BaseException) -> int:
 
 def run_job(connect: Callable[[], Any], job_id: int, outputs_root: str,
             stage_run: Callable[[JobContext], None],
-            exit_code: Callable[[BaseException], int] = named_exit_code) -> dict[str, Any]:
+            exit_code: Callable[[BaseException], int] = named_exit_code,
+            expiring_root: str | None = None) -> dict[str, Any]:
     """Run job ``job_id``'s next attempt with ``stage_run`` and publish it.
+
+    ``expiring_root`` (``s3://``, as ``outputs_root`` then is) takes the files
+    :func:`rapidpipe.products.stores.kept` does not name; without one every file goes under
+    ``outputs_root``. It is the caller's to give, never read from the environment here.
 
     ``connect()`` is a context manager yielding a connection
     (``rapidpipe.db.connection.connect``); the stage gets the same factory.
@@ -212,7 +224,8 @@ def run_job(connect: Callable[[], Any], job_id: int, outputs_root: str,
 
     workdir = None
     try:
-        job_prefix = f"{outputs_root.rstrip('/')}/{job['run']}/{job['stage']}/{job_id}"
+        job_path = f"{job['run']}/{job['stage']}/{job_id}"
+        job_prefix = f"{outputs_root.rstrip('/')}/{job_path}"
         if urlparse(job_prefix).scheme == "file":
             job_root = local_path(job_prefix)
             attempt = _claim_attempt(job_root)
@@ -230,6 +243,8 @@ def run_job(connect: Callable[[], Any], job_id: int, outputs_root: str,
             stage_run(context)  # no connection held while the stage computes
         peak = _peak_rss_kib()
         manifest = context.path / "manifest.json"
+        expiring = f"{expiring_root.rstrip('/')}/{job_path}/{attempt}/" if expiring_root else None
+        aside = _record_files(manifest, job["stage"], expiring)
         fixed = {"peak_rss_kib": peak["self"] + peak["children"], **memory.peaks(),
                  "host_vcpus": len(os.sched_getaffinity(0)),
                  **({"startup_s": round(startup, 3)} if startup is not None else {})}
@@ -243,7 +258,7 @@ def run_job(connect: Callable[[], Any], job_id: int, outputs_root: str,
             with steps.step("s3_write"):
                 steps.add("s3_write_bytes", sum(f.stat().st_size for f in context.path.rglob("*")
                                                 if f.is_file() and f != manifest))
-                put(context.path, prefix, before_last=record)
+                put(context.path, prefix, before_last=record, elsewhere=expiring, elsewhere_files=aside)
         if workdir is not None:
             shutil.rmtree(workdir)
         with connect() as conn:
@@ -304,6 +319,30 @@ def _peak_rss_kib() -> dict[str, int]:
     """This process's peak resident memory and its largest finished child's, KiB."""
     return {who: resource.getrusage(scope).ru_maxrss for who, scope in
             (("self", resource.RUSAGE_SELF), ("children", resource.RUSAGE_CHILDREN))}
+
+
+def _record_files(manifest: Path, stage: str, expiring: str | None) -> list[str]:
+    """Write the attempt's inventory into the manifest and return the files that go to ``expiring``.
+
+    ``files``: every file of the attempt, by its path, with its ``bytes`` (none for the manifest
+    itself) and its ``store``, ``own`` (the job's prefix) or ``expiring``; ``expiring_prefix``, the
+    attempt's prefix there, when it has one. A stage that wrote no manifest is the publisher's to refuse.
+    """
+    if not manifest.exists():
+        return []
+    body = json.loads(manifest.read_text())
+    declared = {output.get("path") for output in body.get("outputs", ())}
+    files = []
+    for path in sorted(p for p in manifest.parent.rglob("*") if p.is_file()):
+        relative = path.relative_to(manifest.parent).as_posix()
+        own = expiring is None or stores.kept(stage, relative, declared)
+        files.append({"path": relative, "store": stores.OWN if own else stores.EXPIRING,
+                      **({"bytes": path.stat().st_size} if path != manifest else {})})
+    body["files"] = files
+    if expiring is not None:
+        body["expiring_prefix"] = expiring
+    manifest.write_text(json.dumps(body, indent=1))
+    return [f["path"] for f in files if f["store"] == stores.EXPIRING]
 
 
 def _record_metrics(manifest: Path, metrics: dict[str, float]) -> None:

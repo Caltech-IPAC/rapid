@@ -13,6 +13,7 @@ module never requires it to be installed.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -98,6 +99,8 @@ def publish_dir(
     client: Any = None,
     last: str = "manifest.json",
     before_last: Any = None,
+    elsewhere: Location | None = None,
+    elsewhere_files: Collection[str] = (),
 ) -> None:
     """Publish everything beneath ``src_dir`` to ``location``.
 
@@ -112,6 +115,11 @@ def publish_dir(
     is already there. ``before_last``, when given, is called after every
     other file is uploaded and before the last is, so the last can record
     the upload (the job's ``s3_write`` seconds).
+
+    The relative paths ``elsewhere_files`` go under the S3 prefix ``elsewhere``
+    instead, after every other file but the last: an upload that breaks off has
+    put a file under ``location`` before any there, so a lister of ``location``
+    still sees the attempt.
     """
     if not location.is_s3():
         assert location.path is not None
@@ -135,10 +143,10 @@ def publish_dir(
         else:
             other_paths.append(path)
 
-    for path in other_paths:
-        relative = path.relative_to(src_dir).as_posix()
-        key = _key(location, relative)
-        s3.upload_file(str(path), location.bucket, key)
+    aside = {src_dir / relative for relative in elsewhere_files}
+    for path in sorted(other_paths, key=lambda p: p in aside):      # stable: each group stays in order
+        target = elsewhere if path in aside else location
+        s3.upload_file(str(path), target.bucket, _key(target, path.relative_to(src_dir).as_posix()))
 
     if before_last is not None:
         before_last()

@@ -13,7 +13,8 @@ published job and otherwise takes the next attempt. Nothing retries here.
 Deployment configuration comes from the environment and the caller, never
 a committed value: ``RAPIDPIPE_BATCH_JOB_QUEUE``, the job definition (name,
 ``name:revision`` or ARN) as an argument, ``RAPIDPIPE_OUTPUTS_ROOT`` (an
-``s3://`` URL, passed into the container), ``RAPID_DB_SECRET_ID`` passed in
+``s3://`` URL, passed into the container), ``RAPIDPIPE_EXPIRING_ROOT`` beside it when set
+(:mod:`rapidpipe.products.stores`), ``RAPID_DB_SECRET_ID`` passed in
 when set (the job definition's ``RAPID_PARAMETER_PATH`` names the
 database otherwise, ``rapidpipe.db.connection``), the launcher's own
 database server and database name (:func:`job_environment`), and optionally
@@ -35,6 +36,7 @@ from rapidpipe.foundation import attempts, publish_kafka
 from rapidpipe.foundation.bookkeeping import admit
 from rapidpipe.foundation.local import failure_reason
 from rapidpipe.foundation.loop import RERUN_SUFFIX
+from rapidpipe.products import stores
 
 __all__ = ["LaunchError", "batch_client", "find", "job_environment", "memory_mib", "spot", "submit", "vcpus"]
 
@@ -105,7 +107,9 @@ def submit(job_id: int, stage: str, *, job_definition: str, conn: Any = None, cl
     ``[batch.vcpus]`` value, :func:`vcpus`) for that many vCPUs. ``name_suffix`` ends
     the Batch job's name (the loop's rerun marks its one automatic rerun so).
     ``environment_extra`` (:func:`job_environment`) is added to the job's environment.
-    ``outputs_root`` is the job's ``RAPIDPIPE_OUTPUTS_ROOT``, this process's without one.
+    ``outputs_root`` is the job's ``RAPIDPIPE_OUTPUTS_ROOT``. Without one it is this process's, and
+    so is its ``RAPIDPIPE_EXPIRING_ROOT``, when set; a caller that names a root is given no
+    expiring one from the environment, which is another root's.
     When the queue or the outputs root is missing, or the Batch request itself
     raises, the row (with ``conn``) is marked ``failed`` with the error as its
     ``refusal`` and the error propagates; a failure recording the id after an
@@ -132,10 +136,18 @@ def submit(job_id: int, stage: str, *, job_definition: str, conn: Any = None, cl
     elif not root.startswith("s3://"):
         refusal = LaunchError(f"RAPIDPIPE_OUTPUTS_ROOT {root!r} is not an s3:// URL a Batch job can write:"
                               " export the s3:// outputs root, or run the jobs here with the loop's --local")
+    expiring = None
+    if refusal is None and outputs_root is None:
+        try:
+            expiring = stores.expiring_root(os.environ, root)
+        except ValueError as exc:
+            refusal = LaunchError(str(exc))
     if refusal is not None:
         failed(refusal)
         raise refusal
     values = {**(environment_extra or {}), "RAPIDPIPE_OUTPUTS_ROOT": root}
+    if expiring:
+        values[stores.EXPIRING_ROOT] = expiring
     if os.environ.get("RAPID_DB_SECRET_ID"):
         values["RAPID_DB_SECRET_ID"] = os.environ["RAPID_DB_SECRET_ID"]
     environment = [{"name": k, "value": v} for k, v in values.items()]

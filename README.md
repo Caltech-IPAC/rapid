@@ -136,6 +136,8 @@ export RAPIDPIPE_BATCH_JOB_QUEUE=<the prompt queue>
 
 Where the run's products go and the Batch queue the loop submits to; the deployed target passes both into the container. Put them in your shell profile once.
 
+`RAPIDPIPE_EXPIRING_ROOT`, a second `s3://` root, is optional: with it set, each job uploads the files no later job reads (whatever `rapidpipe/products/stores.py` does not keep) under that root, at the same path, and the rest under the outputs root. A job's `manifest.json` lists every file it uploaded and which of the two it went to (`files`).
+
 ```sh
 scripts/dev.sh run --target deployed -- rapidpipe dataset create --name flight-1049-<your initials> \
   --description "program 1049 trial by <your initials>"

@@ -24,6 +24,7 @@ from __future__ import annotations
 import atexit
 import shutil
 import tempfile
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
@@ -118,12 +119,14 @@ def newest(prefix: str, *, client: Any = None, unsigned: bool = False) -> str:
     return f"s3://{bucket}/{max(keys)}"
 
 
-def put(directory: Path, prefix: str, *, client: Any = None, before_last: Any = None) -> None:
+def put(directory: Path, prefix: str, *, client: Any = None, before_last: Any = None,
+        elsewhere: str | None = None, elsewhere_files: Collection[str] = ()) -> None:
     """Upload every file under ``directory`` to the ``s3://`` ``prefix``, ``manifest.json`` last.
 
     For a ``file://`` prefix, ``directory`` is the prefix itself and nothing moves.
     ``before_last`` is called before the manifest's upload
     (:func:`rapidpipe.products.storage.publish_dir`), and before returning for ``file://``.
+    The relative paths ``elsewhere_files`` go under the ``s3://`` prefix ``elsewhere`` instead.
     """
     if urlparse(prefix).scheme == "file":
         if local_path(prefix) != directory:
@@ -132,8 +135,12 @@ def put(directory: Path, prefix: str, *, client: Any = None, before_last: Any = 
             before_last()
         return
     bucket, key = _bucket_key(prefix)
+    aside = None
+    if elsewhere is not None:
+        aside_bucket, aside_key = _bucket_key(elsewhere)
+        aside = storage.Location(kind="s3", bucket=aside_bucket, prefix=aside_key.strip("/"))
     storage.publish_dir(directory, storage.Location(kind="s3", bucket=bucket, prefix=key.strip("/")),
-                        client=client, before_last=before_last)
+                        client=client, before_last=before_last, elsewhere=aside, elsewhere_files=elsewhere_files)
 
 
 def attempts(job_prefix: str, *, client: Any = None) -> set[int]:

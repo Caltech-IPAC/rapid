@@ -88,7 +88,7 @@ def workdirs(monkeypatch, tmp_path):
 
     monkeypatch.setattr(local.tempfile, "mkdtemp", mkdtemp)
     monkeypatch.setattr(local, "attempts", lambda prefix: set())
-    monkeypatch.setattr(local, "put", lambda directory, prefix, before_last=None: before_last())
+    monkeypatch.setattr(local, "put", lambda directory, prefix, before_last=None, **_: before_last())
     monkeypatch.setattr(local, "publish", lambda conn, job, attempt, prefix: {"published": True})
     monkeypatch.setattr(local, "instance_type", lambda: None)
     monkeypatch.setattr(local, "CGROUP", tmp_path / "no-cgroup")
@@ -139,7 +139,7 @@ def upload_into(monkeypatch) -> dict:
     """The manifest as it is uploaded, last, after every other file."""
     uploaded: dict = {}
 
-    def put(directory, prefix, before_last=None):
+    def put(directory, prefix, before_last=None, **_):
         before_last()
         uploaded.update(json.loads((Path(directory) / "manifest.json").read_text()))
 
