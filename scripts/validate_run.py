@@ -3,9 +3,8 @@
 Outside the pipeline, like ``read_packets.py``: it reads the database and
 the job prefixes, never writes, prints one line per check (``PASS`` with
 its counts, or ``FAIL`` with the first counter-example) and exits non-zero
-on any failure. The checks are the 2026-10-21 night's (``docs/
-foundation-smdc-step.md``, Validation), one function each, scoped to the
-jobs of ``--run``:
+on any failure. The checks (``docs/foundation-smdc-step.md``, Validation)
+are one function each, scoped to the jobs of ``--run``:
 
 - ``lineage``: every row of the run's jobs, every ``input`` row they
   recorded (those a stage recorded at its read included) and every binding naming them resolves to
@@ -34,10 +33,9 @@ jobs of ``--run``:
 - ``forced``: a packet set's forced rows of an (object, image) pair that a
   recorded predecessor set also holds are a predecessor's measurement,
   value for value, ``time_proc`` included: reused, never re-measured. Two
-  packet sets in flight at once each measure a pair neither could read
-  (runs 72 and 73, 2026-10-24), so a later set may record both and copies
-  one: it must equal one of them. (The
-  night's check took every official set as one measurement; a run may also
+  packet sets in flight at once each measure a pair neither could read,
+  so a later set may record both and copies
+  one: it must equal one of them. (A run may also
   hold a replacement set, which measures afresh what it replaces.)
 - ``twice`` (only with ``--twice A,B``): two executions of one key are both
   published with equal source rows but for job and pid, and at most one is
@@ -46,24 +44,17 @@ jobs of ``--run``:
   running (a run that failed on purpose reads not clean too); the jobs per
   stage and state, the rows per table and the open bindings are printed.
   With ``--scas``, such a job whose scope names another SCA is a second
-  loop's under the same run and is reported, not counted (two loops on one
-  run raced this check, 2026-10-24); a job naming no SCA always counts.
+  loop's under the same run and is reported, not counted; a job naming no
+  SCA always counts.
 
-Nothing here checks the object catalog any longer: the ``catalog`` check
-(of ``sources``, ``objects`` and ``memberships``) was cut on 2026-12-09
-because packets are made from the xsources, those sets are
-declared empty and it passed on zero rows, and nothing yet checks the
-``xobjects`` and ``xmemberships`` catalog's contract.
-
-The night's checks 7 to 10 (one group makes a night official, a
-replacement, undo, two groups at once) are operations, checked as they
-ran; they have no read-only form over a run and are not here.
+Nothing here checks the object catalog (``xobjects`` and
+``xmemberships``), nor the operations on official bindings (a change
+group, a replacement, an undo), which have no read-only form over a run.
 
 ``tables`` and ``packets`` check their jobs and sets eight at a time
 (:data:`WORKERS`), each worker thread on its own connection, and reduce the
 results in job order; a set's decoded records are dropped once it is
-checked. The checks themselves are the serial ones: every Parquet output is
-read and hashed, every packet decoded.
+checked. Every Parquet output is read and hashed, every packet decoded.
 
 Usage::
 
@@ -367,8 +358,7 @@ def packet_set_failures(job: int) -> tuple[list[str], Counter]:
     zptmag = {rid: r["zptmag"] for rid, r in l2.items()}
     (run_row,) = q("SELECT r.settings FROM jobs j JOIN runs r ON r.id = j.run WHERE j.id = %s", (job,))
     size = 2 * int(run_row["settings"]["packet"]["stamp_half_width"]) + 1
-    # The index's aid and sid name xobjects and xsources (rapid_docs decision-packets-from-xsources;
-    # the sources path was retired 2026-11-11).
+    # The index's aid and sid name xobjects and xsources (rapid_docs decision-packets-from-xsources).
     members = members_by_aid(job, sorted({(r["object_job"], r["aid"]) for r in index}))
     containers = {}
     for row in index:

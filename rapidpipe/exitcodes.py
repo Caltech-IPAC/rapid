@@ -48,10 +48,11 @@ class ExitCode(IntEnum):
     retry blindly."""
 
     INCOMPLETE = 2
-    """Not yet terminal: the run is still running (``rapid run status``
-    without ``--watch``), or a ``rapidpipe loop`` drained on request
-    (SIGUSR1) with its selection unfinished. Caller's action: poll again
-    later, or start the loop again to take up what it left."""
+    """Not yet terminal: a run's account has work outstanding, a job
+    waited for had not ended by its timeout, or a ``rapidpipe loop``
+    drained on request (SIGUSR1) with its selection unfinished. Caller's
+    action: ask again later, or start the loop again to take up what it
+    left."""
 
     USAGE = 64
     """Bad arguments, invalid settings or configuration, missing

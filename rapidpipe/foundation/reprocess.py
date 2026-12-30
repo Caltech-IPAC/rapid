@@ -1,6 +1,6 @@
 """``rapidpipe reprocess``: L2 files of a run's dataset processed again, intake, difference and packet.
 
-rapid_docs decision-reprocess-verb (2026-11-30). The loop plans an intake
+(rapid_docs decision-reprocess-verb.) The loop plans an intake
 only for a file no intake job of the dataset has published, and a difference
 or packet only for a key with no official one, so it never processes a file
 twice; this does, for one file named by its stem (:func:`reprocess`), which

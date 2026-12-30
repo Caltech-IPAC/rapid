@@ -1,8 +1,7 @@
 numpy>=1.25
 astropy>=6.0
-# Nothing in rapidpipe imports astroquery since its uncalled NED reader was
-# deleted; it stays a direct entry of the environment (rapid_docs
-# decision-python-astroquery).
+# scripts/stream_l2_files.py searches MAST with astroquery; nothing in
+# rapidpipe imports it (rapid_docs decision-python-astroquery).
 astroquery>=0.4.7
 # rapidpipe.db and rapidpipe.foundation import psycopg2 unconditionally;
 # psycopg2-binary is the wheel-distributed build.
@@ -19,23 +18,23 @@ boto3>=1.34
 # rapidpipe.science.alerts writes its Avro object container with fastavro
 # (imported at module scope; nothing else in rapidpipe does). The pipeline image's conda environment carries it.
 fastavro>=1.9
-# The solar-system match (rapidpipe.science.alerts.kona, dev's KONA) propagates JPL's
-# small-body orbits (SBDB; dev calls them the MPC's) with kete, imported on first use. The pipeline image's environment must carry it.
-# The line stays 3.3.0 from PyPI: the outside-data design, part C (docs/foundation-smdc-step.md, the outside-data rows).
+# The solar-system match (rapidpipe.science.alerts.kona) propagates JPL's
+# small-body orbits (SBDB) with kete, imported on first use. The pipeline image's environment must carry it.
+# Pinned at 3.3.0 from PyPI: the kernel set the jobs read is that version's, and IPAC's 1.x line, which is on
+# no public index, propagates to the same positions within 0.01 arcsec (rapid_docs decisions, "kete stays at 3.3.0").
 kete==3.3.0
 # The difference stage's PSF-fit catalogs (rapidpipe.science.difference.psfcat)
 # import photutils lazily, inside the fitting functions, so importing the
 # stage never requires it; whatever environment runs difference with real
 # tools must carry it. The pipeline image's conda environment carries it.
 # The reference PSF (rapidpipe.science.difference.refpsf: DAOStarFinder,
-# EPSFBuilder) uses 3.0's names (sharpness_range, x_centroid); the image
-# carries 3.0.0. Below 4: 4.0 removes keywords the PSF-fit catalog's
-# PSFPhotometry call uses (dev 8d766c43).
+# EPSFBuilder) uses 3.0's names (sharpness_range, x_centroid). Below 4: 4.0
+# removes keywords the PSF-fit catalog's PSFPhotometry call uses.
 photutils>=3.0,<4
 # rapidpipe.foundation.publish reads a job's declared Parquet outputs with
 # pyarrow at module scope; the database tests' publisher tests import it.
 pyarrow>=14
-# rapidpipe.science.alerts.crossmatch matches catalogs with scipy.spatial.cKDTree (dev's _nearest_within).
+# rapidpipe.science.alerts.crossmatch matches catalogs with scipy.spatial.cKDTree.
 scipy>=1.11
 # rapidpipe publish (rapidpipe.foundation.publish_kafka) produces packets to
 # MSK with kafka-python and signs its IAM auth with the AWS MSK signer; both
@@ -60,15 +59,13 @@ roman_datamodels>=1.1
 romancal>=1.1
 gwcs>=1.0
 sympy>=1.12
-# The difference stage converts SIP to PV with the installed sip_tpv
-# (science/difference/resample.py), which replaced the vendored copy; the
-# pipeline environment carries 1.1, and the floor rises to 2 with the
-# rapid-python re-platform (Ben, 2026-11-07).
+# The difference stage converts SIP to PV with sip_tpv
+# (science/difference/resample.py).
 sip_tpv>=1.1
 # The difference stage's real/bogus classifier (rapidpipe.science.difference.realbogus)
 # runs the RuBR-AT model, an ONNX file exported from the training checkpoint,
 # on onnxruntime in the stage's own process: ONNX is the model contract and
-# TensorFlow and Keras stay out of the pipeline (Ben, 2026-11-07). The floor
+# TensorFlow and Keras stay out of the pipeline. The floor
 # is the version exercised, 1.31.1; nothing older has run.
 onnxruntime>=1.31
 # rapidpipe.science.catalogs.store streams the NED collection, NED-LVS and

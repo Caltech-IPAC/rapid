@@ -1,10 +1,10 @@
 """RAPID pipeline package.
 
 ``rapidpipe`` is the import package of the ``rapid-pipeline`` distribution:
-Roman Alerts Promptly from Image Differencing, rebuilt to the foundation
-plan (v5, 2026-10-20). It has eight subpackages -- ``stages`` (one module
-per stage, each exporting ``run(job)``), ``products`` (identifiers, kinds, manifest types and spatial
-derivations), ``db`` (the connection and identifiers), ``science`` (the
+Roman Alerts Promptly from Image Differencing. It has eight subpackages --
+``stages`` (one module per stage, each exporting ``run(job)``),
+``products`` (identifiers, kinds, storage and spatial derivations),
+``db`` (the connection), ``science`` (the
 algorithms stages call), ``foundation`` (runs, jobs, the publisher and the
 official bindings over ``database/schema.sql``), ``launch`` (submitting a
 job to Batch or running it locally), ``vpo`` (the duties of regular
@@ -37,8 +37,8 @@ started from any of them.
   default: from its import it keeps a device identifier and an event store
   under the home directory and uploads to
   ``mobile.events.data.microsoft.com`` from a thread of its own, about ten
-  seconds in and again with back-off (traced 2026-12-08, the outside-data
-  rows of ``docs/foundation-smdc-step.md``). The variable must be set
+  seconds in and again with back-off (onnxruntime 1.32.0, traced
+  2026-12-08). The variable must be set
   before onnxruntime is first imported, by anything, which is why it is
   here and not where the difference stage creates its session:
   ``onnxruntime.disable_telemetry_events()`` comes after the import has

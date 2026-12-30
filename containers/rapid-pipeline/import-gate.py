@@ -7,9 +7,8 @@ is deliberately not the full science stack: it follows requirements.txt
 (numpy, astropy and psycopg2-binary are declared there directly) plus the
 two things every stage needs regardless of what requirements.txt lists
 (``rapidpipe`` itself and its CLI entrypoint). ``healpy`` is imported only
-when requirements.txt names it, so this gate does not fail on a base
-built before that dependency was added (or on the CI stand-in base, which
-never installs it) -- see containers/rapid-pipeline/build.sh and
+when requirements.txt names it, so this gate does not fail an older commit
+that does not declare it -- see containers/rapid-pipeline/build.sh and
 .github/workflows/container.yml for where each base comes from.
 
 kete is not in the list, though requirements.txt names it: kete 3.3.0

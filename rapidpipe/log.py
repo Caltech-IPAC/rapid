@@ -1,10 +1,5 @@
 """Logging for rapidpipe: UTC formatter, run/attempt/stage/unit on every line.
 
-Ported from the retired smdc branch's ``pipeline/runtime/logging_setup.py`` -- the UTC
-formatter and identifiers on every line are kept; the old
-attempt schema this module imported (``job_id`` naming a Batch job) is
-dropped.
-
 :func:`configure_root` configures Python's real root logger with this
 module's line shape, for ``rapidpipe.cli.main``, so a library's bare
 ``logging.getLogger(__name__).warning(...)`` gets it instead of Python's
@@ -21,7 +16,7 @@ import sys
 import time
 from typing import Any
 
-# UTC everywhere, per the ported module's rationale: `logging`'s own
+# UTC everywhere: `logging`'s own
 # `asctime` is local by default, which is how a log ends up with two
 # timezones in it after someone changes an instance's TZ.
 _DATE_FORMAT = "%Y-%m-%dT%H:%M:%S"

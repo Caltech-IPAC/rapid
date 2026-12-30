@@ -1,8 +1,8 @@
 """Score one RAPID science-job directory with the real/bogus classifier, from the command line.
 
-This is the offline counterpart of the pipeline path (rda.compute_rb, called through the
-extra-catalog-column machinery in modules/utils/rapid_pipeline_subs.py).  It resolves the
-canonical product filenames below a job directory, scores every row of the PSF-fit catalog,
+This is the offline counterpart of the pipeline path
+(rapidpipe.science.difference.realbogus, which scores with the model's ONNX export).  It
+scores with the Keras checkpoint: it resolves the canonical product filenames below a job directory, scores every row of the PSF-fit catalog,
 and writes a scored copy of the catalog with a provenance sidecar.  Run with the repository
 root on PYTHONPATH:
 

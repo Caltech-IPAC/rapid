@@ -11,14 +11,14 @@ steps below):
    applies ``database/schema.sql``, whenever they are set (``RAPID_DB_SECRET_ID`` still takes
    the credential from Secrets Manager instead of ``PGUSER``/``PGPASSWORD``
    when it is set).
-2. The Batch estate's ``RAPID_PARAMETER_PATH`` SSM parameter tree, when the
+2. The ``RAPID_PARAMETER_PATH`` SSM parameter tree, when the
    ``PG*`` endpoint variables are unset and this variable names a tree:
    its ``db/server``/``db/port``/``db/name``/``db/secret-id`` keys supply
    the endpoint and, via :func:`credentials_from_secret`, the credential.
-   The Batch job definitions set ``RAPID_PARAMETER_PATH``, so this is the
-   path Batch jobs use.
+   This is a person's shell or a launcher; a Batch job is given the first
+   path's variables, so it reads no SSM parameter.
 3. Neither of the above: the plain ``PG*`` read, which raises naming the
-   missing variable, unchanged from before this fallback existed.
+   missing variable.
 
 This module never writes the environment for a downstream reader to read
 back, only reads it (or the tree) at the boundary; nothing here is an
@@ -32,17 +32,6 @@ the pooler's (or the database's) own listening port for one connection
 at a time.
 
 This module provides persistence only: it imports no stage module.
-
-Ported, trimmed and adapted from the retired smdc branch's
-``database/modules/utils/rapid_db_connect.py`` (the branch was deleted
-on 2026-11-08; the smdc references below are provenance; kept: explicit
-endpoint/credentials interface, Secrets Manager resolution, connect
-timeout, ``application_name``, bounded retry with backoff and jitter,
-TCP keepalives; dropped: the two named pooler "lanes", the SET ROLE
-widening/reassert bookkeeping, ``ConnectionExecutor``, and the
-STARTUP_* fleet-restart-horizon constants -- all pooler- or
-operator-role-specific and out of scope for a repository that carries
-no pooler code).
 """
 
 from __future__ import annotations
@@ -65,16 +54,16 @@ logger = logging.getLogger(__name__)
 
 _REQUIRED_VARS = ("PGHOST", "PGPORT", "PGDATABASE", "PGUSER", "PGPASSWORD")
 
-# Starting values, replaceable by evidence without re-ratification: the
-# stage contract and the specification state the shape (timeout, bounded
-# retry, backoff) but not the numbers.
+# Starting values, replaceable by evidence: the stage contract and the
+# specification state the shape (timeout, bounded retry, backoff) but not
+# the numbers.
 DEFAULT_CONNECT_TIMEOUT_S = 10
 DEFAULT_BACKOFF_INITIAL_S = 0.5
 DEFAULT_BACKOFF_MULTIPLIER = 2.0
 # The cap is the window a reopened database's waiting clients log in over,
-# each wait being a random time up to it (full jitter): 16 s halves the
-# login rate 8 s gave when every job of a large run comes back at once, for
-# at most 8 s more wait a job. No failure set either number.
+# each wait being a random time up to it (full jitter): 16 s gives half the
+# login rate 8 s would when every job of a large run comes back at once, for
+# at most 8 s more wait a job. No failure set the number.
 DEFAULT_BACKOFF_CAP_S = 16.0
 
 # The connect retry budget: how long one connect() keeps retrying before it
@@ -88,21 +77,16 @@ DEFAULT_BACKOFF_CAP_S = 16.0
 # failed proof puts the old root back; the roll of 2026-11-12 closed the
 # database for 427 s. While the host is down each attempt spends the 10 s
 # connect timeout; once the pooler is stopped each is refused at once and
-# the backoff paces it. It was 300 s (a 178 s pause plus headroom), and
-# before that five tries, which gave up after 57.5 s under a pause and 7.5 s
-# refused (the canary dry run, 2026-10-27), so Batch's three attempts,
-# placed seconds apart, could all fall inside one reboot.
+# the backoff paces it. A much shorter budget would let Batch's three
+# attempts, placed seconds apart, all fall inside one reboot.
 DEFAULT_CONNECT_RETRY_S = 900.0
 
 
-# TCP keepalives. The incident this closes (condensed from the smdc
-# branch's pooler_client_idle_timeout.rst / rapid_db_connect.py
-# docstring): on 2026-09-12 a long-lived connection's peer was replaced
-# by a host roll mid-poll. No RST or FIN arrives for a socket whose peer
-# has simply vanished, so without keepalives the connection sat believed
-# healthy for over two hours -- the kernel's own default idle time
-# (7200s) plus nine probes 75s apart -- before psycopg2 finally reported
-# a timeout. These settings bring detection down to about a minute:
+# TCP keepalives. No RST or FIN arrives for a socket whose peer has simply
+# vanished (its host replaced, say), so without keepalives a connection is
+# believed healthy for over two hours (seen 2026-09-12) -- the kernel's own
+# default idle time (7200s) plus nine probes 75s apart -- before psycopg2
+# reports a timeout. These settings bring detection down to about a minute:
 # KEEPALIVES_IDLE_S before the first probe, then up to KEEPALIVES_COUNT
 # probes KEEPALIVES_INTERVAL_S apart (30 + 3*10 = 60s), with
 # TCP_USER_TIMEOUT_MS as a second, kernel-enforced backstop on the same
@@ -192,9 +176,7 @@ def _credentials_from_environment() -> Credentials:
 
 
 #: The parameter tree's four database keys, read relative to
-#: ``RAPID_PARAMETER_PATH`` -- following the smdc branch's
-#: ``pipeline/entrypoints/job.py`` (``DB_PARAMETER_KEYS``) and
-#: ``database_connection_inputs``.
+#: ``RAPID_PARAMETER_PATH``.
 _PARAMETER_TREE_DB_KEYS = ("db/server", "db/port", "db/name", "db/secret-id")
 
 #: botocore's retry for the tree read: standard mode (exponential backoff
@@ -205,9 +187,7 @@ SSM_RETRIES = {"mode": "standard", "max_attempts": 25}
 def _fetch_parameter_tree_db_values(path: str, ssm_client: Any = None) -> dict[str, str]:
     """Read the four ``db/*`` keys under ``path`` from the SSM parameter tree.
 
-    One paginated ``get_parameters_by_path`` walk, exactly as the smdc
-    branch's ``submission/startup.py.fetch_parameters`` reads the wider
-    pipeline tree -- names come back relative to ``path``, decrypted
+    One paginated ``get_parameters_by_path`` walk: names come back relative to ``path``, decrypted
     (``WithDecryption=True``), and pagination follows ``NextToken``.
     ``boto3`` is imported lazily, here, matching
     :func:`credentials_from_secret`, so this module -- and every caller
@@ -227,10 +207,10 @@ def _fetch_parameter_tree_db_values(path: str, ssm_client: Any = None) -> dict[s
                 "in this environment") from exc
         from botocore.config import Config
 
-        # Thousands of Batch jobs start together and each reads the tree:
-        # the account's GetParametersByPath rate throttles them (seen
-        # 2026-10-23, 1,448 of 3,456 intakes failed on botocore's default
-        # four retries), so the read backs off over minutes, not seconds.
+        # The account's GetParametersByPath rate throttles many processes
+        # that read the tree together (on botocore's default four retries,
+        # 1,448 of 3,456 jobs that started together failed, 2026-10-23), so
+        # the read backs off over minutes, not seconds.
         ssm_client = boto3.client("ssm", config=Config(retries=SSM_RETRIES))
 
     prefix = path.rstrip("/") + "/"
@@ -276,7 +256,7 @@ def parameter_tree_environment(path: str, ssm_client: Any = None) -> dict[str, s
     tree) and ``RAPID_DB_SECRET_ID`` (the credential's secret, read before
     the tree): a launcher that passes these to a job spares the job its own
     tree walk, so thousands of jobs starting together never meet the SSM
-    rate (2026-10-23, 1,448 of 3,456 intakes failed on it). No password is
+    rate. No password is
     in them; the job still reads the secret.
     """
     values = _fetch_parameter_tree_db_values(path, ssm_client=ssm_client)
@@ -315,10 +295,7 @@ def credentials_from_secret(secret_id: str) -> Credentials:
 
     Reads a JSON secret with ``username``/``password`` keys via boto3.
     boto3 is imported lazily, here, so this module -- and every caller
-    that never resolves a secret -- imports without boto3 installed;
-    boto3 is not a dependency of this repository (see requirements.txt)
-    and belongs to whatever deployment environment actually calls this
-    function.
+    that never resolves a secret -- imports without boto3 installed.
 
     Raises :class:`ConnectionConfigError` if boto3 is unavailable, the
     secret cannot be fetched, or its JSON body is missing either key;
@@ -506,10 +483,9 @@ def connect(
        credential fall back to the tree independently -- an operator can
        set ``PGUSER``/``PGPASSWORD`` while still resolving the endpoint
        from the tree, for instance.
-    4. The plain ``PG*`` environment read, unchanged, if neither
-       ``RAPID_PARAMETER_PATH`` nor the values above apply -- so a
-       deployment that never sets ``RAPID_PARAMETER_PATH`` gets exactly
-       the errors it always got.
+    4. The plain ``PG*`` environment read, if neither
+       ``RAPID_PARAMETER_PATH`` nor the values above apply, which raises
+       naming the missing variables.
 
     This is a boundary read, not an in-process transport: nothing in
     this module writes the environment for a downstream reader.
@@ -526,9 +502,9 @@ def connect(
     Jitter is on by default (``jitter=False`` turns it off, for a test
     that asserts exact waits): full jitter, a random duration in
     ``[0, delay]`` in place of ``delay`` itself, so many callers retrying
-    off the same event do not stay synchronized. The smdc branch measured
-    the alternative on 2026-09-10: a 1,000-job start burst whose clients
-    retried on one schedule lost 218 jobs at startup. All of these are
+    off the same event do not stay synchronized (a burst of 1,000 jobs whose
+    clients retried on one schedule lost 218 at startup, 2026-09-10). All of
+    these are
     ordinary keyword arguments a caller overrides the same way it
     overrides ``connect_timeout``. ``sleep``, ``clock``, ``connect_fn``
     and ``random_func`` are injection points for tests; nothing in
@@ -536,8 +512,8 @@ def connect(
 
     ``keepalives``/``keepalives_idle``/``keepalives_interval``/
     ``keepalives_count``/``tcp_user_timeout`` set TCP-level dead-peer
-    detection on every connection this opens (see the module docstring
-    for the incident and the arithmetic behind the defaults).
+    detection on every connection this opens (the arithmetic behind the
+    defaults is beside :data:`KEEPALIVES`).
 
     Does not swallow errors: connection failures and query errors raise;
     nothing here calls ``exit()`` or returns a sentinel in place of

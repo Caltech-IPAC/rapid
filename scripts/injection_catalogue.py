@@ -1,7 +1,6 @@
 """Draw a catalogue of step events for ``inject_dataset.py --catalog`` on the sky a set of scored frames covers.
 
-The plan of 2026-12-19 records RAPID as lacking a catalogue generator: this is
-it. Given the scored frames (an L2 source root and a stem list) and each frame's
+Given the scored frames (an L2 source root and a stem list) and each frame's
 source catalogue (the SOC's ``_cat.parquet`` beside the L2 file, or any table with
 its columns ``ra``, ``dec``, ``is_extended``, ``kron_abmag``, ``fluxfrac_radius_50``
 in arcseconds), it draws positions detector by detector, since detectors of one

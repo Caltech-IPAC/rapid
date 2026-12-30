@@ -1,10 +1,9 @@
 """Running one job's stage in this process, then publishing it (``job local``, ``job run``).
 
-Foundation plan v5, Part 1 statement 6: a stage writes its files under an
+A stage writes its files under an
 immutable prefix that contains its job id and attempt,
-``<outputs root>/<run>/<stage>/<job>/<attempt>/``, and publishes last.
-This module is the stage contract for the foundation's stages, the
-decision PR 278 left to the first port: a stage is one function,
+``<outputs root>/<run>/<stage>/<job>/<attempt>/``, and publication comes last.
+This module is the stage contract: a stage is one function,
 ``run(job: JobContext) -> None``, that reads what the context names, writes
 its files and ``manifest.json`` (:func:`rapidpipe.foundation.publish`'s
 format) under ``job.path`` and returns. :func:`run_job` runs it and calls
@@ -169,7 +168,7 @@ def run_job(connect: Callable[[], Any], job_id: int, outputs_root: str,
     ``cgroup_file_peak_bytes``, the largest ``memory.stat`` ``anon`` and
     ``file`` sampled through the stage, and ``cgroup_memory_peak_bytes``,
     ``memory.peak`` as the stage ended; each absent where its file is.
-    Beside them, for the throughput report (throughput-metrics): the
+    Beside them, for the throughput report: the
     stage's named steps (:mod:`rapidpipe.foundation.steps`, ``step_<name>_s``
     and ``s3_read_bytes``), the upload of the attempt's files as
     ``step_s3_write_s`` and ``s3_write_bytes`` (``s3://`` only, the manifest

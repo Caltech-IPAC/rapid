@@ -9,8 +9,8 @@ one L2 stem per line), it reads the earliest catalogues of the difference (SExtr
 difference and on its negation, uncapped and unfiltered: ``<catalog-stem>.txt`` and
 ``<catalog-stem>_negative.txt`` in the difference job's ``diff/``) and gives every detection:
 
-- its detector pixel, ``(XWIN_IMAGE - 1, YWIN_IMAGE - 1)``, 0-based column then row (the mapping the
-  first count proved: Gaia stars through the L2 gwcs land 0.06 to 0.15 px from their light; the
+- its detector pixel, ``(XWIN_IMAGE - 1, YWIN_IMAGE - 1)``, 0-based column then row (checked by
+  measurement: Gaia stars through the L2 gwcs land 0.06 to 0.15 px from their light; the
   difference is 4089 square with the extra row and column at the end, so the pixel indexes the L2
   4088 square array directly);
 - whether it reached ``xsources`` (joined on the difference job, ``num`` and sign) and how many
@@ -31,11 +31,11 @@ difference and on its negation, uncapped and unfiltered: ``<catalog-stem>.txt`` 
 Each image also gets 20,000 positions drawn uniformly from the pixels where the published difference
 is finite and nonzero, labelled the same way: the chance level of every class.
 
-The primary cause follows the first count's precedence with the two classes placed in it
+The primary cause is the first that holds
 (:func:`primary`): an L2 flag in the core, then the single-exposure hit, then the persistence
 candidate, then a Gaia star (G < 17 within 3", any within 1"), then a known object (within 1"), then
-the bright star's footprint, else unexplained. Without ``--hits`` and ``--footprints`` the two new
-causes are empty and the table is the first count's. ``chisq`` above 10 is a label, never a cause.
+the bright star's footprint, else unexplained. Without ``--hits`` and ``--footprints`` those two
+causes are empty. ``chisq`` above 10 is a label, never a cause.
 
 Usage (the database login as ``rt sql`` takes it: ``RAPID_PARAMETER_PATH`` and the host's role)::
 
@@ -55,8 +55,8 @@ Parquet files already in ``--out``.
 single-exposure event (``exposure`` the L2 stem, ``sign`` +1 for a hit and -1 for a dip, ``x`` and
 ``y`` its peak's 0-based column and row); ``--footprints`` a directory of one ``<stem>.npz`` per
 image holding ``halo``, ``spike`` and ``ghost``, each a 4088 x 4088 boolean map indexed [row, column]
-and packed by ``numpy.packbits``. Both are made outside this tool, by rap's rules as the
-artifact-count card ran them on RAPID's intake files.
+and packed by ``numpy.packbits``. Both are made outside this tool, by rap's rules, from RAPID's
+intake files.
 """
 from __future__ import annotations
 
@@ -118,7 +118,7 @@ CAT_COLUMNS = {"num": ("NUMBER", 0), "sexflags": ("FLAGS", 0), "xwin": ("XWIN_IM
 # ---------------------------------------------------------------- labels and precedence (pure)
 
 def labels(d: dict, r: int) -> dict:
-    """The first count's labels at core radius ``r`` from a detection table's columns (arrays).
+    """The labels at core radius ``r`` from a detection table's columns (arrays).
 
     ``dq<r>`` the OR of L2 dq in the core; ``ps<r>`` seconds since a predecessor saturated a core pixel
     (NaN when none did); ``gaia_sep``, ``bright_sep``, ``known_sep`` arcsec to the nearest Gaia star,
@@ -148,7 +148,7 @@ def labels(d: dict, r: int) -> dict:
 
 
 def primary(lab: dict) -> dict:
-    """One primary cause per detection, by the first count's precedence with the two classes placed in it:
+    """One primary cause per detection, the first that holds in this order:
     L2 flag in core > single-exposure hit > persistence candidate > Gaia star > known object >
     bright star's footprint > unexplained."""
     out, taken = {}, np.zeros(len(lab["l2"]), bool)
@@ -160,7 +160,7 @@ def primary(lab: dict) -> dict:
 
 
 def l2_kinds(dq) -> dict:
-    """The first count's exclusive split of the L2 row: SATURATED, then JUMP_DET, then the static detector
+    """The exclusive split of the L2 row: SATURATED, then JUMP_DET, then the static detector
     flags, then GW_AFFECTED_DATA as the only kind, then PERSISTENCE."""
     dq = np.asarray(dq, dtype=np.int64)
     sat = (dq & SATURATED) != 0
@@ -685,12 +685,12 @@ FIRST_CAUSES = ("l2", "persist", "star", "known", "unexplained")
 
 
 def first_primary(lab: dict) -> dict:
-    """The first count's primary cause (no hit, no footprint), for the cross table."""
+    """The primary cause with the hit and the footprint left out, for the cross table."""
     return primary(dict(lab, hit=np.zeros_like(lab["l2"]), footprint=np.zeros_like(lab["l2"])))
 
 
 def cross_table(det, r: int) -> str:
-    """The first count's primary cause against the new labels: how much of each old row the hit, the
+    """The primary cause without hit or footprint against those labels: how much of each row the hit, the
     footprint and chisq > 10 account for, of raw detections and of alerts."""
     a = _arrays(det)
     lab = labels(det, r)
@@ -703,7 +703,7 @@ def cross_table(det, r: int) -> str:
     rows.append(("all", np.ones(a["n"], bool)))
     cols = [("hit", lab["hit"]), ("footprint", lab["footprint"]), ("hit or footprint", lab["hit"] | lab["footprint"]),
             ("chisq > 10", lab["chisq"])]
-    out = ["| first count's primary cause | raw | " + " | ".join(f"with {c}" for c, _ in cols)
+    out = ["| primary cause without hit or footprint | raw | " + " | ".join(f"with {c}" for c, _ in cols)
            + " | alerts | " + " | ".join(f"alerts with {c}" for c, _ in cols) + " |",
            "|" + "---|" * (3 + 2 * len(cols))]
     for name, m in rows:
@@ -724,7 +724,7 @@ def write_tables(outdir: Path):
         parts += [f"## Primary cause, core radius {r} px\n", cause_table(det, r), "",
                   f"Against chance (uniform control, read with each detection's sign), core radius {r} px. "
                   + ALERT_NOTE + "\n", chance_table(det, rnd, r), "",
-                  f"The first count's primary cause against the new labels, core radius {r} px. "
+                  f"The primary cause without hit or footprint against those labels and chisq, core radius {r} px. "
                   + ALERT_NOTE + "\n", cross_table(det, r), ""]
     (outdir / "table.md").write_text("\n".join(parts) + "\n")
 

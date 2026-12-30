@@ -14,7 +14,7 @@
 #   2. /Users/<name> personal paths              -> block unless allowlisted
 #   3. ~/Vault, ~/Claude personal note paths     -> block unless allowlisted
 #   4. the RAPID operations database host IP     -> hard block, no allowlist
-#   5. the public ECR alias this repo formerly hard-coded -> hard block
+#   5. one public ECR alias tied to an account   -> hard block
 #
 # Usage:
 #   scripts/check-public-safety.sh                # scan the tracked working tree
@@ -27,8 +27,8 @@ set -u
 cd "$(git rev-parse --show-toplevel)" || exit 1
 
 # Hard-blocked literals, no allowlist: an operations database host and an
-# ECR alias this repository used to hard-code. Assembled from fragments so
-# this tracked file does not trip its own check.
+# ECR alias. Assembled from fragments so this tracked file does not trip its
+# own check.
 DB_HOST="35""\.165\.53\.98"
 ECR_ALIAS="y9b1""s7h8"
 

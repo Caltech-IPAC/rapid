@@ -16,10 +16,6 @@ checkpoint is always fed exactly what it was trained on:
 4. **Feature construction** — the nine tabular features (see
    ``preprocessing.data_utils.EXPECTED_FEATURE_NAMES``) from the PSF-fit and finder columns.
 
-The truth-catalog generation, labelling, and NPZ batch assembly that this module carried in
-RuBR-AT (for the OpenUniverse and RImTimSim simulations) are kept, unmaintained, in
-``legacy/rubrat_sim_builders/rubr_adapter_full.py``.
-
 Public API
 ----------
 Filter normalisation:

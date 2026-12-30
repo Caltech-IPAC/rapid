@@ -19,8 +19,8 @@ def full_name(name: str) -> str:
     """The SSM name of the parameter a setting names.
 
     A name that starts with ``/`` is whole and is used as written, so a run
-    that names a path outright, or was created when the shipped settings
-    did, reads that path in any environment. Any other is under the
+    whose stored settings name a path outright reads that path in any
+    environment. Any other is under the
     environment, the first component of ``RAPID_PARAMETER_PATH``
     (``/rapid/pipeline``: ``rapid``). ``PGHOST`` plays no part: it says
     where the database is, not which environment this is.

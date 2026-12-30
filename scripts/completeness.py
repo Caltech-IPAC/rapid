@@ -2,13 +2,15 @@
 
 Outside the pipeline, like ``validate_run.py``: it reads the database, the
 truth tables ``inject_dataset.py`` wrote and the packet files, and writes
-nothing but its own tables. A truth row names its epoch by the exposure's
-name (``exposure``, ``inject_dataset.py`` and ``socsims_truth.py`` since the
-serial id) and is matched to the run's ``expid`` through ``exposure_ids`` of
-the run's dataset (:func:`truth_ids`); a truth written before the change
-carries the packed id of that time (``expid``) and is matched through the
-legacy packing of the dataset's exposure names (:func:`legacy_ids`), refused
-when one of its packed ids names two exposures. The denominator is every
+nothing but its own tables. It reads two forms of truth table, told apart by
+their columns. With an ``exposure`` column, as ``inject_dataset.py`` and
+``socsims_truth.py`` write, a row names its epoch by the exposure's name and
+is matched to the run's ``expid`` through ``exposure_ids`` of the run's
+dataset (:func:`truth_ids`). Without one, a row's ``expid`` is a packed id
+(pass, observation, visit and exposure as decimal digits) and is matched
+through the same packing of the dataset's exposure names
+(:func:`legacy_ids`), refused when one of its packed ids names two exposures.
+The denominator is every
 truth row (an injected source in an injected epoch) of an (expid, SCA) the
 run has an official difference image for; truth epochs without one, or whose
 exposure the dataset has no id for, are reported as unprocessed, never
@@ -19,12 +21,9 @@ file has a row for it (a left join, so a detection without a packet stays detect
 and **sent** when its packet set carries the topic's acknowledgement
 (``jobs.kafka_published_at``); an alerted set not sent is the quality
 gate's hold (or a send still owed), reported as held. ``in_field`` marks a
-detection in its difference image's own field, a reader of `dev`'s rule's
-effect: under it only those founded objects (a neighbouring field's source
-joined only an object already within the radius), so run 72 alerted 0.40
-of what it detected; under the field rule (runbook part 12 step 1) every
-accepted source founds or joins in its own field, and the column says only
-where on the image a detection fell.
+detection in its difference image's own field: every accepted source founds
+or joins an object in its own field, so the column says only where on the
+image a detection fell.
 
 The truth positions are compared through the corrected intake WCS: the
 intake adds ``[intake] crpix_shift`` ``(sx, sy)`` to CRPIX, so the
@@ -40,8 +39,9 @@ light: the bins are of ``mag_diff``, the AB magnitude of ``|f - f_ref|``,
 run's ``[reference.selection] before_mjd`` (the epochs the reference is
 stacked from, equal weights assumed), zero for a source with none. An
 ``inject_dataset.py`` truth has no rows in the reference epochs, so its
-``mag_diff`` is its ``mag_ab``; `dev`'s socsims fake sources are in every
-epoch, the reference's too, so theirs is the change (``inf`` where none).
+``mag_diff`` is its ``mag_ab``; the socsims fake sources
+(``socsims_truth.py``) are in every epoch, the reference's too, so theirs is
+the change (``inf`` where none).
 ``flux_ratio`` is a detection's flux, negative from the negative catalog
 (``isdiffpos`` false), over ``dnps_diff``, the signed change in DN/s.
 
@@ -81,7 +81,7 @@ Usage::
 (truth, sources, packets and the per-epoch metrics), so a sample is compared
 with the same epochs of a larger run, never with its whole footprint; the
 sources and packets are restricted in the query itself, so a sample of a
-60 M-row run costs the sample's memory, not the run's.
+large run costs the sample's memory, not the run's.
 
 Without ``--truth`` it reads every Parquet under the dataset's
 ``catalog/`` prefix, the run's ``[intake] source_root`` with its last
@@ -108,19 +108,19 @@ import pandas as pd
 
 BRIGHT_FOOTPRINT = 16384
 BIN = 0.5
-#: A SOC exposure name, the digits the packing of the time before the serial read (pass, observation,
-#: visit, exposure); program, plan and segment are the ``\d`` runs it skips.
+#: A SOC exposure name, with the digits a packed id is made of (pass, observation, visit, exposure);
+#: program, plan and segment are the ``\d`` runs it skips.
 SOC_NAME = re.compile(r"r\d{5}\d{2}(?P<pass>\d{3})\d{3}(?P<observation>\d{3})(?P<visit>\d{3})_(?P<exposure>\d{4})$")
 
 
 def legacy_ids(names: dict[str, int], packed: set[int]) -> dict[int, int]:
-    """Each packed id of a truth written before the serial, mapped to the run's id of the one exposure
-    it names: the old packing, ``pass * 10**6 + observation * 10**4 + visit * 10**2 + exposure``, of
-    every SOC exposure name of the dataset (``names``, name to id), kept only to read such a truth.
+    """Each packed id of a truth with no exposure names, mapped to the run's id of the one exposure
+    it names: the packing, ``pass * 10**6 + observation * 10**4 + visit * 10**2 + exposure``, of
+    every SOC exposure name of the dataset (``names``, name to id), used only to read such a truth.
 
     A packed id that two of the dataset's exposures pack to (two execution plans, two programs) names
-    the one stored under that very id, an exposure the dataset took in before the serial, which kept its
-    packed id (``database/2026-11-20-exposure-ids.sql``): the one the truth read before. When none or
+    the one stored under that very id, as a database brought forward by
+    ``database/2026-11-20-exposure-ids.sql`` stores some. When none or
     more than one is, it names neither: ``ValueError``, naming them, and nothing is mapped by guess. One
     that no exposure packs to is absent, and its truth rows are unprocessed.
     """
@@ -142,8 +142,8 @@ def legacy_ids(names: dict[str, int], packed: set[int]) -> dict[int, int]:
 
 def truth_ids(truth: pd.DataFrame, names: dict[str, int]) -> pd.DataFrame:
     """The truth with its epochs keyed by the run's ids: ``exposure``, the row's own key as text (the
-    exposure's name, or the packed id of a truth written before the serial), and ``expid``, the run's id
-    for it through ``names`` (``exposure_ids`` of the run's dataset, name to id) or the legacy packing,
+    exposure's name, or the packed id of a truth without names), and ``expid``, the run's id
+    for it through ``names`` (``exposure_ids`` of the run's dataset, name to id) or the packing,
     ``NA`` where the dataset has no exposure for it."""
     truth = truth.copy()
     if "exposure" in truth.columns:
@@ -159,8 +159,7 @@ def truth_ids(truth: pd.DataFrame, names: dict[str, int]) -> pd.DataFrame:
 
 def read_truth(files, names: dict[str, int]) -> pd.DataFrame:
     """The truth files as one frame keyed by the run's ids (:func:`truth_ids`), each file keyed on its
-    own before they are joined, so a file written with packed ids keeps them beside one written with
-    exposure names."""
+    own before they are joined, so a file with packed ids may stand beside one with exposure names."""
     return pd.concat([truth_ids(pd.read_parquet(f), names) for f in files], ignore_index=True)
 
 

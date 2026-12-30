@@ -23,9 +23,9 @@ the topic its ``[kafka]`` table names. Such a set is reported ``silent``.
 unstamped and unrecorded, and is sent by a later sweep whose answer is send.
 
 **Whether the image was sent to that topic already.** An image's alerts go
-to a given topic once, whichever version of the processing makes them (Ben,
-2026-12-23), and the table ``alert_sends`` is the record that keeps it: one
-row per image and topic. The image is its L2 file set (:data:`FILE_SET`),
+to a given topic once, whichever version of the processing makes them, and
+the table ``alert_sends`` is the record that keeps it: one row per image and
+topic. The image is its L2 file set (:data:`FILE_SET`),
 the one name that is the same in every run, dataset and version. Every
 version label shares one record of an image (``dataset`` ``''``); a run with
 no label is a test in a dataset of its own and its images are that dataset's
@@ -60,9 +60,7 @@ sent (a first label names no topic for that reason, and a person names it
 when sending is meant to start); and a topic deleted and made again under
 the same name is still recorded as sent. A person who means to fill such a
 topic again deletes its rows from ``alert_sends`` (``DELETE FROM alert_sends
-WHERE topic = ...``) or names a new topic. A packet job on an image built
-before 2026-12-24 does not ask any of this: its own last act sends to its
-run's ``[kafka]`` topic as before.
+WHERE topic = ...``) or names a new topic.
 
 The stamp (``jobs.kafka_published_at`` with ``kafka_partition``,
 ``kafka_first_offset``, ``kafka_last_offset``, which
@@ -87,8 +85,8 @@ stands only where Batch cannot answer: a job run here with no Batch job,
 or a describe call that failed. A set still its container's is reported as ``waiting``, unless the
 gate holds it, which is known at once and reported as ``held``: the window
 is for a send, and a held set has none coming. The loop
-does not sweep: a pass that sent sets one at a time held submission
-behind them (run 292, 2026-12-03: 58 sets in 43 minutes), so the sweep
+does not sweep: a pass that sends sets one at a time holds submission
+behind them (58 sets took 43 minutes, measured 2026-12-03), so the sweep
 is run beside the loop, as its own process.
 
 The copy sends every official packet set of the dataset, whichever run made
@@ -103,8 +101,8 @@ downloaded again) and sent as one message:
 
 - key the packet set's job id, as decimal ASCII, so a set's messages
   share one partition and keep their order there, and a run's sets
-  spread over the topic's partitions (keyed by dataset until 2026-12-03,
-  a run then filled one partition and loaded one leader);
+  spread over the topic's partitions (keyed by dataset, a run would fill
+  one partition and load one leader);
 - headers ``rapid-set`` (the packet set's job id) and ``rapid-sid`` (the
   packet's ``sid``), the foundation's packet identity, as decimal ASCII;
 - value the alert in the Confluent wire format, as Rubin's alerts are
@@ -113,33 +111,31 @@ downloaded again) and sent as one message:
   schema, the bytes its block of the outbox container inflates to.
   ``rapid_alert_packet.deserialize_alert`` reads it, finding the schema by
   the id among the files that package ships; there is no registry
-  service. Until 2026-12 the value was the container's header, the whole
-  schema again in every message (37,650 of a mean 218,120 bytes, measured
-  on the topic 2026-12-04), followed by the packet's block; such a value
-  begins ``Obj\x01`` and is an Avro container on its own.
+  service. The schema is left out because it would be 37,650 bytes of a
+  mean 218,120 in every message (measured on the topic 2026-12-04).
 
 The producer compresses its batches with zstd, which the brokers store and
 every client undoes unasked: the cutouts are FITS files, whose headers and
 padding are most of a record that the pixels' own compression leaves. zstd
-is the pipeline's one codec for alerts on Kafka (Ben, 2026-12-11), measured
-that day on Rally packet sets against the two alternatives: a zstd batch is
-0.370 of its alerts' size, gzip 0.396 (kafka-python's gzip is level 9 and
-has no setting) and lz4 0.417, and six senders reach 442 MB/s of alerts
-against 135 and 408. It was gzip until then. A batch names its own codec,
-so a topic holds both and a reader needs no setting, only a client that has
+is the pipeline's one codec for alerts on Kafka, measured on the pipeline's
+own packet sets (2026-12-11) against the two alternatives: a zstd
+batch is 0.370 of its alerts' size, gzip 0.396 (kafka-python's gzip is level
+9 and has no setting) and lz4 0.417, and six senders reach 442 MB/s of alerts
+against 135 and 408. A batch names its own codec,
+so a reader needs no setting, only a client that has
 zstd (Kafka 2.1 or later; kafka-python needs the ``zstandard`` package).
-The client also checksums every batch, in pure Python at 14 MiB/s unless
-the ``crc32c`` package is installed, which bound the Rally send of
-2026-12-10 to 14 MB/s a sender; both packages are in the rapid environment.
+The client also checksums every batch, in pure Python at 14 MiB/s a sender
+unless the ``crc32c`` package is installed; both packages are in the rapid
+environment.
 
 A set's messages are produced, the producer flushed, every acknowledgement
 read, and only then is the send recorded and the set stamped. Concurrent
 sets interleave in a partition, so the range's length is
-not the set's count. No message waits in the producer behind another set
-(2026-10-23: five loops' passes of thousands of packets each, queued
-before one flush, outwaited the client's delivery timeout, and
-kafka-python 3.0.11's expiry path then killed its sender thread and left
-``flush()`` waiting for ever). A failed acknowledgement leaves the set
+not the set's count. No message waits in the producer behind another set:
+thousands of packets queued before one flush can outwait the client's
+delivery timeout, and kafka-python 3.0.11's expiry path then kills its
+sender thread and leaves ``flush()`` waiting for ever (seen 2026-10-23). A
+failed acknowledgement leaves the set
 unrecorded and unstamped, its claim given up; a flush that does not finish
 in :data:`ACK_TIMEOUT_S` stops a ``publish`` pass there; either way
 ``publish`` then raises, so the verb exits non-zero and the next pass sends
@@ -174,8 +170,8 @@ logger = logging.getLogger(__name__)
 
 #: Seconds to wait for one set's flush, and then for each of its acknowledgements; the producer's
 #: own delivery timeout is the same (:func:`producer`). Half an hour, because packet jobs end in
-#: bursts and the brokers then take minutes to drain them: 120 s, the client's default, failed
-#: the sends of run 292 (2026-12-03), and a burst of 300 sets is about 138 GB.
+#: bursts and the brokers then take minutes to drain them: a burst of 300 sets is about 138 GB,
+#: and the client's default of 120 s fails such sends (seen 2026-12-03).
 ACK_TIMEOUT_S = 1800
 #: Seconds after a packet job ended during which the sweep leaves its set to the job's own send:
 #: the endpoint read and the connection, one flush and its acknowledgements, with a margin.
@@ -254,7 +250,7 @@ def settling_sets(conn, run: int, settle_s: float = SETTLE_S, where: dict | None
 def late_sets(conn, run: int, settle_s: float = SETTLE_S) -> int:
     """How many of the run's official packet sets were stamped more than ``settle_s`` after their job
     ended: sent by a sweep, not by their own job (its send failed, or the gate held the set then).
-    A lower bound since the sweep takes a set as soon as its container has ended: such a set is
+    A lower bound, since the sweep may take a set as soon as its container has ended: such a set is
     stamped inside the window and is not counted here."""
     return _query(conn, "SELECT count(*) AS n FROM jobs j JOIN official o ON o.closed_at IS NULL"
                         " AND o.product = 'packets' AND o.job = j.id WHERE j.run = %s AND j.stage = 'packet'"
@@ -346,7 +342,7 @@ def container_ended(conn, batch_client: Callable[[], Any], jobs: list[int]) -> l
     ``describe_jobs(jobs=[...])``, asked 100 ids at a time; it is called only when one of
     ``jobs`` has a ``batch_job_id``. A job without one (run here, not on Batch) is never
     returned: only the clock speaks for it. When the client cannot be made or a describe call
-    fails, none is returned, and that is logged: the sets wait out their window as before.
+    fails, none is returned, and that is logged: the sets wait out their window.
     """
     rows = _query(conn, "SELECT id, batch_job_id, ARRAY(SELECT jsonb_object_keys(attempts)) AS submitted"
                         " FROM jobs WHERE id = ANY(%s) AND batch_job_id IS NOT NULL", (list(jobs),))
@@ -775,17 +771,15 @@ def producer(bootstrap_servers: list[str], max_request_bytes: int):
 
     Idempotence (kafka-python 3.0's default, named here so the contract does
     not rest on a library default) lets the broker drop a retried batch's
-    duplicate. It was off from 2026-10-24 (PR 371) because the Batch job
-    role lacked ``kafka-cluster:WriteDataIdempotently`` (run 57:
-    ``ClusterAuthorizationFailedError`` on ``InitProducerIdRequest`` in every
-    packet job); it came back once that grant was live (rapid_systems PR 425,
-    2026-10-24 14:14 UTC).
+    duplicate. It needs ``kafka-cluster:WriteDataIdempotently`` in the
+    sender's role: without that grant every send fails with
+    ``ClusterAuthorizationFailedError`` on ``InitProducerIdRequest``.
 
     A message is given :data:`ACK_TIMEOUT_S` to be acknowledged, the wait
     :func:`deliver` gives its flush. Messages go in batches of up to
     :data:`BATCH_BYTES` after a :data:`LINGER_MS` wait: the client's
-    16 KiB default is smaller than one packet (about 90 kB), so every
-    packet was a request of its own. The batches are zstd-compressed (module docstring).
+    16 KiB default is smaller than one packet (about 90 kB), which would
+    make every packet a request of its own. The batches are zstd-compressed (module docstring).
     """
     from kafka import KafkaProducer
     return KafkaProducer(acks="all", enable_idempotence=True, max_request_size=max_request_bytes,

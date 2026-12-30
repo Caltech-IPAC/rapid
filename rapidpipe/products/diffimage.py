@@ -1,4 +1,4 @@
-"""`dev`'s difference-image bits, as code.
+"""The difference image's bits, as code.
 
 - :data:`INFOBITSSCI_BITS`, the bits of `diffimages.infobitssci` (rapid_docs
   decision-infobitssci-gate): bits 0 to 5 one per differencer and sign, set
@@ -27,8 +27,7 @@ class DifferenceImageRegistrationError(ValueError):
 
 
 #: The catalog-outcome bits: one bit per differencer and sign, set when no
-#: SExtractor catalog was made for that difference image and sign. `dev`'s
-#: six bits by position, which flag its Photutils catalogs instead
+#: SExtractor catalog was made for that difference image and sign
 #: (decision-infobitssci-gate).
 CATALOG_OUTCOME_BITS: dict[tuple[str, str], int] = {
     ("zogy", "positive"): 0,

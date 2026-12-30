@@ -1,7 +1,5 @@
-# Copied from dev's modules/fake_src/rapid_l2_injections.py @ 0a2d9ae9 (dev PR #608, the optional
-# empirical ePSF library), one line changed: library_epsf is imported from beside this script, not
-# from modules.fake_src. Imported by scripts/inject_dataset.py so the script runs from this checkout
-# alone. No stage imports it; it runs on the host, never in the pipeline image.
+# Imported by scripts/inject_dataset.py; library_epsf is imported from beside this script. No stage
+# imports it; it runs on the host, never in the pipeline image.
 import argparse
 import importlib
 import json
@@ -151,8 +149,9 @@ def _make_injection_catalog(ra, dec, filter_name, fluxes_maggies):
 def _evaluate_catalogs_at_mjd(catalog_list_file, image_mjdobs, image_size, image_wcs, filter_name):
     """Evaluate variable star light curves at the image MJD and return positions and fluxes.
 
-    Reads the same JSON field catalog format used by the existing OU injection
-    pipeline. Fluxes are returned in maggies rather than image counts.
+    Reads JSON field catalogs: an object of sources by id, each with ``type``
+    (``sinusoidal`` or ``gaussian``), ``ra``, ``dec`` and ``parameters``.
+    Fluxes are returned in maggies rather than image counts.
 
     Parameters
     ----------
@@ -270,9 +269,9 @@ def inject_variable_stars_into_l2(asdf_path, catalog_list_file, output_path,
     asdf_path : str
         Path or S3 URI of the input L2 ASDF file.
     catalog_list_file : str
-        Text file listing one JSON field catalog path per line. Each catalog
-        follows the same format as the existing OU injection catalogs
-        (sinusoidal or gaussian light curve parameters per source).
+        Text file listing one JSON field catalog path per line, each with
+        sinusoidal or gaussian light curve parameters per source
+        (_evaluate_catalogs_at_mjd).
     output_path : str
         Local path for the output ASDF file with injected sources.
     fix_wcs : bool
@@ -290,7 +289,7 @@ def inject_variable_stars_into_l2(asdf_path, catalog_list_file, output_path,
         Filename template (local path or S3 URI) of an empirical ePSF library
         to inject with instead of the CRDS ePSF, e.g.
         s3://.../epsf_os3_FILTER_scaSCAID.fits; FILTER becomes e.g. f146 and
-        SCAID the zero-padded SCA number.  See modules/fake_src/library_epsf.py.
+        SCAID the zero-padded SCA number.  See scripts/library_epsf.py.
 
     Returns
     -------

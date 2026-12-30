@@ -1,25 +1,23 @@
 """The quality gate: a difference's ``infobitssci`` graded, and whether its packet set goes to the topic.
 
-Plan v9 Part 7, second iteration, as rapid_docs decision-infobitssci-gate
-(2026-12-06) has it: the difference job grades its difference with
-:func:`grade` into ``diffimages.infobitssci`` before it writes that row, and
+As rapid_docs decision-infobitssci-gate has it, the difference job grades its
+difference with :func:`grade` into ``diffimages.infobitssci`` before it writes that row, and
 an epoch whose ``infobitssci & [gate] fatal_infobitssci_bit_mask`` is nonzero
 is held, not sent, and reported each pass as ``held`` fields are. The gate
-itself sits at the send boundary (the packet job's own send and the loop's
-recovery sweep, ``rapidpipe.foundation.publish_kafka``); this module only
+itself sits at the send boundary (the packet job's own send, the sweep and
+the copy, ``rapidpipe.foundation.publish_kafka``); this module only
 answers. Given a packet set (its job), :func:`decide` reads ``infobitssci``
 from the ``diffimages`` row of the difference job of the set's own exposure
 and SCA. The bits :func:`grade` sets are those of
 :data:`rapidpipe.products.diffimage.INFOBITSSCI_BITS` from 6 on (0 to 5 are
 the catalogs' outcomes, which the difference job sets itself); the shipped
-mask, 253952, is bits 13 to 17, the five checks the gate made on
-``job_metrics`` before:
+mask, 253952, is bits 13 to 17:
 
 - 13: ``usable_fraction`` below ``usable_fraction_min`` (lost sky: a
   reference that covers part of the SCA, non-finite difference pixels);
 - 14: ``registration_px``, ``hypot(registration_dx_px,
-  registration_dy_px)``, above ``registration_max_px`` (a WCS offset like
-  HLWAS's 1 px before its overlay's ``crpix_shift``);
+  registration_dy_px)``, above ``registration_max_px`` (a WCS offset, such as
+  the 1 px of the HLWAS simulation that its overlay's ``crpix_shift`` removes);
 - 15: ``n_xsources_snr_gt20``, the kept positive xsources above PSF-fit S/N
   20, above ``snr_gt20_fraction_max`` times ``n_xsources_read_positive``, the
   positive SExtractor catalog's rows before the edge cut and the prefilter,
@@ -29,7 +27,7 @@ mask, 253952, is bits 13 to 17, the five checks the gate made on
   ``core_fraction_max_abs`` or ``ring_fraction_max_abs`` in absolute value.
 
 Bits 18 to 21 grade the resampled reference's PSF and are outside the
-shipped mask (decision-infobitssci-refpsf-bits, 2026-12-08): ``refpsf_stars``
+shipped mask (decision-infobitssci-refpsf-bits): ``refpsf_stars``
 below ``refpsf_stars_min``; ``ref_sci_added_variance_px2``,
 ``ref_sigma_px**2 - sci_star_sigma_px**2``, below
 ``ref_sci_added_variance_min_px2`` or above ``ref_sci_added_variance_max_px2``;
@@ -52,7 +50,7 @@ from typing import Any
 from rapidpipe.foundation.official import NotFound
 from rapidpipe.products.diffimage import INFOBITSSCI_BITS
 
-#: The ``[gate]`` table's defaults, for a run whose body predates a key.
+#: The ``[gate]`` table's defaults, for a run whose body lacks a key.
 DEFAULTS = {"fatal_infobitssci_bit_mask": 253952,
             "sciimage_gmedian_max": 1.0, "sciimage_gdatascale_max": 0.1, "sciimage_percentpixsat_max": 10.0,
             "sciimage_fwhm_max": 5.0, "maglim_min": 22.0, "sfft_n_pos_sxcat_sources_min": 1000,
@@ -70,7 +68,7 @@ def thresholds(settings: dict[str, Any] | None = None) -> dict[str, Any]:
     Parameters
     ----------
     settings : dict, optional
-        The run's ``[gate]`` table; a key it holds that the gate no longer reads
+        The run's ``[gate]`` table; a key it holds that the gate does not read
         is kept and ignored.
 
     Returns
