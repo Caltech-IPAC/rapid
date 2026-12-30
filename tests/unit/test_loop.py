@@ -33,7 +33,9 @@ names the dataset's official Gaia catalog, and only the PSF without one.
 `--passes` selects the survey's passes in stems and rows alike, all by default.
 `job wait` returns once every named job is published or failed, holds a
 failed row under Batch's retry, gives up at its timeout and names a missing job;
-it exits 0 when all published, 1 when one failed, 2 at the timeout. A job
+it exits 0 when all published, 1 when one failed or was published with its
+binding refused, 2 at the timeout, and 0 for a job published unbound only
+because its run is not live, printing the states alone in every case. A job
 published with its binding refused is reported under ``failed`` with its
 reason and its key not resubmitted, and the loop exits 1 for it as for a
 failed job once the rest drains.
@@ -875,16 +877,41 @@ def test_job_wait_holds_a_failed_row_under_batchs_retry_and_gives_up_at_the_time
     assert not result["ended"] and result["states"] == {3: "failed"}
 
 
-@pytest.mark.parametrize("states, ended, code", [
-    ({1: "published", 2: "published"}, True, ExitCode.SUCCESS),
-    ({1: "published", 2: "failed"}, True, ExitCode.FAILURE),
-    ({1: "published", 2: "running"}, False, ExitCode.INCOMPLETE)])
-def test_job_wait_exits_0_when_all_published_1_when_one_failed_and_2_at_the_timeout(
-        monkeypatch, capsys, states, ended, code):
-    monkeypatch.setattr(cli, "connect", lambda **kw: contextlib.nullcontext(None))
+class Waited(Rows):
+    """A fake connection holding one job of run 12, and whether that run is live."""
+
+    def __init__(self, state, refusal, live):
+        super().__init__([(1, 12, state)])
+        self.refusal, self.live = refusal, live
+
+    def cursor(self, **kw):
+        return self
+
+    def fetchall(self):
+        if "FROM official" in self.sql:
+            return [{"?column?": 1}] if self.live else []
+        return [{"id": 1, "run": 12, "refusal": self.refusal}] if "refusal" in self.sql else self.rows
+
+
+UNBOUND = "run 12 is not live for its survey and dataset"
+
+
+@pytest.mark.parametrize("state, refusal, live, code", [
+    pytest.param("published", None, True, ExitCode.SUCCESS, id="published and bound"),
+    pytest.param("published", "job 1 loaded no sources rows", True, ExitCode.FAILURE, id="refused, run live"),
+    pytest.param("published", UNBOUND, False, ExitCode.SUCCESS, id="unbound, run not live"),
+    pytest.param("published", "job 1 loaded no sources rows", False, ExitCode.FAILURE, id="refused, run not live"),
+    pytest.param("failed", "MissingReference: x", True, ExitCode.FAILURE, id="failed"),
+    pytest.param("running", None, True, ExitCode.INCOMPLETE, id="pending at the timeout")])
+def test_job_wait_exits_by_the_accounts_rule_and_prints_the_states_alone(
+        monkeypatch, capsys, state, refusal, live, code):
+    monkeypatch.setattr(cli, "connect", lambda **kw: contextlib.nullcontext(Waited(state, refusal, live)))
     monkeypatch.setattr(cli.launch, "batch_client", lambda: None)
-    monkeypatch.setattr(loop, "wait", lambda *a, **kw: {"states": states, "ended": ended, "seconds": 1.0})
-    assert cli.main(["job", "wait", "--job", "1", "2", "--timeout", "1"]) == code
+    assert cli.main(["job", "wait", "--job", "1", "--timeout", "0"]) == code
+    out, err = capsys.readouterr()
+    printed = json.loads(out)
+    assert printed.keys() == {"states", "ended", "seconds"} and printed["states"] == {"1": state}
+    assert ("job 1 " in err) == (code == ExitCode.FAILURE) and (code != ExitCode.FAILURE or refusal in err)
 
 
 def test_job_wait_names_a_job_that_does_not_exist():

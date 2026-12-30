@@ -78,8 +78,11 @@ The foundation verbs wrap ``rapidpipe.foundation``:
 - ``job wait --job N [N ...] [--timeout S] [--interval S]`` blocks until
   every named job is ``published`` or ``failed``, reconciling their runs
   with Batch each check (``rapidpipe.foundation.loop.wait``), and prints the
-  states; exit 0 when every job published, 1 when one failed, 2 when the
-  timeout passes first: one blocking waiter for hand-submitted jobs;
+  states; exit 0 when every job published, 1 when one failed or was published
+  with its binding refused, those named on stderr, 2 when the timeout passes
+  first; a job published unbound only because its run is not live is no
+  failure, as in ``run account`` (``rapidpipe.foundation.account.failed``):
+  one blocking waiter for hand-submitted jobs;
 - ``loop --run [--filters] [--scas] [--pointings] [--passes] [--exposures] [--programs] [--stems]
   [--mjd LO-HI | --dates LO..HI] (--job-definition D [--job-queue Q] | --local | --dry-run)
   [--stage NAME] [--once] [--max-intake N] [--interval S]``
@@ -358,8 +361,9 @@ def _build_parser() -> argparse.ArgumentParser:
         "wait", help="Wait until every named job is published or failed.",
         description="Block until every named job is published or failed (a container Batch ended "
                     "without the row recording it counts as failed, Batch's own retry as not "
-                    "ended); print the states; exit 0 when all published, 1 when one failed, "
-                    "2 when --timeout passes first.")
+                    "ended); print the states; exit 0 when all published, 1 when one failed or "
+                    "was published with its binding refused (not when only because its run is "
+                    "not live), 2 when --timeout passes first.")
     job_wait.add_argument("--job", required=True, type=int, nargs="+", dest="jobs", metavar="N")
     job_wait.add_argument("--timeout", type=float, default=7000.0,
                           help="Seconds before giving up with exit 2 (default 7000).")
@@ -1193,7 +1197,12 @@ def _foundation_command(args: argparse.Namespace) -> int:
         _print_json(result)
         if not result["ended"]:
             return int(ExitCode.INCOMPLETE)
-        return int(ExitCode.FAILURE) if "failed" in result["states"].values() else int(ExitCode.SUCCESS)
+        with connect(application_name="rapidpipe-job-wait") as conn:
+            failures = run_account.failures(conn, result["states"])
+        for job_id, refusal in failures.items():
+            why = "published, binding refused" if result["states"][job_id] == "published" else "failed"
+            sys.stderr.write(f"rapidpipe job wait: job {job_id} {why}: {refusal or 'no reason recorded'}\n")
+        return int(ExitCode.FAILURE if failures else ExitCode.SUCCESS)
     elif command == ("job", "show"):
         with connect(application_name="rapidpipe-job-show") as conn:
             _print_json(foundation.job_show(conn, args.id))

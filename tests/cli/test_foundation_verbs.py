@@ -17,6 +17,7 @@ import pytest
 
 from rapidpipe.cli.main import main
 from rapidpipe.exitcodes import ExitCode
+from rapidpipe.foundation.publish import NOT_LIVE
 from tests.db.foundation_helpers import (
     DATASET, FIELD_KEY, SURVEY, new_job, new_run, open_bindings, register_datasets,
 )
@@ -156,6 +157,23 @@ def test_run_account_exits_0_on_a_run_with_nothing_to_report_2_while_a_job_is_pe
     assert code == ExitCode.INCOMPLETE and json.loads(out)["outstanding"] == ["1 jobs are launched or running"]
     code, out, err = _run(capsys, "run", "account", "--run", "999999")
     assert (code, out) == (ExitCode.USAGE, "") and "run 999999 does not exist" in err
+
+
+def test_job_wait_fails_on_a_binding_refused_under_a_live_run_and_not_on_one_unbound_as_its_run_is_not_live(
+        capsys, conn, monkeypatch):
+    monkeypatch.setattr("rapidpipe.launch.batch_client", lambda: None)
+    runs = {"live": new_run(conn, live=True), "not live": new_run(conn)}
+    jobs = {name: new_job(conn, run) for name, run in runs.items()}
+    with conn.cursor() as cur:
+        for name, run in runs.items():
+            cur.execute("UPDATE jobs SET state = 'published', published_attempt = 1, manifest = '{}', ended = now(),"
+                        " refusal = %s WHERE id = %s", (NOT_LIVE.format(run=run), jobs[name]))
+    conn.commit()
+    code, out, err = _run(capsys, "job", "wait", "--job", str(jobs["not live"]))
+    assert (code, err) == (ExitCode.SUCCESS, "")
+    code, out, err = _run(capsys, "job", "wait", "--job", str(jobs["not live"]), str(jobs["live"]))
+    assert code == ExitCode.FAILURE and f"job {jobs['live']} published, binding refused" in err
+    assert f"job {jobs['not live']} " not in err
 
 
 def test_job_show_prints_the_job_with_its_inputs(capsys, conn):
