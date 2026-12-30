@@ -1,5 +1,5 @@
-# What production, the environment `rapid`, keeps, marks and labels: the science set and the survey's live
-# arrivals. What each table may hold: rapidpipe/vpo/settings.py.
+# What production, the environment `rapid`, keeps, marks and labels: the science set, the survey's live
+# arrivals and the COSMOS field. What each table may hold: rapidpipe/vpo/settings.py.
 
 [first_label]
 label = "v1"
@@ -40,6 +40,15 @@ program = [1400]
 exposure_type = ["WFI_IMAGE"]
 exposure_start_after = "2026-12-25T07:00:00"
 
+[selections.cosmos]
+# The COSMOS field's sky images since the November pause, every filter: programs 1095 (2026-12-07), 1049
+# (2026-12-08) and 1091 (2026-12-15), 2,448 versions when added, at position angles of 45 to 60 degrees.
+# No end, so a later visit of these programs joins. The rule below has the same conditions.
+on = true
+program = [1049, 1091, 1095]
+exposure_type = ["WFI_IMAGE"]
+exposure_start_after = "2026-11-28T18:55:00"
+
 # The rules, read in this order after the shipped not-sky-imaging and before first-version, kept and process.
 
 [[rules]]
@@ -56,5 +65,16 @@ date = "2026-12-25"
 mark = "process"
 program = [1400]
 exposure_start_after = "2026-12-25T07:00:00"
+later_version = false
+not_kept = false
+
+[[rules]]
+# The COSMOS field, named so that its marks are told from the other sets'. The shipped not-sky-imaging rule
+# has already held the programs' spectra.
+name = "cosmos"
+date = "2026-12-30"
+mark = "process"
+program = [1049, 1091, 1095]
+exposure_start_after = "2026-11-28T18:55:00"
 later_version = false
 not_kept = false
