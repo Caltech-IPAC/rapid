@@ -1,4 +1,3 @@
-# ported-from: modules/utils/rapid_data_analysis.py, modules/utils/rapid_pipeline_subs.py @ c931b001
 """`dev`'s pixel columns of a difference-image catalog: ``sumrat``, ``nneg``, ``nbad``.
 
 ZTF's candidate metrics (``imgdiffextract.pl``), as `dev` computes them

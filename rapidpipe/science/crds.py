@@ -1,4 +1,3 @@
-# ported-from: none
 """CRDS as the supply job sees it: what the operational context names, and the copy into the store.
 
 No pipeline job calls this module. The one caller is the daily supply job

@@ -1,4 +1,3 @@
-# ported-from: pipeline/referenceImageSubs.py, modules/utils/rapid_pipeline_subs.py @ fdc7fa79
 """The reference image's InfoBits and status, as `dev` grades a new reference.
 
 `dev`: ``evaluate_refimage_quality``, ``compute_refimage_infobits``,

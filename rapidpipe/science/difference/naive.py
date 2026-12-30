@@ -1,4 +1,3 @@
-# ported-from: modules/utils/rapid_pipeline_subs.py @ d6aac515
 """The naive subtraction: science minus gain-matched reference.
 
 `dev`: ``compute_naive_difference_image``

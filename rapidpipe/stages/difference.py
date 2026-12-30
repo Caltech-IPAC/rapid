@@ -1,4 +1,3 @@
-# ported-from: pipeline/awsBatchSubmitJobs_runSingleSciencePipeline.py @ d6aac515
 """``difference``: one epoch's L2 image minus its reference, SFFT published and ZOGY beside it, as `dev` does it.
 
 Ported from `origin/dev`'s ``pipeline/awsBatchSubmitJobs_runSingleSciencePipeline.py``

@@ -1,4 +1,3 @@
-# ported-from: modules/utils/rapid_pipeline_subs.py, modules/utils/rapid_data_analysis.py, pipeline/loadSECatIntoDBSourcesTable.py @ d2657f7d
 """`dev`'s ``xsources``: the SFFT difference image's SExtractor sources, with their extra columns.
 
 `dev` builds them in two places, and this module holds both:

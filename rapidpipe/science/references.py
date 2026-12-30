@@ -1,4 +1,3 @@
-# ported-from: none
 """The reference store: the pipeline's own copies of the STScI reference files its jobs read.
 
 New, not `dev`'s. A job never asks STScI for a reference file. The three

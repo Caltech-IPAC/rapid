@@ -1,4 +1,3 @@
-# ported-from: none
 """The offset of a frame's stars from a Gaia copy, through the frame's own WCS.
 
 New, not `dev`'s: the hand measurement of the WCS against the stars

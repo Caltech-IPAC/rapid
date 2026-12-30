@@ -1,4 +1,3 @@
-# ported-from: none
 """Write the truth table of `dev`'s socsims fake-source dataset from its injection catalogs.
 
 One-time, outside the pipeline: `dev`'s injection (``sims/src/socsims/

@@ -1,4 +1,3 @@
-# ported-from: none
 """The difference image's pixel-to-pixel noise correlation, one number.
 
 New, not `dev`'s: the interpolating kernel of the per-epoch SWarp resample

@@ -1,4 +1,3 @@
-# ported-from: cdf/awsBatchSubmitJobs_launchSingleSciencePipeline.ini @ d6aac515
 # The settings body of a foundation run over the thin field (foundation
 # plan v5, milestones 1 to 4): `rapidpipe run create --settings` stores it
 # whole on the run, and each stage reads its own table from the run. Values

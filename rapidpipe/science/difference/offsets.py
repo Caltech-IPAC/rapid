@@ -1,4 +1,3 @@
-# ported-from: modules/utils/rapid_pipeline_subs.py @ d6aac515
 """The subpixel offset applied to the gain-matched reference before ZOGY.
 
 `dev`: ``apply_subpixel_orthogonal_offsets``

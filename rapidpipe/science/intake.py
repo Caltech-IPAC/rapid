@@ -1,4 +1,3 @@
-# ported-from: pipeline/ingestL2Files.py @ 2350a884
 """A Roman WFI L2 ASDF file as `dev`'s multi-extension FITS file.
 
 Ported from `dev`'s ``pipeline/ingestL2Files.py`` (Russ Laher, with

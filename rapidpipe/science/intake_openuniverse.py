@@ -1,4 +1,3 @@
-# ported-from: none
 """An OpenUniverse ``simple_model`` ASDF file as the intake's multi-extension FITS file.
 
 The OpenUniverse 2024 Roman simulations (roman_imsim on GalSim) publish one

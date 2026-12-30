@@ -1,4 +1,3 @@
-# ported-from: modules/utils/rapid_pipeline_subs.py, pipeline/awsBatchSubmitJobs_runSingleSciencePipeline.py, pipeline/sfftDetectionSubs.py @ d6aac515
 """SExtractor: the command line, the catalogs the stage makes, parsing.
 
 `dev`: ``build_sextractor_command_line_args``,

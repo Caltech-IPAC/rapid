@@ -1,4 +1,3 @@
-# ported-from: pipeline/awsBatchSubmitJobs_runSingleSciencePipeline.py, pipeline/referenceBackgroundSubs.py @ d6aac515
 """bkgest: local background subtraction of the science image and the resampled reference.
 
 `dev`: the bkgest blocks inline in

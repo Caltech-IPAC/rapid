@@ -1,4 +1,3 @@
-# ported-from: none
 """``psf``: a filter and SCA's science PSF from the CRDS ePSF reference its L2 file names.
 
 New science, not `dev`'s (dev has no code that writes a PSF file from an

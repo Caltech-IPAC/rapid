@@ -1,4 +1,3 @@
-# ported-from: pipeline/ingestL2Files.py @ 2350a884
 """``intake``: one SOC L2 ASDF file in, a published ``l2files`` row and its FITS out.
 
 The first stage of a dataset whose L2 inputs are Roman WFI ASDF files (the

@@ -1,4 +1,3 @@
-# ported-from: none
 """The PSF model a fit uses: the science PSF, or the oversampled stamp kept beside it.
 
 ``[psf] fit_model`` (rapid_docs ``decision-flight-psf-fit-oversampled``):

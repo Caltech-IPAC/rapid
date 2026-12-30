@@ -1,4 +1,3 @@
-# ported-from: pipeline/crossMatchXSources.py @ d6364970
 """The xsources' cross-match: `dev`'s crossMatchXSources, on the in-memory matcher.
 
 `dev`'s crossMatchXSources.py is crossMatchSources.py over the XSources

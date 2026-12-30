@@ -1,4 +1,3 @@
-# ported-from: pipeline/differenceImageSubs.py @ d6aac515
 """Reformat the delivered science image and model its uncertainty.
 
 `dev`: ``reformat_simdata_fits_file_and_compute_uncertainty_image_via_simple_model``

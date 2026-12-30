@@ -1,4 +1,3 @@
-# ported-from: none
 """Algorithms the stages call: referencing, differencing, cataloguing, alerts.
 
 Holds pure functions and wrappers around the C tools that implement the

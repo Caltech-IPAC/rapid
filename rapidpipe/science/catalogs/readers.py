@@ -1,4 +1,3 @@
-# ported-from: alerts/catalog_readers.py, alerts/providers.py @ a41c4d7b
 """Cone readers over the pipeline's copies of the external catalogs.
 
 `dev`'s ``alerts/catalog_readers.py`` (Emily Everetts, Claude Code,

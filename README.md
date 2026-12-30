@@ -280,7 +280,7 @@ The [specification](https://roman-rapid.readthedocs.io/en/latest/system/specific
 
 ### Layout
 
-`rapidpipe/` is the pipeline package; `database/` holds the schema (`schema.sql`) and the sky-tessellation helpers; `modules/` and `cdf/` hold the `dev` helpers, scripts and configuration files the stages use; `containers/` holds the image recipe; `tests/`, `scripts/` (public-safety and science-drift checks), `docs/` and `c/` (vendored C tool source) complete the tree. [AGENTS.md](AGENTS.md) has the full layout table.
+`rapidpipe/` is the pipeline package; `database/` holds the schema (`schema.sql`) and the sky-tessellation helpers; `modules/` and `cdf/` hold the `dev` helpers, scripts and configuration files the stages use; `containers/` holds the image recipe; `tests/`, `scripts/` (the public-safety check among them), `docs/` and `c/` (vendored C tool source) complete the tree. [AGENTS.md](AGENTS.md) has the full layout table.
 
 ## Package
 

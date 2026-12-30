@@ -1,4 +1,3 @@
-# ported-from: none
 """The external catalogs behind the alert cross-matches, as copies the pipeline owns.
 
 `dev`'s ``alerts/catalog_store.py`` and ``alerts/catalog_readers.py``

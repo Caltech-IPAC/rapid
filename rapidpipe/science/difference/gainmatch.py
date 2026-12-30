@@ -1,4 +1,3 @@
-# ported-from: pipeline/differenceImageSubs.py @ d6aac515
 """Gain matching of the science and resampled reference images.
 
 `dev`: ``gainMatchScienceAndReferenceImages`` and ``SourceMatchRefSci``

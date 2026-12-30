@@ -1,4 +1,3 @@
-# ported-from: none
 """The difference job's quality numbers, from arrays the job already holds.
 
 New, not `dev`'s: `dev` records no per-image quality numbers beyond the
