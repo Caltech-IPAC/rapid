@@ -5,7 +5,8 @@
 #
 # A floor here is an override line, `# override: <reason> (<who>, <date>)`.
 
-# -- science libraries for the notebooks and for scripts outside a stage --
+# -- science libraries: the pipeline's code imports pandas and pyfftw too, and
+# its scripts matplotlib, though requirements.txt does not name them --
 pandas
 pyfftw
 matplotlib
