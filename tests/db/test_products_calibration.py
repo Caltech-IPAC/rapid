@@ -22,6 +22,7 @@ import numpy as np
 import pytest
 from astropy.io import fits
 
+from rapidpipe import launch
 from rapidpipe.foundation import create_job
 from rapidpipe.foundation.local import run_job
 from rapidpipe.products import storage
@@ -70,10 +71,10 @@ class Planner(products.Pipeline):
     def _definition(self, settings, digest=None):
         return self.images[digest]
 
-    def outputs_root(self, version):
-        return self.root
+    def roots(self, version):
+        return self.root, None
 
-    def _launch(self, conn, version, settings, root, job, stage, spot=None, name_suffix=""):
+    def _launch(self, conn, version, settings, roots, job, stage, spot=None, name_suffix=""):
         """The catalogues' import stays recorded and in work: its container is not played."""
 
 
@@ -230,6 +231,41 @@ def test_a_labels_dataset_imports_what_the_label_names_with_other_names_installe
     assert len(jobs) == 19 and {state for state, *_ in jobs} == {"published"}
     assert {s["psf"]["psf_set"] for _, _, s, _ in jobs} == {NAME, named["reference_psf_set"]["name"]}
     assert {s["psf"]["bound"]["prefix"] for _, _, s, _ in jobs} == {f"s3://inputs/{PSFS}"}
+
+
+class OwnRoots(Planner):
+    """The test's planner with the duty's own roots and submissions."""
+
+    roots, _launch = products.Pipeline.roots, products.Pipeline._launch
+
+
+@pytest.mark.parametrize("image", ["this code's", "an older one"])
+def test_a_labels_jobs_are_given_both_roots_and_its_imports_here_write_under_the_kept_one_alone(world, monkeypatch, image):
+    monkeypatch.setattr(launch, "job_environment", lambda settings: {})       # the brokers' endpoint is a parameter
+    world.planner = OwnRoots(world.planner.connect, world.planner.store, "test", batch=world.batch)
+    world.fill()
+    if image == "this code's":
+        arrive(world)
+        world.one_pass()                                                    # the label is made and its imports with it
+    else:
+        world.one_pass()
+        world.sql("UPDATE processing_versions SET image_digest = %s, job_definition = %s", (OLD_IMAGE[1], OLD_IMAGE[0]))
+        arrive(world)
+        world.one_pass()
+    assert world.record.current()["store"] == "flight-kept"
+    (submitted,) = world.batch.jobs.values()                                # the catalogues' import, a Batch job
+    given = {e["name"]: e["value"] for e in submitted["container"]["environment"]}
+    assert (given["RAPIDPIPE_OUTPUTS_ROOT"], given["RAPIDPIPE_EXPIRING_ROOT"]) == (f"s3://flight-kept/{FIRST}", f"s3://flight-expiring/{FIRST}")
+
+    jobs = world.psf_imports(FIRST)
+    assert len(jobs) == 19 and {state for state, *_ in jobs} == {"published"}
+    ((run,),) = world.sql("SELECT run FROM processing_versions")
+    wrote = {(bucket, key) for bucket, key in world.s3._objects if bucket not in ("inputs", "catalogs")}
+    places = {f"{FIRST}/{run}/import/{job}/1/" for *_, job in jobs}
+    assert {bucket for bucket, _ in wrote} == {"flight-kept"}
+    assert {"/".join(key.split("/")[:5]) + "/" for _, key in wrote} == places
+    files = {name for (name,) in world.sql("SELECT filename FROM psfs WHERE dataset = (SELECT dataset FROM runs WHERE id = %s)", (run,))}
+    assert len(files) == 36 and files <= {f"s3://{bucket}/{key}" for bucket, key in wrote}
 
 
 def test_a_candidate_copies_every_input_though_the_store_gained_a_newer_index_and_other_names_are_installed(world, monkeypatch):

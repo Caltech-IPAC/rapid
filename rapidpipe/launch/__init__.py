@@ -90,7 +90,8 @@ def find(job_id: int, stage: str, launched: datetime.datetime, *, queues: list[s
 def submit(job_id: int, stage: str, *, job_definition: str, conn: Any = None, client: Any = None,
            memory_mib: int | None = None, vcpus: int | None = None, name_suffix: str = "",
            environment_extra: dict[str, str] | None = None, queue: str | None = None,
-           one_attempt: bool = False, outputs_root: str | None = None) -> str:
+           one_attempt: bool = False, outputs_root: str | None = None,
+           expiring_root: str | None = None) -> str:
     """Submit job ``job_id`` (of ``stage``) to Batch as ``job run --job <id>``; return the Batch job id.
 
     ``queue`` is the job queue, ``RAPIDPIPE_BATCH_JOB_QUEUE`` without one. With
@@ -108,8 +109,8 @@ def submit(job_id: int, stage: str, *, job_definition: str, conn: Any = None, cl
     the Batch job's name (the loop's rerun marks its one automatic rerun so).
     ``environment_extra`` (:func:`job_environment`) is added to the job's environment.
     ``outputs_root`` is the job's ``RAPIDPIPE_OUTPUTS_ROOT``. Without one it is this process's, and
-    so is its ``RAPIDPIPE_EXPIRING_ROOT``, when set; a caller that names a root is given no
-    expiring one from the environment, which is another root's.
+    so is its ``RAPIDPIPE_EXPIRING_ROOT``, when set. A caller that names a root names its expiring one
+    too, ``expiring_root``, or has none: the environment's is another root's.
     When the queue or the outputs root is missing, or the Batch request itself
     raises, the row (with ``conn``) is marked ``failed`` with the error as its
     ``refusal`` and the error propagates; a failure recording the id after an
@@ -137,9 +138,10 @@ def submit(job_id: int, stage: str, *, job_definition: str, conn: Any = None, cl
         refusal = LaunchError(f"RAPIDPIPE_OUTPUTS_ROOT {root!r} is not an s3:// URL a Batch job can write:"
                               " export the s3:// outputs root, or run the jobs here with the loop's --local")
     expiring = None
-    if refusal is None and outputs_root is None:
+    if refusal is None:
         try:
-            expiring = stores.expiring_root(os.environ, root)
+            expiring = stores.expiring_root(
+                os.environ if outputs_root is None else {stores.EXPIRING_ROOT: expiring_root or ""}, root)
         except ValueError as exc:
             refusal = LaunchError(str(exc))
     if refusal is not None:

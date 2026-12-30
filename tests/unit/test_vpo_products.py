@@ -5,6 +5,8 @@ from __future__ import annotations
 import dataclasses
 import datetime
 
+import pytest
+
 from rapidpipe import vpo
 from rapidpipe.vpo import arrivals, products
 from rapidpipe.vpo.store import Store
@@ -274,7 +276,6 @@ def test_while_a_candidates_stem_awaits_its_intake_the_planner_is_given_only_tho
 
 
 def test_a_candidate_is_refused_without_a_current_label_beside_another_candidate_or_under_a_taken_label():
-    import pytest
     planner = FakePlanner()
     for record, label in ((FakeRecord([]), "v2"), (FakeRecord([], dict(CURRENT)), "v1")):
         with pytest.raises(ValueError):
@@ -285,3 +286,12 @@ def test_a_candidate_is_refused_without_a_current_label_beside_another_candidate
         products.make_candidate(record, planner, "v3", "flight-kept", "why", "ben", dry=False)
     dry = FakeRecord([], dict(CURRENT))
     assert products.make_candidate(dry, planner, "v2", "flight-kept", "why", "ben", dry=True)["run"] is None and dry.candidate() is None
+
+
+@pytest.mark.parametrize("store, expiring", [("flight-kept", "s3://b-flight-expiring/v9"), ("other-kept", "s3://b-other-expiring/v9"),
+                                             ("flight-expiring", None), ("other-expiring", None)])
+def test_a_label_in_a_kept_store_has_the_same_directory_of_its_expiring_twin_and_one_in_an_expiring_store_no_second(
+        monkeypatch, store, expiring):
+    monkeypatch.setattr(products.Pipeline, "_bucket", lambda self, parameter: "b-" + parameter.split("/")[-1].removesuffix("-bucket"))
+    planner = products.Pipeline(None, Store("/nonexistent"), "test")
+    assert planner.roots({"label": "v9", "store": store}) == (f"s3://b-{store}/v9", expiring)

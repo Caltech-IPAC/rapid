@@ -165,14 +165,15 @@ def test_a_set_is_refused_naming_its_key_and_the_image_unless_the_candidates_ima
     assert body(route, "v2")[0]["intake"] == {"jump_grow": 1}
 
 
-def test_each_labels_jobs_write_under_its_own_name_in_its_own_store(route):
+def test_each_labels_jobs_write_under_its_own_name_in_its_own_store_and_its_expiring_twin(route):
     route.arrive(1)
     route.one_pass()
     wrote = {}
 
-    def roots(run: int) -> set[str]:
-        return {e["value"] for job, in route.sql("SELECT id FROM jobs WHERE run = %s", (run,)) for b in route.duty.batch.of(job)
-                for e in b["container"]["environment"] if e["name"] == "RAPIDPIPE_OUTPUTS_ROOT"}
+    def roots(run: int) -> set[tuple]:
+        given = [{e["name"]: e["value"] for e in b["container"]["environment"]}
+                 for job, in route.sql("SELECT id FROM jobs WHERE run = %s", (run,)) for b in route.duty.batch.of(job)]
+        return {(e["RAPIDPIPE_OUTPUTS_ROOT"], e.get("RAPIDPIPE_EXPIRING_ROOT")) for e in given}
     wrote["v1"] = roots(route.record.current()["run"])
     for store in products.STORES:
         label = f"in-{store}"
@@ -181,7 +182,11 @@ def test_each_labels_jobs_write_under_its_own_name_in_its_own_store(route):
         wrote[label] = roots(route.one_pass()["candidate"]["run"])
         route.end_jobs()
         route.retire(label)
-    assert wrote == {"v1": {"s3://flight-kept/v1"}, **{f"in-{s}": {f"s3://{s}/in-{s}"} for s in products.STORES}}
+    assert wrote == {"v1": {("s3://flight-kept/v1", "s3://flight-expiring/v1")},
+                     "in-flight-kept": {("s3://flight-kept/in-flight-kept", "s3://flight-expiring/in-flight-kept")},
+                     "in-other-kept": {("s3://other-kept/in-other-kept", "s3://other-expiring/in-other-kept")},
+                     "in-flight-expiring": {("s3://flight-expiring/in-flight-expiring", None)},
+                     "in-other-expiring": {("s3://other-expiring/in-other-expiring", None)}}
     for label, store in (("v1/under", "flight-kept"), ("l2", "flight-kept"), ("v3", "archive")):
         with pytest.raises(ValueError):                 # under another's root, among the SOC's copies, in no working store
             route.candidate(label, store=store)

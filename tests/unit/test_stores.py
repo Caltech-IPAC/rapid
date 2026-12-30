@@ -216,8 +216,10 @@ def submitted_environment(**kwargs) -> dict[str, str]:
 
 def test_a_submission_passes_the_expiring_root_on_with_its_own_outputs_root_only(roots, monkeypatch):
     assert submitted_environment() == {"RAPIDPIPE_OUTPUTS_ROOT": OWN_ROOT, stores.EXPIRING_ROOT: EXPIRING_ROOT}
-    # A root the caller names (a label's) is not paired with this process's expiring one.
+    # A root the caller names (a label's) is not paired with this process's expiring one, only with its own.
     assert submitted_environment(outputs_root="s3://other/x") == {"RAPIDPIPE_OUTPUTS_ROOT": "s3://other/x"}
+    assert submitted_environment(outputs_root="s3://other/x", expiring_root="s3://short/x") == {
+        "RAPIDPIPE_OUTPUTS_ROOT": "s3://other/x", stores.EXPIRING_ROOT: "s3://short/x"}
     monkeypatch.delenv(stores.EXPIRING_ROOT)
     assert submitted_environment() == {"RAPIDPIPE_OUTPUTS_ROOT": OWN_ROOT}
 

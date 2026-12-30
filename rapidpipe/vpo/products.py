@@ -82,6 +82,12 @@ environment gives it. A bucket's name is the environment's parameter ``pipeline/
 launcher, which gives each job its root; no job reads it. A label made before this has no store,
 and no job is made for it: its cure is a new candidate.
 
+(label-stores, 2026-12-30.) A label in a ``kept`` store has a second root, the same directory of that
+store's expiring twin (:data:`TWINS`), where a job puts what :mod:`rapidpipe.products.stores` does not
+keep. It follows from the store, so no column holds it. A label whose image was built before that date
+keeps everything, for its jobs do not read the second root. A label in an ``expiring`` store has one
+root, and everything it writes expires.
+
 One pass
 --------
 1. Find or make the current label; find or make the dataset's imports. While an import is in
@@ -376,6 +382,8 @@ ASDF_KEPT = "its kept copy is the SOC's ASDF and the label's image reads only FI
 
 #: The working stores a label's products may be in: see "The store and the root".
 STORES = ("flight-kept", "flight-expiring", "other-kept", "other-expiring")
+#: The expiring store beside each kept one.
+TWINS = {"flight-kept": "flight-expiring", "other-kept": "other-expiring"}
 #: A label is one component of an S3 key, and not one that holds the SOC's copies or the duties' store.
 LABEL = re.compile(r"(?!(?:l2|soc)$)[A-Za-z0-9][A-Za-z0-9._-]*")
 
@@ -985,11 +993,16 @@ class Pipeline:
         from rapidpipe.products import parameters
         return boto3.client("ssm").get_parameter(Name=parameters.full_name(parameter))["Parameter"]["Value"]
 
-    def outputs_root(self, version: dict) -> str:
-        """Where the version's jobs write: see "The store and the root"."""
+    def roots(self, version: dict) -> tuple[str, str | None]:
+        """Where the version's jobs write, and where they write what expires, ``None`` for a label
+        whose own store does: see "The store and the root"."""
         if not version.get("store"):
             raise ValueError(f"{version['label']} was made before labels had a store: make a new candidate (vpo candidate)")
-        return f"s3://{self._bucket(f'pipeline/s3/{version["store"]}-bucket')}/{version['label']}"
+
+        def root(store: str) -> str:
+            return f"s3://{self._bucket(f'pipeline/s3/{store}-bucket')}/{version['label']}"
+        twin = TWINS.get(version["store"])
+        return root(version["store"]), root(twin) if twin else None
 
     def _live(self, conn: Any, name: str) -> int | None:
         """The live run of the dataset (and survey) ``name``."""
@@ -1194,7 +1207,7 @@ class Pipeline:
         from rapidpipe.foundation import attempts, loop
         from rapidpipe.foundation.local import failure_reason
         settings = self.settings
-        root = self.outputs_root(version)
+        roots = self.roots(version)
         with self.connect() as conn:
             with conn.cursor() as cur:
                 claimed = attempts.claim(cur, job)
@@ -1203,7 +1216,7 @@ class Pipeline:
             conn.commit()                       # recorded before Batch is asked
             if claimed:
                 try:
-                    self._launch(conn, version, settings, root, job, stage, name_suffix=loop.RERUN_SUFFIX)
+                    self._launch(conn, version, settings, roots, job, stage, name_suffix=loop.RERUN_SUFFIX)
                 except Exception as exc:
                     raise Refused(failure_reason(exc)) from exc
         return claimed
@@ -1385,14 +1398,14 @@ class Pipeline:
                     return str(exc)
         return None
 
-    def _submit(self, version: dict, settings: dict, root: str, item: dict) -> int:
+    def _submit(self, version: dict, settings: dict, roots: tuple[str, str | None], item: dict) -> int:
         from rapidpipe import foundation
         with self.connect() as conn:
             job = foundation.create_job(conn, version["run"], item["stage"], item["scope"], item["inputs"], item["expects"])
-            self._launch(conn, version, settings, root, job, item["stage"], item.get("queue"))
+            self._launch(conn, version, settings, roots, job, item["stage"], item.get("queue"))
         return job
 
-    def _launch(self, conn: Any, version: dict, settings: dict, root: str, job: int, stage: str,
+    def _launch(self, conn: Any, version: dict, settings: dict, roots: tuple[str, str | None], job: int, stage: str,
                 spot: str | None = None, name_suffix: str = "") -> None:
         """A job's submission as the label's: its definition, resources, environment and database; one
         attempt on the queue ``spot`` when given, else the prompt queue."""
@@ -1401,7 +1414,7 @@ class Pipeline:
                       memory_mib=launch.memory_mib(version["settings"], stage), vcpus=launch.vcpus(version["settings"], stage),
                       environment_extra=launch.job_environment(version["settings"]),
                       queue=spot or self._name(settings["queue"]), one_attempt=spot is not None,
-                      name_suffix=name_suffix, client=self.batch, outputs_root=root)
+                      name_suffix=name_suffix, client=self.batch, outputs_root=roots[0], expiring_root=roots[1])
 
     def _import_catalogs(self, version: dict, settings: dict, copies: dict[str, dict]) -> int:
         """One import job of the catalogue ``copies``, each a ``version``, a ``prefix`` and, for one the label names, its ``digest``."""
@@ -1409,7 +1422,7 @@ class Pipeline:
         scope = {n: {**c, "prefix": f"s3://{bucket}/{c['prefix']}"} for n, c in copies.items()}
         expects = [{"product": "catalogs", "key": {"dataset": version["dataset"], "name": n, "version": s["version"]},
                     "binding": None} for n, s in scope.items()]
-        return self._submit(version, settings, self.outputs_root(version),
+        return self._submit(version, settings, self.roots(version),
                             {"stage": "import", "scope": scope, "inputs": [], "expects": expects})
 
     def _import_psfs(self, version: dict, settings: dict, named: dict, band: str, fid: int, science: list[int],
@@ -1420,7 +1433,8 @@ class Pipeline:
         from rapidpipe import foundation
         from rapidpipe.foundation.local import run_job
         from rapidpipe.stages import import_products
-        s3, bucket, root = storage.s3_client(), self._bucket("pipeline/s3/inputs-bucket"), self.outputs_root(version)
+        s3, bucket = storage.s3_client(), self._bucket("pipeline/s3/inputs-bucket")
+        root, expiring = self.roots(version)
         bound = {kind: {"input": kind, "name": named[kind]["name"], "prefix": self._url(kind, named[kind]["prefix"]),
                         "digest": named[kind]["digest"]} for kind in ("psf_set", "reference_psf_set") if kind in named}
         with tempfile.TemporaryDirectory(prefix="rapidpipe-vpo-products-") as scratch:
@@ -1452,7 +1466,7 @@ class Pipeline:
             for scope, expects in jobs:
                 with self.connect() as conn:
                     job = foundation.create_job(conn, version["run"], "import", scope, [], expects)
-                run_job(self.connect, job, root, import_products.run)
+                run_job(self.connect, job, root, import_products.run, expiring_root=expiring)
 
     def sends(self, version: dict) -> dict:
         """What became of the label's packet sets at the send boundary
@@ -1483,11 +1497,11 @@ class Pipeline:
                                 max_submissions=room, own_bound=own_bound, owed=owed)
             plan["submitted"] = dict(zip(plan["submitted"], _cut(list(plan["submitted"].values()), room)))
             return plan
-        root = self.outputs_root(version)
+        roots = self.roots(version)
 
         def submit(item: dict) -> int:
             source = (sources or {}).get(item["scope"]["file"]) if item["stage"] == "intake" else None
-            return self._submit(version, settings, root, {**item, "scope": {**item["scope"], "source": source}} if source else item)
+            return self._submit(version, settings, roots, {**item, "scope": {**item["scope"], "source": source}} if source else item)
         return loop.run_pass(self.connect, version["run"], selection, stems, submit, max_intake, self.batch,
                              rerun=None, max_submissions=room, own_bound=own_bound, owed=owed)
 
