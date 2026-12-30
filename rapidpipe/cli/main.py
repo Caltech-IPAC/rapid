@@ -58,8 +58,8 @@ The foundation verbs wrap ``rapidpipe.foundation``:
   its quality medians beside its dataset's earlier runs', and the input
   versions it saw; exit 1 when its ``attention`` names a reason a person
   should look (failed jobs, bindings refused under the live run, sets
-  unsent past their window, unaccounted keys; a run that is not live
-  publishing unbound is not one), else 2 while work is ``outstanding`` (jobs launched or
+  unsent past their window, unaccounted keys, sets issued without a
+  catalog match; a run that is not live publishing unbound is not one), else 2 while work is ``outstanding`` (jobs launched or
   running, sets inside their window), so a caller asks again, else 0;
 - ``job local --run --stage --scope JSON [--inputs JSON] [--expects JSON]``
   records a job and runs it; ``job run --job <id>``
@@ -301,7 +301,8 @@ def _build_parser() -> argparse.ArgumentParser:
         "account", help="Print what a run's inputs became and what was delivered, as JSON.",
         description="Print, from the database alone, the run's jobs by stage and state with their failures "
                     "grouped, what each L2 file it took in became, what each of its differences' packet set "
-                    "became, its packet sets sent, held, inside their send window and unsent past it, its "
+                    "became, its packet sets sent, held, inside their send window and unsent past it, those issued "
+                    "without a catalog match, its "
                     "quality medians beside the dataset's earlier runs', and the input versions it saw "
                     "(rapidpipe.foundation.account). Exit 1 when 'attention' names a reason a person should "
                     "look, else 2 while work is outstanding (ask again later), else 0.")

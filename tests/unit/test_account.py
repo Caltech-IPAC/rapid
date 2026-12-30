@@ -6,8 +6,10 @@ reference, a reference pending or failed) apart from ``unaccounted``; a key
 with no job at its next stage is ``not_yet_planned`` while any job of the run
 is pending, else ``no_difference`` (no error) or, for a published difference
 with no packet set, ``unaccounted``; failed and refused jobs are grouped by
-the start of their refusal with one example each; the exit status is 1 with
-anything under ``attention``, else 2 with anything ``outstanding``, else 0.
+the start of their refusal with one example each; a catalog whose match did
+not run for a published packet set is a reason under ``attention``; the exit
+status is 1 with anything under ``attention``, else 2 with anything
+``outstanding``, else 0.
 Under a run that is not live a job published unbound for that alone is
 ``unbound`` and its key ``*_unbound``, never a failure or attention; under
 the live run the same refusal is a refused binding and needs attention.
@@ -114,23 +116,32 @@ def test_failures_are_grouped_by_the_start_of_their_refusal_with_one_example():
         {"stage": "packet", "refusal": "job N loaded no packets rows", "jobs": 2, "example": 8}]
 
 
-def report(failed=0, unsent=0, unaccounted=0, running=0, in_window=0) -> dict:
+def report(failed=0, unsent=0, unaccounted=0, running=0, in_window=0, not_run=()) -> dict:
     r = {"jobs": {"stages": {"difference": {"launched": 0, "running": running, "published": 3,
                                             "failed": failed, "refused": 0}}},
          "delivery": {"unsent_past_window": unsent, "in_window": in_window},
-         "completeness": {"inputs": {"unaccounted": unaccounted}, "differences": {"unaccounted": 0}}}
+         "completeness": {"inputs": {"unaccounted": unaccounted}, "differences": {"unaccounted": 0}},
+         "matches_not_run": list(not_run)}
     r["attention"], r["outstanding"] = account.attention(r), account.outstanding(r)
     return r
 
 
 def test_the_exit_is_1_with_attention_else_2_while_work_is_outstanding_else_0():
     assert account.exit_status(report()) == ExitCode.SUCCESS and report()["attention"] == []
-    for wrong in ({"failed": 1}, {"unsent": 1}, {"unaccounted": 1}):
+    for wrong in ({"failed": 1}, {"unsent": 1}, {"unaccounted": 1},
+                  {"not_run": [{"catalog": "ned", "sets": 3, "example": 812}]}):
         r = report(running=1, in_window=1, **wrong)
         assert account.exit_status(r) == ExitCode.FAILURE and len(r["attention"]) == 1
     for pending in ({"running": 1}, {"in_window": 1}):
         r = report(**pending)
         assert account.exit_status(r) == ExitCode.INCOMPLETE and r["attention"] == []
+
+
+def test_a_catalog_match_that_did_not_run_is_named_with_its_sets_and_an_example_job():
+    r = report(not_run=[{"catalog": "lvs", "sets": 1, "example": 7}, {"catalog": "ned", "sets": 3, "example": 812}])
+    assert r["attention"] == [
+        "1 packet sets issued without their lvs match, which could not run (job 7's manifest gives the reason)",
+        "3 packet sets issued without their ned match, which could not run (job 812's manifest gives the reason)"]
 
 
 NOT_LIVE = "run 3 is not live for its survey and dataset"
@@ -164,7 +175,8 @@ def test_under_a_run_that_is_not_live_jobs_published_unbound_are_counted_apart_a
     assert {k: v for k, v in got["inputs"].items() if v and k != "examples"} == {
         "intake_unbound": 1, "difference_unbound": 1, "difference_failed": 1, "reference_unbound": 1}
     assert got["differences"]["packet_unbound"] == 1 and got["differences"]["unaccounted"] == 0
-    r = {"jobs": summary, "completeness": got, "delivery": {"unsent_past_window": 0, "in_window": 0}}
+    r = {"jobs": summary, "completeness": got, "delivery": {"unsent_past_window": 0, "in_window": 0},
+         "matches_not_run": []}
     assert account.attention(r) == ["1 difference jobs failed and 0 were refused their binding"]
 
 
@@ -175,5 +187,6 @@ def test_under_the_live_run_the_same_refusals_are_refused_bindings_and_need_atte
     got = account.completeness(jobs, rows, snap)
     assert (got["inputs"]["intake_refused"], got["inputs"]["intake_unbound"], got["inputs"]["difference_failed"],
             got["differences"]["packet_failed"]) == (1, 0, 2, 1)
-    r = {"jobs": summary, "completeness": got, "delivery": {"unsent_past_window": 0, "in_window": 0}}
+    r = {"jobs": summary, "completeness": got, "delivery": {"unsent_past_window": 0, "in_window": 0},
+         "matches_not_run": []}
     assert len(account.attention(r)) == 4         # intake, reference, difference and packet
