@@ -13,6 +13,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:   # relock-python.yml, on a new lock
 
 permissions:
   contents: read

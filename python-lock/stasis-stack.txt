@@ -1,4 +1,4 @@
-# The Roman stack: the packages whose pins rpms/relock-python.sh takes from
+# The Roman stack: the packages whose pins scripts/relock.py takes from
 # the tracked STASIS delivery into stasis-constraints.txt (Ben, 2026-11-07
 # 19:06 UTC). The delivery's coherence is wanted on STScI's own stack; its
 # pins on housekeeping libraries (certifi, cryptography, urllib3, pillow,
