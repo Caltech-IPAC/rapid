@@ -33,6 +33,11 @@ divided by sky, a file, the topic or Batch.
   window or past it), ``in_window`` (``publish_kafka.settling_sets`` the gate
   would send) and ``unsent_past_window`` (``publish_kafka.unpublished_sets``
   the gate would send), with up to :data:`EXAMPLES` jobs of the last two kinds.
+- ``matches_not_run`` (:func:`matches_not_run`): each catalog a published
+  packet job of the run lists in its manifest's ``packet.catalogs_failed``,
+  with the count of such sets and one example job. A named catalog is matched
+  best-effort, so such a set issued with that catalog's field null in every
+  packet; the job's manifest gives the reason under ``packet.catalogs.<name>``.
 - ``compared_with``: the earlier runs the next two parts compare against, the
   dataset's :data:`EARLIER_RUNS` most recent runs of lower id with a published
   job.
@@ -247,7 +252,8 @@ def completeness(jobs: list[dict], l2rows: list[dict], snap: Any, unbound: str |
 
 def attention(report: dict) -> list[str]:
     """Plain reasons the run needs a person: failed or refused jobs, packet sets unsent past
-    their send window, unaccounted keys. Empty when there are none."""
+    their send window, unaccounted keys, packet sets issued without a catalog match. Empty
+    when there are none."""
     out = []
     for stage, counts in report["jobs"]["stages"].items():
         if counts["failed"] or counts["refused"]:
@@ -261,6 +267,9 @@ def attention(report: dict) -> list[str]:
     if report["completeness"]["differences"]["unaccounted"]:
         out.append(f"{report['completeness']['differences']['unaccounted']} of the run's differences have no "
                    "packet set and no packet job pending, with nothing else pending to plan one")
+    for row in report["matches_not_run"]:
+        out.append(f"{row['sets']} packet sets issued without their {row['catalog']} match, which could not "
+                   f"run (job {row['example']}'s manifest gives the reason)")
     return out
 
 
@@ -305,6 +314,15 @@ def delivery(conn, run: int, settings: dict) -> dict:
             "held": len(held), "in_window": len([j for j in settling if j not in held]),
             "unsent_past_window": len(unsent),
             "examples": {"held": held[:EXAMPLES], "unsent_past_window": unsent[:EXAMPLES]}}
+
+
+def matches_not_run(cur, run: int) -> list[dict]:
+    """Per catalog, the run's published packet sets that issued without its match: ``catalog``,
+    ``sets`` and one ``example`` job, from the manifests' ``packet.catalogs_failed``."""
+    return _rows(cur, "SELECT c.name AS catalog, count(*) AS sets, min(j.id) AS example FROM jobs j,"
+                      " jsonb_array_elements_text(j.manifest -> 'packet' -> 'catalogs_failed') AS c(name)"
+                      " WHERE j.run = %s AND j.stage = 'packet' AND j.state = 'published'"
+                      " GROUP BY c.name ORDER BY c.name", (run,))
 
 
 def earlier_runs(cur, run: int, dataset: str) -> list[int]:
@@ -365,13 +383,15 @@ def account(conn, run: int) -> dict:
         earlier = earlier_runs(cur, run, snap.dataset)
         metrics = quality(cur, run, earlier)
         seen = inputs_seen(cur, run, earlier)
+        not_run = matches_not_run(cur, run)
         cur.execute("SELECT EXISTS (SELECT 1 FROM official WHERE run = %s AND closed_at IS NULL) AS live", (run,))
         live = cur.fetchone()["live"]
     conn.commit()
     unbound = None if live else NOT_LIVE.format(run=run)
     report = {"run": run, "dataset": snap.dataset, "survey": snap.survey, "live": live,
               "jobs": jobs_summary(jobs, unbound), "completeness": completeness(jobs, l2rows, snap, unbound),
-              "delivery": delivery(conn, run, snap.settings), "compared_with": earlier, "quality": metrics,
+              "delivery": delivery(conn, run, snap.settings), "matches_not_run": not_run,
+              "compared_with": earlier, "quality": metrics,
               "inputs_seen": seen}
     report["attention"] = attention(report)
     report["outstanding"] = outstanding(report)

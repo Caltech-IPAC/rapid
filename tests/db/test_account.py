@@ -8,7 +8,9 @@ set are under ``attention`` and the running job under ``outstanding``, so the
 exit status is 1; its quality medians stand beside the dataset's earlier
 run's, and an input version the earlier run never recorded is ``new``. Under
 a run that is not live, its jobs published unbound are counted ``unbound`` and
-need no attention. The comparison reads the dataset's five most recent earlier
+need no attention. A published packet set whose manifest lists a catalog under
+``packet.catalogs_failed`` is counted under that catalog in ``matches_not_run``
+and needs attention; a failed job's list is not read. The comparison reads the dataset's five most recent earlier
 runs with a published job and names them; a sixth-oldest is not read. Run by
 foundation.yml against database/schema.sql.
 """
@@ -152,6 +154,26 @@ def test_a_run_that_is_not_live_publishing_unbound_needs_no_attention(connect):
     assert got["live"] is False
     assert (got["jobs"]["stages"]["intake"]["unbound"], got["jobs"]["failures"]) == (1, [])
     assert got["attention"] == [] and account.exit_status(got) == ExitCode.SUCCESS
+
+
+def test_a_published_packet_set_whose_catalog_match_did_not_run_needs_attention(connect):
+    conn = connect()
+    with conn.cursor() as cur:
+        register_datasets(cur, D)
+        run = _run(cur)
+        scope = {"expid": 1, "sca": SCA, "fid": FID}
+        both = _job(cur, run, "packet", scope, manifest={"packet": {"catalogs_failed": ["lvs", "ned"]}})
+        _job(cur, run, "packet", scope, manifest={"packet": {"catalogs_failed": ["ned"]}})
+        _job(cur, run, "packet", scope, manifest={"packet": {"catalogs_failed": []}})
+        _job(cur, run, "packet", scope)                                   # a manifest without the list
+        _job(cur, run, "packet", scope, "failed", manifest={"packet": {"catalogs_failed": ["gaia"]}})
+    conn.commit()
+    got = account.account(conn, run)
+    assert got["matches_not_run"] == [{"catalog": "lvs", "sets": 1, "example": both},
+                                      {"catalog": "ned", "sets": 2, "example": both}]
+    assert [line.split(" match")[0] for line in got["attention"][1:]] == [    # after the failed job's line
+        "1 packet sets issued without their lvs", "2 packet sets issued without their ned"]
+    assert account.exit_status(got) == ExitCode.FAILURE
 
 
 def test_the_comparison_reads_the_five_most_recent_earlier_runs_with_a_published_job(connect):
