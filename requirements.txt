@@ -1,3 +1,8 @@
+# What the pipeline's code needs, as floors: pyproject.toml reads this file, so
+# an installation outside the team takes any version these admit. The versions
+# the fleet runs and CI tests are python-lock/'s, solved from this file and
+# python-lock/fleet-extras.txt (python-lock/README.md). A floor kept to steer
+# that solve says `override:`, with its reason, who and when.
 numpy>=1.25
 astropy>=6.0
 # scripts/stream_l2_files.py searches MAST with astroquery; nothing in
@@ -61,7 +66,8 @@ gwcs>=1.0
 sympy>=1.12
 # The difference stage converts SIP to PV with sip_tpv
 # (science/difference/resample.py).
-sip_tpv>=1.1
+# override: 2.0 is the release without pkg_resources, so setuptools floats (Ben, 2026-11-07)
+sip_tpv>=2
 # rapidpipe inject (rapidpipe.science.injection.render) adds synthetic sources to an L2 file with romanisim,
 # imported when a file is rendered. The floor is the version exercised, 0.16.0: its ePSF functions differ from
 # earlier ones. The pipeline image's conda environment carries it.

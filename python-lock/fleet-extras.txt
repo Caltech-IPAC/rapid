@@ -1,0 +1,37 @@
+# What the fleet's Python environment holds beyond the pipeline's own
+# requirements.txt: one environment serves both (Ben, 2026-10-08), and the
+# one lock beside this file covers both lists. A name is on one list only:
+# a package rapidpipe comes to name in requirements.txt leaves this file.
+#
+# A floor here is an override line, `# override: <reason> (<who>, <date>)`.
+
+# -- science libraries for the notebooks and for scripts outside a stage --
+pandas
+pyfftw
+matplotlib
+scikit-image
+fitsio
+reproject
+pytest
+# -- the Roman Research Nexus packages the team expects (Ben, 2026-10-08) --
+sncosmo
+healsparse
+skyproj
+ipympl
+astrocut>=1.4  # override: unfloored, uv keeps the newest boto3 and takes astrocut 0.9 (no s3fs) under aiobotocore's botocore pin (observed 2026-11-07)
+# -- hats/LSDB --
+hats
+hats-import
+lsdb
+# -- JupyterLab, one per user --
+jupyterlab
+notebook
+ipywidgets
+# -- Roman/STScI, beside the packages requirements.txt names --
+crds
+stpsf
+pysiaf
+# -- the differencer, which the difference stage runs as a script --
+sfft
+# -- the client the AWS Glue Schema Registry documents an adapter for --
+aws-glue-schema-registry

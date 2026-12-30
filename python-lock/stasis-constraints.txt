@@ -1,0 +1,33 @@
+# The tracked STASIS delivery's pins on the Roman stack (stasis-stack.txt),
+# written by rpms/relock-python.sh; an override floor in requirements.in
+# replaces its package's pin.
+# delivery: ROMANDP-1.2.0+27Q1_B24
+# delivery/latest-py314-linux-x86_64.yml sha256: 5d98cce870c1f314d93d88cd980a57344bee1e58ce4d58f049022fc980fd9344
+romancal==1.2.0
+roman-datamodels==1.2.0
+rad==1.2.1
+stcal==1.21.0
+stpipe==2.0.0
+romanisim==0.16.0
+crds==14.0.6
+pysiaf==0.29.0
+gwcs==1.0.3
+asdf==6.0.0
+asdf-astropy==0.11.0
+asdf-standard==1.5.0
+asdf-transform-schemas==0.6.0
+asdf-coordinates-schemas==0.5.1
+asdf-wcs-schemas==0.5.0
+stsci-imagestats==1.8.4
+stsci-stimage==0.3.2
+tweakwcs==0.9.3
+drizzle==3.0.0
+spherical-geometry==1.4.0
+numpy==2.5.4
+astropy==8.0.2
+photutils==3.1.1
+scipy==1.18.1
+pandas==3.1.1
+pyarrow==26.0.1
+matplotlib==3.11.2
+galsim==2.8.5

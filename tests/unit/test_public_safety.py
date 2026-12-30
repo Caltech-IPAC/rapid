@@ -54,6 +54,15 @@ def test_a_match_is_reported(repo):
         assert result.returncode == 1 and "BLOCKED [users-path] notes.txt:1" in result.stderr
 
 
+def test_an_account_number_is_told_from_a_digest(repo):
+    digits = "1234" * 3
+    digest = "sha256:" + "a" * 26 + digits + "b" * 26
+    md5 = "#" + "c" * 10 + digits + "d" * 10
+    assert scan(repo(f"--hash={digest}\nhttps://x/y.conda{md5}\n")).returncode == 0
+    result = scan(repo(f"--hash={digest} {digits}\n"))
+    assert result.returncode == 1 and "BLOCKED [aws-account-12digit] notes.txt:1" in result.stderr
+
+
 def test_a_scan_git_grep_cannot_run_fails(repo):
     result = scan(repo("nothing to see\n"), "no-such-ref")
     assert result.returncode == 2 and "git grep failed (exit 128)" in result.stderr

@@ -1,14 +1,12 @@
 # Runs the rapidpipe unit test suite on every pull request and on push to main.
 #
-# pip install -e . --no-deps installs only the rapidpipe package under
-# test; the runtime dependencies come from requirements.txt in the next
-# step (the one dependency authority, which pyproject.toml also reads).
+# .github/actions/locked-python installs the package under test and what
+# requirements.txt names, at the versions python-lock/ pins.
 # rapidpipe.db and rapidpipe.foundation import psycopg2 unconditionally
 # but tests/unit never connects: the database-backed tests are tests/db
 # and tests/cli, run by database-tests.yml against a real PostgreSQL.
 #
-# actions/checkout and actions/setup-python are pinned by SHA, as in this
-# repository's other workflows.
+# actions/checkout is pinned by SHA, as in this repository's other workflows.
 name: unit-tests
 
 on:
@@ -31,20 +29,8 @@ jobs:
       - name: check out repository
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
 
-      - name: set up Python
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
-        with:
-          python-version: "3.12"
-
-      # requirements.txt is the one dependency authority (pyproject.toml
-      # reads it); installing from it here keeps this list from drifting
-      # from database-tests.yml's. uv does the install: pip took 50 to 60 s
-      # of every run on these two dozen packages (2026-12-05).
-      - name: install rapidpipe, its runtime dependencies (requirements.txt) and pytest
-        run: |
-          pip install uv
-          uv pip install --system -e . --no-deps
-          uv pip install --system -r requirements.txt pytest
+      - name: install Python and the requirements at the fleet's locked versions
+        uses: ./.github/actions/locked-python
 
       - name: run rapidpipe unit tests
         run: python -m pytest tests/unit -q --durations=25
