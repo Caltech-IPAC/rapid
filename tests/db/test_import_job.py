@@ -5,7 +5,7 @@ one database query, the PSF lookup, faked), and its attempt is published
 for real: both signs' sources load into the set's child with their own
 ``sid``, the xsources into theirs, and both are official through the
 set's binding (rapid_docs ``decisions.md``, import-both-signs). Run by
-foundation.yml against database/schema.sql.
+database-tests.yml against database/schema.sql.
 """
 
 from __future__ import annotations

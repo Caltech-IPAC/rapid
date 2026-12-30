@@ -18,7 +18,7 @@ naming a row of A, by a foreign key or in a divided table, refuses the deletion
 by name and removes nothing; the file is far within the 48 KiB ``rapidctl db
 apply`` sends; the catalog of this schema is
 classified whole, and a table added later is covered or refused. Run by
-foundation.yml against database/schema.sql.
+database-tests.yml against database/schema.sql.
 """
 
 from __future__ import annotations

@@ -7,7 +7,7 @@ is the officially bound one of the image's, never a packet job of another
 image that read the same sources as xmembers; a difference image with no
 packet job has an empty packet directory; a failed difference job and
 another run's are not rows; a run of another dataset is refused. Run by
-foundation.yml against database/schema.sql.
+database-tests.yml against database/schema.sql.
 """
 
 from __future__ import annotations

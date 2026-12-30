@@ -13,7 +13,7 @@ a failure when the producer holds rows the input does not resolve to.
 ``check.py``'s ``tables`` on a sample of a run's published jobs examines
 that many of them and reads ``sample passed``, never ``passed``; on every
 job it reads ``passed``. ``tables`` passes a job whose founded objects the
-publisher attached to others' since its read. Run by foundation.yml against database/schema.sql.
+publisher attached to others' since its read. Run by database-tests.yml against database/schema.sql.
 """
 
 from __future__ import annotations

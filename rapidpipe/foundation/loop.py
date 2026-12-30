@@ -277,7 +277,7 @@ PENDING = ("launched", "running")
 
 #: ``[batch] max_differences_in_flight`` for a run whose settings lack the key (a run created
 #: before the key shipped: a run's settings are frozen at ``run create``); the shipped
-#: setting's value, its measurement in foundation-thin.toml's comment.
+#: setting's value, its measurement in base.toml's comment.
 DIFFERENCES_IN_FLIGHT = 500
 #: Batch's job states before it ends one (``SUCCEEDED`` and ``FAILED`` end it).
 BATCH_ACTIVE = ("SUBMITTED", "PENDING", "RUNNABLE", "STARTING", "RUNNING")

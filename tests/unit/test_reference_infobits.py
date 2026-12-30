@@ -29,7 +29,7 @@ from rapidpipe.science.reference import infobits, psfcat
 
 REPO = Path(__file__).resolve().parents[2]
 PARAMS = infobits.check_params(
-    tomllib.loads((REPO / "rapidpipe/settings/foundation-thin.toml").read_text())
+    tomllib.loads((REPO / "rapidpipe/settings/base.toml").read_text())
     ["reference"]["infobits"])
 DEFINITIONS = REPO / "cdf" / infobits.DEFINITIONS_FILE
 SCALE_DEG = 0.11 / 3600.0
@@ -129,7 +129,7 @@ def test_fwhm_percentile_is_over_the_point_sources_or_all_when_too_few():
 @pytest.mark.parametrize("change", [{"t03": "1.0"}, {"fatalinfobits": "2,5"},
                                     {"fatalinfobits": [40]}])
 def test_bad_params_are_refused(change):
-    table = tomllib.loads((REPO / "rapidpipe/settings/foundation-thin.toml").read_text())
+    table = tomllib.loads((REPO / "rapidpipe/settings/base.toml").read_text())
     with pytest.raises(ValueError):
         infobits.check_params({**table["reference"]["infobits"], **change})
 
@@ -167,7 +167,7 @@ def test_the_limiting_magnitudes_follow_the_catalogs_errors_and_the_background_f
 
 
 def test_the_runs_psfcat_strings_parse_as_the_catalog_reads_them():
-    table = tomllib.loads((REPO / "rapidpipe/settings/foundation-thin.toml").read_text())["reference"]["psfcat"]
+    table = tomllib.loads((REPO / "rapidpipe/settings/base.toml").read_text())["reference"]["psfcat"]
     parsed = psfcat.settings_from_table(table)
     assert (parsed.fit_shape, parsed.sharphi, parsed.min_separation, parsed.aperture_radius) == (
         (17, 17), 1.0, 1.5, 8.0)

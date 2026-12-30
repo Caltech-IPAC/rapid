@@ -1,7 +1,7 @@
 """A run's settings body, resolved at ``run create`` from three layers.
 
 Foundation plan v9, Part 1 (amended 2026-10-23): the layers, low to high,
-are the base (the shipped ``foundation-thin.toml``, dev's values and
+are the base (the shipped ``base.toml``, dev's values and
 behaviour, or another full body named by ``--settings``, among them one a
 run stores, written back by :func:`to_toml`), one dataset
 overlay (a TOML holding only the keys that differ for that dataset, each
@@ -31,7 +31,7 @@ from typing import Any, Sequence
 
 #: Keys the base documents as absent by default and a higher layer may add:
 #: the source root is a location (never in the repository) and the reference
-#: bound differs per run (foundation-thin.toml's comments on both).
+#: bound differs per run (base.toml's comments on both).
 OPTIONAL_KEYS = frozenset({
     ("intake", "source_root"),
     ("reference", "selection", "before_mjd"),

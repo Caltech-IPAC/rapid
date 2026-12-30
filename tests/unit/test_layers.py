@@ -13,7 +13,7 @@ import pytest
 from rapidpipe.foundation.layers import LayerError, body_hash, override, parse_set, resolve, to_toml
 
 SETTINGS = Path(__file__).resolve().parents[2] / "rapidpipe" / "settings"
-SHIPPED = SETTINGS / "foundation-thin.toml"
+SHIPPED = SETTINGS / "base.toml"
 HLWAS = SETTINGS / "datasets" / "hlwas-r00342.toml"
 
 

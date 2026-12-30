@@ -50,7 +50,7 @@ def cdf_dir() -> Path:
     In a checkout ``REPO_ROOT / "cdf"``; inside the pipeline image the
     source tree is copied to ``/code``, so ``/code/cdf``, the same directory
     the stage's own default ``cfg_path`` setting names
-    (``rapidpipe/settings/foundation-thin.toml`` (``[difference.*]``)).
+    (``rapidpipe/settings/base.toml`` (``[difference.*]``)).
 
     Tried in order, first that exists wins: ``REPO_ROOT / "cdf"`` (a
     checkout), ``$RAPID_CFG`` (an explicit override, for a checkout or

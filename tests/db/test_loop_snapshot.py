@@ -9,7 +9,7 @@ has an official reference, differences only the selected program's rows.
 Each row carries the file its intake job's scope names (``stem``), ``None``
 for an imported row, so ``--passes`` and ``--pointings`` select rows by it
 and never by the id's digits (rapid_docs exposure-id). Run by
-foundation.yml against database/schema.sql.
+database-tests.yml against database/schema.sql.
 """
 
 from __future__ import annotations

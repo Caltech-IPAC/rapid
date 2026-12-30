@@ -98,7 +98,7 @@ from tests.support.fakedifftools import (
 )
 
 REPO = Path(__file__).resolve().parents[2]
-THIN = tomllib.loads((REPO / "rapidpipe/settings/foundation-thin.toml").read_text())
+THIN = tomllib.loads((REPO / "rapidpipe/settings/base.toml").read_text())
 PID, RID, RFID = 31, 7001, 4242
 KEY = {"dataset": "D", "expid": 84613, "sca": 7, "fid": 1}
 #: The tessellation field whose centre is at RA 0, reached from either side of it.

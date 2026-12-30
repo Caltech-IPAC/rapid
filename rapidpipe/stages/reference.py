@@ -25,7 +25,7 @@ on the mosaic and its uncertainty image (``header``).
 
 Scope: ``{"field": <tessellation id>, "fid": <filter id>, "sca": <SCA>}``.
 Settings: the run's ``[reference]`` table, whose subtables are `dev`'s
-ini sections (``rapidpipe/settings/foundation-thin.toml``).
+ini sections (``rapidpipe/settings/base.toml``).
 
 Inputs, every one an ``input`` row of product ``l2files`` whose key has the
 scope's ``fid``, of any SCA (`dev`'s launcher takes every L2 file whose

@@ -2,7 +2,7 @@
 
 ``sources`` and ``xsources`` are divided by sky (``database/schema.sql``);
 ``rapidpipe.foundation.publish`` gives each row its field's cell and loads the
-table by one ``COPY``. Run by foundation.yml against database/schema.sql.
+table by one ``COPY``. Run by database-tests.yml against database/schema.sql.
 """
 
 from __future__ import annotations

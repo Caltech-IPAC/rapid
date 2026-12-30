@@ -27,7 +27,7 @@ from rapidpipe.foundation import gate
 from rapidpipe.products.diffimage import INFOBITSSCI_BITS, infobitssci_cards
 
 ROOT = Path(__file__).resolve().parents[2]
-SHIPPED = ROOT / "rapidpipe" / "settings" / "foundation-thin.toml"
+SHIPPED = ROOT / "rapidpipe" / "settings" / "base.toml"
 DEFINITIONS = ROOT / "cdf" / "infobitssci.txt"
 HEALTHY = {"sciimage_gmedian": 0.4, "sciimage_gdatascale": 0.05, "sciimage_percentpixsat": 0.1,
            "sciimage_fwhm": 0.3, "sciimage_maglim": 25.0, "sfft_n_pos_sxcat_sources": 4000,

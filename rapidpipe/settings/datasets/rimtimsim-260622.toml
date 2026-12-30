@@ -2,7 +2,7 @@
 # Galactic-bulge field, dev's field 4682737, SCA 2, F087 and F213), read as
 # dev's converted `_lite.fits.gz` files, given at `rapidpipe run create
 # --overlay`. It holds only the keys whose value differs from the shipped
-# defaults (foundation-thin.toml, dev's values) for this dataset, each with
+# defaults (base.toml, dev's values) for this dataset, each with
 # the measurement that earned it; a key the base does not have is refused
 # (rapidpipe.foundation.layers). `intake.source_root` (the lite prefix) and
 # `reference.selection.before_mjd` come by `--set` at `run create`. The

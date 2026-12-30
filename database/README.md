@@ -7,7 +7,7 @@ the pipeline imports.
   Part 1): the scientific tables with a job on every row, `datasets`, `runs`, `jobs`,
   `job_inputs`, `official` and the `<table>_official` views. It is applied
   to an empty PostgreSQL 18 database in one run, by CI
-  (`foundation.yml`) and by hand:
+  (`database-tests.yml`) and by hand:
 
   ```
   psql -v ON_ERROR_STOP=1 -f database/schema.sql

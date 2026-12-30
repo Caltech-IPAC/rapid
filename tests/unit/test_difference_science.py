@@ -117,7 +117,7 @@ def test_reformat_pads_normalises_and_models_uncertainty(tmp_path):
 def _sex_dict() -> dict:
     import tomllib
 
-    with open(Path(__file__).resolve().parents[2] / "rapidpipe/settings/foundation-thin.toml", "rb") as fh:
+    with open(Path(__file__).resolve().parents[2] / "rapidpipe/settings/base.toml", "rb") as fh:
         table = dict(tomllib.load(fh)["difference"]["sextractor_diffimage"])
     table["sextractor_detection_image"] = "None"
     return table
@@ -258,7 +258,7 @@ def test_detection_overrides_lay_over_with_the_filter_in_cfg_path():
 def _swarp_dict() -> dict:
     import tomllib
 
-    with open(Path(__file__).resolve().parents[2] / "rapidpipe/settings/foundation-thin.toml", "rb") as fh:
+    with open(Path(__file__).resolve().parents[2] / "rapidpipe/settings/base.toml", "rb") as fh:
         return dict(tomllib.load(fh)["difference"]["swarp"])
 
 

@@ -9,7 +9,7 @@ simulation and the twelve commissioning programs. Two stems that pack to
 one old ``expid`` (program 1043's two execution plans) are two exposures
 with two ids and two official rows. The intake exits 65 when its scope's
 ``expid`` is not the id ``exposure_ids`` holds for its stem's name in its
-dataset (rapid_docs exposure-id). Run by foundation.yml against
+dataset (rapid_docs exposure-id). Run by database-tests.yml against
 database/schema.sql.
 """
 

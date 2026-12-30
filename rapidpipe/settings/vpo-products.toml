@@ -12,7 +12,7 @@
 # intake's reader and source root are the duty's own (the kept copies) and are added by it.
 # max_submissions_per_pass = max_outstanding, so one pass takes in everything it admits and the
 # reference, planned once no intake is pending, sees every frame of the batch (rapidpipe.foundation.loop).
-recipe = "rally-kepler"
+recipe = "flight"
 sets = ["batch.max_submissions_per_pass=500"]
 
 # The Batch job definition whose image is the version's: the newest ACTIVE revision of this name

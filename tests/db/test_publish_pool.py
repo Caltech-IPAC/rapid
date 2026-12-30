@@ -17,7 +17,7 @@ leaves its connection idle for seconds, another client of the pool is
 served throughout, and every publisher publishes.
 
 Needs ``pgbouncer`` on the path beside the database the ``connect``
-fixture names (foundation.yml installs it); fails, never skips, without it.
+fixture names (database-tests.yml installs it); fails, never skips, without it.
 """
 
 from __future__ import annotations

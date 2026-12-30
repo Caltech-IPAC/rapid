@@ -2,7 +2,7 @@
 # 1.0.2, roman_datamodels 1.0.0's wfi_image-2.0.0), given at `rapidpipe run
 # create --overlay`. Flight is one dataset; a trial or a test that uses this
 # file takes a dataset name of its own (Ben, 2026-11-14). It holds only the
-# keys whose value differs from the shipped defaults (foundation-thin.toml,
+# keys whose value differs from the shipped defaults (base.toml,
 # dev's values) for flight, each with the measurement that earned it; a key
 # the base does not have is refused (rapidpipe.foundation.layers). Locations
 # and per-run values are not here: `intake.source_root` (the L2 prefix) and
