@@ -1,11 +1,10 @@
 """A publish loads its sources and xsources before its field locks at its first try, and under them after a lost one.
 
-The two loads were 58.0 % of run 234's field-lock hold (publish-lock-metrics) for tables whose rows
-no field lock protects, so a first try loads them before the
-locks. A try that finds a lock held rolls back and waits with no pool connection
-(publish-pool-wedge), so it must not have loaded them first; and a job that has lost a try takes
-its locks before it loads, since a load before the locks is thrown away when the try loses one
-(run 313, publish-retry).
+Under the locks the two loads would be 58 % of the hold (measured over 110 differences) for tables
+whose rows no field lock protects, so a first try loads them before the
+locks. A try that finds a lock held rolls back and waits with no pool connection,
+so it must not have loaded them first; and a job that has lost a try takes
+its locks before it loads, since a load before the locks is thrown away when the try loses one.
 """
 
 from __future__ import annotations

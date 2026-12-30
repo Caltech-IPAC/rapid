@@ -223,7 +223,7 @@ def test_a_second_pass_of_either_duty_with_nothing_changed_stores_no_new_page_or
     assert catalogue.work(store, dry=False)["new_versions"] == 0 and schedule.work(store, dry=False)["pages_new"] == 0
     assert [k for k in store.keys("") if k.startswith(("site/", "apt/"))] == pages
     assert store.head("tables/exposures.parquet") == table
-    assert store.keys("tables/") == ["tables/exposures.parquet"]                      # and neither retired table
+    assert store.keys("tables/") == ["tables/exposures.parquet"]                      # the one table
 
 
 def test_the_catalogue_is_due_every_five_minutes_and_the_schedule_every_hour_and_neither_waits_on_the_other(tmp_path, soc):
@@ -242,7 +242,7 @@ def test_the_catalogue_is_due_every_five_minutes_and_the_schedule_every_hour_and
 def test_the_schedule_asks_for_a_program_mast_names_and_goes_on_from_the_last_poll_that_read_the_site(tmp_path, soc):
     store = Store(str(tmp_path))
     page = {"kind": "site/segments", "program": 1400, "key": "site/segments/1400/aa.html", "bytes": 1, "new": True}
-    store.put("poll/20261219T000000Z.json", json.dumps(             # as the image before the split wrote it
+    store.put("poll/20261219T000000Z.json", json.dumps(             # a poll holding the site's pages and MAST's rows together
         {"poll": "20261219T000000Z", "full": "20261219T000000Z", "programs": [1400], "site": [page], "mast": []}).encode())
     soc.rows = [{**soc.rows[0], "program": 1777}]
     catalogue.work(store, dry=False)
@@ -258,7 +258,7 @@ def test_a_poll_can_be_read_by_the_image_before_the_split(tmp_path, soc):
         {"poll": "20261219T000000Z", "full": "20261219T093000Z", "programs": [1001], "site": [{}], "mast": []}).encode())
     lists(store, [_row("r1_0009_wfi01_f158", "1, 2", "2026-12-17T01:00:00")])     # a record that is no longer empty
     catalogue.work(store, dry=False)
-    last = catalogue.newest_poll(store)                             # what that image's plan and poll read of the last poll
+    last = catalogue.newest_poll(store)                             # what an image that keeps both in one poll reads of the last
     assert last["programs"] == [1001, 1400] and last["site"] == [] and last["full"] == "20261219T093000Z"
     assert last["poll"] == "20261220T000000Z" and last["mast"][0]["programs"] == [1400]
 

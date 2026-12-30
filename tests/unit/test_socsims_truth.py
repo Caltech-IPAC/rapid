@@ -1,10 +1,10 @@
-"""scripts/socsims_truth.py: the socsims fake-source dataset's truth from dev's injection catalogs.
+"""scripts/socsims_truth.py: the socsims fake-source dataset's truth from its injection catalogs.
 
 Contracts: a gzipped file's first bytes give exactly its complete headers;
-the light curves are dev's (a sinusoid in magnitude at its phase, a
+the light curves are the injection's (a sinusoid in magnitude at its phase, a
 gaussian burst of its peak amplitude at its peak time, the static
 magnitude far from it); one row per source of the image's fields that lies
-within dev's 50 px band, at its evaluated magnitude through the file's zero
+within the injection's 50 px band, at its evaluated magnitude through the file's zero
 point and the stem's keys (the exposure's name, the SCA and the fid); a field whose catalog is absent fails the file.
 """
 

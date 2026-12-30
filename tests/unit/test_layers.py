@@ -128,12 +128,9 @@ def test_a_json_base_is_a_stored_body_taken_whole(tmp_path):
 
 
 def test_the_hlwas_overlay_resolves_to_the_hand_built_body():
-    """Shipped defaults + the HLWAS overlay + the per-run --sets equals the
-    full body earlier runs were created from (base, the two intake keys and
-    the reference bound, e.g. run 17's) with the DQ mask, the WCS
-    translation, the HLWAS program id and the cutover's scope cut (no sources records, ZOGY or naive
-    subtraction) that followed them, hash included; dev's OpenUniverse SFFT
-    block, once the overlay's, is the base's since sfft-block-base."""
+    """Shipped defaults + the HLWAS overlay + the per-run --sets equals the base with these keys
+    set by hand, hash included: the two intake keys, the reference bound, the DQ mask, the WCS
+    translation, the HLWAS program id, and no sources records, ZOGY or naive subtraction."""
     root, bound = "s3://bucket/r00342/l2/", 61591.4056
     hand_built = tomllib.loads(SHIPPED.read_text())
     hand_built["intake"].update(source_root=root, unsigned=True, dq_mask_bits=34671617,
@@ -192,7 +189,7 @@ def test_the_base_and_the_sim_overlays_keep_devs_difference_values(path):
         assert body["difference"][table][key] == expected, f"{table}.{key}"
 
 
-#: Keys the base no longer ships, at the values it shipped, as a stored body still holds them.
+#: Keys the base does not have that a stored body may hold, at the values stored bodies hold.
 REMOVED = {
     "packet.edge_pixels": 2,
     "reference.paths.rapid_sw": "/code",
@@ -210,7 +207,7 @@ REMOVED = {
     "difference.psfcat_diffimage.output_naive_psfcat_residual_filename": "naive_diffimage_masked_psfcat_residual.fits",
     "difference.fake_sources.inject_fake_sources_flag": False,
 }
-#: Two keys the base did not ship that a stored body may name, at the values the stages accepted.
+#: Two more the base does not have, which a stored body may hold from a run's own overlay or --set.
 NEVER_SHIPPED = {"difference.diff_flavor": "sfft", "packet.alert_catalog": "xsources"}
 
 
@@ -290,7 +287,7 @@ def test_every_nonzero_dq_mask_is_decimal_under_a_comment_that_sums_its_named_fl
 
 
 def test_flight_scales_reference_inputs_by_the_on_orbit_nominal_zptmag_and_the_base_does_not():
-    """Commissioning 687c93b2's table and 8a4a172d's flag: on for flight, off in the base (the sims)."""
+    """The on-orbit table and the flag that scales by it: on for flight, off in the base (the sims)."""
     from rapidpipe.products.filters import ROMAN_TO_RAPID_FILTER_NAMES
 
     base, _ = resolve(SHIPPED)
@@ -323,7 +320,7 @@ def test_toml_holds_every_value_a_body_can_and_refuses_a_null_naming_its_key():
     with pytest.raises(LayerError, match="plain.missing"):
         to_toml({"plain": {"missing": None}})
 def test_precomputed_without_a_reference_psf_set_is_refused():
-    """A run whose difference job would read a set names it (Azalee, 2026-11-10)."""
+    """A run whose difference job would read a set names it."""
     with pytest.raises(LayerError, match="needs a reference_psf_set"):
         resolve(SHIPPED, None, ['difference.reference_psf="precomputed"'])
     body, _ = resolve(SHIPPED, None, ['difference.reference_psf="precomputed"',

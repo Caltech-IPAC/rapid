@@ -1,11 +1,11 @@
-"""The procedure proof, milestone 0 (foundation plan, Part 3, steps 1, 2, 4, 6, 8, 10, 11, 12, 13).
+"""The procedure proof: the foundation's operations in sequence, on a synthetic world.
 
-One test per step, each asserting the step's observation as stated, read
+One test per step, each asserting what the step leaves, read
 back from the database through the official views and the ``packets``
-table. Steps 1, 2 and 13 are the amendment of 2026-10-24's: association
-in the difference job over an append-only per-field catalog, two epochs of
-one field in flight at once. Steps 3, 5, 7 and 9 need the real stages and
-are milestone 3. Run by database-tests.yml against database/schema.sql.
+table. Steps 1, 2 and 13 hold the association in the difference job over
+an append-only per-field catalog, two epochs of one field in flight at
+once. The steps not numbered here (3, 5, 7 and 9) need the real stages.
+Run by database-tests.yml against database/schema.sql.
 """
 
 from __future__ import annotations
@@ -129,7 +129,7 @@ def test_step_4_cutover_is_one_group(world):
     assert world.live()[1] == second
     assert _official_jobs(world, "packets_official") == set(made_second["packets"].values())
     assert _official_jobs(world, "memberships_official") == set(made_second["differences"].values())
-    # The second run matched the first's objects of the dataset (objects-across-runs): its
+    # The second run matched the first's objects, which are the dataset's across runs: its
     # official memberships are of the first run's objects, which keep their ids.
     assert {r[0] for r in world.rows("SELECT DISTINCT run FROM objects_official")} == {first}
     assert world.rows("SELECT count(*) FROM objects o JOIN jobs j ON j.id = o.job"

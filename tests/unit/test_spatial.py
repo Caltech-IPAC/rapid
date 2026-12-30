@@ -1,9 +1,7 @@
 """Tests for rapidpipe.science.spatial: no database, no I/O.
 
-Each derivation is checked against the legacy formula computed inline
-with healpy/math directly, not by importing the legacy script (which
-pulls in boto3, database connection modules and S3 access this test
-suite must not depend on).
+Each derivation is checked against its formula computed inline
+with healpy/math directly.
 """
 
 from __future__ import annotations
@@ -60,8 +58,7 @@ def test_tessellation_field_matches_closed_form():
 
 
 # ======================================================================
-# radec_index / index_to_radec: legacy AstroObjects id packing
-# (modules/utils/rapid_pipeline_subs.py:2799-2808).
+# radec_index / index_to_radec: a sky position packed into one integer id.
 # ======================================================================
 
 #: 1/3300 arcsecond, i.e. one packing unit on either axis -- the coarsest
@@ -112,7 +109,7 @@ def test_radec_index_accepts_array_input():
 
 # ======================================================================
 # field_neighbours / field_center: thin wrappers over
-# RomanTessellationClosedForm, crossmatch stage 2's tile geometry.
+# RomanTessellationClosedForm, the cross-match's tile geometry.
 # ======================================================================
 
 _SAMPLE_RTID = RomanTessellationClosedForm().get_rtid(*_POSITIONS[0])

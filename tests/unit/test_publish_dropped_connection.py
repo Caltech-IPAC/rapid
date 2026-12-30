@@ -1,9 +1,9 @@
 """A connection dropped mid-publish exits 75, so Batch repeats the job.
 
-Run 313's packet job 315887: the COPY raised ``OperationalError: SSL
-SYSCALL error: EOF detected``, the publisher's rollback then raised
-``InterfaceError: connection already closed``, and that second error, not
-the first, decided the exit: 70, no retry. The contract: the publisher
+A COPY that loses its server raises ``OperationalError: SSL
+SYSCALL error: EOF detected``; the publisher's rollback then raises
+``InterfaceError: connection already closed``, and were that second error
+the one raised, the exit would be 70, no retry. The contract: the publisher
 raises the statement's own error whatever its rollback does.
 """
 

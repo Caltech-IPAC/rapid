@@ -1,4 +1,4 @@
-"""The kept copy is the SOC's ASDF, and each label's intake converts and masks it (keep-current-asdf).
+"""The kept copy is the SOC's ASDF, and each label's intake converts and masks it.
 
 On the real record. Contracts: under a label whose image reads only the older FITS copies, an arrival
 kept as ASDF is ``waiting`` with that reason and gets no intake job, by a pass or by a person's retry,

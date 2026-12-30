@@ -62,8 +62,8 @@ def test_the_gallery_samples_first_last_and_bright_epochs_by_jd():
 
 
 def test_the_gallery_never_samples_a_failed_difference_without_an_image():
-    # A failed job's manifest carries metrics but it has no diffimages row, so no jd and no image
-    # (runs 288 and 289: such a job sorted first and gallery() crashed on its missing row).
+    # A failed job's manifest carries metrics but it has no diffimages row, so no jd and no image:
+    # sorted first, it would leave gallery() without a row.
     failed = [row(9, "difference", "n_sources_snr_gt20", 99, expid=100)]
     assert inspect_run.sample(ROWS + failed) == [1, 3, 4]
 

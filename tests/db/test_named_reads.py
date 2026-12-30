@@ -42,7 +42,7 @@ def _rows(conn, query, params=()):
 
 
 #: The named queries by their plain conditions on the official views, the reference. ``alerts`` is every set's index file as a table, one row per alert
-#: (``_alerts_table``): what ``packets`` held before it held one row a set.
+#: (``_alerts_table``), where ``packets`` holds one row a set.
 QUERIES_ON_VIEWS = {
     "current_image_and_source_set": """
 SELECT l.rid, l.filename AS l2file, d.pid, d.filename AS diffimage, o.job AS source_set,

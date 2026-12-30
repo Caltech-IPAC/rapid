@@ -1,4 +1,4 @@
-"""``rapidpipe.launch``: a job submitted to Batch as ``job run``, or an old-contract stage run locally.
+"""``rapidpipe.launch``: a job submitted to Batch as ``job run``, or a stage run locally.
 
 A Spot submission names its queue and one attempt (nothing retries on
 Spot); a submission is recorded on the row's ``attempts``. The job environment stands for every SSM read a job would make (the

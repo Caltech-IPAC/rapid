@@ -1,4 +1,4 @@
-"""The route of a new version of the processing, on the real record (keep-current-route): a candidate
+"""The route of a new version of the processing, on the real record: a candidate
 made, given approved arrivals, worked beside the current label, made current or retired.
 
 The duty, its database and its Batch are :mod:`tests.db.test_products_stuck`'s: real passes, the real

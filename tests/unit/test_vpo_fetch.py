@@ -202,7 +202,7 @@ def _record(store):
 
 
 def _keep_as_fits(kept, name, own, source_md5="X"):
-    """A copy as the duty kept it before it kept the ASDF: RAPID's gzipped FITS, under the same layout."""
+    """An older kept copy: RAPID's gzipped FITS, not the ASDF, under the same layout."""
     body = f"FITS {name}|{own}".encode()
     key = f"l2/{name}/{own.replace('-', '').replace(':', '').replace('.', '')}.fits.gz"
     kept.put_new(key, body, {"sha256": hashlib.sha256(body).hexdigest(), "bytes": str(len(body)),

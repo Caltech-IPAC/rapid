@@ -1,22 +1,20 @@
-"""The in-memory matcher agrees with the branch's SQL matcher on field 4658155 (milestone 2).
+"""The in-memory matcher agrees with a q3c SQL matcher on field 4658155.
 
 The fixture is the field's two imported source sets (the 500 brightest
 per difference image, simulated positions). Both matchers take the
 sources the association accepts (``flags = 0``, ``fluxfit / fluxerr
->= 5``) and run epoch 1 then epoch 2 on one growing catalog, each epoch
-as the branch's crossmatch ran it (``git show
-bd626950:rapidpipe/stages/crossmatch.py``): pass 1 exposure by exposure in
-ascending MJD, ``q3c_join`` all-within-radius against the catalog, the
+>= 5``) and run epoch 1 then epoch 2 on one growing catalog. The SQL
+matcher (:func:`sql_matcher`) goes exposure by exposure in
+ascending MJD: ``q3c_join`` all-within-radius against the catalog, the
 unmatched sources' new objects inserted after the exposure with ``ON
 CONFLICT DO NOTHING``. Contract: the same objects (ids and founding
-positions), the same memberships and the same sums. The branch's pass 2
-(the neighbouring fields' sources against the catalog, memberships only)
-is not replayed: the field rule (runbook part 12 step 1) retired it, and
-a source founds in its own field, which is pass 1 on that field.
+positions), the same memberships and the same sums. Only the field's own
+sources are matched, since a source founds in its own field.
 
-At dev's radius no epoch-2 source of this field lies within it of an
+At 0.055 arcseconds, the shipped ``[associate] match_radius``, no
+epoch-2 source of this field lies within it of an
 epoch-1 object (the closest pair is 0.37 arcseconds apart), so the
-replay also runs at 5 arcseconds (one cross-epoch match) and 30 (sources
+matchers also run at 5 arcseconds (one cross-epoch match) and 30 (sources
 joining several objects), on the field's real geometry.
 
 Needs q3c: asserted under ``CI=true``, skipped with that reason otherwise.

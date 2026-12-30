@@ -1,4 +1,4 @@
-"""One intake carries an exposure's claim across a retry, and no image is lost to it (keep-current-fixes).
+"""One intake carries an exposure's claim across a retry, and no image is lost to it.
 
 The planner gives the expectation of an exposure's ``exposures`` row to one intake of the exposure,
 and the publisher refuses the whole binding of a second job that expects the same key. So a failed

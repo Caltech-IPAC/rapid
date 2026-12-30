@@ -2,7 +2,7 @@
 
 The real kete fetches kernels from the network at import and integrates
 n-body; ``tests/support/fakekete.py`` stands in, so what these check is the
-port's own work: the ephemeris read from an L2 header, the observer's
+module's own work: the ephemeris read from an L2 header, the observer's
 state, the day chosen, the day's files, and the predictions in a cone.
 
 The kernel-set and ingest contracts run the real ``kona._kete`` with
@@ -248,7 +248,7 @@ def test_the_primary_header_is_read_from_a_plain_or_gzipped_file_without_the_dat
 
 
 def test_the_observer_is_the_barycentric_state_in_au_slid_to_the_mid_time_and_recentred():
-    """dev 0e7113b7: km to AU, km/s to AU/day, the position moved along the velocity from the
+    """Km to AU, km/s to AU/day, the position moved along the velocity from the
     ephemeris time to the mid-time, built on the barycentre and re-centred on the Sun."""
     eph = kona.ephemeris_from_header(l2_header())
     observer, image_time = kona.observer_state(eph)
@@ -375,8 +375,8 @@ def test_ketes_log_records_reach_the_pipelines_handlers(caplog):
 
 
 def test_the_orbit_table_converts_on_either_kete_line():
-    """kete 2.0.0 moved mpc.table_to_states to conversion.table_to_states; the port takes whichever
-    the installed kete has (requirements.txt pins 3.3.0 until IPAC's 1.x installs on 3.14)."""
+    """table_to_states is in ``conversion`` on kete 2.x and 3.x and in ``mpc`` on 1.x; the module takes
+    whichever the installed kete has (requirements.txt pins 3.3.0)."""
     class Orbits:
         desig, ra, dec = ["433"], [10.0], [5.0]
 

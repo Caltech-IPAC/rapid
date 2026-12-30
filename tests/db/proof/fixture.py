@@ -1,12 +1,12 @@
-"""A synthetic world for the procedure proof (foundation plan, Part 3, amended 2026-10-24).
+"""A synthetic world for the procedure proof.
 
 Not a test module and no science: one dataset, one survey, one field, two
 epochs of one exposure each on two SCAs in one filter. Every product is
 written the way a stage writes it, as Parquet plus a manifest under a
 ``file://`` prefix holding the job id and attempt, and loaded by
 :func:`rapidpipe.foundation.publish`; every run and job is created through
-:func:`create_run` and :func:`create_job` with the inputs and expected
-bindings Part 1 statement 4 names.
+:func:`create_run` and :func:`create_job` with the inputs it
+reads and the bindings it expects.
 
 * :meth:`World.difference` stands for the difference stage: one
   difference image and its source set of :data:`NSOURCES` sources at fixed
@@ -157,8 +157,8 @@ class World:
                 "flags": 0, "qfit": 0.0, "cfit": 0.0, "npixfit": 9, "sharpness": 0.5,
                 "roundness1": 0.0, "roundness2": 0.0, "peak": 10.0})
         # The set's xsources beside its sources, one per source at the same position with the
-        # same fit (the packet stage and completeness.py read the xsources; the sources path is
-        # retired, rapid_docs decision-packets-from-xsources).
+        # same fit (the packet stage and completeness.py read the xsources, not the sources:
+        # rapid_docs decision-packets-from-xsources).
         apertures = ("fluxap", "fluxap1", "fluxap2", "fluxap3", "fluxap4", "fluxap5", "fluxerrap",
                      "fluxerrap1", "fluxerrap2", "fluxerrap3", "fluxerrap4", "fluxerrap5")
         shapes = ("awinimage", "bwinimage", "fwhmimage", "classstar")

@@ -1,4 +1,4 @@
-"""The wall time of one change group over N keys (foundation plan v5, Part 4, milestone 0).
+"""The wall time of one change group over N keys.
 
 A script, not a test; CI does not run it. Against a database that
 ``database/schema.sql`` was applied to (it adds rows and deletes none, so

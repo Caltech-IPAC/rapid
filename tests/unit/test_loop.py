@@ -61,8 +61,8 @@ socsims lite (``socsims-lite``): the listing pages the SOC observations and
 keeps ``_cal_lite.fits.gz`` stems.
 The exposure id (rapid_docs exposure-id): the 18 stems of one exposure get
 one scope ``expid``, the id the pass resolved for their one name, and
-exactly one of them the ``exposures`` expectation; two stems that pack to
-one old expid (program 1043's two plans) get two names, two ids and two
+exactly one of them the ``exposures`` expectation; two stems whose digits
+pack to one integer (program 1043's two plans) get two names, two ids and two
 expectations; a reader's name function is the only thing a naming change
 touches, the plan and the selection the same under another one-to-one
 naming; ``--passes``, ``--pointings`` and ``--programs`` select an official
@@ -545,7 +545,7 @@ def test_a_field_with_too_few_rows_before_the_bound_is_held_and_the_pass_drains(
 
 
 def test_a_dithered_visits_last_epoch_is_referenced_from_the_earlier_epochs_that_overlap_its_field():
-    # Program 1049's four F158 WFI02 epochs (flight-first, PR 445): centred in three fields, every
+    # Program 1049's four dithered F158 WFI02 epochs (2026-10-24): centred in three fields, every
     # earlier one overlapping epoch 4's; the bound between epochs 3 and 4.
     sel = loop.Selection.parse("F146", "2", "all")
     e1, e2, e3, e4 = ((expid(1, 1, n), 2, 8) for n in (1, 2, 3, 4))
@@ -1089,8 +1089,8 @@ def test_a_socsims_lite_listing_keeps_the_lite_stems_of_the_soc_observations():
 
 
 def test_exposures_admit_a_stem_or_row_whose_name_starts_with_a_prefix_and_no_other():
-    """Pass 1 of r00342 whole, and pass 2 observation 4 visit 3: the stretches of the SOC hierarchy the
-    packed ranges were for, now with the program and plan in them."""
+    """Pass 1 of r00342 whole, and pass 2 observation 4 visit 3: stretches of the SOC hierarchy,
+    each a name prefix with the program and plan in it."""
     sel = loop.Selection.parse("F146", "8", "all", "1,2", exposures="r0034201001,r0034201002001004003")
     stems = [stem(1, 7, 1), stem(2, 3, 1), stem(2, 4, 1), stem(3, 3, 1), stem(2, 3, 1, program=1049)]
     assert [s for s in stems if sel.admits_stem(s)] == [stem(1, 7, 1), stem(2, 3, 1)]

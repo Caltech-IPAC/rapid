@@ -1,12 +1,13 @@
-"""Publishers through a small transaction pool (publish-pool-wedge, run 177, 2026-11-08).
+"""Publishers through a small transaction pool.
 
-Run 177's difference jobs published into a few dozen overlapping fields
-through SMDC's pgbouncer, transaction pooling, 800 server connections for
-the pipeline. Each waited on the fields' advisory locks inside its publish
-transaction, so each wait held a server connection; the holder spent ten
-minutes in the reconcile's Python (``attach``: 14,343 founded xobjects
-against 88,213 founded since the read), the waiters filled the pool, and
-every other client of the pipeline's login queued until pgbouncer's
+Difference jobs publish into overlapping fields through a pgbouncer in
+transaction pooling. A publisher that waited on a field's advisory lock
+inside its publish transaction would hold a server connection for the
+whole wait, and one that held the locks through a slow reconcile would
+make the others wait: with 1,998 images over a few dozen fields, 800
+server connections and a reconcile of 14,343 founded xobjects against
+88,213 founded since the read, waiters filled the pool and every other
+client of the pipeline's login queued until pgbouncer's
 ``query_wait_timeout`` closed it.
 
 The contract, against a real pgbouncer with a pool of three in front of

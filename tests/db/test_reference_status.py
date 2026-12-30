@@ -5,7 +5,7 @@ tools: a status 0 reference (a fatal InfoBit) loads its ``refimages``,
 ``refimimages`` and ``refimcatalogs`` rows, opens no binding, exits 1 and
 records its fatal bits as the job's refusal; the loop then plans no
 difference against it, does not plan it again in the same run, and
-reports it under ``failed``. A status 1 reference binds as before. With
+reports it under ``failed``. A status 1 reference binds. With
 ``[reference.psfcat] enabled`` under ``"measured"`` the measured PSF's 18
 ``reference`` ``psfs`` rows (set ``refimage-<field>-<filter>``) bind in the
 reference's own change group, stay unbound with a status 0 reference, and

@@ -1,4 +1,4 @@
-"""A version label names the calibration inputs its jobs and imports read (keep-current-calibration).
+"""A version label names the calibration inputs its jobs and imports read.
 
 Real passes and commands on the real record, with the shipped settings: the buckets are
 :class:`~tests.unit.fakes3.FakeS3`, Batch is :class:`tests.db.test_products_stuck.Batch`, and the PSF
@@ -142,7 +142,7 @@ class World:
         return [j for j in self.imports(label) if "psf" in j[2]]
 
     def forget(self, label: str) -> None:
-        """Make the label one of before: its run names nothing, its image older."""
+        """Make the label one whose run names no input, its image older."""
         self.sql("UPDATE runs SET settings = settings - 'calibration' WHERE id = (SELECT run FROM processing_versions WHERE label = %s)", (label,))
         self.sql("UPDATE processing_versions SET image_digest = %s, job_definition = %s, calibration = '{}' WHERE label = %s",
                  (OLD_IMAGE[1], OLD_IMAGE[0], label))

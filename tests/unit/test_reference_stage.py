@@ -329,7 +329,7 @@ def test_the_manifest_counts_the_frames_whose_uncertainty_is_their_err(tmp_path,
 
 def test_under_the_override_the_reference_reads_the_intake_table_and_grades_by_the_headers(
         tmp_path, frames):
-    """Commissioning 8a4a172d: nominal scaling is recorded; zptmag_rms (bit 10) keeps the headers' spread."""
+    """Nominal scaling is recorded; zptmag_rms (bit 10) keeps the headers' spread."""
     body = {**settings(awaicgen={"use_nominal_zptmag": True}),
             "intake": {"nominal_zptmag": {"F146": 27.01}}}
     prefix = run_reference(tmp_path, frames, body=body)
@@ -466,7 +466,7 @@ def test_refused_coverage_settings_fail_before_a_manifest(tmp_path, frames, sele
 
 
 def test_a_job_writes_dev_s_refimmeta_row_from_its_measurements_with_npucatsources_null(tmp_path, frames):
-    """refimmeta carries the manifest's measurements under dev's names, of the reference's centre and frames."""
+    """refimmeta carries the manifest's measurements, of the reference's centre and frames."""
     from rapidpipe.science.spatial import field_center, healpix_indexes
 
     prefix = run_reference(tmp_path, frames)

@@ -1,4 +1,4 @@
-"""The ported limiting magnitude: ZPTMAG - 2.5 log10(n_sigma * sqrt(N_p) * sigma / EXPTIME).
+"""The limiting magnitude: ZPTMAG - 2.5 log10(n_sigma * sqrt(N_p) * sigma / EXPTIME).
 
 Contract: on Gaussian noise of known sigma in DN, with a one-pixel PSF
 (one noise pixel), the value is the formula's to within the sampling

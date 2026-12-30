@@ -1,4 +1,4 @@
-"""Tests for rapidpipe.science.crossmatch.catalog: `dev`'s ordering and object ids."""
+"""Tests for rapidpipe.science.crossmatch.catalog: the exposure order and the object ids."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ def test_expid_order_is_ascending_mjd_not_expid():
 
 
 def test_expid_order_later_pair_overwrites_as_devs_dict_does():
-    # dev: expids_dict[expid] = mjdobs, table after table.
+    # One dict of expid to mjdobs, filled pair by pair.
     assert catalog.expid_order([(1, 5.0), (2, 3.0), (1, 1.0)]) == [1, 2]
 
 

@@ -1,7 +1,7 @@
 """The intake stage on a small synthetic SOC L2 ASDF file and a faked PSF.
 
-Contracts: the FITS file is `dev`'s layout, its science header carrying
-the keywords the difference stage reads and its data in DN; the SIP header
+Contracts: the FITS file's science header carries
+the keywords the difference stage reads and its data are in DN; the SIP header
 reproduces the gWCS at the corners and the centre to within the fit's own
 bound, ``sip_max_pix_error`` (0.1 px: ``to_fits_sip`` raises when a
 fixed-degree fit misses it, and a corner is the domain's edge, where a
@@ -26,11 +26,11 @@ mask (``[intake] dq_mask_bits``, default 0, nothing masked; flight's
 overlay 34671619 with SATURATED, which masks a SATURATED pixel) sets ``SCI``, ``ERR`` and ``VAR_*`` NaN where ``DQ`` has a masked
 bit, leaves ``DQ`` as it was, carries ``DQMASK`` and ``NDQMASK`` on each
 masked HDU and counts the file's own NaN, the masked pixels and their union
-in the manifest; the HLWAS overlay's bits are #238's names without
+in the manifest; the HLWAS overlay's bits are flight's without
 SATURATED; ``[intake] crpix_shift`` (default ``[0, 0]``) is added to
 ``CRPIX1`` and ``CRPIX2`` and recorded in the manifest, and the HLWAS overlay
 carries the measured translation (rapid_docs measurements.md); ``[intake] rederive_wcs``
-(default false, `dev`'s behaviour) reads no reference and keeps the file's
+(default false) reads no reference and keeps the file's
 gWCS, and on reads the distortion reference the file names from the
 reference store (failing by the file's name when the store lacks it, CRDS
 never asked) and writes
@@ -279,7 +279,7 @@ def test_the_converted_file_carries_the_mid_time_as_mjd_avg_between_its_start_an
 
 
 def test_the_zptmag_is_the_files_own_and_the_nominal_table_only_without_photometry():
-    """The ingest fallback is unchanged by the reference stage's use of the same table."""
+    """The intake's fallback reads the table the reference stage also uses."""
     from rapidpipe.science.intake import compute_zptmag
 
     table = {"F146": 27.01}
@@ -548,7 +548,7 @@ def test_the_hlwas_mask_is_238s_named_bits_without_saturated():
     for name in names:
         named |= int(pixel[name])
     assert overlay["intake"]["dq_mask_bits"] == named
-    assert named | int(pixel.SATURATED) == 34671619  # #238's default, dqMaskSubs.py
+    assert named | int(pixel.SATURATED) == 34671619  # flight's mask
     assert not named & int(pixel.SATURATED) and not named & int(pixel.JUMP_DET)
 
 

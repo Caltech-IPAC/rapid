@@ -1,4 +1,4 @@
-"""A failed job tried again by the products duty or by ``vpo retry``, on the real record (keep-current-retry).
+"""A failed job tried again by the products duty or by ``vpo retry``, on the real record.
 
 The duty, its database and its Batch are :mod:`tests.db.test_products_stuck`'s: real passes, the real
 planner and snapshot, the real row and its record of submissions; Batch alone is played by the test.

@@ -1,4 +1,4 @@
-"""The reference's InfoBits and status, as `dev` grades a new reference (dev cb53d2c7).
+"""The reference's InfoBits and status, the grade of a new reference.
 
 Contracts: each fatal bit (2, 5, 7, 8, 16) sets status 0 and its bit; a
 reference inside every threshold gets infobits 0 and status 1; a non-fatal
@@ -100,7 +100,7 @@ def test_absent_or_nan_metrics_set_no_bit(tmp_path):
 
 
 def test_a_metric_not_computed_is_recorded_as_null_so_the_manifest_is_strict_json(tmp_path):
-    """Run 369: a single-input reference's zptmag_rms was NaN, which Postgres json refused at publish."""
+    """A single-input reference's zptmag_rms is NaN, which Postgres json refuses at publish."""
     graded = _grade(tmp_path, input_zptmags=[26.0], fwhm_mode_pix=np.nan,
                     psfcat_flag=True, maglimcat=np.nan, maglimit=26.0, npsfcat=3000)
     assert graded.metrics["zptmag_rms"] is None

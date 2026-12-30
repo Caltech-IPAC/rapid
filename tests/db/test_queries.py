@@ -1,4 +1,4 @@
-"""database/queries.sql against the procedure proof's synthetic world (foundation plan v5, Part 2).
+"""database/queries.sql against the procedure proof's synthetic world.
 
 Contract, per statement: it runs against the official views of a world
 built the way the stages build theirs (``tests/db/proof/fixture.py`` plus

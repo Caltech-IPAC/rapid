@@ -1,7 +1,8 @@
-"""The SFFT command line: the builder's equivalence with the legacy command.
+"""The SFFT command line: the builder's equivalence with a frozen command.
 
-``legacy_sfft_command_args`` is the command before the explicit
-``[SFFT]`` bright-source and segmentation keys, frozen as the specification;
+``legacy_sfft_command_args`` is the command with no explicit
+``[SFFT]`` bright-source and segmentation keys, chosen by the science file's
+name, frozen as the specification;
 the builder takes each key as an argument, and the
 kernel-fit masking keys (``sfft_zero_margin``, ``sfft_bsmask_isoarea``,
 ``sfft_bsmask_isofactor``) are off when empty, so off they must leave the
@@ -50,12 +51,12 @@ MASKING_OFF = {'sfft_zero_margin': '', 'sfft_bsmask_isoarea': '', 'sfft_bsmask_i
 
 
 def legacy_sfft_command_args(science_image_filename, crossconv_flag):
-    """The command before the explicit [SFFT] keys, frozen as the specification.
+    """The command with no explicit [SFFT] keys, frozen as the specification.
 
     Parameters
     ----------
     science_image_filename : str
-        The science file name the legacy bright-source test reads.
+        The science file name the bright-source test reads.
     crossconv_flag : bool
         Whether SFFT cross-convolves.
 

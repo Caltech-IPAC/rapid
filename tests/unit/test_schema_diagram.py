@@ -73,7 +73,7 @@ def svg_columns(svg_text: str) -> dict[str, set[str]]:
             for g in svg.iter(ns + "g") if g.get("class") == "node"}
 
 
-@pytest.mark.xfail(strict=True, reason="data-model's columns are not drawn yet: run scripts/schema_diagram.py "
+@pytest.mark.xfail(strict=True, reason="the committed svg lacks columns of schema.sql: run scripts/schema_diagram.py "
                    "where Graphviz is, commit the svg and remove this mark")
 def test_the_committed_svg_draws_every_column_of_schema_sql():
     drawn = svg_columns((ROOT / "database" / "schema.svg").read_text())

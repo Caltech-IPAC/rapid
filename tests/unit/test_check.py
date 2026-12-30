@@ -142,7 +142,7 @@ def test_the_exit_status_is_1_on_a_failure_else_2_on_one_not_completed(states, c
 
 
 def test_a_count_from_a_sql_sum_is_an_int_that_json_can_write(monkeypatch):
-    """Run 349's ``bytes --json``: ``of`` came from ``sum(...::bigint)`` as a Decimal and ``json.dumps`` refused it."""
+    """``bytes --json``: ``of`` comes from ``sum(...::bigint)``, a Decimal, which ``json.dumps`` refuses."""
     monkeypatch.setattr(check.vr, "q", lambda sql, params: [{"n": Decimal(758450)}])
     of = check.count("SELECT 1 n", ())
     assert of == 758450 and type(of) is int

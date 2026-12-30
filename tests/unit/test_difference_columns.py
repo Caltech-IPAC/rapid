@@ -1,13 +1,13 @@
-"""`dev`'s pixel columns, :mod:`rapidpipe.science.difference.columns`, on synthetic images.
+"""The pixel columns, :mod:`rapidpipe.science.difference.columns`, on synthetic images.
 
 Contracts: nneg counts a stamp's finite negative pixels and nbad its
 non-finite ones, on the pixel nearest a zero-based position, NaN where the
-stamp leaves the image (`dev`'s ``test_nneg_nbad.py``); sumrat is near 1 on
+stamp leaves the image; sumrat is near 1 on
 a point source and near 0 on a dipole, and about 0 on noise with the true
 median, about -0.32 with ZTF's lower median; the local background removes
 a constant pedestal and keeps the non-finite pixels, so the columns of a
 source on a pedestal are those of the source alone; where the background
-fails, the columns are those of the image itself (`dev`); the catalog gains the
+fails, the columns are those of the image itself; the catalog gains the
 three columns and keeps every other column and its row order.
 """
 
@@ -27,7 +27,7 @@ SETTINGS = {"sumrat": {"stamp_size": 5, "filter_size": 3, "lower_median": False}
 
 
 def stamp_image() -> np.ndarray:
-    """dev's 21 x 21 image of ones with a known 5 x 5 stamp around zero-based pixel (10, 10)."""
+    """A 21 x 21 image of ones with a known 5 x 5 stamp around zero-based pixel (10, 10)."""
     data = np.ones((21, 21))
     data[8, 8] = -1.0           # negative
     data[8, 12] = -0.5          # negative

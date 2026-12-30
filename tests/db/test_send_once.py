@@ -1,4 +1,4 @@
-"""An image's alerts go to a topic once, and a version label says where (keep-current-send-once).
+"""An image's alerts go to a topic once, and a version label says where.
 
 The send boundary (:func:`rapidpipe.foundation.publish_kafka.deliver`), the sweep and the copy against
 the schema, with a producer that records what it is sent; a packet set here is its job rows (the
