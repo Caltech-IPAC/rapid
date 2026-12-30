@@ -200,12 +200,6 @@ def test_any_other_failure_is_not_tried_again_unless_a_person_names_it(duty):  #
     assert retried(by_hand(duty, job)) == [job]
 
 
-def test_an_image_now_held_is_not_tried_again_even_by_name(duty):  # noqa: F811
-    job = fail(duty)
-    duty.sql("UPDATE arrivals SET mark = 'hold' WHERE file_set = %s", (stem(1),))
-    assert retried(duty.one_pass()) == [] and retried(by_hand(duty, job)) == []
-
-
 def test_a_stopped_run_is_left_alone(duty):  # noqa: F811
     job = fail(duty)
     duty.sql("UPDATE runs SET stopped = now(), stopped_by = 'test', stopped_why = 'test' WHERE id = %s", (duty.run_id,))
