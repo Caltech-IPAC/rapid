@@ -1,4 +1,3 @@
-# ported-from: none
 """An object's statistics as sufficient sums, updated per epoch without reading history.
 
 Foundation plan, the amendment of 2026-10-24: each membership carries its

@@ -1,4 +1,3 @@
-# ported-from: modules/solarsystem/rapid_kona.py @ 0e7113b7
 """Known Object Name Association (KONA): known solar-system objects predicted on a chip.
 
 `dev`'s ``modules/solarsystem/rapid_kona.py`` (Joseph Masiero, from Manaswi

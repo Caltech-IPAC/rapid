@@ -1,4 +1,3 @@
-# ported-from: none
 """``import``: publish another system's stored products as foundation rows.
 
 Foundation plan v5, milestone 1. The stage reads products already made by

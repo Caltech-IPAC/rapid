@@ -1,4 +1,3 @@
-# ported-from: none
 """Stage entrypoints: one module per stage, each exporting ``run(job)``.
 
 The foundation's stages (``import``, ``intake``, ``psf``, ``packet``,

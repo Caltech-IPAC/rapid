@@ -1,4 +1,3 @@
-# ported-from: alerts/catalog_store.py @ a41c4d7b
 """The external catalogs behind the alert cross-matches, each copied into S3
 or a local directory without ever staging it on a disk: the NED object
 directory (ingest-ned), NED-LVS (ingest-lvs) and Gaia DR3 (ingest-gaia,

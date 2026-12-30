@@ -1,4 +1,3 @@
-# ported-from: alerts/schema/00/07 @ 883e3876
 """The packet stage's science: `dev`'s alert assembly as pure functions.
 
 Source: `origin/dev`'s ``alerts/`` package (``param_registry.py``,

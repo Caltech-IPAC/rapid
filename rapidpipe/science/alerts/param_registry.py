@@ -1,4 +1,3 @@
-# ported-from: alerts/param_registry.py @ 883e3876
 """The alert schema's parameter registry, ported from `dev`.
 
 Source: `origin/dev`'s ``alerts/param_registry.py`` (Emily Everetts, 07/2026),

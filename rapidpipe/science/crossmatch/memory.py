@@ -1,4 +1,3 @@
-# ported-from: pipeline/crossMatchSources.py @ c740f3e3
 """The in-memory matcher: `dev`'s crossmatch pass 1, with each source founding in its own field.
 
 Foundation plan v5, "Stages read, compute in memory": the branch's

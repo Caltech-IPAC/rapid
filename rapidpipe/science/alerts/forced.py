@@ -1,4 +1,3 @@
-# ported-from: alerts/forced_phot.py @ 82bbca68
 """Forced PSF photometry at fixed sky positions, ported from `dev`'s ``alerts/forced_phot.py``.
 
 `dev` 01f89299 (the science PSF from the psfs table per window image, a

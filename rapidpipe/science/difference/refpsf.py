@@ -1,4 +1,3 @@
-# ported-from: none
 """The reference-image PSF measured from the resampled reference's own stars.
 
 New science, not `dev`'s: `dev` hands ZOGY a static, offline-compiled

@@ -1,4 +1,3 @@
-# ported-from: none
 """A RimTimSim ``_lite.fits.gz`` file as the intake's multi-extension FITS file.
 
 RimTimSim (TRExS's Roman time-domain image simulator) delivered one field

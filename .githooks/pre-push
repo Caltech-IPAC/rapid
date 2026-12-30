@@ -3,9 +3,7 @@
 # pre-push: block internal identifiers from reaching the public remote.
 # Install with `git config core.hooksPath .githooks` (see README.md).
 #
-# Ported from the retired smdc branch's .githooks/pre-push (that branch
-# was deleted on 2026-11-08; this is the one `rapid` repository). The
-# scan patterns and allowlist live in
+# The scan patterns and allowlist live in
 # scripts/check-public-safety.sh, which this hook calls for each pushed
 # ref's tree so the hook and CI scan the same thing one way.
 #

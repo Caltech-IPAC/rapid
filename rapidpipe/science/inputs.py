@@ -1,4 +1,3 @@
-# ported-from: none
 """The calibration inputs a run names: which they are, and whether one named is there and unchanged.
 
 A version label's run names, in its settings' ``[calibration]`` table, each calibration input its

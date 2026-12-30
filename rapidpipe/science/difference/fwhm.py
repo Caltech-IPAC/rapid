@@ -1,4 +1,3 @@
-# ported-from: pipeline/psfFwhmSubs.py, modules/utils/rapid_pipeline_subs.py @ d6aac515
 """An image's FWHM from its SExtractor catalog, measured on point sources.
 
 `dev`: ``pipeline/psfFwhmSubs.py`` (``select_point_sources``,

@@ -1,4 +1,3 @@
-# ported-from: none
 """The alert's per-filter flux statistics.
 
 :func:`flux_statistics` (rebuild only, Emily 2026-11-12) is computed by the

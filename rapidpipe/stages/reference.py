@@ -1,4 +1,3 @@
-# ported-from: pipeline/awsBatchSubmitJobs_runSingleReferenceImagePipeline.py, pipeline/referenceImageSubs.py, pipeline/awsBatchSubmitJobs_launchSingleReferenceImagePipeline.py @ 6458d3ca
 """``reference``: a field's reference image coadded from the L2 images its job names, as `dev` does it.
 
 Ported from `origin/dev`'s reference-image pipeline (ppid 12):

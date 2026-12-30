@@ -1,4 +1,3 @@
-# ported-from: alerts/gen_schema.py @ 883e3876
 """Write the packaged ``.avsc`` Avro schema files from ``param_registry.py``.
 
 `dev`'s ``alerts/gen_schema.py``, unchanged in what it writes: one

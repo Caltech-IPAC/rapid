@@ -1,4 +1,3 @@
-# ported-from: database/sims/db_register_socsim_files.py, database/modules/utils/overlapping_fields.py, modules/utils/rapid_pipeline_subs.py @ c740f3e3
 """Spatial helpers for `crossmatch`, over the Roman tessellation.
 
 The pure derivations `register` needs (``healpix_indexes``,

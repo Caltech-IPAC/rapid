@@ -1,4 +1,3 @@
-# ported-from: modules/utils/rapid_data_analysis.py @ d56078f0
 """The 5-sigma point-source limiting magnitude of an L2 image, as `dev` computes it.
 
 Ported from `dev`'s ``modules/utils/rapid_data_analysis.py``

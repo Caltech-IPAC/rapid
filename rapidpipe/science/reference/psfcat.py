@@ -1,4 +1,3 @@
-# ported-from: none
 """The reference mosaic's Photutils PSF-fit catalog and the two limiting magnitudes its grade reads.
 
 Written from ``generatePhotUtilsReferenceImageCatalog`` and

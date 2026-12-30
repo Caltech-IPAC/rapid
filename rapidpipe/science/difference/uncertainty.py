@@ -1,4 +1,3 @@
-# ported-from: pipeline/differenceImageSubs.py @ d6aac515
 """The difference-image uncertainty image.
 
 `dev`: ``compute_diffimage_uncertainty`` (``pipeline/differenceImageSubs.py``).

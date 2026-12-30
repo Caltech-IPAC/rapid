@@ -1,4 +1,3 @@
-# ported-from: modules/utils/rapid_data_analysis.py, modules/utils/rapid_pipeline_subs.py @ 9ed0e0fc
 """`dev`'s RuBR-AT real/bogus columns of the SFFT PSF-fit catalog: ``rb_score``, ``rb_label``.
 
 `dev`'s ``compute_rb`` (``rapid_data_analysis.py``), as
