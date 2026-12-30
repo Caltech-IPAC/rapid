@@ -12,7 +12,7 @@ need no attention. A published packet set whose manifest lists a catalog under
 ``packet.catalogs_failed`` is counted under that catalog in ``matches_not_run``
 and needs attention; a failed job's list is not read. The comparison reads the dataset's five most recent earlier
 runs with a published job and names them; a sixth-oldest is not read. Run by
-foundation.yml against database/schema.sql.
+database-tests.yml against database/schema.sql.
 """
 
 from __future__ import annotations

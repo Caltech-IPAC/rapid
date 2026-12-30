@@ -13,7 +13,7 @@ import pytest
 from rapidpipe.foundation.layers import LayerError, body_hash, override, parse_set, resolve, to_toml
 
 SETTINGS = Path(__file__).resolve().parents[2] / "rapidpipe" / "settings"
-SHIPPED = SETTINGS / "foundation-thin.toml"
+SHIPPED = SETTINGS / "base.toml"
 HLWAS = SETTINGS / "datasets" / "hlwas-r00342.toml"
 
 
@@ -128,12 +128,9 @@ def test_a_json_base_is_a_stored_body_taken_whole(tmp_path):
 
 
 def test_the_hlwas_overlay_resolves_to_the_hand_built_body():
-    """Shipped defaults + the HLWAS overlay + the per-run --sets equals the
-    full body earlier runs were created from (base, the two intake keys and
-    the reference bound, e.g. run 17's) with the DQ mask, the WCS
-    translation, the HLWAS program id and the cutover's scope cut (no sources records, ZOGY or naive
-    subtraction) that followed them, hash included; dev's OpenUniverse SFFT
-    block, once the overlay's, is the base's since sfft-block-base."""
+    """Shipped defaults + the HLWAS overlay + the per-run --sets equals the base with these keys
+    set by hand, hash included: the two intake keys, the reference bound, the DQ mask, the WCS
+    translation, the HLWAS program id, and no sources records, ZOGY or naive subtraction."""
     root, bound = "s3://bucket/r00342/l2/", 61591.4056
     hand_built = tomllib.loads(SHIPPED.read_text())
     hand_built["intake"].update(source_root=root, unsigned=True, dq_mask_bits=34671617,
@@ -192,14 +189,70 @@ def test_the_base_and_the_sim_overlays_keep_devs_difference_values(path):
         assert body["difference"][table][key] == expected, f"{table}.{key}"
 
 
-def test_the_retired_diff_flavor_cannot_select_zogy(tmp_path):
-    """Only SFFT's difference image is registered: no run or overlay names a differencer."""
-    assert "diff_flavor" not in resolve(SHIPPED)[0]["difference"]
-    with pytest.raises(LayerError, match="'difference.diff_flavor'"):
-        resolve(SHIPPED, HLWAS, ['difference.diff_flavor="zogy"'])
-    overlay = _toml(tmp_path, "ds.toml", '[difference]\ndiff_flavor = "zogy"\n')
-    with pytest.raises(LayerError, match="diff_flavor"):
+#: Keys the base does not have that a stored body may hold, at the values stored bodies hold.
+REMOVED = {
+    "packet.edge_pixels": 2,
+    "reference.paths.rapid_sw": "/code",
+    "reference.awaicgen.awaicgen_pixelscale_factor": 1.0,
+    "reference.awaicgen.awaicgen_mos_cellsize_factor": 0.5,
+    "reference.awaicgen.awaicgen_drizzle_factor": 1.0,
+    "reference.awaicgen.awaicgen_unc_sigfigs_retained": 1,
+    "reference.awaicgen.awaicgen_debug": 0,
+    "reference.awaicgen.awaicgen_verbose": 1,
+    "reference.fake_sources.inject_fake_sources_flag": False,
+    "difference.paths.rapid_sw": "/code",
+    "difference.sfft.run_sfft": True,
+    "difference.psfcat_diffimage.output_naive_psfcat_filename": "naive_diffimage_masked_psfcat.txt",
+    "difference.psfcat_diffimage.output_naive_psfcat_finder_filename": "naive_diffimage_masked_psfcat_finder.txt",
+    "difference.psfcat_diffimage.output_naive_psfcat_residual_filename": "naive_diffimage_masked_psfcat_residual.fits",
+    "difference.fake_sources.inject_fake_sources_flag": False,
+}
+#: Two more the base does not have, which a stored body may hold from a run's own overlay or --set.
+NEVER_SHIPPED = {"difference.diff_flavor": "sfft", "packet.alert_catalog": "xsources"}
+
+
+def _with(body, keys):
+    """A copy of ``body`` holding ``keys`` (dotted path to value) too."""
+    body = json.loads(json.dumps(body))
+    for dotted, value in keys.items():
+        *tables, key = dotted.split(".")
+        table = body
+        for name in tables:
+            table = table.setdefault(name, {})
+        table[key] = value
+    return body
+
+
+@pytest.mark.parametrize("removed", [{}, REMOVED, {**REMOVED, **NEVER_SHIPPED}], ids=["without", "with", "older"])
+def test_a_stored_body_is_accepted_with_and_without_the_keys_the_base_no_longer_has(tmp_path, removed):
+    """It resolves, passes the stages' settings checks, and is copied to a candidate label with a --set
+    of a key the base has, keeping what it held."""
+    from rapidpipe.stages import difference, reference
+
+    shipped = tomllib.loads(SHIPPED.read_text())
+    stored = _with(shipped, removed)
+    path = tmp_path / "stored.json"
+    path.write_text(json.dumps(stored))
+    body, record = resolve(path)
+    assert body == stored
+    difference.check_settings(body["difference"])
+    reference.check_settings(body["reference"])
+    copied, _ = override(body, record, ["packet.max_alerts=7"], shipped)
+    assert copied == _with(stored, {"packet.max_alerts": 7})
+
+
+@pytest.mark.parametrize("dotted, value", [*REMOVED.items(), *NEVER_SHIPPED.items()])
+def test_an_overlay_or_set_naming_a_removed_key_is_refused_as_any_unknown_key(tmp_path, dotted, value):
+    table, key = dotted.rsplit(".", 1)
+    overlay = _toml(tmp_path, "ds.toml", f"[{table}]\n{key} = {json.dumps(value)}\n")
+    with pytest.raises(LayerError, match="unknown settings key"):
         resolve(SHIPPED, overlay)
+    with pytest.raises(LayerError, match="unknown settings key"):
+        resolve(SHIPPED, None, [f"{dotted}={json.dumps(value)}"])
+    with pytest.raises(LayerError, match="unknown settings key"):
+        override(_with(tomllib.loads(SHIPPED.read_text()), REMOVED), None, [f"{dotted}={json.dumps(value)}"],
+                 tomllib.loads(SHIPPED.read_text()))
+
 
 def test_flight_masks_saturated_the_soc_simulations_do_not_and_the_lite_readers_mask_nothing():
     """SATURATED is masked on flight's real cores and left on the SOC simulations, which flag every bright
@@ -234,7 +287,7 @@ def test_every_nonzero_dq_mask_is_decimal_under_a_comment_that_sums_its_named_fl
 
 
 def test_flight_scales_reference_inputs_by_the_on_orbit_nominal_zptmag_and_the_base_does_not():
-    """Commissioning 687c93b2's table and 8a4a172d's flag: on for flight, off in the base (the sims)."""
+    """The on-orbit table and the flag that scales by it: on for flight, off in the base (the sims)."""
     from rapidpipe.products.filters import ROMAN_TO_RAPID_FILTER_NAMES
 
     base, _ = resolve(SHIPPED)
@@ -267,7 +320,7 @@ def test_toml_holds_every_value_a_body_can_and_refuses_a_null_naming_its_key():
     with pytest.raises(LayerError, match="plain.missing"):
         to_toml({"plain": {"missing": None}})
 def test_precomputed_without_a_reference_psf_set_is_refused():
-    """A run whose difference job would read a set names it (Azalee, 2026-11-10)."""
+    """A run whose difference job would read a set names it."""
     with pytest.raises(LayerError, match="needs a reference_psf_set"):
         resolve(SHIPPED, None, ['difference.reference_psf="precomputed"'])
     body, _ = resolve(SHIPPED, None, ['difference.reference_psf="precomputed"',

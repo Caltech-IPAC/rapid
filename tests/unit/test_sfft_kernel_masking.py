@@ -60,7 +60,7 @@ def _mask(script, tmp_path, rows, **kwargs):
 
 
 def test_a_bright_source_disc_is_centred_on_its_catalog_position(script, tmp_path):
-    # 1-based catalog (31, 21) is 0-based pixel (x=30, y=20); before the fix the disc sat at (32, 22)
+    # 1-based catalog (31, 21) is 0-based pixel (x=30, y=20)
     mask = _mask(script, tmp_path, [(31.0, 21.0, 100.0, 10.0)], bsmask_radius=3.0)
     ys, xs = np.nonzero(mask)
     assert (xs.mean(), ys.mean()) == (30.0, 20.0)

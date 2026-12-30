@@ -24,8 +24,7 @@
 # keep separate image stores -- the smoke-test steps below use `docker
 # run`, so the build must land in docker's store too.
 #
-# actions/checkout is pinned by SHA, matching this repository's existing
-# convention (see .github/workflows/public-safety.yml).
+# actions/checkout is pinned by SHA, as in this repository's other workflows.
 name: container
 
 on:

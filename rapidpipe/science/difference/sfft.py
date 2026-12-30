@@ -1,25 +1,13 @@
-# ported-from: pipeline/sfftCommandSubs.py, pipeline/awsBatchSubmitJobs_runSingleSciencePipeline.py @ d6aac515
-"""SFFT: the command line, run as `dev` runs it.
+"""SFFT: the command line.
 
-`dev`: ``build_sfft_command_args`` (``pipeline/sfftCommandSubs.py``) and
-the SFFT block inline in ``awsBatchSubmitJobs_runSingleSciencePipeline.py``.
-SFFT's science (``modules/sfft/sfft_rapid_crowded.py``, `dev`'s
-``sfft_rapid_rimtimsim.py`` renamed) is not ported:
-the stage builds `dev`'s command and handles its output files as `dev`
-does. A non-zero exit is SFFT failing, which is not fatal (`dev` exits 4,
-which Batch counts as success; the rebuild notes it in the execution
-record).
+SFFT itself is ``modules/sfft/sfft_rapid_crowded.py``, run by subprocess.
+It is the published differencer, so a non-zero exit fails the job.
 
-`dev` ran SFFT in its own ``/sfft_env`` virtual environment (`` source
-/sfft_env/bin/activate && ... && deactivate``, with ``python3.11``). The
-rebuild's default is different: the pipeline image installs sfft 1.7.3
-into the main conda environment the stage itself runs under (see
-``containers/rapid-pipeline/Containerfile``'s note on
-``RAPID_SFFT_VENV``), so by default SFFT runs directly, with no
-activation step, using the stage's own interpreter --- the same
-convention ``[paths] python`` uses for ZOGY. `dev`'s values remain
-selectable, e.g. for a venv-based image; see ``[sfft]`` in
-``rapidpipe/settings/foundation-thin.toml`` (``[difference.*]``).
+By default it runs with no activation step under the stage's own
+interpreter, whose conda environment the pipeline image installs sfft
+into, as ``[paths] python`` runs ZOGY. ``[sfft] python_cmd`` and
+``activate_cmd`` name another interpreter and environment
+(``rapidpipe/settings/base.toml``, ``[difference.sfft]``).
 """
 
 from __future__ import annotations
@@ -48,21 +36,20 @@ def build_sfft_command_args(python_cmd,
                             sfft_zero_margin: str = "",
                             sfft_bsmask_isoarea: str = "",
                             sfft_bsmask_isofactor: str = "") -> list[str]:
-    """`dev` ``build_sfft_command_args``.
+    """The SFFT argument list.
 
-    `dev` falls back to a science-file-name test when its ``[SFFT]`` table
-    has no ``sfft_bsmask_value``; here an empty ``sfft_bsmask_value``
-    setting selects that same fallback. ``sfft_use_segmentation`` of
-    ``None`` defaults to ``crossconv_flag``, as an absent `dev` key does.
+    An empty ``sfft_bsmask_value`` takes the bright-source mask and the
+    gain-match catalogs' use from the science file name: one set of values
+    for a name that begins with ``r``, another for any other.
+    ``sfft_use_segmentation`` of ``None`` is ``crossconv_flag``.
     ``sfft_zero_margin``, ``sfft_bsmask_isoarea`` and
     ``sfft_bsmask_isofactor`` are the kernel-fit masking: each empty one is
-    left off the command, as a key absent from ``[SFFT]`` is, so with all
-    three empty the command is unchanged; ``--bsmaskisofactor`` is passed
+    left off the command; ``--bsmaskisofactor`` is passed
     only with ``--bsmaskisoarea``.
     """
     if sfft_bsmask_value == "":
         logger.warning("*** Warning: [sfft] sfft_bsmask_value is empty; falling back to the "
-                       "legacy science-image-filename test.")
+                       "science-image-filename test.")
         if "r" == science_image_filename[0]:
             sfft_bsmask_value = "20000.0"
             sfft_bsmask_radius = "30.0"
@@ -108,7 +95,7 @@ def build_sfft_command_args(python_cmd,
 
 
 def sfft_file_names(crossconv_flag: bool) -> dict[str, str]:
-    """`dev`'s fixed SFFT output names."""
+    """SFFT's fixed output names."""
     if crossconv_flag:
         names = {"diffimage": "sfftdiffimage_dconv_masked.fits",
                  "soln": "sfftsoln_cconv.fits",
@@ -129,8 +116,8 @@ def shell_command(activate_cmd: str, sfft_cmd: list[str], deactivate_cmd: str = 
 
     An empty ``activate_cmd`` means no activation and no deactivation: the
     command runs directly, as it does in the stage's own environment. A
-    non-empty ``activate_cmd`` reproduces `dev`'s one-shell command,
-    activating, running, then deactivating, joined by ``&&``.
+    non-empty ``activate_cmd`` gives one shell command that activates, runs,
+    then deactivates, joined by ``&&``.
     """
     if not activate_cmd:
         return " ".join(sfft_cmd)

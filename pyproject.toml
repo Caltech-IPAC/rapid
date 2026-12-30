@@ -35,26 +35,23 @@ rapidpipe = "rapidpipe.cli.main:main"
 packages.find = {include = ["rapidpipe*", "rapid_alert_packet*", "modules*", "database*"]}
 
 [tool.setuptools.package-data]
-# rapidpipe/settings/ holds non-Python settings data (foundation-thin.toml,
+# rapidpipe/settings/ holds non-Python settings data (base.toml,
 # the dataset overlays under datasets/ and the recipes under recipes/), not
 # an importable subpackage, so it needs an explicit package-data entry
 # rather than being picked up by packages.find above.
 rapidpipe = ["settings/*.toml", "settings/datasets/*.toml", "settings/recipes/*.toml", "settings/vpo/*.toml"]
 # rapid_alert_packet/ is the alert reader, installable on its own from its
-# own pyproject.toml; its schema/ holds the alert schema's .avsc files
-# (dev's alerts/schema/<major>/<minor>/), which rapidpipe.science.alerts writes and reads.
+# own pyproject.toml; its schema/ holds the alert schema's .avsc files,
+# which rapidpipe.science.alerts writes and reads.
 rapid_alert_packet = ["schema/*/*/*.avsc"]
 
 [tool.pytest.ini_options]
-# The test directories are not named after the import package: tests/unit
-# and tests/db, not tests/rapidpipe and tests/rapidpipe_db. With the old
-# names, tests/rapidpipe/ (a package, it has __init__.py, under a tests/
-# that is not one) shadowed the real rapidpipe package whenever pytest put
-# tests/ on sys.path -- seen first in the admit stage's CLI-dispatch test,
-# then on a fleet workstation running the suite from a plain checkout with
-# the pipeline's own interpreter, where every database test failed at
-# collection with "No module named 'rapidpipe.db'". The importlib import
-# mode alone did not clear it for a whole-tree collection. pythonpath = ["."]
+# The test directories are not named after the import package: a
+# tests/rapidpipe/ (a package, with an __init__.py, under a tests/ that is
+# not one) shadows the real rapidpipe whenever pytest puts tests/ on
+# sys.path, and every database test then fails at collection with "No
+# module named 'rapidpipe.db'". The importlib import mode alone does not
+# prevent that for a whole-tree collection. pythonpath = ["."]
 # makes the checkout itself importable, so the suite runs the same way
 # from a checkout, an editable install, or CI.
 addopts = "--import-mode=importlib"

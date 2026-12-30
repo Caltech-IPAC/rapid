@@ -1,4 +1,4 @@
-"""Files under a URL: ``file://`` on this host, or ``s3://`` (Part 1 statement 6).
+"""Files under a URL: ``file://`` on this host, or ``s3://``.
 
 A job writes its attempt under ``<outputs root>/<run>/<stage>/<job>/<attempt>/``
 and the publisher reads it back from there; a stage reads its named inputs

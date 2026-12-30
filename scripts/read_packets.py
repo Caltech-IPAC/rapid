@@ -1,4 +1,4 @@
-"""Read packet sets back and write their validation report (foundation plan v5, Part 2, the reader).
+"""Read packet sets back and write their validation report.
 
 Outside the pipeline: it reads what the packet stage published, never
 writes to the database, and exits non-zero on any failure. For each packet
@@ -69,9 +69,8 @@ CUTOUTS = ("cutoutDifference", "cutoutScience", "cutoutReference")
 FORCED_FIELDS = {"expId": "expid", "detector": "sca", "ra": "ra", "dec": "dec",
                  "psfFitFlags": "flags", "timeProcessedMjd": "time_proc"}
 #: ``band`` is compared apart: the row keeps RAPID's spelling, the packet sends Roman's (00.10).
-#: ``midpointMjd`` is expected apart: the forced row's ``mjdobs`` (the exposure start) plus half
-#: its L2 row's exposure time, this script's own arithmetic. TODO (Emily, 2026-11-16): the forced
-#: row should store its mid-time, compared directly then.
+#: ``midpointMjd`` is expected apart: the forced row's stored mid-time (``mjdmid``), or, where it has
+#: none, its ``mjdobs`` (the exposure start) plus half its L2 row's exposure time.
 FORCED_FLOAT32 = {"psfFlux": "psf_flux", "psfFluxErr": "psf_fluxerr",
                   "scienceFlux": "science_flux", "scienceFluxErr": "science_fluxerr"}
 
@@ -167,8 +166,7 @@ def read_set(conn, job: int) -> tuple[dict, list[str]]:
         (job,))}
     (settings,) = _query(conn, "SELECT r.settings FROM jobs j JOIN runs r ON r.id = j.run"
                                " WHERE j.id = %s", (job,))
-    # The index's aid and sid name xobjects and xsources (rapid_docs decision-packets-from-xsources;
-    # the sources path was retired 2026-11-11).
+    # The index's aid and sid name xobjects and xsources (rapid_docs decision-packets-from-xsources).
     member_of = {(r["object_job"], r["aid"], r["sid"]) for r in _query(
         conn, "SELECT m.object_job, m.xaid AS aid, m.xsid AS sid"
               " FROM xmemberships m WHERE m.job = %s", (packet_set["source_job"],))}
@@ -260,7 +258,7 @@ def read_set(conn, job: int) -> tuple[dict, list[str]]:
                 differ.append("band")
             if stored["aid"] != record["diaObject"]["diaObjectId"]:
                 differ.append("diaObjectId")
-            # the row's own mid-time; a row measured before the column: the one shared definition
+            # the row's own mid-time; for a row without one, the one shared definition
             expected_mid = midpoint_mjd(stored["mjdobs"], exptime.get(stored["rid"]), stored.get("mjdmid"))
             if abs(entry["midpointMjd"] - expected_mid) > 1.0e-8:   # a millisecond
                 differ.append("midpointMjd")

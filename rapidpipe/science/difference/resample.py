@@ -1,17 +1,13 @@
-# ported-from: modules/utils/rapid_pipeline_subs.py @ d6aac515
 """SIP to PV, and SWarp of the reference bundle onto the science grid.
 
-`dev`: ``convert_from_sip_to_pv``, ``build_swarp_command_line_args`` and
-``resample_reference_image_to_science_image_with_pv_distortion``
-(``modules/utils/rapid_pipeline_subs.py``). The science image's SIP
-distortion is converted to PV (SWarp's convention) into ``*_pv.fits``; a
-``.head`` symlink beside each SWarp output name points at that file, so
-SWarp resamples onto the science grid; the reference image is swarped with
-the ``[swarp]`` table as configured, then its coverage map and uncertainty
-image with background subtraction turned off.
+The science image's SIP distortion is converted to PV (SWarp's
+convention) into ``*_pv.fits``; a ``.head`` symlink beside each SWarp
+output name points at that file, so SWarp resamples onto the science
+grid; the reference image is swarped with the ``[swarp]`` table as
+configured, then its coverage map and uncertainty image with background
+subtraction turned off.
 
-The ``[swarp]`` table holds `dev`'s configured strings unchanged. `dev`'s
-option list passes ``"-COMBINE_BUFSIZE "`` with a trailing space; kept.
+The ``[swarp]`` table holds command-line strings, passed unchanged.
 """
 
 from __future__ import annotations
@@ -43,12 +39,12 @@ _SWARP_OPTIONS = (
     "VERBOSE_TYPE", "NNODES", "NODE_INDEX", "NTHREADS", "NOPENFILES_MAX",
 )
 
-#: `dev` spells this one option with a trailing space on the command line.
+#: The options whose command-line spelling is not ``-`` and the name: this one has a trailing space.
 _OPTION_SPELLING = {"COMBINE_BUFSIZE": "-COMBINE_BUFSIZE "}
 
 
 def build_swarp_command_line_args(swarp_dict: Mapping[str, str], executable: str = "swarp") -> list[str]:
-    """`dev` ``build_swarp_command_line_args``."""
+    """The SWarp argument list, every option from ``swarp_dict``."""
     args = [executable, swarp_dict["swarp_input_image"]]
     for option in _SWARP_OPTIONS:
         args.append(_OPTION_SPELLING.get(option, "-" + option))
@@ -71,7 +67,7 @@ def convert_from_sip_to_pv(
     output_fits_file_with_pv,
     sip_to_pv: Callable = _default_sip_to_pv,
 ) -> None:
-    """`dev` ``convert_from_sip_to_pv``: the HDU's data under a PV header, as the primary HDU."""
+    """Write the HDU's data under a PV header, as the primary HDU."""
     hdul = fits.open(input_fits_file_with_sip)
     sip_header = hdul[hdu_index].header
     sip_to_pv(sip_header)
@@ -101,10 +97,9 @@ def resample_reference_image_to_science_image_with_pv_distortion(
     executable: str = "swarp",
     sip_to_pv: Callable = _default_sip_to_pv,
 ) -> tuple[str, str, str, str, str, str, str]:
-    """`dev` ``resample_reference_image_to_science_image_with_pv_distortion``.
+    """Resample the reference image, its coverage map and its uncertainty onto the science grid.
 
-    File names are bare names in ``work_dir``, as `dev` uses them in its
-    working directory. Returns `dev`'s seven names: the science, reference,
+    File names are bare names in ``work_dir``. Returns seven names: the science, reference,
     coverage and uncertainty PV files, then the three resampled outputs.
     """
     output_resampled_reference_image = input_reference_image.replace(".fits", "_resampled.fits")

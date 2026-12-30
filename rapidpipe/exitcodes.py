@@ -48,10 +48,11 @@ class ExitCode(IntEnum):
     retry blindly."""
 
     INCOMPLETE = 2
-    """Not yet terminal: the run is still running (``rapid run status``
-    without ``--watch``), or a ``rapidpipe loop`` drained on request
-    (SIGUSR1) with its selection unfinished. Caller's action: poll again
-    later, or start the loop again to take up what it left."""
+    """Not yet terminal: a run's account has work outstanding, a job
+    waited for had not ended by its timeout, or a ``rapidpipe loop``
+    drained on request (SIGUSR1) with its selection unfinished. Caller's
+    action: ask again later, or start the loop again to take up what it
+    left."""
 
     USAGE = 64
     """Bad arguments, invalid settings or configuration, missing
@@ -61,16 +62,6 @@ class ExitCode(IntEnum):
     INPUT_REJECTED = 65
     """A declared input was absent, corrupt or incompatible once its
     storage was reached. Caller's action: fail, no retry."""
-
-    NOT_IMPLEMENTED = 69
-    """Reserved; no stage in this build returns it. Declared, not
-    implemented in this build: a stage with a real declaration that
-    validates its arguments, settings and input manifest like any other
-    stage, but whose science has not been ported yet
-    (sysexits' EX_UNAVAILABLE; chosen over 64, which would misreport a
-    correct invocation as a usage error, and 70, which calls for
-    investigation of something unexpected, when the absence is deliberate
-    and known). Caller's action: fail, no retry."""
 
     STAGE_ERROR = 70
     """Unclassified error (an unhandled exception); stop for investigation.

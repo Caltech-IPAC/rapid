@@ -19,7 +19,7 @@
 
 # Catalogue rows of one file set this many seconds apart or closer are one
 # delivery: the fetch duty's TIE_SECONDS. In 28 file sets one delivery has two
-# L2 rows 0.075 to 0.11 s apart (keep-current-record task 1).
+# L2 rows 0.075 to 0.11 s apart (2026-12-20).
 tie_seconds = 10
 
 [[rules]]
@@ -32,7 +32,7 @@ exposure_type_not = ["WFI_IMAGE"]
 
 [[rules]]
 # Only a file set's first delivery is processed unasked: a later one waits for
-# a reprocess a person approves (the plan's default 11, requirement 5).
+# a reprocess a person approves.
 name = "first-version"
 date = "2026-12-19"
 mark = "hold"

@@ -1,10 +1,9 @@
 # The overlay for OpenUniverse 2024's Roman time-domain survey (roman_imsim
 # `simple_model` ASDF files, one per filter, pointing and SCA), given at
-# `rapidpipe run create --overlay`. It holds only the keys whose value
-# differs from the shipped defaults (foundation-thin.toml, dev's values) for
-# this dataset, each with the measurement that earned it (runbook part 11
-# step 2). `intake.source_root` (the `simple_model/`
-# prefix) comes by `--set` at `run create`.
+# `rapidpipe run create --overlay`. It holds only the keys whose value differs
+# from the shipped defaults (base.toml) for this dataset, each with the
+# measurement that earned it. `intake.source_root` (the `simple_model/` prefix)
+# comes by `--set` at `run create`.
 
 [intake]
 # The files sit in a public bucket, read anonymously.
@@ -39,15 +38,15 @@ F184 = 26.0591
 F213 = 26.0164
 
 [reference.awaicgen]
-# The reference coadd on the science's own zero point, the [intake.nominal_zptmag]
-# table above (dev's galsim_roman_ab_zeropoints, which dev's ini names for
-# "that data set at unity"). The shipped values are the socsim medians, 0.86 mag
-# below these: on run 80 (H158 SCA 10) every reference frame was scaled by
-# 10^(0.4 (25.6549 - 26.5113)) = 0.4544 and gain matching scaled it back,
-# scalefacref 2.165 to 2.273 against the zero points' 2.2006; on epoch 28737's
-# products 124 isolated stars give science / reference 2.214 (scalefacref 2.234).
-# Measured on H158 only; the other filters by the same identity (a frame's scale
-# is 10^(0.4 (zprefimg - ZPTMAG)) and the reader writes these as ZPTMAG).
+# The reference coadd on the science's own zero point, the
+# [intake.nominal_zptmag] table above. The shipped values are the SOC
+# simulations' medians, 0.86 mag below these: on H158 SCA 10 they scale every
+# reference frame by 10^(0.4 (25.6549 - 26.5113)) = 0.4544 and gain matching
+# scales it back, scalefacref 2.165 to 2.273 against the zero points' 2.2006;
+# on pointing 28737's products 124 isolated stars give science / reference
+# 2.214 (scalefacref 2.234). Measured on H158 only; the other filters by the
+# same identity (a frame's scale is 10^(0.4 (zprefimg - ZPTMAG)) and the reader
+# writes these as ZPTMAG).
 zprefimg_r062 = 26.7339
 zprefimg_z087 = 26.4014
 zprefimg_y106 = 26.4607
@@ -58,11 +57,11 @@ zprefimg_k213 = 26.0164
 zprefimg_w146 = 27.7072
 
 [reference.instrument]
-# GalSim's images are counts at gain 1, not the socsim gain 2: epoch 28737's
+# GalSim's images are counts at gain 1, not the base's gain 2: pointing 28737's
 # sky (H158 SCA 10, 151 counts) has a measured std of 15.17 counts against the
-# simple model's 9.88 at gain 2 (1.535) and 15.47 at gain 1 (0.980). On run
-# 125 (with the zero points above) the reference coadd's std / uncertainty is
-# 1.350, from 1.629 at gain 2 (run 123), and the ZOGY difference's 0.977 (0.980).
+# simple model's 9.88 at gain 2 (1.535) and 15.47 at gain 1 (0.980). With the
+# zero points above, the reference coadd's std / uncertainty is 1.350, from
+# 1.629 at gain 2, and the ZOGY difference's 0.977 (0.980).
 sca_gain = 1.0
 
 [difference.instrument]

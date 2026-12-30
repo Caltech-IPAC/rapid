@@ -1,8 +1,7 @@
-"""Tests for rapidpipe.science.reference: dev's arithmetic, command lines, stamp.
+"""Tests for rapidpipe.science.reference: its arithmetic, command lines, stamp.
 
-The expected values are recomputed here from `dev`'s formulas
-(``pipeline/referenceImageSubs.py`` and ``modules/utils/rapid_pipeline_subs.py``
-on origin/dev), not read back from the code under test.
+The expected values are recomputed here from the formulas, not read back
+from the code under test.
 """
 
 from __future__ import annotations
@@ -74,7 +73,7 @@ def test_rapid_filter_name_normalises_to_the_rapid_spelling():
 
 
 def test_the_filter_map_resolves_to_the_one_in_products():
-    """`rapidpipe.science.reference.prep` re-exports the one copy of `dev`'s
+    """`rapidpipe.science.reference.prep` re-exports the one copy of the
     filter map, in `rapidpipe.products.filters`, not an equal copy of it."""
     assert prep.rapid_filter_name is products_filters.rapid_filter_name
     assert prep.ROMAN_TO_RAPID_FILTER_NAMES is products_filters.ROMAN_TO_RAPID_FILTER_NAMES
@@ -85,7 +84,7 @@ def test_mjd_to_jd():
 
 
 # ----------------------------------------------------------------------
-# Per-frame preparation: dev's arithmetic
+# Per-frame preparation
 # ----------------------------------------------------------------------
 
 
@@ -118,19 +117,19 @@ def _area_factor(path: Path) -> float:
 def test_reformat_frame_matches_devs_formulas_with_the_read_noise_in_electrons(tmp_path):
     rng = np.random.default_rng(1)
     data = rng.normal(1000.0, 50.0, size=(16, 12)).astype(np.float32)
-    data[3, 4] = -200.0  # a negative pixel: dev takes |data_norm|
+    data[3, 4] = -200.0  # a negative pixel: the noise model takes |data_norm|
     name = _frame(tmp_path / "frame_a.fits.gz", data)
     gain, rn = 2.0, 9.4
     area_factor = _area_factor(tmp_path / name)
 
     result = prep.reformat_frame(tmp_path, name, AWAICGEN, gain, rn)
 
-    # dev's arithmetic, with the pixel-area factor of decision reference-surface-brightness (~1 here)
+    # DN/s scaled to the zero point, with the pixel-area factor of decision reference-surface-brightness (~1 here)
     exptime, zptmag, zp = 140.0, 26.84, 26.8630336165
     scale = 10 ** (0.4 * (zp - zptmag)) * area_factor
     norm = np.array(data) / exptime
     expected = norm * scale
-    # The read noise in electrons, its variance over gain**2 in DN**2 (dev's difference stage, d5ea8844).
+    # The read noise in electrons, its variance over gain**2 in DN**2.
     expected_unc = (np.sqrt(np.abs(norm) * exptime / gain + rn ** 2 / gain ** 2) / exptime) * scale
 
     assert result.reformatted == "frame_a_reformatted.fits"
@@ -147,7 +146,7 @@ def test_reformat_frame_matches_devs_formulas_with_the_read_noise_in_electrons(t
         assert hdul[0].data.dtype.newbyteorder("=") == expected.dtype == np.float32
     with fits.open(tmp_path / result.reformatted_unc, checksum=True) as hdul:
         np.testing.assert_array_equal(hdul[0].data, expected_unc)
-    # The delivered and unzipped files are gone, as dev removes them.
+    # The delivered and unzipped files are gone.
     assert not (tmp_path / "frame_a.fits").exists()
     assert not (tmp_path / "frame_a.fits.gz").exists()
 
@@ -196,7 +195,7 @@ def test_without_the_override_each_frame_is_scaled_by_its_own_zptmag(tmp_path):
 
 @pytest.mark.parametrize("filt", ["W146", "F146"])
 def test_under_the_override_frames_of_a_filter_share_the_nominal_scale_factor(tmp_path, filt):
-    """Commissioning 8a4a172d: the filter's nominal ZPTMAG, not the header's, sets the scale."""
+    """The filter's nominal ZPTMAG, not the header's, sets the scale."""
     data = np.ones((4, 4), np.float32)
     area = (0.11 / 3600.0) ** 2
     results = [prep.reformat_frame(tmp_path, _frame(tmp_path / f"nom_{i}.fits.gz", data, zptmag=zptmag,
@@ -282,7 +281,7 @@ def test_awaicgen_command_is_devs_for_the_default_mosaic():
         "-o1", "awaicgen_output_mosaic_image.fits",
         "-o2", "awaicgen_output_mosaic_cov_map.fits",
         "-o3", "awaicgen_output_mosaic_uncert_image.fits", "-v"]
-    # awaicgen truncates size / scale to the pixel count: dev's cdelt gives 7000.
+    # awaicgen truncates size / scale to the pixel count: this cdelt gives 7000.
     assert int(float(size) / (0.11 / 3600.0)) == 7000
 
 
@@ -334,7 +333,7 @@ def test_sextractor_command_sets_devs_per_call_values():
 
 
 def test_fwhm_statistics_is_the_point_source_mode(tmp_path):
-    """fwhmmedpix is the mode over point sources, not the median (dev 1822789e).
+    """fwhmmedpix is the mode over point sources, not the median.
 
     Thirty stars sit at 2.0 px, forty more point sources spread over 2.5 to
     6 px (their median is near 2.7), and twenty elongated galaxies at 9 px

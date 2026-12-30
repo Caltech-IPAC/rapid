@@ -3,7 +3,7 @@
 A job writes under one root, ``RAPIDPIPE_OUTPUTS_ROOT``. Given a second, ``RAPIDPIPE_EXPIRING_ROOT``
 (:data:`EXPIRING_ROOT`), it uploads there, under the same path below the root, every file
 :func:`kept` does not name, and the rest to its own prefix (``rapidpipe.foundation.local``).
-This module is the one list (label-stores, 2026-12-30).
+This module is the one list.
 
 The list is exhaustive: a file it does not name expires. So a file someone adds later that a
 job reads fails that job at once, for a reader finds a file beside its anchor under the
@@ -34,8 +34,8 @@ KEPT_FILES = {
         "awaicgen_output_mosaic_cov_map.fits",
         "awaicgen_output_mosaic_refimsexcat.txt",
         "refimage_psf.fits",
-        # Read by no job; a reference's PSF-fit catalog is kept without limit (Ben, 2026-12-29), and
-        # its refimcatalogs row names the text file under the job's own prefix.
+        # Read by no job; a reference's PSF-fit catalog is a product kept without limit, and its
+        # refimcatalogs row names the text file under the job's own prefix.
         "refimage_psfcat.txt",
         "refimage_psfcat.parquet",
     ),

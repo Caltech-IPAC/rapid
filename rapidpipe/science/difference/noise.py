@@ -1,7 +1,6 @@
-# ported-from: none
 """The difference image's pixel-to-pixel noise correlation, one number.
 
-New, not `dev`'s: the interpolating kernel of the per-epoch SWarp resample
+The interpolating kernel of the per-epoch SWarp resample
 correlates the reference's noise across neighbouring pixels, and a
 difference whose noise is correlated has fewer independent pixels than its
 per-pixel sigma says, so detections at a fixed per-pixel threshold rise

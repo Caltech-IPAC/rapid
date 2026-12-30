@@ -1,16 +1,14 @@
-# ported-from: none
 """The reference-image PSF measured from the resampled reference's own stars.
 
-New science, not `dev`'s: `dev` hands ZOGY a static, offline-compiled
-reference PSF per detector, and the rebuild's ``psf`` stage handed it the
-science ePSF for both images. ZOGY convolves each image with the other's
-PSF, so the PSF it needs for the reference is the one of the image it is
-given: the awaicgen coadd after the per-epoch SWarp resample onto the
-science grid. Each of the two resamplings widens it (run 17, r00342 F146
-SCA 8, pass 4: star sigma science 0.952 px, mosaic 1.039, resampled 1.100,
-the 15% run 17's detections showed), and the widening depends on the
-resampling, so the stamp is measured per job on the image ZOGY sees
-(rapid_docs ``system/measurements.md``, reference PSF, 2026-10-23).
+ZOGY convolves each image with the other's PSF, so the PSF it needs for the
+reference is the one of the image it is given: the awaicgen coadd after the
+per-epoch SWarp resample onto the science grid. Each of the two resamplings
+widens it (SOC simulation r00342, F146, SCA 8, pointing ``001_0001``, pass
+4, where every figure below is measured unless it says otherwise: star
+sigma science 0.952 px, mosaic 1.039, resampled 1.100), and the widening
+depends on the resampling, so the stamp is measured per job on the image
+ZOGY sees (rapid_docs ``system/measurements.md``,
+measurement-reference-psf, October 2026).
 
 :func:`measure` takes the resampled, background-subtracted reference and
 the pixels it may use and returns a stamp the science PSF's size (an odd
@@ -26,41 +24,39 @@ re-centred on the central pixel, with what it measured:
   width between the science PSF's and that plus :data:`WIDTH_EXCESS_MAX_PX`;
   the brightest :data:`MAX_STARS` by flux;
 - fewer than :data:`MIN_STARS` raises :class:`TooFewStars` (``refpsf: N
-  stars, 10 needed``): the difference stage falls back to a named
-  reference PSF set when its run has one;
+  stars, 10 needed``): the difference stage falls back to the reference
+  PSF set its run names, or to the science PSF when it names none;
 - the ePSF: ``EPSFBuilder`` at :data:`OVERSAMPLE` on :data:`STAMP_PX`
   stamps, evaluated at the pixel centres of the output stamp (an effective
   PSF evaluated at a pixel centre is that pixel's value), shifted until its
   centroid is within :data:`CENTRING_TOLERANCE_PX` of the central pixel;
 - the stars' own width: the median of the chosen stars' :func:`moments`
   sigma on the image, the measured reference-star sigma (1.10 px
-  under SWarp BILINEAR, 1.02 under LANCZOS3, run 17 pass 4), which does not
+  under SWarp BILINEAR, 1.02 under LANCZOS3), which does not
   depend on the builder;
 - the wings: the science PSF's beyond :data:`WING_RADII_PX`, cosine-tapered
   into the measured core between the two radii, the stamp normalised to
   unit sum. The ePSF is built on :data:`STAMP_PX` stamps, so it holds
   nothing beyond 15 px, where the science PSF still holds 3.3% of its flux
-  (F146 SCA 8); ZOGY, given the truncated stamp alone, left a ring 10 to
-  20 px out at every bright star (run 42 pass 4: 190 of 449 sources above
-  S/N 20 there, against 3 of 80 before). A sub-pixel resampling kernel
+  (F146 SCA 8); ZOGY, given the truncated stamp alone, leaves a ring 10 to
+  20 px out at every bright star (190 of the 449 sources above S/N 20
+  there, against 3 of 93 with the wings). A sub-pixel resampling kernel
   leaves the wings unchanged (6 to 10 px: science 0.047 of the flux, the
   measured stamp 0.050) and 38 stars do not measure them at the 1e-4
   level, so the science PSF's are the better estimate there. The window of
   :func:`moments` lies inside the measured core.
 
 The values are constants, not settings: no measured case has needed a
-different one (foundation plan Part 1). Their measurement, on run 17's
-pass 4 resampled reference (the same page): 73 stars on the SCA pass the
-cuts, sigma 1.064 to 1.091 px from 10 to 100 stars at oversample 4 and
-31 px stamps (oversample 1 halves the peak and is not used), 4.7 s for the
-whole chain. That measurement's sharpness and roundness values were not
-recorded; on the same image a sharpness cut alone lets defect pixels and
-galaxies in and the built stamp comes out at sigma 0.33 to 0.80, so the
-width cut (2026-10-24) is what keeps the stars.
+different one. Their measurement, on the resampled reference (the same
+page): 73 stars on the SCA pass the cuts, sigma 1.064 to 1.091 px from 10
+to 100 stars at oversample 4 and 31 px stamps (oversample 1 halves the peak
+and is not used), 4.7 s for the whole chain. On the same image a sharpness
+cut alone lets defect pixels and galaxies in and the built stamp comes out
+at sigma 0.33 to 0.80, so the width cut is what keeps the stars.
 
 :func:`moments` is the one measure of a stamp the stage records for both
 PSFs: the centroid and the second-moment sigma within :data:`MOMENT_RADIUS_PX`
-of it (run 17's measure).
+of it.
 
 This module may import ``rapidpipe.products`` and leaf modules only.
 """
@@ -77,9 +73,9 @@ THRESHOLD_SIGMA = 8.0
 FWHM_PX = 2.6
 #: Peaks kept: at least this many clipped standard deviations of the usable pixels (faint stars
 #: are noisy), at most this, in the image's units (DN/s for an awaicgen reference: bright ones
-#: near saturation). The floor was 20 DN/s, set on F146, where it is 886 sigma; in F184 and F213
-#: (r00342, SCA 8) it left 8 and 6 stars of 2,100 and 683 detections and failed the job
-#: (runs 51 and 52, 2026-10-24); at 400 sigma their mosaics keep 49 and 20, F146's 64.
+#: near saturation). The floor is in sigma because the noise differs by filter: 20 DN/s is 886
+#: sigma in F146, and in F184 and F213 (r00342, SCA 8) it leaves 8 and 6 stars of 2,100 and 683
+#: detections, too few to measure; at 400 sigma their mosaics keep 49 and 20, F146's 64.
 PEAK_MIN_SIGMA, PEAK_MAX = 400.0, 3500.0
 #: DAOStarFinder's sharpness range and roundness magnitude kept (its defaults). On a resampled
 #: image the stars' sharpness spans 0.4 to 1.0 with the sub-pixel phase, overlapping defect
@@ -88,7 +84,7 @@ SHARPNESS_RANGE = (0.2, 1.0)
 ROUNDNESS_MAX = 1.0
 #: A star's own width (:func:`moments` on its stamp) is kept from the science PSF's sigma to
 #: that plus this, px: resampling only widens a PSF, so narrower is a defect pixel, and much
-#: wider is a galaxy. Run 17 pass 4 (F146 SCA 8, science 0.947): stars 1.06 to 1.14,
+#: wider is a galaxy. Measured (r00342 F146, SCA 8, science 0.947): stars 1.06 to 1.14,
 #: defect pixels 0.48 to 0.66, galaxies 1.55 to 1.84.
 WIDTH_EXCESS_MAX_PX = 0.4
 #: No other detection within this distance, px: a neighbour's wings stay out of the stamp.
@@ -98,7 +94,7 @@ OVERSAMPLE, STAMP_PX = 4, 31
 #: Stars needed and stars used.
 MIN_STARS, MAX_STARS = 10, 100
 #: The output stamp's side, px: the shipped science PSF's (``[psf] size``). :func:`measure`
-#: writes the science stamp's side, whatever it is (the stamp-size probe ran 121).
+#: writes the science stamp's side, whatever it is.
 SIZE = 61
 #: The centroid's largest offset from the central pixel after re-centring, px.
 CENTRING_TOLERANCE_PX = 0.01
@@ -256,14 +252,14 @@ def _evaluate_centred(epsf, size: int, iterations: int = 10) -> np.ndarray:
 
     Each axis's shift is a secant step on the measured centroid after the
     first, plain step: evaluated at pixel centres, an oversampled ePSF's
-    centroid can move by more than the shift (by 1.8 times it on run 59's
-    F146 SCA 5 pass 4, job 20184), and the plain step then oscillates and
-    shrinks only as 0.8 per shift, still 0.06 px off after ten. The two axes' centroids are coupled and,
-    over a stretch, move by much less than the shift (run 72's F146 SCA 8,
-    job 21029: 0.03 px per 0.1 px in y, x moving with it), where the secant
-    stalls; then a grid search over shifts within :data:`SEARCH_SPAN_PX`,
+    centroid can move by more than the shift (by 1.8 times it on
+    r00342 F146, SCA 5, pass 4), and the plain step then oscillates and
+    shrinks only as 0.8 per shift, still 0.06 px off after ten. The two axes'
+    centroids are coupled and, over a stretch, move by much less than the
+    shift (r00342 F146, SCA 8: 0.03 px per 0.1 px in y, x moving with it),
+    where the secant stalls; then a grid search over shifts within :data:`SEARCH_SPAN_PX`,
     refined in :data:`SEARCH_STEPS_PX`, takes the shift whose larger axis
-    offset is least (0.001 px on job 21029's ePSF, under a second).
+    offset is least (0.001 px on that ePSF, under a second).
     """
     centre = (size - 1) / 2
     cols, rows = np.meshgrid(np.arange(size, dtype=float), np.arange(size, dtype=float))

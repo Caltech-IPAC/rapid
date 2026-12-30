@@ -12,7 +12,7 @@ which commit, and empties the bookkeeping tables before and after.
 Failing, not skipping: the ``conn`` and ``connect`` fixtures fail with "PGHOST is not
 set; database tests need a database" when ``PGHOST`` is unset. A skip is
 never a pass: a suite that silently skips every database test reports
-green while proving nothing (foundation plan, Part 5 item 1).
+green while proving nothing.
 """
 
 from __future__ import annotations

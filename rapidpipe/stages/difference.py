@@ -1,14 +1,10 @@
-# ported-from: pipeline/awsBatchSubmitJobs_runSingleSciencePipeline.py @ d6aac515
-"""``difference``: one epoch's L2 image minus its reference, SFFT published and ZOGY beside it, as `dev` does it.
+"""``difference``: one epoch's L2 image minus its reference, SFFT published and ZOGY beside it.
 
-Ported from `origin/dev`'s ``pipeline/awsBatchSubmitJobs_runSingleSciencePipeline.py``
-(its science only: the S3 transfers, the job-config parsing and the
-reference-image generation branch are not the stage's job), refreshed to
-dev d6aac515. It runs as ``rapidpipe job local|run|submit --stage
+It runs as ``rapidpipe job local|run|submit --stage
 difference`` under :class:`rapidpipe.foundation.local.JobContext`:
 ``run(job)`` reads what its job's recorded inputs name, writes the files
 and ``manifest.json`` under ``job.path`` and returns; the caller
-publishes. The steps run in `dev`'s order, each one a function in
+publishes. The steps, each one a function in
 ``rapidpipe.science.difference``:
 
 reformat and simple-model uncertainty -> SExtractor science catalog and
@@ -19,25 +15,23 @@ resampled reference's stars -> gain matching (``scalefacref``, x/y RMS and
 medians) -> NaN replacement and artifact repair -> subpixel offset of the
 reference by the medians -> ZOGY -> coverage mask, NaN restore, negation
 -> difference uncertainty -> SExtractor and Photutils catalogs, positive
-and negative. SFFT and the naive subtraction follow ZOGY and run as `dev`
-runs them (``[difference.sfft] run_sfft``, ``[difference.naive_diffimage]
-naive_diffimage_flag``).
-``[difference.zogy] run_zogy`` (shipped true) false skips ZOGY, its images and catalogs, as `dev`'s
-``[ZOGY] run_zogy`` (f8cda2ee) does; the manifest's ``zogy_source_counts``
+and negative. SFFT and the naive subtraction follow ZOGY (SFFT always, the
+naive subtraction under
+``[difference.naive_diffimage] naive_diffimage_flag``).
+``[difference.zogy] run_zogy`` (shipped true) false skips ZOGY, its images and
+catalogs; the manifest's ``zogy_source_counts``
 is then null and ZOGY's two outcome bits are never set.
 A differencer's SExtractor run that exits nonzero or writes no catalog sets
 its sign's catalog-outcome bit in ``infobitssci`` and the job goes on; an
 SFFT sign with no catalog reads no xsources (rapid_docs
 decision-infobitssci-gate).
 SFFT is the published differencer: only its positive difference image is
-registered, as `dev`'s (ab097bce), so ``run_sfft = false`` fails the
-settings check, and ``[difference] diff_flavor``, which once let a run
-publish ZOGY's, is retired (a run body carrying it may say only
-``"sfft"``). A nonzero exit of either differencer fails the job as any tool's
-does (:class:`~rapidpipe.science.difference.tools.ToolFailed`), never a
+registered. A nonzero exit of either differencer
+fails the job as any tool's does
+(:class:`~rapidpipe.science.difference.tools.ToolFailed`), never a
 fallback to the other.
 
-The science noise (rebuild-only, :mod:`rapidpipe.science.effective_gain`):
+The science noise (:mod:`rapidpipe.science.effective_gain`):
 when the L2 file carries intake's ``GAINEFF`` and ``RDNOIEFF`` and an
 ``ERR`` HDU, the reformatted uncertainty image is the L2 err in DN/s
 (:func:`~rapidpipe.science.difference.reformat.reformat_err_image_as_uncertainty_image`),
@@ -45,26 +39,26 @@ not the simple model, so the science catalog, the gain match's science
 pass and ZOGY's inputs read it, and every difference uncertainty (ZOGY,
 SFFT, naive) takes its source variance and the effective gain times
 EXPTIME (:func:`~rapidpipe.science.difference.uncertainty.compute_diffimage_uncertainty`);
-otherwise the simple model and ``[instrument] sca_gain``, as `dev`. The
+otherwise the simple model and ``[instrument] sca_gain``. The
 background-subtracted science image and every difference image carry
 ``GAINEFF`` [e- per DN/s] and ``RDNOIEFF`` [e-], the comments naming their
 source, and no image published carries ``GAIN`` or ``RDNOISE``, which
 SExtractor would read as a gain and add the Poisson noise of its weight
 map a second time.
 
-The DQ flags (rebuild-only, rapid_docs decision difference-dq-flags): the
+The DQ flags (rapid_docs decision difference-dq-flags): the
 reformat step writes the L2 file's ``DQ``, every bit, padded to the
 science grid, as ``<sci>_dqflags.fits``
 (:func:`~rapidpipe.science.difference.reformat.write_dq_flag_image`; all
 zero for a file without ``DQ``), and every difference-image SExtractor
 run, both signs of ZOGY, SFFT and naive, takes it as ``FLAG_IMAGE`` with
-``FLAG_TYPE`` OR, where `dev` omits the pair. The catalogs carry
+``FLAG_TYPE`` OR. The catalogs carry
 ``IMAFLAGS_ISO`` and ``NIMAFLAGS_ISO``; ``xsources`` stores neither, and
 the flag image is not uploaded.
 
 Scope: ``{"expid", "sca", "fid"}``, the epoch's key without the dataset
-(the run's). Settings: the run's ``[difference]`` table, whose subtables
-are `dev`'s ini sections (``rapidpipe/settings/foundation-thin.toml``).
+(the run's). Settings: the run's ``[difference]`` table
+(``rapidpipe/settings/base.toml``).
 
 Inputs, every one an ``input`` row, read in one short transaction and
 fetched with :func:`rapidpipe.foundation.prefix.get`:
@@ -107,25 +101,23 @@ manifest's ``refpsf`` records the mode, and with a set the set's name, the
 mode ``measure_error``, and under ``"science"`` and ``"precomputed"`` the measurement's
 ``measured_stars`` and ``measured_sigma_px``; and under every mode ``measurement``, the
 measurement's numbers (:func:`refpsf_numbers`), which ``diffimmeta`` holds and
-``infobitssci`` bits 18 to 21 grade (rapid_docs decision-infobitssci-refpsf-bits). `dev` uses a static
-offline-compiled reference PSF per detector, which ``"precomputed"``
-restores as an option; ``"measured"`` is a recorded divergence (rapid_docs
-``decisions.md``, 2026-10-24: the empirical PSF was 15% wider than the
-science ePSF the ``psf`` stage had handed ZOGY for both, run 17).
+``infobitssci`` bits 18 to 21 grade (rapid_docs
+decision-infobitssci-refpsf-bits). The base measures because the resample widens the PSF: on SOC simulation r00342 (F146, SCA 8) the
+resampled reference's stars were 15% wider than the science ePSF
+(rapid_docs decision-reference-psf-measured).
 
-Outputs under ``job.path``. ``[paths] work_subdirectory`` holds what `dev`
-uploads (:func:`trim`; rapid_docs ``decisions.md``, 2026-11-17, replacing
-Ben's trim of 2026-10-22): SFFT's positive difference image,
+Outputs under ``job.path``. ``[paths] work_subdirectory`` holds the
+published files (:func:`trim`; rapid_docs ``decisions.md``): SFFT's positive difference image,
 its uncertainty, its mask (the resampled reference coverage map it is masked with), the
 positive and negative PSF-fit catalogs of SFFT and of ZOGY
 (``*_psfcat[_negative].parquet``, uncapped; all but SFFT's two are
-diagnostics, read by no stage; SFFT's two carry `dev`'s ``sumrat``,
+diagnostics, read by no stage; SFFT's two carry ``sumrat``,
 ``nneg`` and ``nbad`` on every source, :mod:`rapidpipe.science.difference.columns`,
 each catalog measured on the image its sources are positive in), and the packet
 stage's other reads beside the difference image, SFFT's difference PSF (forced photometry), the background-subtracted science
 image (forced photometry and the science cutout) and the resampled
 gain-matched reference (the template cutout), and the reference PSF the
-differencers got (``refimage_psf.fits``). Beside them, the rest of `dev`'s uploads: the
+differencers got (``refimage_psf.fits``). Beside them, the intermediate products: the
 L2 science image, the reformatted science image and its uncertainty, its
 PV-header copy, the resampled reference and uncertainty before gain
 matching, the gain-matched uncertainty, the normalized science PSF, the
@@ -138,24 +130,23 @@ residual files, and the science image's error meshes
 :func:`rapidpipe.science.alerts.forced.science_error_meshes`: its
 ``Background2D`` background and rms meshes, made once from the published
 file, so the packet stage computes the science image's error at its
-positions without the whole image; round 4). That science image is NaN at
-every masked pixel: the 0.0 the differencers are given there (`dev`'s
-``replace_nans_with_value``) is not published. The gain-matched reference
+positions without the whole image). That science image is NaN at
+every masked pixel: the 0.0 the differencers are given there
+(``repair.replace_nans_with_value``) is not published. The gain-matched reference
 is NaN wherever its coverage is below the difference images' threshold. The
 packet stage's forced
 inputs, the difference image, its uncertainty and the background-subtracted
 science image, and the error meshes are published plain (``.fits``), so
-forced photometry reads only the rows about its positions (round 4 task 1:
-the step 2.838 s an image read whole and gzipped, 1.452 read in part, the
+forced photometry reads only the rows about its positions (the
+step takes 2.838 s an image read whole and gzipped, 1.452 read in part, the
 same measurements bit for bit); every other FITS file is gzipped
 (``.fits.gz``, level 1, as the intake's) and its original removed. The
 manifest's ``difference.published.files`` lists every kept name, which the
 packet stage reads the neighbours' names from. The rest (input copies, SWarp weights,
 bkgest scratch, unmasked differences, SFFT's segmentation maps, the science
-SExtractor catalog) is not, as `dev` uploads none of it. The SFFT
-SExtractor catalogs are as SExtractor wrote them: `dev`'s carry its extra
-columns, which here are only in ``xsources``. Declared tables: ``diffimages`` (one
-row, SFFT's positive difference image, ``filename`` the plain ``.fits`` (the ``.fits.gz`` before round 4); ``pid`` is drawn from the
+SExtractor catalog) is removed. The SFFT SExtractor catalogs carry the xsources'
+extra columns appended (:func:`_xsources_columns`). Declared tables: ``diffimages`` (one
+row, SFFT's positive difference image, ``filename`` the plain ``.fits``; ``pid`` is drawn from the
 table's identity sequence so the sources can carry it; ``infobitssci`` is
 the difference's grade, the catalog-outcome bits and
 :func:`rapidpipe.foundation.gate.grade`'s bits 6 to 21 against the run's
@@ -165,45 +156,43 @@ job computes its quality metrics before the trim gzips its products, so the
 grade is set before the row is written and stamped, with ``DBPID``,
 ``JOBID`` and the ``BITnnVAL`` cards, defined in ``cdf/infobitssci.txt``, into the published image's header:
 :func:`stamp_infobits`)
-and ``sources`` (SFFT's positive and negative PSF-fit catalogs, as
-`dev`'s loader loads them, each through
+and ``sources`` (SFFT's positive and negative PSF-fit catalogs, each through
 :func:`rapidpipe.science.load.catalogs.source_set` with its sign as
 ``isdiffpos``, the negatives' ``sid`` numbered after the positive
-catalog's ids, through `dev`'s database prefilter first
+catalog's ids, through the database prefilter first
 (``[difference.sources_database_prefilter]``, apart from the xsources'
 ``[difference.xsources_database_prefilter]``), then, per sign, capped at
-``max_sources``, shipped -1, no cap, as `dev`; the quality metrics are the
+``max_sources``, shipped -1, no cap; the quality metrics are the
 positive sources', with ``n_sources_negative`` and
 ``n_candidates_negative`` beside them; a source in a bright reference source's footprint
 carries :data:`rapidpipe.products.diffimage.SOURCE_FLAG_BRIGHT_FOOTPRINT`
 in ``flags``, informational, nothing dropped: :func:`flag_bright_footprint`),
 ``[difference] skip_loading_sources_records = true`` declares the set with no
 rows (its binding still opens; nothing is associated, and the quality metrics
-are still the computed set's), as `dev` can skip its sources loader;
-``xsources`` (`dev`'s, d2657f7d: every source
-of SFFT's positive and negative SExtractor catalogs that its XSources loader
-keeps, uncapped, with the extra columns `dev`'s science pipeline adds to
-those catalogs, both signs scored by RuBR-AT: :func:`xsources_set`,
+are still the computed set's);
+``xsources`` (every source
+of SFFT's positive and negative SExtractor catalogs that the edge cut and the
+xsources' prefilter keep, uncapped, with the extra columns measured on
+those sources, both signs scored by RuBR-AT: :func:`xsources_set`,
 :mod:`rapidpipe.science.difference.xsources`; a child of the source set,
 official with it; the database takes those that can trigger or be matched,
 :func:`~rapidpipe.science.difference.xsources.database_rows`, the file holds
 every one),
-``objects`` and ``memberships`` (the association, :func:`associate`: the
-plan's amendment of 2026-10-24 moved it here from the retired associate
-stage; the job reads its dataset's objects of every run in its sources'
+``objects`` and ``memberships`` (the association, :func:`associate`:
+the job reads its dataset's objects of every run in its sources'
 fields and their neighbours as they stand, records that read in the manifest's
 ``reads``, matches its sources in memory, each founding in its own field
-wherever on the image it falls (the field rule, runbook part 12 step 1),
+wherever on the image it falls (the field rule, rapid_docs
+decision-association-by-source-field),
 and publishes the objects it founded and its memberships, which the
 publisher reconciles under the touched fields' locks against those founded
 since the read when the job founded any, and loads with no lock and no
 reconcile when it founded none, :mod:`rapidpipe.foundation.catalog`), and
-``xobjects`` and ``xmemberships`` (:func:`xassociate`, `dev`'s
-crossMatchXSources: the same over the xsources, reconciled the same way
-under the manifest's ``xcatalog``), and
-``diffimmeta`` (one row, `dev`'s DiffImMeta columns with the quality gate's
-numbers beside them: :func:`diffimmeta_row`, rapid_docs decision-diffimmeta).
-The manifest records `dev`'s gain-matching and
+``xobjects`` and ``xmemberships`` (:func:`xassociate`: the same over the
+xsources, reconciled the same way under the manifest's ``xcatalog``), and
+``diffimmeta`` (one row, the gain match's and catalogs' numbers with the quality gate's
+beside them: :func:`diffimmeta_row`, rapid_docs decision-diffimmeta).
+The manifest records the gain-matching and
 catalog measurements under ``difference``, the reference PSF's
 measurement under ``difference.refpsf``, and ``metrics``, one flat dict of
 named numbers (``refpsf_sigma_px`` and ``sci_psf_sigma_px``, the two
@@ -260,20 +249,20 @@ for a reader's gallery. A metric the job cannot make is absent.
 Determinism: on identical inputs the stage writes identical pixels and
 rows (FITS ``DATE`` cards and the bkgest tables' time stamps aside) when
 ``[statistics] clip_correction_seed`` is non-negative, as the shipped
-settings have it. `dev`'s unseeded clipping-correction draw (negative)
+settings have it. An unseeded clipping-correction draw (negative)
 moves every clipped standard deviation by about 3e-4 and the source count
 by a few (foundation/determinism).
 
-Departures from `dev` (difference page): ZOGY's PSF-fit catalogs are kept under the prefix as
-diagnostics and naive's files are not (the trim above; all three still
+Choices to know (difference page): ZOGY's PSF-fit catalogs are kept under the prefix as
+diagnostics (all three differencers
 run, for the outcome bits and the diagnostics, unless ``run_zogy`` or
 ``naive_diffimage_flag`` is false); the naive subtraction's
 Photutils PSF-fit catalogs are not made (its image, uncertainty and
-SExtractor catalogs are, as `dev` makes them), so its two outcome bits
-are never set (decisions page, 28 to 72 min of a RimTimSim F213
-difference went to PSF-fit catalogs, PR 437); a missing SFFT positive
-PSF-fit catalog publishes an empty source set with its outcome bit set, where
-`dev`'s loader skips the job. The science-image and difference-image
+SExtractor catalogs are), so its two outcome bits
+are never set (decisions page; with all three differencers' PSF-fit
+catalogs a RimTimSim F213 difference took 28 to 72 min on one vCPU, most of
+it in them); a missing SFFT positive
+PSF-fit catalog publishes an empty source set. The science-image and difference-image
 SExtractor catalogs take ``MAG_ZEROPOINT`` from the reformatted science
 image's ``ZPTMAG`` at run time (:func:`with_catalog_zero_point`), where
 the settings tables leave it 0; the gain-match
@@ -361,9 +350,8 @@ GZIP_LEVEL = 1
 REFERENCE_CATALOG_COLUMNS = ["ALPHAWIN_J2000", "DELTAWIN_J2000", "FLUX_AUTO", "FLUX_APER_4",
                              "FLUXERR_APER_4"]
 
-#: `dev`'s pass 2 uses the field's inclusion cone only for a tile with this many neighbours.
 #: The fields' objects of the job's dataset as they stand: every published difference job's founded
-#: ones, of every run (objects-across-runs). The fields' sky cells, named as values, keep the read to
+#: ones, of every run. The fields' sky cells, named as values, keep the read to
 #: their pieces of the table (schema.sql, "The pieces of the divided tables").
 OBJECTS_SQL = ("SELECT o.job, o.aid, o.field, o.ra0, o.dec0 FROM objects o"
                " WHERE o.cell = ANY(%s::integer[]) AND o.field = ANY(%s::integer[]) AND o.dataset = %s")
@@ -399,7 +387,7 @@ DIFFIMAGES_SCHEMA = pa.schema([
     ("infobitssci", pa.int32()), ("infobitsref", pa.int32()), ("filename", pa.string()),
     ("checksum", pa.string()), ("status", pa.int16()),
 ])
-#: `dev`'s DiffImMeta columns and types (``rapidOpsTables.sql``), then the quality gate's numbers.
+#: The ``diffimmeta`` columns and types (schema.sql): the difference's own numbers, then the quality gate's.
 DIFFIMMETA_SCHEMA = pa.schema([
     ("pid", pa.int32()), ("nsexcatsources", pa.int32()), ("scalefacref", pa.float32()),
     ("dxrmsfin", pa.float32()), ("dyrmsfin", pa.float32()), ("dxmedianfin", pa.float32()),
@@ -468,21 +456,6 @@ def toolkit() -> Toolkit:
 
 def check_settings(settings: dict[str, Any]) -> None:
     """Validate the ``[difference]`` table; every problem is a ``ValueError``."""
-    if settings["fake_sources"]["inject_fake_sources_flag"]:
-        raise ValueError(
-            "[difference.fake_sources] inject_fake_sources_flag = true is not supported: "
-            "fake-source injection is not ported to the rebuild")
-    # Only SFFT's positive difference image is registered (dev ab097bce): a run body from
-    # before diff_flavor was retired may carry "sfft", never anything else.
-    flavor = settings.get("diff_flavor", "sfft")
-    if flavor != "sfft":
-        raise ValueError(
-            f"[difference] diff_flavor = {flavor!r}: retired; only SFFT's difference image is "
-            "registered")
-    if not settings["sfft"]["run_sfft"]:
-        raise ValueError(
-            "[difference.sfft] run_sfft = false: SFFT's difference image is the only one "
-            "registered, so the job would publish nothing; there is no fallback to ZOGY")
     _zero_point_override(settings)
     sources_prefilter(settings)
     skip = settings.get("skip_loading_sources_records", False)
@@ -531,8 +504,8 @@ def _seed(settings: dict[str, Any]) -> int | None:
 def _zero_point_override(settings: dict[str, Any]) -> float | None:
     """``[awaicgen] zprefimg``: empty (the default) means no override, so
     the reference zero point comes from the reference image's own MAGZP
-    header keyword; otherwise the number to use instead, unconditionally
-    (ruling of 2026-09-26)."""
+    header keyword; otherwise the number to use instead,
+    unconditionally."""
     value = settings["awaicgen"]["zprefimg"]
     if value == "":
         return None
@@ -547,8 +520,7 @@ def _resolve_zero_point(settings: dict[str, Any], reference_image: Path) -> tupl
     An explicit ``[awaicgen] zprefimg`` override always wins. Otherwise the
     reference image's ``MAGZP`` (the file as named, not the resampled copy,
     whose header is the science image's): the value the reference was
-    built on, which is what `dev`'s per-filter ``zprefimg_<filter>`` lookup
-    (a2825eba) must resolve to. Missing or not a finite number fails.
+    built on. Missing or not a finite number fails.
     """
     override = _zero_point_override(settings)
     if override is not None:
@@ -728,7 +700,7 @@ def _stage_input(source: Path, work_dir: Path, taken: set[str]) -> str:
 
 
 def _unzip_science_image(work_dir: Path, name: str) -> str:
-    """`dev` gunzips a ``.fits.gz`` delivery unless the ``.fits`` already exists."""
+    """Gunzip a ``.fits.gz`` science image unless the ``.fits`` already exists; the ``.fits`` name."""
     if not name.endswith(".fits.gz"):
         return name
     unzipped = name.replace(".fits.gz", ".fits")
@@ -756,7 +728,7 @@ class _Catalogs:
     rb: dict[str, Any] | None = None
     rb_negative: dict[str, Any] | None = None
     xsources: dict[str, Any] | None = None
-    files: list[str] = field(default_factory=list)   # dev's uploaded files of this differencer, kept
+    files: list[str] = field(default_factory=list)   # this differencer's files the trim keeps
 
 
 def with_catalog_zero_point(settings: dict[str, Any], science_image: Path) -> dict[str, Any]:
@@ -794,7 +766,7 @@ def _sextractor_catalogs(*, kit: Toolkit, work_dir: Path, settings: dict[str, An
                          override_weight_type_and_filter: bool,
                          overrides: dict[str, str] | None,
                          flag_image: str | None = None) -> dict[str, int | None]:
-    """`dev`'s SExtractor block, positive then negative; the source count per sign.
+    """The SExtractor catalogs, positive then negative; the source count per sign.
 
     ``flag_image``, the job's DQ flag image, is both signs' ``FLAG_IMAGE``
     (rapid_docs decision difference-dq-flags).
@@ -830,11 +802,11 @@ def _run_catalogs(*, differencer: str, kit: Toolkit, work_dir: Path, settings: d
                   override_weight_type_and_filter: bool, write_parquet: bool,
                   overrides: dict[str, str] | None, seed: int | None,
                   flag_image: str | None = None) -> _Catalogs:
-    """`dev`'s SExtractor then Photutils blocks, positive then negative; ``bits`` the SExtractor outcomes.
+    """The SExtractor then the Photutils catalogs, positive then negative; ``bits`` the SExtractor outcomes.
 
     ``positive``/``negative`` map ``detection``, ``input`` and ``catalog``
     to file names. ``psfcat_names`` holds the configured positive
-    Photutils names; the negative ones are derived as `dev` derives them.
+    Photutils names; the negative ones add ``_negative`` to the stem.
     """
     result = _Catalogs(sextractor=_sextractor_catalogs(
         kit=kit, work_dir=work_dir, settings=settings, positive=positive, negative=negative,
@@ -917,7 +889,7 @@ def run(job: JobContext) -> None:
     logger.info("science noise: gain %s e-/DN, readout noise %s e- (%s); err image %s",
                 sci_noise.gain, sci_noise.readout_noise, sci_noise.source, sci_noise.use_err)
 
-    # Image statistics for resizing (dev: HDU 1 of the delivered file).
+    # Image statistics for resizing (HDU 1 of the L2 file).
     with step("reformat"):
         stats_sci_img = statistics.fits_data_statistics_with_clipping(
             w(science_image_filename), 3.0, 1, saturation_level_sciimage, seed=seed)
@@ -925,8 +897,7 @@ def run(job: JobContext) -> None:
         # infobitssci bits 6 to 8: the same statistics, on its finite pixels, in DN/s as reformat scales them.
         science = science_image_numbers(stats_sci_img, fits.getheader(w(science_image_filename), 1)["EXPTIME"])
 
-        # Reformat and simple-model uncertainty (dev's OpenUniverse ZPTMAG fix is
-        # off by default and not ported).
+        # Reformat and simple-model uncertainty.
         reformatted_science_image_filename = science_image_filename.replace(".fits", "_reformatted.fits")
         reformatted_science_uncert_image_filename = science_image_filename.replace(
             ".fits", "_reformatted_unc.fits")
@@ -937,7 +908,7 @@ def run(job: JobContext) -> None:
             # The L2 err replaces the simple model wherever the science uncertainty is read.
             reformat.reformat_err_image_as_uncertainty_image(
                 w(science_image_filename), w(reformatted_science_uncert_image_filename))
-        # Rebuild-only: the L2 DQ as every difference-image SExtractor run's flag image, on the
+        # The L2 DQ as every difference-image SExtractor run's flag image, on the
         # padded grid; all zero without DQ (rapid_docs decision difference-dq-flags).
         dq_flag_image_filename = science_image_filename.replace(".fits", "_dqflags.fits")
         if not reformat.write_dq_flag_image(w(science_image_filename), w(dq_flag_image_filename)):
@@ -1086,8 +1057,8 @@ def run(job: JobContext) -> None:
         nan_indices_refimage = repair.replace_nans_with_value(
             w(output_resampled_gainmatched_reference_image), 0.0)
 
-        # Statistics for ZOGY (dev: the reformatted science image, and the
-        # resampled reference before gain matching).
+        # Statistics for ZOGY, of the reformatted science image and the
+        # resampled reference before gain matching.
         stats_sci_img = statistics.fits_data_statistics_with_clipping(
             w(reformatted_science_image_filename), 3.0, 0, saturation_level_sciimage, seed=seed)
         std_sci_img = stats_sci_img["clippedstd"]
@@ -1108,10 +1079,10 @@ def run(job: JobContext) -> None:
     # Every difference uncertainty's science term: the reformatted L2 err's source variance, when used.
     science_err = w(reformatted_science_uncert_image_filename) if sci_noise.use_err else None
 
-    # ZOGY. dev feeds it a fixed astrometric uncertainty (0.0 by default),
-    # not the measured RMS, which the manifest records.
+    # ZOGY is given a fixed astrometric uncertainty (0.0 as shipped), not the
+    # measured RMS, which the manifest records.
     zogy_astrometric_sigma = float(zogy_settings["astrometric_sigma"])
-    # [difference.zogy] run_zogy = false (dev's [ZOGY] run_zogy, f8cda2ee) skips all of it:
+    # [difference.zogy] run_zogy = false skips all of it:
     # no ZOGY image or catalog, so its two outcome bits are never set.
     run_zogy = bool(zogy_settings["run_zogy"])
     zogy_catalogs = _Catalogs()
@@ -1159,7 +1130,7 @@ def run(job: JobContext) -> None:
             w(filename_diffimage_masked), w(filename_diffimage_unc_masked), seed=seed,
             science_err_filename=science_err)
 
-        # ZOGY's catalogs detect on S_corr, as dev's do.
+        # ZOGY's catalogs detect on S_corr.
         psfcat_table = settings["psfcat_diffimage"]
         with step("zogy_catalogs"):
             zogy_catalogs = _run_catalogs(
@@ -1231,7 +1202,7 @@ def run(job: JobContext) -> None:
         if parquet is None:
             logger.warning("no SFFT PSF-fit catalog: the source set is empty")
         catalog = pq.read_table(w(parquet)) if parquet else _EMPTY_CATALOG
-        # dev loads the negative difference image's PSF-fit catalog too, isdiffpos false.
+        # The negative difference image's PSF-fit catalog is loaded too, isdiffpos false.
         negative_parquet = published_catalogs.parquet["negative"]
         if negative_parquet is None:
             logger.warning("no SFFT negative PSF-fit catalog: the set has no negative sources")
@@ -1311,7 +1282,7 @@ def run(job: JobContext) -> None:
                 negative_sources.num_rows, negative_candidates, infobits)
 
     diagnostics = [p for c in (sfft_catalogs, zogy_catalogs) for p in c.parquet.values() if p]
-    # The rest of what dev uploads: its intermediate products and every differencer's images and catalogs.
+    # The rest of what is kept: the intermediate products and every differencer's images and catalogs.
     dev_files = [science_image_filename, reformatted_science_image_filename,
                  reformatted_science_uncert_image_filename, sci_fits_file_with_pv,
                  output_resampled_reference_image, output_resampled_reference_uncert_image,
@@ -1382,7 +1353,7 @@ def run(job: JobContext) -> None:
                    n_sources_out_of_field=association["sources_out_of_field"])
     outputs += [("objects", "objects.parquet"), ("memberships", "memberships.parquet")]
     xcatalog = {}
-    if sfft_catalogs.xsources is not None:     # the xsources' cross-match, dev's crossMatchXSources
+    if sfft_catalogs.xsources is not None:     # the xsources' cross-match
         with step("associate"):
             xreads, xcatalog["xcatalog"], xassociation = xassociate(job, xsources_rows)
         reads = reads + xreads
@@ -1530,12 +1501,11 @@ def diffimmeta_row(*, pid: int, key: dict, field: int, nsexcatsources: int, scal
                    gain_match: tuple[float, float, float, float], prefiltered: int | None,
                    metrics: dict[str, float],
                    refpsf_measurement: dict[str, Any] | None = None) -> dict[str, list]:
-    """The difference's one ``diffimmeta`` row: `dev`'s DiffImMeta columns and the quality gate's numbers.
+    """The difference's one ``diffimmeta`` row: its own numbers and the quality gate's.
 
-    `dev`'s columns are filled as ``registerCompletedJobsInDB.py`` fills them, except
-    ``nsexcatsources``, both signs' SExtractor rows where `dev` counts the positive
-    catalog's, and ``dxrmsfin`` and ``dyrmsfin``, the gain match's measured RMS where
-    `dev`'s code since 3ed9514b registers 0.0 (rapid_docs decision-diffimmeta).
+    ``nsexcatsources`` counts both signs' SExtractor rows, and ``dxrmsfin`` and
+    ``dyrmsfin`` are the gain match's measured RMS, not the uncertainty ZOGY is given
+    (rapid_docs decision-diffimmeta).
 
     Parameters
     ----------
@@ -1545,7 +1515,7 @@ def diffimmeta_row(*, pid: int, key: dict, field: int, nsexcatsources: int, scal
         The difference's ``fid`` and ``sca`` (with its ``dataset`` and ``expid``).
     field : int
         The difference image's Roman tessellation field, whose centre gives ``hp6``
-        and ``hp9`` as `dev`'s sky tile's ``ra0`` and ``dec0`` do; ``healpix_indexes``
+        and ``hp9``; ``healpix_indexes``
         takes its RA modulo 360.
     nsexcatsources : int
         Rows of SFFT's positive and negative SExtractor catalogs together, before the
@@ -1667,8 +1637,8 @@ def added_variance(numbers: dict[str, Any], sci_star_sigma_px: float | None) -> 
 def associate(job: JobContext, sources: pa.Table, image_field: int) -> tuple[list, dict, dict]:
     """Match the epoch's sources against their fields' objects of the dataset as they stand; write the rows.
 
-    The plan's amendment of 2026-10-24 with the field rule (runbook part 12
-    step 1): the sources ``[associate]`` accepts (``flags`` equal to
+    By the field rule (rapid_docs decision-association-by-source-field),
+    the sources ``[associate]`` accepts (``flags`` equal to
     ``source_flags`` once the informational bits are cleared, ``fluxfit /
     fluxerr >= min_snr``), wherever on the image they fall, are grouped by
     their own field; one short read of the dataset's objects, of every run,
@@ -1685,8 +1655,7 @@ def associate(job: JobContext, sources: pa.Table, image_field: int) -> tuple[lis
     founded an object, and neither locks nor reads when it founded none:
     ``fields``, every field that gains an object or a membership and each
     one's neighbours) and the counts, with ``sources_out_of_field``, the accepted
-    sources outside ``image_field``, the image's own (the geometry `dev`'s
-    rule left unfounded).
+    sources outside ``image_field``, the image's own.
     """
     settings = job.settings["associate"]
     radius = float(settings["match_radius"])
@@ -1723,8 +1692,7 @@ def associate(job: JobContext, sources: pa.Table, image_field: int) -> tuple[lis
 def xassociate(job: JobContext, xsources: pa.Table) -> tuple[list, dict, dict]:
     """Cross-match the epoch's xsources against their fields' xobjects of the dataset; write the rows.
 
-    :func:`associate` for the xsources, as `dev`'s crossMatchXSources is
-    crossMatchSources for them (:mod:`rapidpipe.science.crossmatch.xsources`):
+    :func:`associate` for the xsources (:mod:`rapidpipe.science.crossmatch.xsources`):
     the xsources whose SExtractor ``flags`` equal ``[associate]
     xsource_flags``, both signs, are matched within ``match_radius`` against
     the dataset's xobjects of every run in their fields and those fields' neighbours
@@ -2147,7 +2115,7 @@ def _restore_nans(path: Path, nan_indices_sciimage, nan_indices_refimage) -> Non
 
 
 # ----------------------------------------------------------------------
-# SFFT and naive, as dev runs them
+# SFFT and naive
 # ----------------------------------------------------------------------
 
 
@@ -2157,10 +2125,10 @@ def _run_sfft(*, kit, work_dir, settings, seed, science_image_filename,
               reference_psf, reformatted_science_image, gain_times_exptime,
               thresh, science_err=None, rb=None, with_xsources=False,
               fit_psf: str | None = None, flag_image: str | None = None) -> tuple[dict[str, str], _Catalogs]:
-    """Run SFFT as `dev` does, then mask its difference and make both signs' catalogs.
+    """Run SFFT, then mask its difference and make both signs' catalogs.
 
-    A nonzero exit raises :class:`~rapidpipe.science.difference.tools.ToolFailed`
-    (`dev` logs it and goes on with ZOGY; here SFFT is the published differencer).
+    A nonzero exit raises :class:`~rapidpipe.science.difference.tools.ToolFailed`: SFFT is
+    the published differencer.
 
     Parameters
     ----------
@@ -2200,19 +2168,18 @@ def _run_sfft(*, kit, work_dir, settings, seed, science_image_filename,
         (:func:`~rapidpipe.science.difference.uncertainty.compute_diffimage_uncertainty`);
         None for the simple model's.
     rb : tuple or None
-        ``(classifier, filter)``: `dev`'s real/bogus columns are added to both
+        ``(classifier, filter)``: the real/bogus columns are added to both
         PSF-fit catalogs (:func:`_score_rb`) from the background-subtracted
         science image, the gain-matched reference and the image each catalog
-        was fitted on, the negated difference for the negative one, as
-        `dev`'s ``compute_extra_cols_photutils``; an empty catalog is not
+        was fitted on, the negated difference for the negative one; an empty catalog is not
         scored. ``None`` scores nothing.
     with_xsources : bool
-        Add `dev`'s extra columns to both SExtractor catalogs, scored as `dev`
-        scores them (:func:`_xsources_columns`).
+        Add the extra columns to both SExtractor catalogs, and their
+        real/bogus scores (:func:`_xsources_columns`).
     fit_psf : str or None
         The staged oversampled stamp the PSF-fit catalogs and the xsources fit
         with under ``[psf] fit_model = "oversampled"``; None fits SFFT's
-        difference PSF, as `dev`.
+        difference PSF.
 
     Returns
     -------
@@ -2236,7 +2203,7 @@ def _run_sfft(*, kit, work_dir, settings, seed, science_image_filename,
         science_image_filename, crossconv_flag,
         s["sfft_bsmask_value"], s["sfft_bsmask_radius"],
         bool(s["sfft_use_gainmatch_catalogs"]), bool(s["sfft_use_segmentation"]),
-        # A run's body from before the kernel-fit masking keys lacks them: off, as empty is.
+        # An older run's body lacks the kernel-fit masking keys: off, as empty is.
         s.get("sfft_zero_margin", ""), s.get("sfft_bsmask_isoarea", ""), s.get("sfft_bsmask_isofactor", ""))
     # Checked like every tool: SFFT is the published differencer, so no fallback to ZOGY.
     with step("sfft_solve"):
@@ -2247,7 +2214,7 @@ def _run_sfft(*, kit, work_dir, settings, seed, science_image_filename,
 
     diffimage = names["diffimage"]
     cconvdiff = names["cconvdiff"]
-    # dev 8107a083: mask SFFT's images with the resampled coverage map and
+    # Mask SFFT's images with the resampled coverage map and
     # restore the zeroed NaNs, as for ZOGY and naive. SFFT writes the final
     # "_masked" names, so each is renamed "_unmasked" and masked back.
     with step("sfft_mask"):
@@ -2270,8 +2237,8 @@ def _run_sfft(*, kit, work_dir, settings, seed, science_image_filename,
             w(resampled_cov_map), thresh, w(diffimage), w(diffimage_unc), seed=seed,
             science_err_filename=science_err)
 
-    # dev detects on the cross-convolved image when crossconv_flag is set,
-    # and names the negative catalog after its detection image (8f8ea43f).
+    # Detection is on the cross-convolved image when crossconv_flag is set,
+    # and the negative catalog is named after its detection image.
     detection, detection_negative = (
         (cconvdiff, cconvdiff_negative) if crossconv_flag else (diffimage, diffimage_negative))
     psfcat_table = settings["psfcat_diffimage"]
@@ -2291,10 +2258,10 @@ def _run_sfft(*, kit, work_dir, settings, seed, science_image_filename,
             overrides=sextractor.detection_overrides(
                 settings["sextractor_diffimage_sfft"], crossconv_flag, settings["paths"]["cfg_path"]),
             seed=seed, flag_image=flag_image)
-    # dev's SFFT upload: the solution and the negative images; the difference, its uncertainty and PSF are kept anyway.
+    # SFFT's files to keep: the solution and the negative images; the difference, its uncertainty and PSF are kept anyway.
     catalogs.files += [names["soln"], diffimage_negative] + (
         [cconvdiff, cconvdiff_negative] if crossconv_flag else [])
-    # dev e4a49c97 and c32e28f6: sumrat, nneg and nbad on every SFFT PSF-fit source, before the
+    # sumrat, nneg and nbad on every SFFT PSF-fit source, before the
     # cap, each catalog with the image its sources are positive in.
     start = time.perf_counter()
     with step("pixel_columns"):
@@ -2326,7 +2293,7 @@ def _run_sfft(*, kit, work_dir, settings, seed, science_image_filename,
 def _xsources_columns(kit, work_dir: Path, settings: dict[str, Any], rb, signs: dict[str, tuple[str, str]],
                       *, uncertainty_image: str, psf_image: str, science: str,
                       reference: str) -> dict[str, Any] | None:
-    """`dev`'s ``compute_extra_cols_sxtractor`` on both SFFT SExtractor catalogs, and their scores.
+    """The extra columns of both SFFT SExtractor catalogs, and their real/bogus scores.
 
     Parameters
     ----------
@@ -2390,7 +2357,7 @@ def _xsources_columns(kit, work_dir: Path, settings: dict[str, Any], rb, signs: 
         out["extra"][sign] = extra
         out["naxis"] = (data.shape[1], data.shape[0])
         if sign in read:
-            # Every source, before the prefilter, as dev's catalog holds them; the Parquet copy beside it.
+            # Every source, before the prefilter; the Parquet copy beside it.
             xsources.append_catalog_columns(work_dir / catalog_name, extra)
             parquet = catalog_name.replace(".txt", ".parquet")
             pq.write_table(xsources.catalog_parquet(catalog, extra), work_dir / parquet)
@@ -2401,7 +2368,7 @@ def _xsources_columns(kit, work_dir: Path, settings: dict[str, Any], rb, signs: 
 
 def xsources_set(found: dict[str, Any], settings: dict[str, Any], key: dict, pid: int,
                  mjdobs: float) -> tuple[pa.Table, dict[str, Any]]:
-    """`dev`'s XSources loader on the job's two catalogs: the set's ``xsources`` rows and counts.
+    """The job's two SExtractor catalogs, cut and mapped: the set's ``xsources`` rows and counts.
 
     Parameters
     ----------
@@ -2494,11 +2461,11 @@ def _run_naive(*, kit, work_dir, settings, seed, filename_bkg_subbed_science_ima
                gainmatched_reference, resampled_cov_map, nan_indices,
                reformatted_science_image, gain_times_exptime, thresh,
                science_err=None, flag_image: str | None = None) -> tuple[list[str], int]:
-    """`dev`'s naive block but its Photutils PSF-fit catalogs, which are not made.
+    """The naive subtraction, masked, and its SExtractor catalogs; no Photutils PSF-fit catalog is made.
 
     ``reformatted_science_image`` (the PSF-fit catalogs' sky coordinates) is
     taken with the other differencers' common arguments and not read.
-    Returns the files `dev` uploads from the block, which the job keeps, and
+    Returns its files, which the job keeps, and
     the catalog-outcome bits of the signs with no SExtractor catalog.
     """
     def w(name: str) -> Path:

@@ -1,24 +1,16 @@
-# ported-from: pipeline/zogyNoiseSubs.py, pipeline/awsBatchSubmitJobs_runSingleSciencePipeline.py @ d6aac515
 """ZOGY: its background-noise arguments and its command line.
 
-`dev`: ``pipeline/zogyNoiseSubs.py`` (``background_sigma_from_uncertainty_map``,
-``zogy_background_sigmas``) and the ZOGY block inline in
-``awsBatchSubmitJobs_runSingleSciencePipeline.py``. ZOGY itself is
-``modules/zogy/v21Aug2018/py_zogy.py``, run by subprocess as `dev` runs
-it:
+ZOGY itself is ``modules/zogy/v21Aug2018/py_zogy.py``, run by subprocess:
 
     python py_zogy.py <NewImage> <RefImage> <NewPSF> <RefPSF>
         <NewSigmaImage> <RefSigmaImage> <NewSigmaMode> <RefSigmaMode>
         <AstUncertX> <AstUncertY> <DiffImage> <DiffPSF> <ScorrImage>
 
-The astrometric-uncertainty arguments are the stage's
-``[zogy] astrometric_sigma`` setting, default 0.0: `dev` overrides the
-measured RMS with 0.0 before calling ZOGY ("2025-08-15 Jacob's
-recommendation"). That override is unrelated to what gets registered:
-``dxrmsfin``/``dyrmsfin`` record the MEASURED astrometric residual RMS
-from gain-matching (`rapidpipe.stages.difference`, matching production;
-difference page), and the ZOGY-fed override is recorded
-separately, in the execution record's ``zogy_astrometric_sigma`` note.
+The astrometric-uncertainty arguments are the stage's ``[zogy]
+astrometric_sigma`` setting, 0.0 as shipped, whatever RMS gain matching
+measured. ``dxrmsfin`` and ``dyrmsfin`` record the measured astrometric
+residual RMS (``rapidpipe.stages.difference``); the value ZOGY is given
+is the manifest's ``zogy_astrometric_sigma``.
 """
 
 from __future__ import annotations
@@ -28,9 +20,9 @@ from astropy.io import fits
 
 
 def background_sigma_from_uncertainty_map(filename, percentile=10.0, border=500, hdu_index=0) -> float:
-    """`dev` ``background_sigma_from_uncertainty_map``.
+    """A background sigma from an uncertainty map.
 
-    A low percentile of the finite, positive interior of an uncertainty
+    It is a low percentile of the finite, positive interior of an uncertainty
     map, the border capped at an eighth of each axis.
     """
     data = fits.getdata(filename, ext=hdu_index).astype(np.float64)
@@ -57,7 +49,7 @@ def zogy_background_sigmas(use_uncertainty_maps,
                            scalefacref,
                            percentile=10.0,
                            border=500):
-    """`dev` ``zogy_background_sigmas``: the (SN, SR) pair for py_zogy.
+    """The (SN, SR) pair for py_zogy.
 
     Off: the clipped standard deviation of the science image, and that of
     the un-gain-matched reference scaled by ``scalefacref``. On: a low
@@ -86,7 +78,7 @@ def build_zogy_command(python_cmd: str,
                        diff_image: str,
                        diff_psf: str,
                        scorr_image: str) -> list[str]:
-    """`dev`'s ZOGY argument list; numbers are passed through ``str()`` as in `dev`."""
+    """The ZOGY argument list; numbers are passed through ``str()``."""
     return [python_cmd,
             zogy_code,
             new_image,

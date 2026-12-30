@@ -13,7 +13,7 @@ table are ``completeness.py``'s (``match``, ``join``, ``bins``, ``history``).
 
 The injected set of an epoch is its index's transient rows with realised
 counts above zero inside the frame; its AB magnitude is ``mag`` + 2.5
-log10(37570 x EXPTIME) (runbook part 11 step 2). Its position is the
+log10(37570 x EXPTIME), 37570 cm^2 the simulation's collecting area. Its position is the
 published L2 WCS at ``(x - 1, y - 1)``, which puts the index's objects on
 the image to 0.0016 px; a detection is the nearest official source of the
 epoch within ``--radius-px`` pixels (0.11 arcsec each). The reference was

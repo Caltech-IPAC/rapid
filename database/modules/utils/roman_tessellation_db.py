@@ -1,13 +1,9 @@
 """Sky-tessellation access.
 
-The surviving path is `RomanTessellationClosedForm` below: certification
-proved the tessellation regular, so `rtid(ra, dec)` is arithmetic and the
-1.4 GiB baked SQLite file is no longer consulted at runtime.
-`RomanTessellationNSIDE512`, dev's SQLite class, is not carried in this
-tree (dev keeps it for its launcher scripts).
-
-See rapid_systems `tools/tessellation/` for the canonical builder, the
-certification battery, and the versioned PostgreSQL installation.
+`RomanTessellationClosedForm` answers every question about the Roman
+tessellation by arithmetic on its ring structure
+(`database.modules.utils.roman_tessellation`): the tessellation is
+regular, so `rtid(ra, dec)` needs no table, file or database.
 """
 
 import math
@@ -20,52 +16,34 @@ class RomanTessellationClosedForm:
 
     """Closed-form sky-tessellation access — no database, no I/O.
 
-    Drop-in for the query surface of `RomanTessellationNSIDE512` that the
-    payload scripts use, computing every answer arithmetically from the
-    ring structure instead of querying the baked SQLite file.
-
-    Certification (rapid_systems
-    `tools/tessellation/certification-2026-08-06.txt`) covers the two
-    halves of this class to two different depths, and the difference
-    matters to anyone relying on it:
+    How far the answers are checked differs between the class's two
+    halves, and the difference matters to anyone relying on it. Both
+    checks were made on 2026-08-06 against the reference SQLite table
+    (see `roman_tessellation`):
 
     * **Tile identity is exhaustive.** Every one of the 6,291,458
-      generated rows was compared against the baked SQLite file column
-      for column, and each tile's own centre resolves to its own rtid.
-    * **Neighbour expansion is sampled, not exhaustive.** The battery
-      draws 3,004 tiles (`certify.py:check_adjacency`) and checks
-      *invariants* on them — that neighbour relations are symmetric,
-      that no tile is its own neighbour, and that every neighbour's
-      declination span touches the tile's own. It does not compare
-      neighbour sets against the SQLite class's answers, tile-for-tile
-      or otherwise. An earlier version of this docstring claimed it did.
+      generated rows was compared with the reference column for column,
+      and each tile's own centre resolves to its own rtid.
+    * **Neighbour expansion is sampled, not exhaustive.** 3,004 tiles
+      were checked for *invariants*: that neighbour relations are
+      symmetric, that no tile is its own neighbour, and that every
+      neighbour's declination span touches the tile's own. Neighbour
+      sets were not compared with another implementation's answers.
 
-    So: identity is proved, adjacency is evidenced. See "Open: what the
-    certification does not prove" in the certification note for the
-    mathematical-completeness question that sampling cannot close.
+    So: identity is proved, adjacency is evidenced.
 
-    Why this matters on the hot path: `loadPSFCatIntoDBSourcesTable`
-    resolved one R-tree query per detected source, thousands per SCA.
-    That is now a single vectorized numpy call over the whole catalog
-    (`get_rtid_array`), and the image stops carrying 1.4 GiB of data it
-    only ever read through this interface.
+    `get_rtid_array` resolves a whole catalog's sources in one vectorized
+    numpy call.
 
-    A correctness note the SQLite path could not offer: SQLite's R-tree
-    stores float32 and rounds bounding boxes OUTWARD, so adjacent tiles
-    overlap by one ULP and a source landing in that band was assigned by
-    R-tree traversal order rather than by geometry. The closed form is
-    defined against the canonical tile edge and is deterministic
-    everywhere.
+    A source on a tile's edge belongs to one tile, by geometry: the
+    closed form is defined against the canonical, half-open tile bounds.
+    (An R-tree over the same tiles rounds its boxes outward, so adjacent
+    boxes overlap by one ULP and such a source goes to whichever is met
+    first.)
 
-    Version pinning: the active tessellation version is release content
-    (`cdf/science/pipeline.toml` `[tessellation]`), read through
-    `pipeline.runtime.science_config`. `check_version()` asserts the
-    constants this class computes from match what the release pinned, so
-    a release that means a different tessellation cannot silently run
-    against this one.
-
-    Exit codes match the SQLite class where they can still occur; most
-    cannot, because there is nothing to open or fail.
+    `check_version()` compares the constants this class computes from
+    with the values a caller pins, so a caller that means a different
+    tessellation cannot silently run against this one.
     """
 
     def __init__(self, debug=0):
@@ -83,18 +61,17 @@ class RomanTessellationClosedForm:
             setattr(self, "dec%d" % n, None)
 
     def close(self):
-        """No-op: there is no connection to close. Present so callers that
-        switched from the SQLite class need no other change."""
+        """No-op: there is no connection to close. Present so a caller can
+        treat this as it would an access class that holds one."""
         return
 
     def check_version(self, version=None, digest=None, nside=None, nrows=None):
-        """Verify this code matches the tessellation the release pinned.
+        """Verify this code computes the tessellation the caller pins.
 
-        Called with the `[tessellation]` values from the release content.
         Mismatch sets exit_code 70 and returns False rather than raising,
         so the caller decides how loudly to fail — but it must not be
         ignored: it means the products would be tiled differently from
-        what the release says.
+        what the caller expects.
         """
         if nside is not None and nside != tess.NSIDE:
             print("*** Error: release pins tessellation nside=%s, this code is %s"
@@ -130,8 +107,7 @@ class RomanTessellationClosedForm:
     def get_corner_sky_positions(self, rtid):
         """Set the tile's bounds and its four corner positions.
 
-        Same attribute contract as the SQLite class: `ramin`/`ramax`/
-        `decmin`/`decmax`, then the corners `(ra1,dec1)`..`(ra4,dec4)`
+        Sets `ramin`/`ramax`/`decmin`/`decmax`, then the corners `(ra1,dec1)`..`(ra4,dec4)`
         going round the box from the low corner.
         """
         (self.ramin, self.ramax,
@@ -144,20 +120,18 @@ class RomanTessellationClosedForm:
     def get_all_neighboring_rtids(self, rtid):
         """rtids of every tile sharing an edge or corner with `rtid`.
 
-        Verified tile-for-tile against the SQLite class, poles included:
-        an interior tile away from a ring-count change returns 8, a tile
-        at one returns 6, and a pole tile returns its whole adjacent ring
-        — exactly as before.
+        A tile of the equatorial belt, where every ring has the same
+        number of tiles, has 8; a tile of a polar cap has 6; a tile of the
+        belt's edge rings has 7, or 6 at a cap facet's corner; and a pole
+        tile has its whole adjacent ring.
         """
         return tess.neighbors_of(int(rtid))
 
     def get_sky_tiles_in_dec_bin(self, decmin, decmax):
         """Every tile in the declination bin bounded by decmin/decmax.
 
-        Returns `(rtid, ramin, ramax, decmin, decmax)` ordered by ramin,
-        matching the SQLite class. The bin is identified from its centre
-        rather than by the tolerance-window query the SQLite version
-        needed, because here the bin structure is known exactly.
+        Returns `(rtid, ramin, ramax, decmin, decmax)` ordered by ramin.
+        The bin is identified from its centre.
         """
         i = tess.ring_of((decmin + decmax) / 2.0)
         if i < 1 or i > tess.NRINGS:
@@ -175,15 +149,10 @@ class RomanTessellationClosedForm:
                               ra3, dec3, ra4, dec4):
         """Every tile overlapping the box spanned by centre and corners.
 
-        Assumes the image is axis-aligned, as the SQLite version did, so
-        the bounding box of the five points is the footprint. Handles the
-        RA=0/360 straddle the same way.
-
-        The SQLite version needed a special case appending the south-pole
-        tile by hand, because it believed that tile's box was degenerate
-        (`ramin = ramax = 0`). It is not — the carried copy holds
-        `ramin = 0, ramax = 360` — so no special case is needed here; the
-        pole tiles fall out of the ordinary overlap test.
+        Assumes the image is axis-aligned, so the bounding box of the five
+        points is the footprint. A box whose points span more than 180
+        degrees of RA is taken to straddle RA=0/360. The pole tiles' boxes
+        are the full RA circle, so they need no special case.
         """
         self.exit_code = 0
         ras = [ra0, ra1, ra2, ra3, ra4]
@@ -212,8 +181,8 @@ class RomanTessellationClosedForm:
             n = tess.nrabins(i)
             # Only the RA bins that can overlap, computed from the query
             # span rather than by scanning the ring. A ring holds up to
-            # 4,096 tiles and an SCA footprint touches a handful of them,
-            # so scanning was ~35 ms per call for a 6-tile answer.
+            # 4,096 tiles and an SCA footprint touches a handful of them;
+            # scanning takes ~35 ms per call for a 6-tile answer.
             if wrap:
                 bins = range(n)
             else:

@@ -1,8 +1,6 @@
 """The products duty: every arrival marked process taken to finished products at the current
 version of the processing, with nobody asking, and the time it took recorded.
 
-(keep-current-admit task 1, 2026-12-21: the first command the VPO takes over, plan default 6.)
-
 The duty
 --------
 ``products``, group ``plan``, due every 300 s: ``rapidpipe vpo run products``, the command a person runs and
@@ -12,7 +10,7 @@ difference with the pipeline's own planner, :func:`rapidpipe.foundation.loop.run
 planner. It writes the table ``admissions`` and, through the planner, the run's jobs. It calls no
 other duty.
 
-One database (keep-current-trim, 2026-12-24): the arrivals record, the version's run, its label
+One database: the arrivals record, the version's run, its label
 (``processing_versions``) and ``admissions`` are in the pipeline database, the one
 :func:`rapidpipe.db.connection.connect` reaches (``RAPID_PARAMETER_PATH``'s where the duties run),
 and each job works in it as any job a process launches does (``launch.job_environment``).
@@ -38,7 +36,7 @@ dataset is set up by hand, so a fresh start of the stores is a pass that makes t
 
 The calibration inputs
 ----------------------
-(keep-current-calibration, 2026-12-24.) A label names every calibration input its jobs and its
+A label names every calibration input its jobs and its
 dataset's imports read, and they read those, never the newest or the installed: the pixel-area
 index, the PSF set, the reference PSF set and the copies of Gaia, NED and LVS
 (:mod:`rapidpipe.science.inputs`). The names are in its run's settings (``[calibration]``, frozen with
@@ -57,20 +55,20 @@ readable copy, with ``crds_context``, the context the named index was written fr
   that meets one fails its job (``ChangedInput: ...``), and the pass goes on saying so under ``setup``,
   admitting nothing more at the label, until the contents are put back or another label is made.
   An intake whose named index is gone or changed fails, its image with it.
-- A label made before this names none. Its own older image reads what it always did; an import it
-  still needs is not made (``setup`` says so), and its cure is a candidate with a newer image, which
+- A label may name none, its image reading none by name. An import it
+  needs is not made (``setup`` says so), and its cure is a candidate with a newer image, which
   is given its inputs as a first label is.
 
 Not named: the solar-system copy (``ss``), the day's positions, written daily and meant to roll, and
 the CRDS context, which no job reads: a job takes each CRDS file by the name its L2 file or the index
 gives, and a name in CRDS is one content.
 
-An image built before this ignores the names. A candidate given one (``--image DIGEST``, to go back)
+An older image may ignore the names. A candidate given such a one (``--image DIGEST``, to go back)
 reads the newest index whatever it names; each intake's manifest records the index it read.
 
 The store and the root
 ----------------------
-(rehearsal-build, 2026-12-24.) A label's products are under one prefix of their own,
+A label's products are under one prefix of their own,
 ``s3://<the bucket of its store>/<label>/``, each job's under ``<run>/<stage>/<job>/<attempt>/`` there.
 The store is one of the four working ones (:data:`STORES`), chosen when the label is made and recorded in
 ``processing_versions.store``: the first label's by ``[first_label]``, a candidate's by ``vpo candidate
@@ -79,13 +77,13 @@ The store is one of the four working ones (:data:`STORES`), chosen when the labe
 ``kept`` store is for a label meant to become current: nothing expires there and only an
 administrator deletes. An ``expiring`` one, for a trial, loses each object at the age the
 environment gives it. A bucket's name is the environment's parameter ``pipeline/s3/<store>-bucket``, read by the
-launcher, which gives each job its root; no job reads it. A label made before this has no store,
-and no job is made for it: its cure is a new candidate.
+launcher, which gives each job its root; no job reads it. For a label with no store recorded
+no job is made: its cure is a new candidate.
 
-(label-stores, 2026-12-30.) A label in a ``kept`` store has a second root, the same directory of that
+A label in a ``kept`` store has a second root, the same directory of that
 store's expiring twin (:data:`TWINS`), where a job puts what :mod:`rapidpipe.products.stores` does not
-keep. It follows from the store, so no column holds it. A label whose image was built before that date
-keeps everything, for its jobs do not read the second root. A label in an ``expiring`` store has one
+keep. It follows from the store, so no column holds it. A label whose image does not read the second
+root (``RAPIDPIPE_EXPIRING_ROOT``) keeps everything. A label in an ``expiring`` store has one
 root, and everything it writes expires.
 
 One pass
@@ -112,7 +110,7 @@ One pass
    of its field's reference (one failed for any cause but coverage, which no later frame cures). A
    row is written only when its state, reason or end changed.
 
-The pipeline's rule for a reference (``rapidpipe.foundation.loop``, read 2026-12-21): with no
+The pipeline's rule for a reference (``rapidpipe.foundation.loop``): with no
 ``[reference.selection] before_mjd``, as here, a reference is planned for a (field, filter) that
 a selected official L2 row has, once no intake of the run is pending, from every selected row
 under it (``coverage`` selection, the recipe's), and every row, those it was built from included,
@@ -125,7 +123,7 @@ planned again once the rule gives it a frame the refused job did not have, and n
 
 A failed job
 ------------
-(keep-current-retry, 2026-12-22.) A job that failed for a passing cause is submitted once more, by the
+A job that failed for a passing cause is submitted once more, by the
 pass or by a person's ``rapidpipe vpo retry RUN`` (:func:`retry`), whichever comes first: the same row on
 the label's own job definition, its output a new attempt's. A passing cause (:data:`PASSING`) is one that
 has been seen to pass: a read from S3 that broke off, or a container that died without recording why.
@@ -137,7 +135,7 @@ asked); Batch has ended its last submission; and there is room under the lane's 
 first. A person who names a job goes past the cause and the count, and past nothing else. A pass
 reports ``retried``, each with its ``cause`` and earlier ``tries``.
 
-(keep-current-fixes, 2026-12-23.) Three things hold across a retry:
+Three things hold across a retry:
 
 - an intake the pass is still to submit again counts as pending when the pass plans
   (:meth:`Pipeline.owed`, ``loop.run_pass``'s ``owed``): no reference is planned without its frame,
@@ -150,14 +148,14 @@ reports ``retried``, each with its ``cause`` and earlier ``tries``.
 - a resubmission Batch refuses (:class:`Refused`) does not fail the duty's pass: the pass names it
   under ``refused`` and goes on, the job's other try spent and its image failed under Batch's
   words, a person's ``vpo retry RUN --job N`` still open. To a person's command it is an error.
-  After the first refusal the pass resubmits nothing more, in that lane or a later one
-  (keep-current-trim, 2026-12-24): the other jobs owed a try keep it and stay in the backlog for
+  After the first refusal the pass resubmits nothing more, in that lane or a later
+  one: the other jobs owed a try keep it and stay in the backlog for
   the next pass, so one spell of refusals costs one job its try. The pass's other work, admission,
   new submissions and the record, goes on in every lane.
 
 A pass that was cut off
 -----------------------
-(keep-current-stuck-states, 2026-12-22.) One pass runs at a time (:func:`only_pass`, a lock in the
+One pass runs at a time (:func:`only_pass`, a lock in the
 pipeline's database held for the pass); a second does nothing and says so under ``nothing_done``. So a job
 still ``launched`` with no Batch job id when a pass begins is one a dead pass left, and each lane
 first settles its run's (:meth:`Pipeline.recover`, reported under ``recovered``):
@@ -174,7 +172,7 @@ first settles its run's (:meth:`Pipeline.recover`, reported under ``recovered``)
 
 The candidate
 -------------
-(keep-current-load-finish, 2026-12-21; keep-current-route, 2026-12-22.) The candidate is the
+The candidate is the
 ``processing_versions`` row with ``current_since`` and ``retired_at`` both null. A new version of
 the processing goes one route, each step one command a person runs, with ``--why`` and ``--dry``,
 refused while a pass runs (:func:`only_pass`); who, when and why are added to the label's ``why``.
@@ -221,7 +219,7 @@ its work as the current label's (``states``, ``hours``, ``backlog``, ``oldest_ho
 
 The topic
 ---------
-(keep-current-send-once, 2026-12-24.) An image's alerts go to a given Kafka topic once, whichever
+An image's alerts go to a given Kafka topic once, whichever
 version makes them, and each label names its topic or none: ``processing_versions.topic``, which
 the one send boundary reads for every packet set of the label's run
 (:func:`rapidpipe.foundation.publish_kafka.route`), in place of the run's ``[kafka]`` topic. The
@@ -245,8 +243,8 @@ boundary keeps the once, by its record ``alert_sends``.
   not completed, and past the send's settle window), those ``never_claimed`` (where a topic is
   named) and those that ``cannot_send`` (a cut-off claim whose own set is no longer official,
   which blocks the image until a person deletes the row named), with the first
-  five such rows and their reasons (keep-current-trim, 2026-12-24;
-  :func:`rapidpipe.foundation.publish_kafka.unsent`). A label that sends nothing therefore shows
+  five such rows and their reasons
+  (:func:`rapidpipe.foundation.publish_kafka.unsent`). A label that sends nothing therefore shows
   ``topic=none`` and its whole count. A database without the record's table makes ``unsent`` say
   so; the pass goes on.
 
@@ -261,15 +259,15 @@ rule holds is that rule's to change. An approval is for the candidate, never the
 **One delivery a file set and run.** An approval of another delivery than the one already approved
 or admitted at the label is refused, whole.
 
-**The chosen delivery.** (keep-current-fixes, 2026-12-23.) A label has one chosen delivery of a file
+**The chosen delivery.** A label has one chosen delivery of a file
 set (:func:`one_delivery`): the one a person approved for it; else the one chosen for the label that
 was current when it was made; else the first. The choice is the label's name in the delivery's
 ``approved_for``, and it is carried there: when the marker moves, the new label's name is written on
 each held later delivery approved for the old one whose file set has none approved for the new
 (:meth:`Record.carry`, before the move, finished or not), so a later delivery once chosen stays
 chosen through every version after, and a retired candidate's choice, never the current label's, is
-carried nowhere. Only a later delivery is carried (:data:`HELD_LATER`; keep-current-trim,
-2026-12-24): its approval is a person's decision to process it, which a hold rule written
+carried nowhere. Only a later delivery is carried
+(:data:`HELD_LATER`): its approval is a person's decision to process it, which a hold rule written
 afterwards does not undo. A first delivery needed no approval, so one approved while marked
 ``process`` and held since keeps its place at the label it was approved for alone: a hold rule
 written after an approval applies to every later label, and no candidate is given it. A candidate follows the same rule before the move: approved by ``--program`` or
@@ -286,10 +284,10 @@ was not yet given the marker for.
 scope names the one chosen (``source``, the arrival's ``kept_url``) where the label's image reads
 it. What it reads is on the label, ``calibration``'s ``kept_copy``:
 
-- ``either``: the copy named, of either kind, the SOC's ASDF or RAPID's older FITS conversion
-  (keep-current-asdf, 2026-12-24). Written when the label is made with the image of the code that
+- ``either``: the copy named, of either kind, the SOC's ASDF or RAPID's FITS conversion.
+  Written when the label is made with the image of the code that
   makes it, its run's ``[intake] reader`` then ``kept``;
-- ``named``: the copy named, FITS alone: a label made before that;
+- ``named``: the copy named, FITS alone: a label whose image reads no ASDF;
 - nothing: not known to read by name, so the newest, FITS alone.
 
 A label made with another image (``--image DIGEST``, to go back) takes what an earlier label with
@@ -376,7 +374,7 @@ HELD_LATER = ("(a.mark <> 'process' AND EXISTS (SELECT 1 FROM arrivals f WHERE f
 OTHER = "the current label was given another delivery of it, which is approved by --program or --file-set without --rule"
 #: The reason an image is not taken in while its label's image cannot be told which kept copy to read.
 SEVERAL = "several copies of it are kept and the label's image reads the newest, chosen or not: not taken in"
-#: The reason while its label's image reads only the older FITS copies and the copy kept is the SOC's ASDF.
+#: The reason while its label's image reads only the FITS copies and the copy kept is the SOC's ASDF.
 ASDF_KEPT = "its kept copy is the SOC's ASDF and the label's image reads only FITS copies: not taken in"
 
 
@@ -997,7 +995,7 @@ class Pipeline:
         """Where the version's jobs write, and where they write what expires, ``None`` for a label
         whose own store does: see "The store and the root"."""
         if not version.get("store"):
-            raise ValueError(f"{version['label']} was made before labels had a store: make a new candidate (vpo candidate)")
+            raise ValueError(f"{version['label']} has no store recorded: make a new candidate (vpo candidate)")
 
         def root(store: str) -> str:
             return f"s3://{self._bucket(f'pipeline/s3/{store}-bucket')}/{version['label']}"
@@ -1304,7 +1302,7 @@ class Pipeline:
         from rapidpipe.foundation import bookkeeping, layers, official
         from rapidpipe.vpo import fetch
         check_place(settings["label"], settings.get("store"))
-        base = SETTINGS.parent / "foundation-thin.toml"
+        base = SETTINGS.parent / "base.toml"
         source = fetch._parent(self.store.root).rstrip("/") + "/l2/"
         sets = [*settings.get("sets", []), f'intake.source_root="{source}"']
         body, record = layers.resolve(base, SETTINGS.parent / "recipes" / f"{settings['recipe']}.toml", sets)
@@ -1546,7 +1544,7 @@ def _cut(counts: list[int], room: int) -> list[int]:
 
 def _base() -> dict:
     """The settings base this code ships."""
-    return tomllib.loads((SETTINGS.parent / "foundation-thin.toml").read_text())
+    return tomllib.loads((SETTINGS.parent / "base.toml").read_text())
 
 
 def _differences(before: dict, after: dict) -> list[str]:

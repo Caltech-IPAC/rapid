@@ -1,6 +1,6 @@
 """The packet stage reads the object catalog as it stands at its read and records the read.
 
-Contract (the plan's amendment of 2026-10-24): a packet job naming only its
+Contract: a packet job naming only its
 source set, PSF, Gaia and reference builds each packet from the object its
 trigger's difference job made it a member of; the index names that object
 (founding job and id), the record carries the object and its position; the
@@ -14,9 +14,8 @@ the exposures and the forced window it read are recorded as the job's
 ``input`` rows. A
 reference with no ``refimcatalogs`` row fails the job: the reference stage
 always writes one. The packets are made from the set's xsources, xobjects
-and xmemberships (rapid_docs decision-packets-from-xsources); the sources
-path was retired with the sources table (2026-11-11), and a run body
-still naming it is refused.
+and xmemberships (rapid_docs decision-packets-from-xsources), never from
+its sources.
 """
 
 from __future__ import annotations
@@ -99,7 +98,7 @@ def image_rows(directory) -> dict[str, list[dict]]:
 
 def packet_job(conn, tmp_path, refcat_row: bool = True, program_id: int = -1,
                max_alerts: int | None = None, second_source: bool = False,
-               xsources: list[dict] | None = None, alert_catalog: str | None = None,
+               xsources: list[dict] | None = None,
                ss: bool = False, without: tuple[str, ...] = (), host: str | None = None):
     """A live run's packet job over one imported epoch, and the import, stray and exposure jobs.
 
@@ -107,10 +106,8 @@ def packet_job(conn, tmp_path, refcat_row: bool = True, program_id: int = -1,
     fitted xsource at (50, 50), S/N 40, founding xobject 201; ``second_source`` adds a weaker one
     (xsid 2, S/N 4) founding xobject 202; ``xsources`` replaces the list. Each row with
     ``"member": True`` founds xobject ``200 + xsid`` holding it, and the stray set's xmembership
-    joins xobject 201. ``max_alerts`` overrides the run's ``[packet] max_alerts``;
-    ``alert_catalog`` sets the run's ``[packet] alert_catalog``, the retired key, for the test
-    that it is refused; None leaves it out, as the shipped settings do. ``ss`` switches the
-    solar-system match on: an ``ss`` catalog registered at a root holding the day of the epoch
+    joins xobject 201. ``max_alerts`` overrides the run's ``[packet] max_alerts``.
+    ``ss`` switches the solar-system match on: an ``ss`` catalog registered at a root holding the day of the epoch
     with one known object 0.3" from the first xsource, and the epoch's L2 file carrying the
     ephemeris cards (the match runs on tests/support/fakekete.py). ``without`` names
     ``[packet]`` keys left out of the run's body, as a body resolved before they existed.
@@ -125,8 +122,6 @@ def packet_job(conn, tmp_path, refcat_row: bool = True, program_id: int = -1,
         settings = {**settings, "packet": {**settings["packet"], "ned_match": True, "lvs_match": True}}
     if max_alerts is not None:
         settings = {**settings, "packet": {**settings["packet"], "max_alerts": max_alerts}}
-    if alert_catalog is not None:
-        settings = {**settings, "packet": {**settings["packet"], "alert_catalog": alert_catalog}}
     if xsources is None:
         xsources = [xsource(1, 50, 50, member=True, fluxfit=400.0, snrfit=40.0, flagsfit=0)]
         if second_source:
@@ -236,8 +231,8 @@ def test_a_packet_job_matches_the_registered_ss_days_predictions_from_the_l2_hea
 
 def test_a_source_matched_to_one_name_in_ned_and_ned_lvs_publishes_one_external_row(connect, tmp_path):
     """Every NED-LVS galaxy is a NED object under the same name, and one import registers both
-    copies, so a source within both radii of one galaxy matches it twice under one catalog job
-    (run 241, 2026-11-14: every packet job of the flight field failed on external's key). The set
+    copies, so a source within both radii of one galaxy matches it twice under one catalog job,
+    two rows on one key of ``external``. The set
     publishes, each field carries its match, and `external` holds the entry once, the NED-LVS match's."""
     conn = connect()
     job, founder, *_ = packet_job(conn, tmp_path, host="COSMOS 0518787")
@@ -252,7 +247,7 @@ def test_a_source_matched_to_one_name_in_ned_and_ned_lvs_publishes_one_external_
 
 
 def test_a_run_body_without_a_catalog_switch_has_that_match_off(connect, tmp_path):
-    """A body resolved before a catalog existed (ss, 2026-11-12) lacks its switch: the job runs,
+    """A body resolved before a catalog existed lacks its switch: the job runs,
     the match did not run, and no binding is demanded, as the loop reads the same body."""
     conn = connect()
     job, *_ = packet_job(conn, tmp_path, without=("ss_match", "ss_radius_arcsec", "ss_max_matches",
@@ -372,7 +367,7 @@ def earlier_epoch(conn, live, tmp_path, route: str) -> tuple[int, int | None]:
 
 @pytest.mark.parametrize("route", ["input", "official", "none"])
 def test_each_window_image_is_measured_with_its_own_science_psf(connect, tmp_path, route):
-    """dev 01f89299, by the rebuild's record: a window image of another SCA takes the psfs row its
+    """A window image of another SCA takes the psfs row its
     own job named, else the official one of its key, each read recorded; with no row its science
     fluxes are null and the set still publishes."""
     conn = connect()
@@ -492,17 +487,6 @@ def test_an_xsources_packet_set_is_made_from_the_xsources_their_xobjects_and_xme
     validate._s3 = None
     assert validate.packet_set_failures(job)[0] == []
     assert len(validate.members_by_aid(job, [(founder, 201)])[(founder, 201)]) == 1
-
-
-def test_a_run_body_naming_the_retired_sources_path_is_refused(connect, tmp_path):
-    """A body stored with [packet] alert_catalog = "sources" fails its packet job by name, before
-    any read: the sources tables are never consulted, and the job is failed."""
-    conn = connect()
-    job, *_ = packet_job(conn, tmp_path, alert_catalog="sources")
-    assert "alert_catalog" not in RUN_SETTINGS["packet"]
-    with pytest.raises(ValueError, match="retired with the sources table"):
-        run_job(lambda: contextlib.closing(connect()), job, tmp_path.as_uri(), packet.run)
-    assert query(conn, "SELECT state FROM jobs WHERE id = %s", (job,)) == [("failed",)]
 
 
 def test_the_coverage_count_is_the_official_l2_files_holding_the_object_up_to_the_trigger(

@@ -17,17 +17,17 @@ reads. Layout under the store::
 
 ``<poll>`` is the UTC time the poll began. Pages and poll records are never overwritten.
 
-The record the duties read (keep-current-trim, 2026-12-24) is ``catalogue_l2`` in the pipeline
+The record the duties read is ``catalogue_l2`` in the pipeline
 database (the one :func:`rapidpipe.db.connection.connect` reaches): one row for each version seen
 that has L2, keyed by file set, ``filedate`` and levels, with :data:`L2`'s columns, those a fetch
 selection or an arrivals rule reads. A pass inserts the poll's L2 rows that are not there and changes
 no row. Each is stamped ``first_seen``, its first sight: when the search answered with the page that
-listed it, not when the pass began (until 2026-12-29 it was that, up to 13 minutes before the file's
-own date). Into an empty table a pass puts a baseline: every row of the search is asked for, not the
+listed it, not when the pass began, which can be minutes before the file's
+own date. Into an empty table a pass puts a baseline: every row of the search is asked for, not the
 window's alone, and none is stamped, since when RAPID first saw it is not known. So a database started
 afresh is filled by the next pass. Each row carries the two values by which the SOC's reprocessings
-differ, ``calibration_software_version`` and ``crds_context``, as the search gave them; a row recorded
-before the table had the two has neither.
+differ, ``calibration_software_version`` and ``crds_context``, as the search gave them, null where a
+row was recorded without them.
 
 ``exposures.parquet`` is for people and for tools outside the pipeline (the planning repository's
 plots read it). It holds the whole search row of every version, with or without L2. A pass adds each
@@ -40,15 +40,15 @@ If the search fails or ends early the pass fails and no poll is recorded.
 
 A pass asks for the exposures begun in the last :data:`WINDOW_DAYS` days, since L2 has followed its
 exposure by up to 43 hours. It asks for them in one search, page by page: 20,000 rows in 57 to 85 s, where a
-search for each detector, four at once, took 154 and 311 s (2026-12-29). A window misses the SOC's reprocessing of older exposures, so once a day,
+search for each detector, four at once, takes 154 to 311 s (measured 2026-12-29). A window misses the SOC's reprocessing of older exposures, so once a day,
 in the first pass at or after :data:`FULL_AT`, a pass is full: it asks for every row, a search for each
-detector, 16 minutes on 2026-12-29 during which no other pass is made, and records and
+detector, 16 minutes (2026-12-29) during which no other pass is made, and records and
 stamps those it had not seen, as any pass does. ``rapidpipe vpo run catalogue --full`` makes one by
 hand, which after that time counts as the day's. A poll's record names the last full poll up to it
 (``full``), so a full pass that fails is made again by the next pass.
 
-Until 2026-12-29 this duty read the site too. A poll's record still carries ``programs`` and
-``site``, which the image before this one reads from it: the programs known so far, and no page.
+A poll's record carries ``programs``, the programs known so far, and ``site``, always empty: an older
+image of the duty reads both from it.
 """
 
 from __future__ import annotations
@@ -247,7 +247,7 @@ def poll(store: Store, now: datetime.datetime, whole: bool = False) -> dict:
 
 def _versions(frame: Any) -> list[tuple]:
     """Each row's version, its date as a time: as text a column is formatted alike, with fractions of
-    a second or without, so the same date could read differently in two tables (seen 2026-12-24)."""
+    a second or without, so the same date can read differently in two tables."""
     import pandas as pd
 
     return [(name, None if pd.isna(date) else date, level) for name, date, level

@@ -1,7 +1,6 @@
 """Tests for rapidpipe.science.alerts: the schema, stamps, container byte ranges, assembly.
 
-No database, no network: the pure functions ported from `dev`'s
-``alerts/produce.py`` and ``alerts/providers.py``.
+No database, no network: the pure functions.
 """
 
 from __future__ import annotations
@@ -393,7 +392,7 @@ def test_a_scored_trigger_carries_its_score_and_the_runs_threshold_and_model():
     alert = _alert(source=_source(1, rb=0.9, rblabel=1), prv=[earlier],
                    reliability=(0.5134, "model-a"))
     assert _reliability(alert["diaSource"]) == (pytest.approx(0.9), pytest.approx(0.5134), "model-a")
-    # a prior detection keeps its own score, without the run's threshold and model (dev)
+    # a prior detection keeps its own score, without the run's threshold and model
     assert _reliability(alert["prvDiaSources"][0]) == (pytest.approx(0.2), None, None)
 
 
@@ -427,7 +426,7 @@ def test_an_empty_container_is_a_readable_header():
 
 def test_match_ss_predictions_without_motion_is_the_circle_and_flags_the_source():
     source = _source(1)
-    predictions = {"2026 AB": (269.45, -28.77 + 0.1 / 3600, 18.0),     # `dev`'s (ra, dec, vmag)
+    predictions = {"2026 AB": (269.45, -28.77 + 0.1 / 3600, 18.0),     # (ra, dec, vmag)
                    "far": (270.0, -28.0, None)}
     matches = crossmatch.match_ss_predictions(source.ra, source.dec, predictions)
     assert [m.designation for m in matches] == ["2026 AB"]
@@ -461,7 +460,7 @@ def test_the_ss_match_ellipse_widens_along_the_motion_by_the_orbit_uncertainty()
     assert one(_north(4.5), 0.0, 100.0, along_cap_arcsec=5.0).norm_sep < 1.0
     # a cap below the floor cannot narrow the circle
     assert one(_north(0.8), 0.0, 100.0, along_cap_arcsec=0.1).norm_sep == pytest.approx(0.8, rel=1e-4)
-    # dev's 0.5" floor, which a run body predating the ellipse keeps
+    # a 0.5" floor, which a run body without the ellipse's keys has
     assert one(_north(0.4), 0.0, None, floor_arcsec=0.5).norm_sep == pytest.approx(0.8, rel=1e-4)
     assert one(_east(1.5), 0.0, 0.5, floor_arcsec=0.5).norm_sep == pytest.approx(3.0, rel=1e-4)
 

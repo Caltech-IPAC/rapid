@@ -1,15 +1,10 @@
-# ported-from: modules/solarsystem/rapid_kona.py @ 0e7113b7
 """Known Object Name Association (KONA): known solar-system objects predicted on a chip.
 
-`dev`'s ``modules/solarsystem/rapid_kona.py`` (Joseph Masiero, from Manaswi
-Kondapally's prototype; Emily Everetts' fixes of 2026-09-29, 0e7113b7)
-runs kete over an L2 ASDF file: the MPC orbit catalog propagated by n-body
-to the exposure's mid-time, the observatory placed from the file's
-``meta.ephemeris`` (barycentric position and velocity, re-centred on the
-Sun because kete's fields of view want a heliocentric observer), a cone
-field of view, and the objects in it with a predicted V magnitude from the
-IAU HG model. The port splits that into the two steps the rebuild runs
-(Emily, 2026-11-12):
+kete propagates the known orbits by n-body to the exposure's mid-time,
+places the observatory from the L2 file's ``meta.ephemeris`` (barycentric
+position and velocity, re-centred on the Sun because kete's fields of view
+want a heliocentric observer), and lists the objects in a cone about the
+chip with a predicted V magnitude from the IAU HG model. In two steps:
 
 - :func:`ingest_day`, once a day, anywhere with network: the orbits fetched
   from JPL (:func:`fetch_orbit_table`: one identified request, the only one
@@ -21,18 +16,15 @@ IAU HG model. The port splits that into the two steps the rebuild runs
 - :class:`SsReader` and :func:`predict`, in the packet job: the newest day
   at or before the trigger's observation, or the oldest day when every day
   is later (an exposure taken before the first ingest), the states moved
-  from the day's noon to the mid-time, the cone check on the trigger chip. The observer
-  comes from the L2 file's primary header, where the intake writes the
-  whole ASDF ``meta`` tree as ``HIERARCH`` cards (:func:`l2_primary_header`
+  from the day's noon to the mid-time, the cone check on the trigger chip.
+  The observer comes from the L2 file's primary header, where the intake
+  writes the whole ASDF ``meta`` tree as ``HIERARCH`` cards (:func:`l2_primary_header`
   reads only the header, so a gzipped L2 in S3 costs its first blocks).
 
-Departures from `dev`, on the packet page: the cone is centred on the
-difference image's footprint centre (`dev`: ``meta.wcsinfo.ra_ref``, the
-SCA's reference point, which the rebuild does not keep) with `dev`'s 0.15
-degree radius; the H and G table is read from the day's copy, never
-fetched in the packet job; nothing is written back to the ASDF (`dev`
-disabled that too). kete is imported on first use, so the alerts package
-loads without it.
+The cone is centred on the difference image's footprint centre, its radius
+``[packet] ss_cone_radius_deg``. The H and G table is read from the day's
+copy, never fetched in the packet job. kete is imported on first use, so the
+alerts package loads without it.
 
 kete fetches nothing here. kete 3.3.0 downloads, at import, every kernel
 its cache lacks (from JPL and GitHub), so :func:`_kete`, the one place it
@@ -41,19 +33,17 @@ is imported, first puts a kernel set on local disk: the files the set's
 against its sum, laid out as kete looks for them, ``KETE_CACHE_DIR`` set.
 The caller names the set with :func:`use_kernels`; a set with a file
 absent or altered raises :class:`KernelSetError` naming the file, and kete
-is not imported. ``requirements.txt`` pins kete 3.3.0, and the port also
-runs on the 1.x line: :func:`_table_to_states` is the one call that moved
-(``mpc.table_to_states`` became ``conversion.table_to_states`` in 2.0.0).
+is not imported. ``requirements.txt`` pins kete 3.3.0; the module also runs
+on kete 1.x, whose one call that differs is in :func:`_table_to_states`.
 A day's states parquet is read by the kete that wrote it.
 
-NOTE (Emily, 2026-12-04): "the MPC orbit catalog" is `dev`'s name, but the
-orbits are not the Minor Planet Center's. The table :func:`ingest_day`
-reads is the one ``kete.horizons.fetch_known_orbit_data()`` asks for, as
-`dev`'s ``rapid_kona.py`` does: JPL's Small-Body Database (SBDB), JPL's own
-orbit fits for the objects the MPC designates, close to the MPC's for
-well-observed asteroids but a different catalog. kete's
-``mpc.fetch_known_orbit_data`` would fetch the MPC's own; switching is a
-science decision, not made here. The designations are the MPC's.
+The orbits are JPL's, not the Minor Planet Center's. The table
+:func:`ingest_day` reads is the one ``kete.horizons.fetch_known_orbit_data()``
+asks for: JPL's Small-Body Database (SBDB), JPL's own orbit fits for the
+objects the MPC designates, close to the MPC's for well-observed asteroids
+but a different catalog. kete's ``mpc.fetch_known_orbit_data`` would fetch
+the MPC's own; switching is a science decision, not made here. The
+designations are the MPC's.
 """
 
 from __future__ import annotations
@@ -85,10 +75,10 @@ from rapidpipe import __version__
 from rapidpipe.products import storage
 from rapidpipe.science.catalogs.store import Store
 
-#: IAU HG model default slope parameter, used when the orbit table has no G (`dev`).
+#: IAU HG model default slope parameter, used when the orbit table has no G.
 DEFAULT_G_PARAM = 0.15
 
-#: `dev`'s cone radius about the chip, degrees: one SCA is ~0.125 degrees across.
+#: The default cone radius about the chip, degrees: one SCA is ~0.125 degrees across.
 CONE_RADIUS_DEG = 0.15
 
 #: The Julian dates kete's core planetary kernels (de440s) cover, 1849-12-26 to 2150-01-22. An
@@ -99,8 +89,8 @@ CONE_RADIUS_DEG = 0.15
 KERNEL_JD_RANGE = (2396758.5, 2506352.5)
 
 #: A day's files under ``ss/<yyyymmdd>/``: kete's propagated states, the H and G parameters and
-#: the along-track timing sigma ``sigma_t`` (days; absent from days written before 2026-12-16) by
-#: designation, and the record.
+#: the along-track timing sigma ``sigma_t`` (days; some stored days lack it) by designation, and
+#: the record.
 STATES_NAME = "states.parquet"
 HG_NAME = "hg.parquet"
 SS_INFO = "ss.json"
@@ -227,7 +217,7 @@ def _kete():
 
 
 def _route_kete_logging() -> None:
-    """kete's log records through the pipeline's handlers (Emily, 2026-12-04).
+    """kete's log records through the pipeline's handlers.
 
     kete's ``set_logging()`` runs at import and gives the ``kete`` logger a
     stream handler of its own, whose lines bypass the pipeline's log
@@ -256,8 +246,8 @@ class Ephemeris:
     """The observatory's state as the L2 file carries it, and the exposure mid-time.
 
     ``position`` in km and ``velocity`` in km/s at ``time`` (MJD, UTC) in
-    ``frame`` (``Ecliptic`` or anything else, read as equatorial, as
-    `dev`); ``mid_time`` the exposure mid-point as an ISO string.
+    ``frame`` (``Ecliptic``, or anything else, read as equatorial);
+    ``mid_time`` the exposure mid-point as an ISO string.
     """
 
     mid_time: str
@@ -272,11 +262,10 @@ def ephemeris_from_header(header: fits.Header, mid_mjd: float | None = None) -> 
 
     The mid-time is ``mid_mjd`` (UTC) when given: the packet stage passes
     the trigger image's midpoint, the alert's ``midpointMjd``, so the
-    objects are predicted at the time the alert reports (00.10, Emily,
-    2026-12-08; not `dev`'s). Without it, the header's ``mid_time`` (the
-    simulations write it), else the mean of ``start_time`` and
-    ``end_time`` (flight files carry only those two), the rule intake's
-    ``exposure_mid_mjd`` also follows.
+    objects are predicted at the time the alert reports. Without it, the
+    header's ``mid_time`` (the simulations write it), else the mean of
+    ``start_time`` and ``end_time`` (flight files carry only those two), the
+    rule intake's ``exposure_mid_mjd`` also follows.
     """
     given = mid_mjd is not None
     flight = not given and MID_TIME_CARD not in header and START_TIME_CARD in header and END_TIME_CARD in header
@@ -332,7 +321,7 @@ def l2_primary_header(url: str) -> fits.Header:
 
 
 def observer_state(eph: Ephemeris) -> tuple[Any, Any]:
-    """`dev`'s observer: the kete ``State`` of the observatory at the exposure mid-time, heliocentric, and the time.
+    """The observer: the kete ``State`` of the observatory at the exposure mid-time, heliocentric, and the time.
 
     The barycentric km and km/s become AU and AU/day, the position slides
     along the velocity from the ephemeris time to the mid-time (the
@@ -414,10 +403,9 @@ def sigma_t_days(sigma_ma: Any, n: Any) -> float:
 def ingest_day(dest: str, day: str, kernels: str, contact: str, url: str = ORBITS_URL) -> dict:
     """Write ``<dest>/<day>/``: JPL's orbits propagated to the day's noon, their H, G and ``sigma_t``, the record.
 
-    `dev`'s ``kona(mpc_save=..., median_jd=...)``. ``dest`` is the ``ss``
-    root (``s3://bucket/ss`` or a directory). A day already written is
-    left as it is and its record returned, and its files are written by
-    conditional creates: a packet's read of a day must stay
+    ``dest`` is the ``ss`` root (``s3://bucket/ss`` or a directory). A day
+    already written is left as it is and its record returned, and its files
+    are written by conditional creates: a packet's read of a day must stay
     reconstructible (the catalogs bucket denies deletes and keeps every
     version of an overwritten key). ``kernels`` is the prefix of the kernel
     set kete is imported with. The table is fetched new for every day
@@ -490,7 +478,7 @@ def day_to_read(days: list[str], mjd: float) -> str:
     it was taken, so a rerun reads what the first run read. When every day
     is later, the oldest is the nearest to that, and moving it back gives
     the positions a day ingested for the exposure's date would (measured
-    2026-11-14 on the days 20261113 and 20261114, 1.58 million objects:
+    on the days 20261113 and 20261114, 1.58 million objects:
     the same to 1e-7 arcsec at 30 days, 5 s of 4 cores up to 10 days, 8 s
     at 30, 31 s at a year), so no day is ever ingested for the past.
     """
@@ -539,14 +527,14 @@ def sky_motion(ra: float, dec: float, delta: float, v_obj: Any, v_rel: Any,
 
 def predict(states: list, hg: dict[str, tuple[float, float, float]], eph: Ephemeris, ra: float, dec: float,
             radius_deg: float = CONE_RADIUS_DEG) -> dict[str, tuple]:
-    """`dev`'s per-image loop: ``{designation: (ra, dec, vmag, motion_pa, sigma_along)}`` in the cone.
+    """The objects in the cone: ``{designation: (ra, dec, vmag, motion_pa, sigma_along)}``.
 
     ``states`` are a day's propagated states, moved by n-body to the
     exposure mid-time; the cone of ``radius_deg`` about ``(ra, dec)`` is
     checked from the observer :func:`observer_state` places. ``vmag`` is
     the HG model's apparent V, None without an H or beyond the model's
     phase range. ``motion_pa`` and ``sigma_along`` are :func:`sky_motion`'s,
-    from the object's ``sigma_t`` in ``hg`` (not in `dev`, rapid_docs
+    from the object's ``sigma_t`` in ``hg`` (rapid_docs
     decision-ss-match-uncertainty).
     """
     k = _kete()
@@ -598,7 +586,7 @@ class SsReader:
     def load(self, day: str) -> tuple[list, dict[str, tuple[float, float, float]], dict]:
         """A day's states, its H, G and along-track timing sigma (days) by designation, and its record.
 
-        A day written before ``sigma_t`` was kept has it NaN for every object.
+        A day stored without ``sigma_t`` has it NaN for every object.
         """
         k = _kete()
         record = json.loads(self.store.read_text(f"{day}/{SS_INFO}"))

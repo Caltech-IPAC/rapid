@@ -1,4 +1,3 @@
-# ported-from: none
 """The reference image's coverage: which frames it is coadded from, chosen by how much of it they cover.
 
 Holds ``make_refimage_wcs``, ``coverage_sample_grid``,

@@ -6,7 +6,7 @@ Contract (decision-infobitssci-gate): on ``diffimmeta`` as
 columns, null on a row written before it, and recreates
 ``diffimmeta_official`` with the table's columns, as ``schema.sql`` has them
 less the later 2026-12-08 file's (:data:`LATER`).
-Run by foundation.yml against database/schema.sql, the 2026-12-04 state made
+Run by database-tests.yml against database/schema.sql, the 2026-12-04 state made
 from it inside the test's transaction, which is rolled back.
 """
 

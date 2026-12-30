@@ -1,16 +1,16 @@
 """Runs and jobs: creating them, and showing them as dicts.
 
-A run is a recipe someone launched for a reason (Part 1 statement 1); a
+A run is a recipe someone launched for a reason; a
 job is one execution of one stage under a run, with the inputs chosen for
-it at launch recorded in ``job_inputs`` in two kinds (statement 4):
+it at launch recorded in ``job_inputs`` in two kinds:
 
 ``inputs``
     the sets the job reads: dicts with ``product``, ``key`` and
     ``source_job`` (the set's job), optionally ``binding`` (the binding it
     was read through). What a stage reads at execution instead (the
-    difference job's object catalog, the packet job's members and window,
-    amendment 2026-10-24) the publisher records as more ``input`` rows from
-    the manifest's ``reads``.
+    packet job's members and window) the publisher records as more
+    ``input`` rows, from the manifest's ``reads``, where no other row gives
+    it (:func:`rapidpipe.foundation.publish.recorded_reads`).
 ``expects``
     per output key, the open binding the job expects to replace: dicts
     with ``product``, ``key`` and ``binding`` (``None`` for none). The

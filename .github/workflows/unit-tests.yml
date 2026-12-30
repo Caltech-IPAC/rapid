@@ -5,11 +5,10 @@
 # step (the one dependency authority, which pyproject.toml also reads).
 # rapidpipe.db and rapidpipe.foundation import psycopg2 unconditionally
 # but tests/unit never connects: the database-backed tests are tests/db
-# and tests/cli, run by foundation.yml against a real PostgreSQL.
+# and tests/cli, run by database-tests.yml against a real PostgreSQL.
 #
-# actions/checkout is pinned by SHA per this repo's existing convention
-# (see .github/workflows/public-safety.yml); actions/setup-python is
-# pinned the same way.
+# actions/checkout and actions/setup-python are pinned by SHA, as in this
+# repository's other workflows.
 name: unit-tests
 
 on:
@@ -39,7 +38,7 @@ jobs:
 
       # requirements.txt is the one dependency authority (pyproject.toml
       # reads it); installing from it here keeps this list from drifting
-      # from foundation.yml's. uv does the install: pip took 50 to 60 s
+      # from database-tests.yml's. uv does the install: pip took 50 to 60 s
       # of every run on these two dozen packages (2026-12-05).
       - name: install rapidpipe, its runtime dependencies (requirements.txt) and pytest
         run: |

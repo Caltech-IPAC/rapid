@@ -1,4 +1,4 @@
-"""The route of a new version of the processing, on the real record (keep-current-route): a candidate
+"""The route of a new version of the processing, on the real record: a candidate
 made, given approved arrivals, worked beside the current label, made current or retired.
 
 The duty, its database and its Batch are :mod:`tests.db.test_products_stuck`'s: real passes, the real
@@ -144,6 +144,23 @@ def test_a_candidate_differs_from_the_current_label_by_what_was_named_and_that_i
     assert dry["differs"] == made["differs"] and len(made["differs"]) == 2
     ((recorded,),) = route.sql("SELECT why FROM processing_versions WHERE label = 'v2'")
     assert all(d in why and d in recorded for d in made["differs"])
+
+
+def test_a_label_whose_layers_record_names_files_no_longer_shipped_is_copied_with_its_record(route, monkeypatch):
+    """The names in a run's layers are a record: a candidate is copied from the stored body, and keeps them."""
+    monkeypatch.setenv("RAPID_SOURCE_REVISION", IMAGE[2])                    # the command runs in the image it names
+    record = {"settings_hash": "sha256:0", "layers": [
+        {"layer": "base", "name": "foundation-thin.toml", "sha256": "0"},
+        {"layer": "overlay", "name": "rally-kepler.toml", "sha256": "1"}]}
+    route.sql("UPDATE runs SET layers = %s", (json.dumps(record),))
+    route.candidate("same")
+    assert body(route, "same")[:2] == (body(route, "v1")[0], record)
+    route.retire("same")
+    named = "reference.selection.max_frames=40"
+    route.candidate("v2", image="production", sets=[named])
+    settings, layers, *_ = body(route, "v2")
+    assert settings["reference"]["selection"]["max_frames"] == 40
+    assert layers["layers"][:-1] == record["layers"] and layers["layers"][-1]["sets"] == [named]
 
 
 def test_a_set_is_refused_naming_its_key_and_the_image_unless_the_candidates_image_ships_the_key(route, monkeypatch):

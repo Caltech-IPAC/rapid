@@ -1,20 +1,14 @@
-# ported-from: modules/utils/rapid_pipeline_subs.py, pipeline/awsBatchSubmitJobs_runSingleSciencePipeline.py @ d6aac515
 """The Photutils PSF-fit catalog of a difference image.
 
-`dev`: ``compute_psf_catalog`` (``modules/utils/rapid_pipeline_subs.py``)
-and the catalog-writing block repeated inline for each difference image
-and sign in ``awsBatchSubmitJobs_runSingleSciencePipeline.py``. DAOStarFinder
-detects above ``n_thresh_sigma`` times the image's clipped standard
-deviation; PSFPhotometry fits the given PSF with the uncertainty image as
-error, the image's non-finite pixels filled for the finder and masked
-(not dev). When no source survives the finder the catalog is absent and
-the caller sets that difference image's catalog-outcome bit; any other
-failure (the constructor, the fit, a product write) raises and fails the
-job (not dev, whose bare excepts logged and continued; err-edges-sci).
+DAOStarFinder detects above ``n_thresh_sigma`` times the image's clipped
+standard deviation; PSFPhotometry fits the given PSF with the uncertainty
+image as error, the image's non-finite pixels filled for the finder and
+masked.
+When no source survives the finder the catalog is absent; any failure (the
+constructor, the fit, a product write) raises and fails the job.
 
 photutils, pandas and pyarrow are imported inside the functions that use
-them: only the stage's own run needs them, and the unit-test job does not
-install them.
+them: only the stage's own run needs them.
 """
 
 from __future__ import annotations
@@ -47,11 +41,7 @@ def compute_psf_catalog(n_clip_sigma,
                         roundhi=1.0,
                         min_separation=0.0,
                         seed: int | None = None):
-    """`dev` ``compute_psf_catalog``: returns ``(phot, psfphot)``, ``phot`` ``None`` when empty.
-
-    `dev` returns ``(psfcat_flag, phot, psfphot)``; its flag was false only
-    when its bare except caught a constructor error, which now propagates.
-    """
+    """Detect and fit: returns ``(phot, psfphot)``, ``phot`` ``None`` when empty."""
     import photutils
     photutils.future_column_names = True
     from astropy.convolution import Gaussian2DKernel, interpolate_replace_nans
@@ -82,8 +72,8 @@ def compute_psf_catalog(n_clip_sigma,
     x_0 = (naxis1 - 1) / 2
     y_0 = (naxis2 - 1) / 2
 
-    # Not dev: an oversampled stamp (its OVERSAMP card, [psf] fit_model = "oversampled") is
-    # fitted at its oversampling, scaled to unit flux; a detector-sampled one exactly as dev.
+    # An oversampled stamp (its OVERSAMP card, [psf] fit_model = "oversampled") is fitted at
+    # its oversampling, scaled to unit flux; a detector-sampled one as it is, its sum its flux.
     oversampling = psfmodel.oversampling(hdr_psf)
     if oversampling == 1:
         data_psf_sum = np.sum(data_psf_np)
@@ -101,33 +91,28 @@ def compute_psf_catalog(n_clip_sigma,
                            roundhi=roundhi,
                            min_separation=min_separation)
 
-    # dev wraps the constructor in a bare except whose warning was dead: its
-    # next line read psfphot.__dict__ and raised AttributeError on None. The
-    # constructor's own error now propagates (err-edges-sci).
     psfphot = PSFPhotometry(psf_model=psf_model, fit_shape=fit_shape, finder=finder,
                             aperture_radius=aperture_radius)
     logger.info("psfphot_attributes = %s", psfphot.__dict__.keys())
 
-    # dev catches every exception here. photutils 3.0 returns None for every
-    # empty input probed (no sources found, all NaN, all zero; err-inputs,
-    # 2026-10-24) and raises only for faults, a ValueError among them, so
-    # nothing is caught: a fault fails the job instead of publishing an empty
-    # source set.
-    # Not dev: the non-finite pixels are filled from their neighbours and
-    # passed as the mask. DAOStarFinder convolves and measures with NaNs in
-    # place, mask or not, and drops a star whose moments come out
-    # non-finite: a star within about 4 px of one masked pixel was never
-    # found (photutils 3.0.0, finder-mask, 2026-10-24). The fit ignores the
-    # masked pixels; a hole wider than the kernel is zero. A zero fill alone
-    # split a star with a masked peak into four rows.
+    # photutils 3.0 returns None for every empty input probed (no sources
+    # found, all NaN, all zero) and raises only for faults, a ValueError
+    # among them, so nothing is caught: a fault fails the job instead of
+    # publishing an empty source set.
+    # The non-finite pixels are filled from their neighbours and passed as
+    # the mask. DAOStarFinder convolves and measures with NaNs in place, mask
+    # or not, and drops a star whose moments come out non-finite: a star
+    # within about 4 px of one masked pixel is not found (photutils 3.0.0).
+    # The fit ignores the masked pixels; a hole wider than the kernel is
+    # zero. A zero fill alone splits a star with a masked peak into four rows
+    # (rapid_docs decision-psfcat-nan-fill).
     nonfinite = ~np.isfinite(data_image)
     filled = interpolate_replace_nans(data_image, Gaussian2DKernel(1))
     filled[~np.isfinite(filled)] = 0.0
     phot = psfphot(data=filled, mask=nonfinite, error=data_uncert)
 
-    # dev's bare except here hid both the empty case (photutils raises "No
-    # results available" for a residual of an empty fit) and a failed write;
-    # the empty case writes no residual, a failed write raises (err-edges-sci).
+    # An empty fit writes no residual (photutils raises "No results
+    # available" for one); a failed write raises.
     if phot is not None:
         resid = psfphot.make_residual_image(data_image)
         fits.PrimaryHDU(data=resid.astype(np.float32)).writeto(
@@ -138,12 +123,11 @@ def compute_psf_catalog(n_clip_sigma,
 
 def write_psf_catalog_products(phot, psfphot, sky_coords_image, output_psfcat_filename,
                                output_psfcat_finder_filename, output_psfcat_parquet_filename) -> None:
-    """`dev`'s catalog-writing block: formats, RA/Dec, text catalogs, and parquet.
+    """Write the catalog: formats, RA/Dec, text catalogs, and parquet.
 
-    ``output_psfcat_parquet_filename`` is ``None`` for the naive catalogs,
-    which `dev` writes without a parquet file. `dev` logs and swallows any
-    error here; an error now propagates and fails the job, so a catalog the
-    stage records is a catalog on disk (err-edges-sci).
+    ``output_psfcat_parquet_filename`` of ``None`` writes no parquet file.
+    An error propagates and fails the job, so a catalog the stage records is
+    a catalog on disk.
     """
     from astropy.io import ascii
     from astropy.table import join
@@ -176,7 +160,7 @@ def write_psf_catalog_products(phot, psfphot, sky_coords_image, output_psfcat_fi
 
 
 def compute_sky_coords_from_pixel_coords(filename_sciimage_image, x_list, y_list, hdu_index=0):
-    """`dev` ``computeSkyCoordsFromPixelCoords``: zero-based pixels to (ra, dec) lists."""
+    """Zero-based pixels to (ra, dec) lists."""
     from astropy.wcs import WCS
 
     with fits.open(filename_sciimage_image) as hdul:
@@ -193,7 +177,7 @@ def compute_sky_coords_from_pixel_coords(filename_sciimage_image, x_list, y_list
 
 @dataclass(frozen=True)
 class PsfCatalogSettings:
-    """The ``[psfcat_diffimage]`` settings `dev` reads for every catalog."""
+    """The ``[psfcat_diffimage]`` settings of every catalog."""
 
     n_clip_sigma: float
     n_thresh_sigma: float
@@ -246,7 +230,7 @@ def psf_catalog(settings: PsfCatalogSettings,
                 parquet: str | None,
                 label: str,
                 seed: int | None = None) -> PsfCatalogResult:
-    """One `dev` catalog block: fit, then write the products when the fit was made."""
+    """One catalog: fit, then write the products when the fit was made."""
     phot, psfphot = compute_psf_catalog(
         settings.n_clip_sigma, settings.n_thresh_sigma, settings.fwhm, settings.fit_shape,
         settings.aperture_radius, image, uncertainty, psf, residual,
@@ -254,10 +238,8 @@ def psf_catalog(settings: PsfCatalogSettings,
         roundhi=settings.roundhi, min_separation=settings.min_separation, seed=seed)
     # photutils' PSFPhotometry.__call__ returns None, not an exception, when
     # DAOStarFinder detects candidate sources but none survive its
-    # sharpness/roundness filter (a real, valid outcome on a near-empty
-    # image -- confirmed live on the fixture's real images, 2026-09-23): the
-    # catalog is absent and the caller sets that difference image's
-    # catalog-outcome bit.
+    # sharpness/roundness filter, a valid outcome on a near-empty image: the
+    # catalog is absent.
     if phot is None:
         logger.warning("*** Warning: Could not make psf-fit catalog (no sources passed "
                        "filtering); continuing...")

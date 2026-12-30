@@ -1,5 +1,4 @@
-# Copied unchanged from dev's modules/fake_src/library_epsf.py @ 0a2d9ae9 (dev PR #608): imported by
-# scripts/rapid_l2_injections.py. Runs on the host, never in the pipeline image.
+# Imported by scripts/rapid_l2_injections.py. Runs on the host, never in the pipeline image.
 
 """
 Empirical ePSF library model for romanisim L2 injection.

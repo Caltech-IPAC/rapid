@@ -1,7 +1,6 @@
 """The ``rapidpipe`` command-line tool.
 
-The foundation verbs (foundation plan v5, milestone 0, and those added since) wrap
-``rapidpipe.foundation``:
+The foundation verbs wrap ``rapidpipe.foundation``:
 
 - ``run create [--who] --why [--revision] [--settings FILE] [--overlay FILE]
   [--set TABLE.key=value ...] --survey --dataset`` records a run and prints
@@ -13,7 +12,7 @@ The foundation verbs (foundation plan v5, milestone 0, and those added since) wr
   checkout and its image leave one answer); the body it stores is resolved
   from three layers
   (``rapidpipe.foundation.layers``): ``FILE``, the shipped
-  ``foundation-thin.toml`` by default (TOML, or JSON when its name ends in
+  ``base.toml`` by default (TOML, or JSON when its name ends in
   ``.json``), the dataset's overlay, then each ``--set`` in order; the run
   also stores the body's hash and each layer's name and SHA-256, which
   ``run show`` prints as ``layers``;
@@ -226,7 +225,7 @@ from rapidpipe.exitcodes import ArgumentParser, CommandExit, ExitCode
 
 
 #: The shipped settings body; ``publish`` reads its ``[kafka]`` table by default.
-_SHIPPED_SETTINGS = Path(__file__).resolve().parents[1] / "settings" / "foundation-thin.toml"
+_SHIPPED_SETTINGS = Path(__file__).resolve().parents[1] / "settings" / "base.toml"
 _WHO_HELP = "Who is doing this (default: the login name)."
 
 
@@ -253,7 +252,7 @@ def _build_parser() -> argparse.ArgumentParser:
                              "of the code running here, where the environment sets it; required otherwise).")
     create.add_argument("--settings", type=Path, metavar="FILE", default=_SHIPPED_SETTINGS,
                         help="The base settings body: TOML, or JSON when FILE ends in .json "
-                             "(default: the shipped foundation-thin.toml).")
+                             "(default: the shipped base.toml).")
     create.add_argument("--overlay", type=Path, metavar="FILE",
                         help="The dataset's overlay: a TOML holding only the keys that differ.")
     create.add_argument("--set", action="append", default=[], dest="sets", metavar="TABLE.key=VALUE",
@@ -278,7 +277,7 @@ def _build_parser() -> argparse.ArgumentParser:
     run_diff.add_argument("run", type=int, metavar="RUN")
     run_diff.add_argument("other", type=int, nargs="?", metavar="OTHER")
     run_diff.add_argument("--settings", type=Path, metavar="FILE",
-                          help="The base, as 'run create' takes it (default: the shipped foundation-thin.toml).")
+                          help="The base, as 'run create' takes it (default: the shipped base.toml).")
     run_diff.add_argument("--overlay", type=Path, metavar="FILE", help="The overlay or recipe, as 'run create'.")
     run_diff.add_argument("--set", action="append", default=[], dest="sets", metavar="TABLE.key=VALUE",
                           help="One override, as 'run create'; repeatable, applied in order after the overlay.")
@@ -403,7 +402,7 @@ def _build_parser() -> argparse.ArgumentParser:
     publish_parser.add_argument(
         "--settings", type=Path, metavar="FILE", default=_SHIPPED_SETTINGS,
         help="A TOML file whose [kafka] table names the SSM parameters "
-             "(default: the shipped foundation-thin.toml).")
+             "(default: the shipped base.toml).")
 
     loop_parser = subparsers.add_parser(
         "loop", help="Carry a selection one stage forward per pass.",
@@ -459,8 +458,7 @@ def _build_parser() -> argparse.ArgumentParser:
                                   "RAPIDPIPE_BATCH_JOB_QUEUE); the run's [batch.spot] names the Spot one.")
     loop_parser.add_argument("--max-intake", type=int, default=125,
                              help="At most this many intake jobs per pass (default 125, half of a pass's "
-                                  "[batch] max_submissions_per_pass as shipped; 25 until 2026-12-11, while "
-                                  "a job still read the parameter store as it started).")
+                                  "[batch] max_submissions_per_pass as shipped).")
     loop_parser.add_argument("--interval", type=float, default=30.0,
                              help="Seconds between passes (default 30: a stage's jobs are planned on the "
                                   "pass after their input publishes, so the interval is the wait at each "

@@ -1,25 +1,23 @@
-# ported-from: none
 """A RimTimSim ``_lite.fits.gz`` file as the intake's multi-extension FITS file.
 
 RimTimSim (TRExS's Roman time-domain image simulator) delivered one field
-of the Galactic bulge, SCA 2, in F087 and F213 (2026-06-22). `dev`'s
-converter (``sims/src/rimtimsim/convert_rimtimsim.py``) made the ``lite``
-files every `dev` run read, ``rimtimsim_WFI_<filter>_SCA<NN>_<exposure>
-_lite.fits.gz``: the image transposed to agree with its WCS (the original
-simulated data are incorrect), multiplied by the exposure time into DN at
+of the Galactic bulge, SCA 2, in F087 and F213 (2026-06-22). The delivered
+images are read as converted ``lite`` files, ``rimtimsim_WFI_<filter>_SCA<NN>
+_<exposure>_lite.fits.gz``: the image transposed to agree with its WCS (the
+delivered one does not), multiplied by the exposure time into DN at
 gain 1, in HDU 1 under a copy of the primary header, CD matrix, zero SIP
 coefficients, ``MJD-OBS`` from ``TSTART``, ``EXPTIME``, ``SCA_NUM``,
 ``BUNIT = "DN"`` and the delivery's per-filter ``ZPTMAG``, ``FILTER`` in the
 RAPID spelling (``K213``). The exposure number is GBTDS's
 (``gbtds_timestamps_field03.txt``'s ``GBTDS_EXPOSURENO``).
 
-:func:`lite_to_fits` writes the SOC reader's layout from it with `dev`'s
-own header builders (:mod:`rapidpipe.science.intake`): PRIMARY with the
+:func:`lite_to_fits` writes the SOC reader's layout from it with that
+reader's header builders (:mod:`rapidpipe.science.intake`): PRIMARY with the
 pipeline's short keywords and the file's own keywords as ``HIERARCH meta
 rimtimsim`` cards, then SCI, the image in DN with the file's WCS, every SIP
 coefficient to fifth order present. What the file lacks, the reader says:
 
-- No uncertainty or DQ array (the converter discarded the first; the
+- No uncertainty or DQ array (the converter discards the first; the
   simulation has no second): SCI is the only image HDU, and a run that asks
   for a DQ mask is refused. The file's NaN pixels stay NaN.
 - No photometric calibration but the file's own ``ZPTMAG`` (the delivery's,
@@ -29,17 +27,17 @@ coefficient to fifth order present. What the file lacks, the reader says:
   the others undefined; the image centre (the file's ``CRVAL``, ``CRPIX``
   at the centre) is ``TARGRA``, ``TARGDEC``.
 
-The same converter made `dev`'s socsims lite files (the SOC GBTDS
-simulation r00340 with the 2026-08-07 fake sources injected, Russ Laher's
-10/20 and 10/21/2026 runs), ``<stem>_cal_lite.fits.gz``
+The socsims lite files are the SOC GBTDS simulation r00340 with fake
+variable sources injected (the set of 2026-08-07), written by the same
+converter as ``<stem>_cal_lite.fits.gz``
 with ``<stem>`` the SOC L2 file's (``r0034001005001003061_0001_wfi08_f146``):
 the image in DN in ``SCI_ORIG``, HDU 1, under the file's keywords (``FILTER``
 ``W146``, ``SCA_NUM``, ``EXPTIME``, ``MJD-OBS``, ``ZPTMAG``, ``TARGRA``,
-``TARGDEC``) and the TAN-SIP WCS `dev` fitted to the re-derived gWCS, fifth
+``TARGDEC``) and the TAN-SIP WCS fitted to the re-derived gWCS, fifth
 order with its inverse. :func:`parse_stem` reads either name; a socsims
 file's Roman observation identifiers are its stem's, its centre its own
 ``TARGRA``, ``TARGDEC``, its keywords ``HIERARCH meta socsims`` cards. No DQ
-array either (the converter dropped it).
+array either (the converter drops it).
 """
 
 from __future__ import annotations
@@ -119,8 +117,8 @@ def model(header: fits.Header, stem: str) -> _Node:
     if "ZPTMAG" not in header:
         raise ConversionError(f"{stem}: no ZPTMAG")
     if not float(header["ZPTMAG"]) > 0:
-        # dev's converter wrote 0.0 for every filter but F213 and F087 and said nothing
-        # (the retired smdc branch added a warning); a zero zero point is no zero point.
+        # The converter writes 0.0, with no warning, for every filter but F213 and F087; a zero
+        # zero point is no zero point.
         raise ConversionError(f"{stem}: ZPTMAG {header['ZPTMAG']!r}, not positive")
     exptime = float(header["EXPTIME"])
     start = Time(float(header["MJD-OBS"]), format="mjd", scale="utc")

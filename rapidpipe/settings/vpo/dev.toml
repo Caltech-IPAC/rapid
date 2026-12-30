@@ -1,17 +1,17 @@
-# What the environment `dev` keeps, marks and labels after the rehearsal: the science set and the live
-# arrivals, none of them a default. What each table may hold: rapidpipe/vpo/settings.py.
+# What the environment `dev` keeps, marks and labels: a science set and one day of live arrivals, none of them
+# a default. What each table may hold: rapidpipe/vpo/settings.py.
 
 [first_label]
 label = "rehearsal-1"
-why = "the rehearsal's first label: the science set and the live arrivals, at rally-kepler's settings read from the kept copies"
+why = "the rehearsal's first label: the science set and the live arrivals, at the flight recipe's settings read from the kept copies"
 dataset = "rehearsal-1"
 survey = "rehearsal"
 store = "flight-kept"
 
 [selections.science]
-# The ice characterization pointing at NGC 6811 in F158, from the pause that ended 2026-11-28 18:55 UTC
-# to the visit of 2026-12-22: 432 versions, 83 GiB of ASDF (rehearsal-build's trial). It ends, so that a
-# later F158 exposure of the program does not join it.
+# The ice characterization pointing at NGC 6811 in F158, from the pause that ended 2026-11-28 18:55 UTC to the
+# visit of 2026-12-22: 432 versions, 83 GiB of ASDF. It ends, so that a later F158 exposure of the program
+# does not join it.
 on = true
 program = [1043]
 optical_element = ["F158"]
@@ -19,8 +19,8 @@ exposure_start_after = "2026-11-28T18:55:00"
 exposure_start_before = "2026-12-23T00:00:00"
 
 [selections.live]
-# The survey's sky images (program 1400), every filter, as they arrive, for one UTC day (Ben, 2026-12-25).
-# The rule below has the same start. No filter and no pass numbers: both change with the APT version.
+# The survey's sky images (program 1400), every filter, as they arrive, for one UTC day. The rule below has
+# the same start. No filter and no pass numbers: both change with the APT version.
 on = true
 program = [1400]
 exposure_type = ["WFI_IMAGE"]
@@ -30,7 +30,7 @@ exposure_start_before = "2026-12-26T00:00:00"
 # The rules, read in this order after the shipped not-sky-imaging and before first-version, kept and process.
 
 [[rules]]
-# Hold everything taken before the end of the November dry-out pause, the plan's default 10.
+# Hold everything taken before the end of the November dry-out pause.
 name = "november-cut"
 date = "2026-12-19"
 mark = "hold"

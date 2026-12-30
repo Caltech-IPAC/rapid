@@ -140,7 +140,7 @@ def test_footprints_straddling_ra_zero_match_same_geometry_elsewhere(ra0):
 
 def test_settings_carry_the_coverage_keys_with_nframes_the_base():
     """The settings body carries the coverage keys, and flight selects by coverage."""
-    selection = tomllib.loads((REPO / "rapidpipe/settings/foundation-thin.toml").read_text())["reference"]["selection"]
+    selection = tomllib.loads((REPO / "rapidpipe/settings/base.toml").read_text())["reference"]["selection"]
     assert selection["selection_type"] == "nframes"
     assert selection["min_coverage_depth"] >= 1
     assert 0.0 < selection["min_coverage_fraction"] <= 1.0

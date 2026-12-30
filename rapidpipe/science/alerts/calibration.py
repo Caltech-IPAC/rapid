@@ -1,4 +1,3 @@
-# ported-from: none
 """Flux calibration to nJy: an image's zero point and its pixel area map's value at a position.
 
 A flux measured on a difference image is in DN/s on its science image's

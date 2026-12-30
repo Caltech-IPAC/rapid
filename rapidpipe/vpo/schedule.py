@@ -24,9 +24,8 @@ A pass asks for the programs the last one listed, and any that MAST's rows name 
 the ``catalogue`` duty and it did not. It lists every program it was to ask for but those the site
 said it does not have, the ones it did not finish asking for first, so the next pass begins with
 them. The first pass against a store with neither looks for every program id in :data:`FIRST_RANGE`.
-Until 2026-12-29 the ``catalogue`` duty read the site, and its polls held what ``schedule/`` holds
-now: the first pass here goes on from the newest of those. That duty also made
-``tables/programs.parquet`` and ``tables/segments.parquet`` from the pages, which nothing read.
+In a store with no ``schedule/`` whose catalogue polls hold pages of the site, a pass goes on from the
+newest such poll (:func:`newest`).
 """
 
 from __future__ import annotations
@@ -100,7 +99,7 @@ def _carried(last: dict | None, pages: list[dict]) -> list[dict]:
 
 
 def newest(store: Store) -> dict | None:
-    """The last pass's record, or before the first, the newest poll of the catalogue's that read the site."""
+    """The last pass's record, or before the first, the catalogue's newest poll that holds pages of the site."""
     keys = store.keys("schedule/")
     if keys:
         return json.loads(store.get(keys[-1]))

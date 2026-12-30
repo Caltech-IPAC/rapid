@@ -1,14 +1,8 @@
-# ported-from: pipeline/loadPSFCatIntoDBSourcesTable.py @ c740f3e3
-"""The load stage's science: catalog join and per-source derivations, ported from `dev`.
+"""The load's science: the ``sources`` rows of a PSF-fit catalog and their derivations.
 
-Source: `origin/dev`'s ``pipeline/loadPSFCatIntoDBSourcesTable.py``. The
-port principle (2026-09-22): minimise differences to `dev`;
-improvements come later. Each function keeps its `dev` counterpart's maths
-and quirks; where a quirk looks wrong it is reproduced, not fixed.
-
-- ``catalogs``: read a Photutils PSF-fit catalog and its finder catalog and
-  inner-join them on ``id``; HEALPix level-6/9 indexes and the Roman
-  tessellation id per source; `dev`'s fit-position rejection and CSV rows.
+- ``catalogs``: one sign's joined Photutils PSF-fit catalog as ``sources``
+  rows: the fit-position bounds, the prefilter and the cap, and per source
+  the level-6 and level-9 HEALPix indexes and the Roman tessellation id.
 
 This subpackage imports nothing from ``rapidpipe.stages``, ``launch`` or
 ``cli`` (stage contract, dependency direction), and does no database I/O.

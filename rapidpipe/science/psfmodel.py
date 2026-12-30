@@ -1,12 +1,11 @@
-# ported-from: none
 """The PSF model a fit uses: the science PSF, or the oversampled stamp kept beside it.
 
 ``[psf] fit_model`` (rapid_docs ``decision-flight-psf-fit-oversampled``):
-``"native"``, the base's, fits every source with the PSF file it is given,
-as `dev` does; ``"oversampled"``, the flight overlay's, fits SFFT's two
+``"native"``, the base's, fits every source with the PSF file it is given;
+``"oversampled"``, the flight overlay's, fits SFFT's two
 PSF-fit catalogs, the xsources and the packet's forced photometry with the
 stamp the import keeps beside the science PSF as
-``<science PSF stem>_oversampled.fits`` (commissioning's ``epsf_os3``
+``<science PSF stem>_oversampled.fits`` (the ``epsf_os3``
 library, ``OVERSAMP`` 3), so each source is fitted at its own sub-pixel
 phase. Every other reader of the science PSF keeps it. SFFT's difference
 PSF is the science PSF only without cross-convolution, so
@@ -32,7 +31,7 @@ COMPANION_SUFFIX = "_oversampled.fits"
 
 
 def fit_model(settings: dict[str, Any]) -> str:
-    """The run's ``[psf] fit_model``: ``"native"`` when the body has none (a run from before it)."""
+    """The run's ``[psf] fit_model``: ``"native"`` when its stored body has none."""
     value = settings.get("psf", {}).get("fit_model", "native")
     if value not in FIT_MODELS:
         raise ValueError(f"[psf] fit_model must be one of {FIT_MODELS}, got {value!r}")

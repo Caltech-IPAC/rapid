@@ -1,6 +1,6 @@
-"""The publisher (foundation plan v5, Part 1 statement 6; the amendment of 2026-10-24).
+"""The publisher: an attempt loaded, bound where it may be, and reconciled with what others founded.
 
-Run by foundation.yml against database/schema.sql; db-migrations.yml ignores it.
+Run by database-tests.yml against database/schema.sql; db-migrations.yml ignores it.
 """
 
 from __future__ import annotations
@@ -170,7 +170,7 @@ def _difference_attempt(tmp_path, job, founded, memberships, reads, radius=1e-4,
     """A difference job's catalog outputs, with its read and the catalog key in the manifest.
 
     ``fields`` names the locked fields (the field rule's manifest); without it the manifest
-    names its one field as one written before the rule did.
+    names its one field.
     """
     root = tmp_path / f"job-{job}" / "attempt-1"
     write_attempt(root, {"objects": [{"field": 1, **o, "dataset": dataset}
@@ -373,7 +373,7 @@ def test_a_job_that_lost_a_try_loads_under_its_locks_and_its_rows_are_there_once
     """A founding job with a table no field lock protects (a catalogs row): its first try finds
     its fields free, loads that table and loses the locks, so the load rolls back; its second try
     takes the locks first and loads under them. The row is there once, the first load is reported
-    as made before the locks and the second as a step of the hold (publish-retry)."""
+    as made before the locks and the second as a step of the hold."""
     conn = connect()
     job = new_job(conn, new_run(conn))
     root = tmp_path / f"job-{job}" / "attempt-1"
@@ -427,7 +427,7 @@ def _xmember(job, owner, xaid, xsid, dra=0.0, field=1):
 
 
 def test_reconcile_attaches_a_founded_xobject_to_one_founded_since_the_read(connect, tmp_path):
-    """dev's crossMatchXSources' catalog, reconciled as the objects are: jobs A and B both read an
+    """The xsources' catalog, reconciled as the objects are: jobs A and B both read an
     empty xobjects catalog and founded an xobject at one star; A publishes first; B's xobject is
     not inserted and its xmembership goes to A's, rebased, recorded as xreconcile beside the
     objects' reconcile (B's objects, elsewhere, are untouched); a job C that read A's xobjects

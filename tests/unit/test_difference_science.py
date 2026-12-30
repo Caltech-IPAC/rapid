@@ -1,8 +1,7 @@
 """Tests for rapidpipe.science.difference, one step at a time.
 
-Each test checks a step against `dev`'s behaviour on small synthetic
-images: the same formula, the same command line, the same file
-conventions. External tools are faked (tests/support/fakedifftools.py);
+Each test checks a step's formula, command line or file
+conventions on small synthetic images. External tools are faked (tests/support/fakedifftools.py);
 photutils is exercised for real where it is installed.
 """
 
@@ -117,7 +116,7 @@ def test_reformat_pads_normalises_and_models_uncertainty(tmp_path):
 def _sex_dict() -> dict:
     import tomllib
 
-    with open(Path(__file__).resolve().parents[2] / "rapidpipe/settings/foundation-thin.toml", "rb") as fh:
+    with open(Path(__file__).resolve().parents[2] / "rapidpipe/settings/base.toml", "rb") as fh:
         table = dict(tomllib.load(fh)["difference"]["sextractor_diffimage"])
     table["sextractor_detection_image"] = "None"
     return table
@@ -139,7 +138,7 @@ def test_sextractor_command_follows_devs_option_order():
 
 
 def test_a_named_flag_image_follows_devs_options_with_its_flag_type():
-    """Rapid_docs decision difference-dq-flags: dev's omitted pair, passed when FLAG_IMAGE names a file."""
+    """Rapid_docs decision difference-dq-flags: the pair left out otherwise, passed when FLAG_IMAGE names a file."""
     d = _sex_dict()
     d["sextractor_input_image"] = "in.fits"
     assert d["sextractor_flag_image"] == sextractor.FLAG_IMAGE_PLACEHOLDER
@@ -258,7 +257,7 @@ def test_detection_overrides_lay_over_with_the_filter_in_cfg_path():
 def _swarp_dict() -> dict:
     import tomllib
 
-    with open(Path(__file__).resolve().parents[2] / "rapidpipe/settings/foundation-thin.toml", "rb") as fh:
+    with open(Path(__file__).resolve().parents[2] / "rapidpipe/settings/base.toml", "rb") as fh:
         return dict(tomllib.load(fh)["difference"]["swarp"])
 
 
@@ -267,7 +266,7 @@ def test_swarp_command_keeps_devs_spelling():
     d.update(swarp_input_image="in.fits", swarp_imageout_name="o.fits", swarp_weightout_name="w.fits")
     args = resample.build_swarp_command_line_args(d)
     assert args[:4] == ["swarp", "in.fits", "-IMAGEOUT_NAME", "o.fits"]
-    assert "-COMBINE_BUFSIZE " in args                      # dev's trailing space
+    assert "-COMBINE_BUFSIZE " in args                      # spelled with a trailing space
     assert args[args.index("-COMBINE_BUFSIZE ") + 1] == "256"
     assert len(args) == 2 + 2 * 56
 
@@ -278,7 +277,7 @@ def test_resample_swarps_three_images_background_off_after_the_first(tmp_path):
     _write(tmp_path / "sci.fits", np.ones((n, n)), wcs_header(n, sip=True))
     for name in ("ref.fits", "cov.fits", "unc.fits"):
         _write(tmp_path / name, np.full((n, n), 3.0), wcs_header(n, sip=False))
-    swarp = {**_swarp_dict(), "swarp_subtract_back": "Y"}   # dev's setting before 4350bb5d
+    swarp = {**_swarp_dict(), "swarp_subtract_back": "Y"}   # not the shipped value: Y shows the switch-off
     names = resample.resample_reference_image_to_science_image_with_pv_distortion(
         runner, tmp_path, "sci.fits", 0, "ref.fits", "cov.fits", "unc.fits", 0, False,
         swarp, sip_to_pv=fake_sip_to_pv)
@@ -628,7 +627,7 @@ def test_sfft_shell_command():
 
 
 def test_sfft_shell_command_with_no_activation():
-    # The rebuild's default: run directly in the stage's own environment,
+    # The shipped default: run directly in the stage's own environment,
     # no source, no deactivate.
     assert sfft.shell_command("", ["p", "x"]) == "p x"
 
@@ -671,9 +670,8 @@ def test_photutils_catalog_none_when_no_sources_pass_filtering(tmp_path):
 
     when DAOStarFinder detects candidate sources but none survive its
     sharpness/roundness filter (``NoDetectionsWarning``) -- a real, valid
-    outcome on a near-empty image, found live on the difference stage's
-    negative-image catalog against the fixture's synthetic data
-    (2026-09-23). psf_catalog() reports it as
+    outcome on a near-empty image, such as the difference stage's
+    negative image of the synthetic fixture. psf_catalog() reports it as
     not produced, not a crash: the empty catalog.
     """
     pytest.importorskip("photutils")
@@ -735,8 +733,8 @@ def test_photutils_catalog_finds_a_star_beside_a_masked_pixel(tmp_path):
     """A star with a non-finite pixel 2 px from its centre is in the catalog.
 
     DAOStarFinder convolves and measures with the data's NaNs in place and
-    drops a star whose moments come out non-finite, so the difference's
-    masked pixels blinded it over about 4 px (part 12 step 6, finder-mask).
+    drops a star whose moments come out non-finite, so given the difference's
+    masked pixels as they are it would be blind over about 4 px around each.
     """
     pytest.importorskip("photutils")
     from astropy.io import ascii
@@ -789,8 +787,8 @@ def _two_star_catalog_inputs(tmp_path):
 def test_a_failed_catalog_product_write_raises_its_own_error(tmp_path, product):
     """A product of a nonempty catalog that cannot be written fails the job with the writer's error.
 
-    `dev` logged and swallowed it, and the stage then recorded a catalog
-    that was not on disk (err-edges-sci).
+    Logged and passed over, it would leave the stage recording a catalog
+    that is not on disk.
     """
     pytest.importorskip("photutils")
     pytest.importorskip("pyarrow")
@@ -804,7 +802,7 @@ def test_a_failed_catalog_product_write_raises_its_own_error(tmp_path, product):
 
 
 def test_a_photometry_constructor_error_propagates_with_its_own_message(tmp_path):
-    """photutils' refusal of an even fit shape reaches the job, not `dev`'s dead "continuing" warning."""
+    """photutils' refusal of an even fit shape reaches the job with its own message."""
     pytest.importorskip("photutils")
     from rapidpipe.science.difference import psfcat
 

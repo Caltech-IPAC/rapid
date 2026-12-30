@@ -21,7 +21,7 @@ from rapidpipe.foundation import publish_kafka
 from rapidpipe.science import references
 from rapidpipe.science.difference import realbogus
 
-SHIPPED = tomllib.loads((Path(launch.__file__).parents[1] / "settings" / "foundation-thin.toml").read_text())
+SHIPPED = tomllib.loads((Path(launch.__file__).parents[1] / "settings" / "base.toml").read_text())
 PRODUCTION = {"/rapid/pipeline/s3/catalogs-bucket", "/rapid/pipeline/s3/inputs-bucket",
               "/rapid/scratch/kafka/bootstrap-servers", "/rapid/scratch/kafka/topic",
               "/rapid/scratch/kafka/max-request-bytes"}

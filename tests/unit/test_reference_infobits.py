@@ -1,4 +1,4 @@
-"""The reference's InfoBits and status, as `dev` grades a new reference (dev cb53d2c7).
+"""The reference's InfoBits and status, the grade of a new reference.
 
 Contracts: each fatal bit (2, 5, 7, 8, 16) sets status 0 and its bit; a
 reference inside every threshold gets infobits 0 and status 1; a non-fatal
@@ -29,7 +29,7 @@ from rapidpipe.science.reference import infobits, psfcat
 
 REPO = Path(__file__).resolve().parents[2]
 PARAMS = infobits.check_params(
-    tomllib.loads((REPO / "rapidpipe/settings/foundation-thin.toml").read_text())
+    tomllib.loads((REPO / "rapidpipe/settings/base.toml").read_text())
     ["reference"]["infobits"])
 DEFINITIONS = REPO / "cdf" / infobits.DEFINITIONS_FILE
 SCALE_DEG = 0.11 / 3600.0
@@ -100,7 +100,7 @@ def test_absent_or_nan_metrics_set_no_bit(tmp_path):
 
 
 def test_a_metric_not_computed_is_recorded_as_null_so_the_manifest_is_strict_json(tmp_path):
-    """Run 369: a single-input reference's zptmag_rms was NaN, which Postgres json refused at publish."""
+    """A single-input reference's zptmag_rms is NaN, which Postgres json refuses at publish."""
     graded = _grade(tmp_path, input_zptmags=[26.0], fwhm_mode_pix=np.nan,
                     psfcat_flag=True, maglimcat=np.nan, maglimit=26.0, npsfcat=3000)
     assert graded.metrics["zptmag_rms"] is None
@@ -129,7 +129,7 @@ def test_fwhm_percentile_is_over_the_point_sources_or_all_when_too_few():
 @pytest.mark.parametrize("change", [{"t03": "1.0"}, {"fatalinfobits": "2,5"},
                                     {"fatalinfobits": [40]}])
 def test_bad_params_are_refused(change):
-    table = tomllib.loads((REPO / "rapidpipe/settings/foundation-thin.toml").read_text())
+    table = tomllib.loads((REPO / "rapidpipe/settings/base.toml").read_text())
     with pytest.raises(ValueError):
         infobits.check_params({**table["reference"]["infobits"], **change})
 
@@ -167,7 +167,7 @@ def test_the_limiting_magnitudes_follow_the_catalogs_errors_and_the_background_f
 
 
 def test_the_runs_psfcat_strings_parse_as_the_catalog_reads_them():
-    table = tomllib.loads((REPO / "rapidpipe/settings/foundation-thin.toml").read_text())["reference"]["psfcat"]
+    table = tomllib.loads((REPO / "rapidpipe/settings/base.toml").read_text())["reference"]["psfcat"]
     parsed = psfcat.settings_from_table(table)
     assert (parsed.fit_shape, parsed.sharphi, parsed.min_separation, parsed.aperture_radius) == (
         (17, 17), 1.0, 1.5, 8.0)

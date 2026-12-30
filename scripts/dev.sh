@@ -60,10 +60,9 @@
 # reference is kept in .rapid-dev/image (git-ignored). RAPID_DEV_WORK,
 # RAPID_DEV_REPOSITORY, RAPID_DEV_TAG_PREFIX and RAPID_DEV_POD override the
 # work folder, the registry repository, the tag prefix and the pod name. The
-# prefix is empty: a pipeline image is tagged <commit40>-<base8>, beside the
-# base images (base-*) and the images built before the adoption (rebuild-*) in
-# the same repository, so `image latest` takes the newest tag of exactly that
-# form after the prefix (RAPID_DEV_TAG_PREFIX=rebuild- for an old one).
+# prefix is empty: a pipeline image is tagged <commit40>-<base8>, beside
+# images tagged otherwise in the same repository (base-*, the base images),
+# so `image latest` takes the newest tag of exactly that form after the prefix.
 set -euo pipefail
 
 # Inside a container dev.sh started (it sets RAPID_DEV_TARGET there), none of

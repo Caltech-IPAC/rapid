@@ -102,7 +102,7 @@ def test_the_newest_dated_index_of_an_s3_prefix_is_read_and_index_json_only_when
 def test_a_runs_kernel_set_is_in_the_deployments_bucket_by_name_or_under_its_own_root():
     import tomllib
     from pathlib import Path
-    shipped = tomllib.loads((Path(references.__file__).parents[1] / "settings/foundation-thin.toml").read_text())
+    shipped = tomllib.loads((Path(references.__file__).parents[1] / "settings/base.toml").read_text())
     ssm = Ssm()
     assert references.kernel_set({}, ssm) == references.kernel_set(shipped, ssm) == "s3://the-bucket/kete/3.3.0-1"
     assert ssm.asked == ["/rapid/pipeline/s3/catalogs-bucket"]

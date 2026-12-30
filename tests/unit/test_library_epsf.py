@@ -1,5 +1,4 @@
-"""scripts/library_epsf.py: the empirical ePSF library model for L2 injection (dev's
-modules/fake_src/tests/test_library_epsf.py).
+"""scripts/library_epsf.py: the empirical ePSF library model for L2 injection.
 
 Contracts: the template's FILTER and SCAID are substituted; a source drawn the
 way romanisim's add_objects_to_image draws it reproduces the ePSF pixel for

@@ -3,7 +3,7 @@
 ``database/schema.sql`` seeds the 28 programs with their STScI titles;
 ``database/2026-11-17-survey-programs.sql`` adds those missing from an
 older seed and leaves a program_id already present as it is. Run by
-foundation.yml against database/schema.sql.
+database-tests.yml against database/schema.sql.
 """
 
 from __future__ import annotations

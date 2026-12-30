@@ -1,11 +1,8 @@
-# ported-from: pipeline/differenceImageSubs.py @ d6aac515
 """Coverage-map masking of difference images.
 
-`dev`: ``mask_difference_image_with_resampled_reference_cov_map``
-(``pipeline/differenceImageSubs.py``). Pixels where the resampled
-reference coverage map is below the threshold (nominally 0.5) become NaN;
-SWarp resets the reference's NaNs to zero, which would otherwise leave
-bogus positive values in the difference.
+Pixels where the resampled reference coverage map is below the threshold
+(nominally 0.5) become NaN; SWarp resets the reference's NaNs to zero,
+which would otherwise leave bogus positive values in the difference.
 """
 
 from __future__ import annotations

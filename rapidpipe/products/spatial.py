@@ -1,33 +1,20 @@
-# ported-from: database/sims/db_register_socsim_files.py, database/modules/utils/overlapping_fields.py, modules/utils/rapid_pipeline_subs.py @ c740f3e3
-"""Spatial derivations `register` needs to write l2-image rows.
+"""Spatial derivations from a sky position or a WCS: HEALPix indexes, tiles, sky cells, separations.
 
-Pure functions over numpy/healpy and the certified Roman tessellation
+Pure functions over numpy/healpy and the closed-form Roman tessellation
 only -- no other `rapidpipe` import, no settings, no database -- so
-``rapidpipe.db`` can derive the ``hp6``/``hp9``/``field``/``x,y,z``/
-``overlapfields`` columns without importing ``rapidpipe.science``
-(stage-contract.md §The package;
-``tests/unit/test_dependency_direction.py``). Every function here
-reproduces a legacy derivation from
-``database/sims/db_register_socsim_files.py`` exactly, so `register`'s
-columns keep the values the team's existing queries expect.
-``rapidpipe.science.spatial`` re-exports all of them beside the
-crossmatch helpers built on the same tessellation.
+``rapidpipe.foundation`` can derive a row's sky cell, and the reference's
+coverage its tiles, without importing ``rapidpipe.science``
+(``tests/unit/test_dependency_direction.py``). They give the ``hp6``,
+``hp9``, ``field`` and ``overlapfields`` columns the image tables carry.
+``rapidpipe.science.spatial`` re-exports them beside the crossmatch
+helpers built on the same tessellation.
 
 ``tessellation_field`` wraps ``database.modules.utils.roman_tessellation_db.
-RomanTessellationClosedForm`` -- pure arithmetic, no SQLite, no I/O -- rather
-than the deprecated ``RomanTessellationNSIDE512`` the legacy script used;
-the closed form's ``get_rtid`` is certified to return the identical rtid
-for every tile centre (see that module's docstring).
+RomanTessellationClosedForm``, which is arithmetic with no file and no I/O.
 
-``overlapping_fields`` and ``tan_proj2`` are ported here, rather than
-imported, because their only home in this tree
-(``database/modules/utils/overlapping_fields.py`` and
-``modules/utils/rapid_pipeline_subs.py``) pulls in ``rapid_pipeline_subs``,
-which imports boto3 and scipy at module scope -- neither a dependency of
-this package (see requirements.txt) nor anything `register` needs beyond
-these two pure functions. ``test_spatial.py`` guards the two copies never
-drifting apart, skipping (not failing) where boto3/scipy are absent, as
-they are expected to be in this repository's own test environment.
+``overlapping_fields`` finds every tile an image touches by exact geometry:
+the image's edges as great circles against the tessellation's axis-aligned
+RA/Dec tile rectangles, not a bounding box or a grid of samples.
 """
 
 from __future__ import annotations
@@ -41,9 +28,7 @@ import numpy as np
 
 from database.modules.utils.roman_tessellation_db import RomanTessellationClosedForm
 
-#: Level-6 and level-9 HEALPix NSIDE, matching the legacy script's
-#: ``nside6 = 2**6``, ``nside9 = 2**9`` (``database/sims/
-#: db_register_socsim_files.py``, module-level globals).
+#: Level-6 and level-9 HEALPix NSIDE.
 _NSIDE6 = 2 ** 6
 _NSIDE9 = 2 ** 9
 
@@ -51,8 +36,8 @@ _NSIDE9 = 2 ** 9
 def healpix_indexes(ra: float, dec: float) -> tuple[int, int]:
     """Return ``(hp6, hp9)``: the level-6 and level-9 NESTED HEALPix indexes.
 
-    Exactly the legacy calls: ``hp.ang2pix(nside, ra, dec, nest=True,
-    lonlat=True)`` at ``nside=64`` and ``nside=512``.
+    ``hp.ang2pix(nside, ra, dec, nest=True, lonlat=True)`` at ``nside=64``
+    and ``nside=512``.
     """
     hp6 = int(hp.ang2pix(_NSIDE6, ra, dec, nest=True, lonlat=True))
     hp9 = int(hp.ang2pix(_NSIDE9, ra, dec, nest=True, lonlat=True))
@@ -60,7 +45,8 @@ def healpix_indexes(ra: float, dec: float) -> tuple[int, int]:
 
 
 #: The HEALPix level of a sky cell: 13.7 arcminutes across, about two detectors. One small region
-#: (the Kepler rehearsal, 67 fields) is 12 of them, and a field with its neighbours is in at most 4.
+#: (a program of 67 fields on the Kepler field) is 12 of them, and a field with its neighbours is in
+#: at most 4.
 SKY_CELL_LEVEL = 8
 
 
@@ -104,9 +90,7 @@ def ra_offset(ra: float, ra0: float) -> float:
 def unit_vector(ra: float, dec: float) -> tuple[float, float, float]:
     """Return the ``(x, y, z)`` unit vector for ``(ra, dec)`` in degrees.
 
-    Exactly the legacy formula (``modules/utils/rapid_pipeline_subs.py``,
-    ``compute_xyz``): ``x = cos(dec) cos(ra)``, ``y = cos(dec) sin(ra)``,
-    ``z = sin(dec)``.
+    ``x = cos(dec) cos(ra)``, ``y = cos(dec) sin(ra)``, ``z = sin(dec)``.
     """
     alpha = math.radians(ra)
     delta = math.radians(dec)
@@ -120,13 +104,9 @@ def unit_vector(ra: float, dec: float) -> tuple[float, float, float]:
 def tessellation_field(ra: float, dec: float) -> int:
     """Return the Roman tessellation tile id ("field") containing ``(ra, dec)``.
 
-    Wraps :class:`RomanTessellationClosedForm`, the certified closed-form
-    replacement for the legacy script's SQLite-backed
-    ``RomanTessellationNSIDE512`` (module docstring: "Every one of the
-    6,291,458 generated rows was compared against the baked SQLite file
-    column for column, and each tile's own centre resolves to its own
-    rtid"). A fresh instance per call: the class is stateless arithmetic,
-    with no connection or file to keep open across calls.
+    Wraps :class:`RomanTessellationClosedForm`, a fresh instance per call:
+    the answer is arithmetic, with no connection or file to keep open across
+    calls.
     """
     return int(RomanTessellationClosedForm().get_rtid(ra, dec))
 
@@ -138,11 +118,8 @@ def tan_proj2(
 ) -> tuple[float, float]:
     """Tangent-plane pixel-to-sky projection, ignoring geometric distortion.
 
-    Ported verbatim from ``modules/utils/rapid_pipeline_subs.py``'s
-    ``tan_proj2`` (the one helper :func:`overlapping_fields` needs), which
-    this module cannot import directly -- see the module docstring.
-    ``crpix1``/``crpix2`` here are zero-based, matching that function's own
-    convention and :func:`overlapping_fields`'s call of it.
+    ``crpix1``/``crpix2`` here are zero-based, as :func:`overlapping_fields`
+    passes them.
 
     Returns ``(ra_deg, dec_deg)``; ``ra_deg`` is not wrapped to [0, 360).
     """
@@ -176,17 +153,8 @@ def tan_proj2(
 
 
 # ======================================================================
-# overlapping_fields: ported from database/modules/utils/overlapping_fields.py
+# overlapping_fields: exact great-circle edges against the tiles
 # ======================================================================
-#
-# The functions below are a verbatim port of that module's geometry (see
-# its own docstring for the method: exact great-circle edges against the
-# tessellation's axis-aligned RA/Dec tile rectangles, not a bounding box
-# or grid sampling), with `modules.utils.rapid_pipeline_subs.tan_proj2`
-# replaced by the copy above and `database.modules.utils.roman_tessellation`
-# imported the same way the legacy module does -- that module is pure
-# arithmetic (the certified tessellation, not the deprecated SQLite path)
-# and is not itself part of the import chain this port avoids.
 
 import database.modules.utils.roman_tessellation as _tess  # noqa: E402
 
@@ -259,12 +227,8 @@ def _dec_extrema(a, b) -> list:
     return [p for p in (w, -w) if _on_arc(a, b, p)]
 
 
-#: Default minimum overlap, in pixels -- copied from
-#: ``overlapping_fields.DEFAULT_MIN_OVERLAP_PIXELS``, the one home for this
-#: number in the legacy tree. Kept as a second constant here rather than
-#: imported, for the same reason the functions are ported rather than
-#: imported: importing that module drags in ``rapid_pipeline_subs``
-#: (boto3, scipy).
+#: Default minimum overlap, in pixels: how far the image's edges are drawn in
+#: before its tiles are found, so a sliver narrower than this does not count.
 DEFAULT_MIN_OVERLAP_PIXELS = 25.0
 
 
@@ -277,10 +241,13 @@ def overlapping_fields(
 ) -> list[int]:
     """Ascending, deduplicated tile ids the image overlaps.
 
-    Ported from ``database.modules.utils.overlapping_fields.
-    overlapping_fields``; see that module's docstring for the geometry.
-    ``crpix1``/``crpix2`` are FITS one-based, as they are on the ``l2files``
-    row; this converts them, exactly as the original does.
+    The image's corners, drawn in by ``min_overlap_pixels``, are projected to
+    the sky (:func:`tan_proj2`) and joined by great circles; in each ring of
+    tiles between the polygon's extreme declinations, the tiles are those
+    between its least and greatest right ascension there. ``field``, when
+    given, is always among them. An image holding a pole takes every tile of
+    the rings it reaches. ``crpix1``/``crpix2`` are FITS one-based, as they
+    are on the ``l2files`` row; this converts them.
     """
     inset = float(min_overlap_pixels)
     lo1, hi1 = inset, naxis1 - 1.0 - inset

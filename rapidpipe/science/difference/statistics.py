@@ -1,16 +1,12 @@
-# ported-from: modules/utils/rapid_pipeline_subs.py @ d6aac515
-"""Clipped image statistics, as `dev` computes them.
+"""Clipped image statistics.
 
-`dev`: ``compute_clip_corr`` and ``fits_data_statistics_with_clipping``
-(``modules/utils/rapid_pipeline_subs.py``). The clipping-correction factor
-is a Monte Carlo estimate drawn from ``numpy.random`` with no seed, so in
-`dev` every call gives a slightly different factor. The functions keep that
-as their default (``seed=None``) and take a seed: the stage's
-``[statistics] clip_correction_seed`` setting, where a non-negative value
-seeds a legacy ``RandomState`` with the same draw algorithm as
-``numpy.random``'s global state. The difference stage's shipped settings
-pin it, since the unseeded draw was the stage's only run-to-run
-difference.
+The clipping-correction factor is a Monte Carlo estimate drawn from
+``numpy.random``; without a seed (``seed=None``, the default) every call
+gives a slightly different factor. The stage's ``[statistics]
+clip_correction_seed`` setting is the seed: a non-negative value seeds a
+legacy ``RandomState`` with the same draw algorithm as ``numpy.random``'s
+global state. The shipped settings pin it, since the unseeded draw is the
+difference stage's only run-to-run difference.
 """
 
 from __future__ import annotations
@@ -30,12 +26,12 @@ def _random_source(seed: int | None) -> Any:
 
 
 def compute_clip_corr(n_sigma: float, seed: int | None = None) -> float:
-    """`dev` ``compute_clip_corr``: variance re-inflation for n-sigma clipping.
+    """Variance re-inflation for n-sigma clipping.
 
     A seeded call is a pure function of its arguments, ten million draws
     and 0.4 s each time, and a stage makes several per job with the same
     two values, so the seeded result is computed once per process. An
-    unseeded call draws afresh every time, as `dev` does.
+    unseeded call draws afresh every time.
     """
     if seed is None or seed < 0:
         return _clip_corr(n_sigma, seed)
@@ -79,10 +75,7 @@ def fits_data_statistics_with_clipping(
     satlev: float = 50000.0,
     seed: int | None = None,
 ) -> dict[str, Any]:
-    """`dev` ``fits_data_statistics_with_clipping``.
-
-    Statistics with n-sigma outlier rejection, ignoring NaNs, over the
-    whole array of ``hdu_index``. Returns `dev`'s dictionary unchanged.
+    """Statistics with n-sigma outlier rejection, ignoring NaNs, over the whole array of ``hdu_index``.
     """
     with fits.open(input_filename) as hdul:
         data_array = np.array(hdul[hdu_index].data)

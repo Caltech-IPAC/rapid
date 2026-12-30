@@ -7,12 +7,12 @@ source set is the ``max_sources`` brightest by flux over flux error inside
 the fit-position bounds; overlapping fields and sky indices are computed
 from the image's WCS; the manifest declares every table and the
 provenance line; both signs' PSF-fit catalogs load into ``sources`` and
-both SExtractor catalogs into ``xsources``, with the extra columns `dev`
-wrote into them, as `dev`'s loaders read them; a PSF imports under the kind its scope declares,
+both SExtractor catalogs into ``xsources``, with the extra columns
+the catalogs hold; a PSF imports under the kind its scope declares,
 its ``PSFKIND`` keyword recorded and never checked, on the SCA of its ``SCA`` card, else of its
 ``DETECTOR`` card; a reference PSF set expands a per-filter
 file to 18 rows and refuses what it cannot import exactly; an import supplies no identity
-column but the source system's ids the plan keeps.
+column but the source system's ids listed in ``KEPT_SOURCE_IDS``.
 """
 
 from __future__ import annotations
@@ -96,8 +96,8 @@ def catalog(path: Path, sumrat=None, rb=None, snr=None) -> None:
         **({} if rb is None else {"rb_score": rb}), **floats}), path)
 
 
-#: dev's SExtractor columns the XSources loader reads, then the extra columns its pipeline
-#: appends (compute_extra_cols_sxtractor), each vector with one header line at its first element.
+#: The SExtractor columns the xsources are read from, then the extra columns appended to
+#: the catalog, each vector with one header line at its first element.
 SEXTRACTOR = ("NUMBER", "FLAGS", "XWIN_IMAGE", "YWIN_IMAGE", "ALPHAWIN_J2000", "DELTAWIN_J2000",
               "AWIN_WORLD", "BWIN_WORLD", "AWIN_IMAGE", "BWIN_IMAGE", "FWHM_IMAGE")
 EXTRA = ("RB_SCORE", "NNEG", "NBAD", "SUMRAT", "SHARPNESS", "ROUNDNESS1", "ROUNDNESS2", "FLUX_FIT",
@@ -129,8 +129,8 @@ def sextractor_catalog(path: Path, rows: list[dict], extra: bool = True) -> None
     path.write_text("\n".join(header + lines) + "\n")
 
 
-#: dev's loader's cuts on a 65-pixel image: kept, at the edge, sumrat <= 0.4, rb missing
-#: (-999, never cut), rb <= 0, aperture S/N <= 5. X_FIT and Y_FIT one-based, as dev writes them.
+#: The xsources' cuts on a 65-pixel image: kept, at the edge, sumrat <= 0.4, rb missing
+#: (-999, never cut), rb <= 0, aperture S/N <= 5. X_FIT and Y_FIT one-based, no header line saying otherwise.
 XSOURCES_POSITIVE = [{"x": 10.0, "y": 20.0, "snr": 20.0, "SUMRAT": 0.9, "RB_SCORE": 0.8, "RB_LABEL": 1,
                       "X_FIT": 10.02, "Y_FIT": 20.03},
                      {"x": 1.5, "y": 20.0, "snr": 20.0, "SUMRAT": 0.9},
@@ -349,8 +349,8 @@ def test_an_epoch_without_its_psfs_input_is_rejected_65_with_its_reason(tmp_path
     assert not (tmp_path / "outputs" / "nopsf" / "manifest.json").exists()
 
 
-# dev's two PSF files on the 20260821 night carry PSFKIND 'sciimage_psf'
-# (sciimage_psf_f146_sca08.fits) and 'refimage_psf' (refimage_psf_f146_sca08.fits).
+# A delivered PSF file may carry PSFKIND 'sciimage_psf' (sciimage_psf_f146_sca08.fits)
+# or 'refimage_psf' (refimage_psf_f146_sca08.fits).
 @pytest.mark.parametrize("keyword, kind", [("sciimage_psf", "science"), ("refimage_psf", "reference"),
                                            ("refimage_psf", "science"), ("sciimage_psf", "reference")])
 def test_the_kind_is_the_calls_and_psfkind_is_recorded_never_checked(tmp_path, source, keyword, kind):
@@ -432,7 +432,7 @@ def test_a_set_the_job_cannot_import_exactly_is_rejected_65_before_a_manifest(
     assert not (tmp_path / "outputs" / "bad" / "manifest.json").exists()
 
 
-# Commissioning's phavg science PSFs carry no SCA card, only DETECTOR ('WFI08').
+# The phavg science PSFs carry no SCA card, only DETECTOR ('WFI08').
 @pytest.mark.parametrize("cards, sca", [({"DETECTOR": "WFI05"}, 8), ({"SCA": None, "DETECTOR": "WFI05"}, 5)])
 def test_a_psfs_sca_is_its_sca_card_else_its_detector_card(tmp_path, source, cards, sca):
     for keyword, value in cards.items():
@@ -444,11 +444,11 @@ def test_a_psfs_sca_is_its_sca_card_else_its_detector_card(tmp_path, source, car
     assert [p["sca"] for p in read(prefix, "psfs")] == [sca]
 
 
-#: The source system's ids an import keeps in identity columns (plan Part 1:
-#: they are the tables' primary keys, so a re-import gives new ids by hand).
+#: The source system's ids an import keeps in identity columns:
+#: they are the tables' primary keys, so a re-import gives new ids by hand.
 #: Every other identity column an import writes is drawn from its sequence,
-#: never supplied (PR 327: an explicit psfid ahead of the sequence failed a
-#: later drawn insert on the key).
+#: never supplied: an explicit id ahead of the sequence would fail a
+#: later drawn insert on the key.
 KEPT_SOURCE_IDS = {("l2files", "rid"), ("diffimages", "pid"), ("refimages", "rfid")}
 
 
@@ -511,7 +511,7 @@ def test_xsources_are_devs_loaders_rows_with_the_extra_columns_dev_wrote(tmp_pat
         (1, 1, True), (2, 4, True), (3, 1, False)]
     assert (rows[0]["rb"], rows[0]["rblabel"], rows[0]["sumrat"]) == (0.8, 1, 0.9)
     assert rows[1]["rb"] is None and rows[1]["fluxfit"] is None and rows[1]["rblabel"] == -1
-    assert (rows[0]["xfit"], rows[0]["yfit"]) == pytest.approx((9.02, 19.03))   # dev's one-based X_FIT, Y_FIT less 1
+    assert (rows[0]["xfit"], rows[0]["yfit"]) == pytest.approx((9.02, 19.03))   # the catalog's one-based X_FIT, Y_FIT less 1
     assert rows[1]["xfit"] is None and rows[1]["yfit"] is None                  # its -999, unfitted
     assert (rows[2]["rb"], rows[2]["flagsfit"], rows[2]["fluxap1"]) == (0.6, 4, 100.0)
     assert {(r["pid"], r["expid"]) for r in rows} == {(EPOCHS[0]["pid"], EPOCHS[0]["expid"])}

@@ -1,6 +1,6 @@
-"""The foundation schema, database/schema.sql (foundation plan v5, Part 1).
+"""The foundation schema, database/schema.sql.
 
-Run by .github/workflows/foundation.yml against a database the schema was
+Run by .github/workflows/database-tests.yml against a database the schema was
 applied to; db-migrations.yml ignores this module, so the migration stream
 and the foundation schema never collect each other's tests.
 """
@@ -208,7 +208,7 @@ def test_the_catalog_views_follow_the_source_sets_bindings(conn):
 
 def test_an_object_names_no_survey(conn):
     """objects, xobjects and their official views carry no
-    ``survey`` (objects-without-survey: surveys overlap, and an object's members
+    ``survey`` (surveys overlap, and an object's members
     may come from more than one); the run records it. One object id in one
     field from runs of two surveys is two rows, told apart by founding job, and
     a job founding it twice is refused."""
@@ -295,7 +295,7 @@ def _columns(cur, relation: str) -> dict[str, bool]:
 
 
 def test_every_bound_product_carries_the_dataset_in_its_key_and_its_view(conn):
-    """Dataset is in every scientific key (plan Part 1): a table bound under
+    """Dataset is in every scientific key: a table bound under
     its own product name holds ``dataset`` NOT NULL, its view exposes it, and
     a view that matches the binding's key builds the key with it. A set's
     child rows (members, catalogs of a reference, forced rows of

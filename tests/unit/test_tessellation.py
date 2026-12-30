@@ -1,12 +1,8 @@
 """The closed-form Roman sky tessellation: its constants and the access class's contract.
 
-Ported from the smdc branch's ``database/modules/utils/test/test_roman_tessellation.py``
-(the branch was retired and deleted on 2026-11-08) as pytest. Two of its classes are not
-carried: the byte-parity check against rapid_systems' copy of the generator
-(rapid_systems deleted that copy on 2026-10-13, 532d2f80, so this repository's
-is the one source) and the equivalence battery against the legacy 1.4 GiB
-SQLite file, which nothing bakes any more; the recorded certification of
-2026-08-06 is its evidence.
+Equivalence with the reference SQLite table is not tested here: that file is
+1.4 GiB, and was checked against on 2026-08-06
+(``database/modules/utils/roman_tessellation_db.py``).
 
 Contracts: the NSIDE=512 shape (2,047 rings, 2,049 dec bins, 6,291,458 rows,
 the ring counts summing to the table), the two pole-patch values of the 2024
@@ -119,7 +115,6 @@ def test_overlapping_rtids_covers_a_tiles_own_box(t):
 
 @pytest.mark.parametrize("rtid", [1, tess.NROWS])
 def test_pole_tiles_are_not_degenerate(rtid):
-    # The SQLite class special-cased the south pole for a ramin == ramax box;
-    # the canonical encoding has no such box.
+    # No tile, a pole's included, is a ramin == ramax box.
     ramin, ramax, decmin, decmax = tess.corners_of(rtid)
     assert ramin != ramax

@@ -6,14 +6,13 @@ Contracts: a job naming one ``l2files``, one ``refimages`` and one
 ``database/schema.sql``, sharing the ``pid`` drawn for the job; it
 associates its sources with the catalog it read, recording the read and
 the catalog key in the manifest; the published difference image and source set are SFFT's, the only
-ones registered (`dev` ab097bce), and the packet stage's cutout and forced
+ones registered, and the packet stage's cutout and forced
 photometry reads resolve beside it to SFFT's PSF and uncertainty;
-``run_sfft = false`` and the retired ``diff_flavor`` naming any other
-differencer fail the settings check, and a nonzero SFFT exit
+a nonzero SFFT exit
 fails the job, never a fallback to ZOGY;
 the work subdirectory publishes exactly the kept set (the SFFT
 image, its uncertainty, mask and PSF, both differencers' PSF-fit catalogs,
-and the neighbours the packet stage reads), every FITS gzipped, and nothing else; the tools run in `dev`'s
+and the neighbours the packet stage reads), every FITS gzipped, and nothing else; the tools run in one
 order with the reference background subtracted by bkgest; ``max_sources``
 caps the source set (its choice is ``source_set``'s, tested with the load
 science); the reference
@@ -99,7 +98,7 @@ from tests.support.fakedifftools import (
 )
 
 REPO = Path(__file__).resolve().parents[2]
-THIN = tomllib.loads((REPO / "rapidpipe/settings/foundation-thin.toml").read_text())
+THIN = tomllib.loads((REPO / "rapidpipe/settings/base.toml").read_text())
 PID, RID, RFID = 31, 7001, 4242
 KEY = {"dataset": "D", "expid": 84613, "sca": 7, "fid": 1}
 #: The tessellation field whose centre is at RA 0, reached from either side of it.
@@ -115,7 +114,7 @@ def schema_columns(table: str) -> set[str]:
     return names - {"job", "cell", "created"}
 
 
-# dev's socsims [SFFT] block: no cross-convolution, so SFFT writes its plain file names.
+# The socsims [SFFT] block: no cross-convolution, so SFFT writes its plain file names.
 SOCSIMS_SFFT = {"crossconv_flag": False, "sfft_bsmask_value": "20000.0", "sfft_bsmask_radius": "30.0",
                 "sfft_use_gainmatch_catalogs": False, "sfft_use_segmentation": False}
 
@@ -306,7 +305,7 @@ def test_a_job_associates_its_sources_with_the_catalog_it_read_and_records_the_r
 
 
 def test_a_job_cross_matches_its_xsources_into_xobjects_and_records_the_read(tmp_path, files, fakes):
-    """dev's crossMatchXSources: an empty xobjects catalog, so each accepted xsource (SExtractor
+    """The xsources' cross-match: an empty xobjects catalog, so each accepted xsource (SExtractor
     flags 0, both signs) founds an xobject in its own field with its fluxap as flux0, or joins one
     founded at its position; each xmembership's flux is its xsource's fluxap and it is filed
     under its xobject's field; the read and the xcatalog the publisher locks are recorded."""
@@ -359,7 +358,7 @@ def test_the_job_publishes_the_kept_set_the_forced_inputs_plain_the_rest_gzipped
               "awaicgen_output_mosaic_image_resampled_gainmatched.fits",  # template cutout
               "refimage_psf.fits"}                           # the measured reference PSF
     science = SCIENCE_NAME.removesuffix(".fits.gz")
-    images |= {f"{science}.fits",                            # what dev uploads besides
+    images |= {f"{science}.fits",                            # published besides
                f"{science}_reformatted.fits", f"{science}_reformatted_unc.fits",
                f"{science}_reformatted_pv.fits",
                "awaicgen_output_mosaic_image_resampled.fits",
@@ -545,7 +544,7 @@ def test_the_packet_stage_reads_resolve_to_sffts_files_beside_the_published_imag
 
 
 def test_the_shipped_default_publishes_sffts_cross_convolved_block(tmp_path, files, fakes):
-    """The shipped SFFT block is dev's OpenUniverse one: its decorrelated image is the published one."""
+    """The shipped SFFT block cross-convolves: its decorrelated image is the published one."""
     body = settings()
     body["difference"]["sfft"] = copy.deepcopy(THIN["difference"]["sfft"])
     prefix = run_difference(tmp_path, files, body=body)
@@ -553,7 +552,7 @@ def test_the_shipped_default_publishes_sffts_cross_convolved_block(tmp_path, fil
     (row,) = read(prefix, "diffimages")
     assert row["filename"].endswith("/diff/sfftdiffimage_dconv_masked.fits")
     for name in ("sfftsoln_cconv", "sfftdiffimage_dconv_masked_negative", "sfftdiffimage_cconv_masked",
-                 "sfftdiffimage_cconv_masked_negative"):  # dev uploads the cross-convolved pair too
+                 "sfftdiffimage_cconv_masked_negative"):  # the cross-convolved pair too
         assert (prefix / "diff" / f"{name}.fits.gz").is_file(), name
     for name in ("sfftdiffimage_cconv_masked", "sfftdiffimage_cconv_masked_negative"):  # detected on
         assert (prefix / "diff" / f"{name}.txt").is_file(), name
@@ -577,7 +576,7 @@ def test_under_sfft_every_candidate_is_scored_and_each_source_carries_its_score(
 
 
 def _unprefiltered(prefix: Path, catalog: str) -> list[int]:
-    """The source ids the code before dev-prefilter kept: bounds, finite ratio, the cap."""
+    """The source ids kept with no prefilter: bounds, finite ratio, the cap."""
     header = fits.getheader(next((prefix / "diff").glob("*diffimage_masked.fits.gz")))
     table, _ = source_set(pq.read_table(prefix / "diff" / catalog), KEY, PID, MJDOBS,
                           header["NAXIS1"], header["NAXIS2"], max_sources=THIN["difference"]["max_sources"])
@@ -592,22 +591,6 @@ def test_sfft_with_the_prefilter_disabled_keeps_the_set_before_it(tmp_path, file
                             body=settings(sources_database_prefilter=NO_SOURCES_PREFILTER))
     expected = _unprefiltered(prefix, "sfftdiffimage_masked_psfcat.parquet")
     assert expected and [s["sid"] for s in read(prefix, "sources")] == expected
-
-
-@pytest.mark.parametrize("flavor", ["zogy", "naive"])
-def test_a_run_body_whose_retired_diff_flavor_is_not_sfft_fails_the_settings_check(
-        tmp_path, files, fakes, flavor):
-    body = settings(); body["difference"]["diff_flavor"] = flavor
-    with pytest.raises(ValueError, match="diff_flavor = .*retired"):
-        run_difference(tmp_path, files, body=body)
-    assert not (tmp_path / "prefix" / "manifest.json").exists()
-
-
-def test_a_run_body_from_before_diff_flavor_retired_publishes_sfft(tmp_path, files, fakes):
-    body = settings(); body["difference"]["diff_flavor"] = "sfft"
-    prefix = run_difference(tmp_path, files, body=body)
-    (row,) = read(prefix, "diffimages")
-    assert row["filename"].endswith("/diff/sfftdiffimage_masked.fits")
 
 
 def test_the_kernel_fit_masking_keys_reach_sfft_and_a_body_without_them_runs_it_unmasked(
@@ -629,14 +612,8 @@ def test_the_kernel_fit_masking_keys_reach_sfft_and_a_body_without_them_runs_it_
     assert "--zeromargin 2" in set_cmd and "--bsmaskisoarea 2000 --bsmaskisofactor 2.0" in set_cmd
 
 
-def test_run_sfft_false_fails_the_settings_check(tmp_path, files, fakes):
-    with pytest.raises(ValueError, match="run_sfft = false"):
-        run_difference(tmp_path, files, body=settings(sfft={"run_sfft": False}))
-    assert not (tmp_path / "prefix" / "manifest.json").exists()
-
-
 def test_run_zogy_false_skips_zogy_and_publishes_the_same_sfft_rows(tmp_path, files, fakes):
-    """dev's [ZOGY] run_zogy = False (f8cda2ee): no ZOGY command, file or catalog, no ZOGY bit
+    """[difference.zogy] run_zogy false: no ZOGY command, file or catalog, no ZOGY bit
     even where its SExtractor catalogs would fail, and SFFT's rows as with ZOGY run."""
     runner, catalog = fakes
     zogy_labels = ("positive zogy difference image", "negative zogy difference image")
@@ -818,7 +795,7 @@ def test_sfft_and_naive_catalogs_take_their_detection_overrides(tmp_path, files,
     for call in sfft_runs + naive_runs:
         assert (option(call, "-FILTER"), option(call, "-DETECT_MINAREA")) == ("Y", "2")
         assert option(call, "-FILTER_NAME") == f"{cdf_dir()}/rapidSexDiffImageSfftFilter.conv"
-    # dev 8f8ea43f: the negative SFFT catalog is named after its detection image.
+    # The negative SFFT catalog is named after its detection image.
     assert option(sfft_runs[1], "-CATALOG_NAME") == "sfftdiffimage_masked_negative.txt"
 
 
@@ -840,7 +817,7 @@ def test_every_difference_catalog_takes_the_l2_dq_as_its_flag_image(tmp_path, fa
     for call in calls:
         assert call[call.index("-FLAG_IMAGE") + 1] == flag_image
         assert call[call.index("-FLAG_TYPE") + 1] == "OR"
-    # The other SExtractor runs keep dev's omission.
+    # The other SExtractor runs name no flag image.
     assert all("-FLAG_IMAGE" not in c for c in runner.calls if c[0].endswith("sex") and c not in calls)
     work = prefix / "diff"
     assert not (work / flag_image).exists() and not (work / (flag_image + ".gz")).exists()
@@ -935,7 +912,7 @@ def test_the_sfft_image_is_masked_by_the_reference_coverage(tmp_path, files, fak
 
 def test_the_pixel_columns_add_three_columns_and_change_nothing_else(tmp_path, files, fakes,
                                                                     monkeypatch):
-    """Identical inputs with the columns step and without it (the code before dev-columns): the
+    """Identical inputs with the columns step and without it: the
     same source ids in the same order, every other column of every row and catalog, and every
     published image's pixels; the SFFT catalogs and the source set gain sumrat, nneg and nbad."""
     (tmp_path / "with").mkdir()
@@ -978,7 +955,7 @@ def test_max_sources_caps_each_sign_and_records_the_count_before_it(tmp_path, fa
 
 
 def test_the_negative_psf_fit_catalog_loads_into_sources_scored_and_associated(tmp_path, fakes):
-    """dev's loader loads the negative SFFT PSF-fit catalog too, isdiffpos false: a star that
+    """The negative SFFT PSF-fit catalog is loaded too, isdiffpos false: a star that
     vanished from the science image is a negative source, numbered after the positive catalog's
     ids, scored on the negated difference, and associated as a positive one is; the quality
     metrics stay the positive sources'."""
@@ -1023,7 +1000,7 @@ def test_the_manifest_records_the_xsources_counts_the_gate_reads(tmp_path, files
 
 
 def test_the_published_sfft_sextractor_catalogs_carry_the_extra_columns_on_every_source(tmp_path, files, fakes):
-    """Both SFFT SExtractor catalogs gain dev's extra columns on every row, before the prefilter,
+    """Both SFFT SExtractor catalogs gain the extra columns on every row, before the prefilter,
     and each has a Parquet copy of the same rows (decision-sfft-catalog-extra-columns)."""
     prefix = run_difference(tmp_path, files)
     recorded, kept = manifest(prefix), read(prefix, "xsources")
@@ -1042,7 +1019,7 @@ def test_the_published_sfft_sextractor_catalogs_carry_the_extra_columns_on_every
                 assert x["sumrat"] == pytest.approx(sumrat[x["num"]], rel=1e-6)
 
 def test_a_job_writes_dev_s_diffimmeta_row_with_the_gates_numbers(tmp_path, files, fakes):
-    """diffimmeta carries dev's DiffImMeta columns from the job's gain match and both signs' SExtractor rows,
+    """diffimmeta carries its columns from the job's gain match and both signs' SExtractor rows,
     of the image's field and that field's centre, and the gate's numbers from its metrics
     (decision-diffimmeta)."""
     prefix = run_difference(tmp_path, files)
@@ -1292,7 +1269,7 @@ def test_a_reference_without_magzp_and_no_override_fails(tmp_path, fakes):
 @pytest.mark.parametrize("error", [None, ValueError("refpsf: centroid still off")])
 def test_measured_without_a_set_falls_back_to_the_science_psf_and_sets_bit_12(tmp_path, files, fakes,
                                                                               refpsf, error):
-    """Too few stars, or any other error, no longer stops the job (decision-infobitssci-gate)."""
+    """Too few stars, or any other error, does not stop the job (decision-infobitssci-gate)."""
     refpsf.stars, refpsf.error = 7, error
     prefix = run_difference(tmp_path, files)
     record = manifest(prefix)["difference"]["refpsf"]
@@ -1339,13 +1316,11 @@ def test_two_science_psfs_fail(tmp_path, files, fakes):
     assert not (tmp_path / "prefix" / "manifest.json").exists()
 
 
-def test_the_shipped_difference_table_is_valid_and_refuses_fake_sources():
+def test_the_shipped_difference_table_is_valid():
     difference.check_settings(THIN["difference"])
-    assert THIN["difference"]["max_sources"] == THIN["import"]["max_sources"] == -1   # no cap, as dev
+    assert THIN["difference"]["max_sources"] == THIN["import"]["max_sources"] == -1   # no cap
     assert THIN["packet"]["max_alerts"] == 2000                                       # the one cap
     difference.check_settings(settings(max_sources=0)["difference"])                 # 0 keeps none
-    with pytest.raises(ValueError, match="fake-source"):
-        difference.check_settings(settings(fake_sources={"inject_fake_sources_flag": True})["difference"])
     with pytest.raises(ValueError, match="max_sources"):
         difference.check_settings(settings(max_sources=-2)["difference"])
 

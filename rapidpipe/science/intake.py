@@ -1,9 +1,4 @@
-# ported-from: pipeline/ingestL2Files.py @ 2350a884
-"""A Roman WFI L2 ASDF file as `dev`'s multi-extension FITS file.
-
-Ported from `dev`'s ``pipeline/ingestL2Files.py`` (Russ Laher, with
-Azalee Bostroem's observation identifiers): ``build_fits_file`` and the
-helpers it calls, and ``gzip_file``. The conversion is `dev`'s, unchanged:
+"""A Roman WFI L2 ASDF file as the pipeline's multi-extension FITS file.
 
 - HDU 0 (PRIMARY) holds keywords only: the short keywords the pipeline
   reads (``FILTER``, ``EXPTIME``, ``DATE-OBS``, ``MJD-OBS``, ``SCA_NUM``,
@@ -16,35 +11,33 @@ helpers it calls, and ``gzip_file``. The conversion is `dev`'s, unchanged:
   data, the variances by ``EXPTIME`` squared, the rest unscaled, float16
   widened to float32), then the ASDF tables as binary tables.
 
-Commissioning #238's DQ mask (``pipeline/dqMaskSubs.py`` @ 5300a6fc) is
-the one addition: where ``DQ & dq_mask_bits`` is nonzero the pixel is NaN
+The DQ mask: where ``DQ & dq_mask_bits`` is nonzero the pixel is NaN
 in ``SCI``, ``ERR`` and every ``VAR_*`` array, each of those HDUs carries
 ``DQMASK`` (the bits) and ``NDQMASK`` (the pixels), and ``DQ`` is written
-unchanged; ``dq_mask_bits = 0`` is `dev`'s conversion, nothing masked.
-``jump_grow`` (rebuild-only, default 0) adds to that mask the square of
+unchanged; ``dq_mask_bits = 0`` masks nothing.
+``jump_grow`` (default 0) adds to that mask the square of
 that many pixels about every pixel flagged JUMP_DET, whose flag often
 misses the hit's own peak by a pixel; ``JUMPGROW`` then records it.
-A guide-window ghost box (:func:`gw_ghost_pixels`, rebuild-only: a
+A guide-window ghost box (:func:`gw_ghost_pixels`: a
 detector's fixed columns over the rows of the exposure's own guide window,
 which the L2 DQ does not flag) is set NaN the same way, its pixel count in
 ``NGWGHOST``; an empty ``gw_ghost`` masks none.
 
-The second is the GBTDS WCS fix (:func:`rederive_wcs`, STScI's
-``roman_notebooks`` ``ccs_simulations/fix_gbtds_wcs.py``): given a
+The GBTDS WCS fix (:func:`rederive_wcs`, STScI's ``roman_notebooks``
+``ccs_simulations/fix_gbtds_wcs.py``): given a
 distortion reference, the gWCS is re-derived from the file's own
 ``meta.wcsinfo`` by romancal's ``AssignWcsStep`` body before the SIP fit,
-replacing the one tweakreg left. Without one the file's gWCS is used, as
-`dev` does.
+replacing the one tweakreg left. Without one the file's gWCS is used.
 
-A kept FITS copy, the conversion with nothing masked that the ``fetch`` duty
-kept before it kept the SOC's ASDF itself, is read back by :func:`kept_to_fits` as this conversion would have written
-its ASDF under a run's settings: the masks go through
+A kept FITS copy, RAPID's own conversion of an ASDF file with nothing
+masked, is read by :func:`kept_to_fits` as this conversion would have
+written its ASDF under a run's settings: the masks go through
 :func:`apply_masks`, the one place either source is masked.
 
-`dev`'s hard-coded tuning is the caller's: the SIP degree and its maximum
-pixel error, the gzip level and the nominal zeropoints (used only when the
-file carries no photometric calibration). `dev`'s ``print`` lines are log
-records; its conversion timestamp and software name are arguments.
+The tuning is the caller's: the SIP degree and its maximum pixel error,
+the gzip level and the nominal zeropoints (used only when the file carries
+no photometric calibration). So are the conversion's timestamp and
+software name.
 """
 
 from __future__ import annotations
@@ -68,7 +61,7 @@ from rapidpipe.products.filters import ROMAN_TO_RAPID_FILTER_NAMES
 
 log = logging.getLogger(__name__)
 
-#: The SIP order dev's L2Files table stores; headers are always filled to at least it.
+#: Headers carry every SIP coefficient to at least this order, whatever the fit's degree.
 DATABASE_SIP_DEGREE = 5
 
 #: The ASDF node holding the science image.
@@ -80,7 +73,7 @@ DQ_NODE_NAME = "dq"
 #: roman_datamodels' JUMP_DET pixel flag, the one ``[intake] jump_grow`` grows.
 JUMP_DET = 4
 
-#: The nodes set NaN where the DQ mask is set (#238's ``dq_masked_node_names``).
+#: The nodes set NaN where the DQ mask is set.
 DQ_MASKED_NODE_NAMES = ("data", "err", "var_poisson", "var_rnoise", "var_flat")
 
 #: Reference pixels on each side of the 4096-px detector the L2 science array leaves out:
@@ -100,10 +93,9 @@ OBSERVATION_ID_KEYWORDS = [("PROGRAM", "program"), ("EXECPLAN", "execution_plan"
 def exposure_identifiers(header) -> dict:
     """The ``exposures`` row's observation-identifier columns from a converted file's header.
 
-    `dev`'s ``addExposure`` arguments (e212d40d, columns of migration
-    20261015): each ``meta.observation`` attribute but ``program`` (the
-    row's ``program_id`` is the data source's, set by the caller), under
-    its own name, null where the header lacks the keyword.
+    Each ``meta.observation`` attribute but ``program`` (the row's
+    ``program_id`` is the data source's, set by the caller), under its own
+    name, null where the header lacks the keyword.
     """
     return {attribute: header.get(keyword) for keyword, attribute in OBSERVATION_ID_KEYWORDS
             if attribute != "program"}
@@ -253,7 +245,7 @@ def fill_missing_sip_keywords(hdr, degree: int) -> None:
 
 
 def exposure_mid_mjd(mid_time, time_start: Time, time_end: Time | None, exptime: float) -> float:
-    """The exposure's mid-time as an MJD (rapid_docs decision-exposure-midpoint; not `dev`'s).
+    """The exposure's mid-time as an MJD (rapid_docs decision-exposure-midpoint).
 
     The file's own ``meta.exposure.mid_time`` when it has one; else the
     middle of its start and end; else the start plus half ``exptime`` [s].
@@ -392,8 +384,7 @@ def asdf_image_nodes(dm) -> list[tuple[str, Any]]:
     """Every image array of two or more dimensions, the science image first.
 
     An unreadable node of :data:`DQ_MASKED_NODE_NAMES` raises, as in
-    :func:`asdf_table_nodes`; any other is skipped with a warning (not dev,
-    which skipped them all; err-edges-sci).
+    :func:`asdf_table_nodes`; any other is skipped with a warning.
     """
     nodes = []
     for key in dm.keys():
@@ -437,7 +428,7 @@ def asdf_table_nodes(dm) -> list[tuple[str, Any]]:
 
 
 def find_dq_masked_pixels(dq, mask_bits: int) -> np.ndarray:
-    """True where any of ``mask_bits`` is set in the DQ array (#238's helper)."""
+    """True where any of ``mask_bits`` is set in the DQ array."""
     if not 0 <= mask_bits < 2**32:
         raise ConversionError(f"dq_mask_bits {mask_bits} is not a 32-bit unsigned value")
     dq = np.asarray(dq)
@@ -576,8 +567,8 @@ def masks(dq, shape: tuple[int, int], sca: int, window_ystart, window_ystop, dq_
         raise ConversionError(f"jump_grow {jump_grow} is not a number of pixels")
     dq_masked = None
     if dq_mask_bits or jump_grow:
-        # #238 converts a file without a usable DQ array unmasked, with a
-        # warning; here a run that asked for the mask gets it or a failed job.
+        # A file without a usable DQ array is not converted unmasked: a run that
+        # asked for the mask gets it or a failed job.
         dq_masked = find_dq_masked_pixels(dq, dq_mask_bits)
         if jump_grow:
             square = np.ones((2 * jump_grow + 1,) * 2, dtype=bool)
@@ -674,7 +665,7 @@ def rederive_wcs(dm, distortion) -> tuple[float, float]:
 
     romancal's ``load_wcs``, the body of ``AssignWcsStep`` without the
     step's CRDS lookup (the caller names the reference, the file's own).
-    The notebook's fix first copies ``ra_ref``, ``dec_ref`` and
+    STScI's notebook first copies ``ra_ref``, ``dec_ref`` and
     ``roll_ref`` from the L1 file; r00340's L2 files carry the L1 values
     unchanged (12 of 12 sampled equal), so the L1 file is not read.
     Returns the pixel position, under the old gWCS, of the sky point the new
@@ -715,7 +706,7 @@ def kept_to_fits(kept_path, fits_path, *, distortion=None, sip_degree: int, sip_
                  nominal_zptmag: Mapping[str, float], swname: str, swvers: str, created: str,
                  dq_mask_bits: int = 0, gw_ghost: Sequence[Mapping[str, Any]] = (),
                  jump_grow: int = 0) -> dict[str, Any]:
-    """A kept FITS copy (the ``fetch`` duty's unmasked conversion, kept before 2026-12-24) as :func:`asdf_to_fits` would write its ASDF.
+    """A kept FITS copy (RAPID's unmasked conversion of an ASDF file) as :func:`asdf_to_fits` would write its ASDF.
 
     The kept copy is :func:`build_fits_file`'s output with nothing masked,
     so only what a run sets differently is redone: the maker's cards

@@ -1,8 +1,8 @@
-"""The publisher runs no ``ANALYZE`` and nothing after the commit that publishes (publish-analyze).
+"""The publisher runs no ``ANALYZE`` and nothing after the commit that publishes.
 
 Each ``ANALYZE`` holds its table's self-conflicting lock to the end of its
-transaction, so a post-commit ``ANALYZE`` serialised every publisher behind
-the first table they shared (run 215); autovacuum keeps the statistics.
+transaction, so a post-commit ``ANALYZE`` would serialise every publisher behind
+the first table they share (794 sessions queued, in one run); autovacuum keeps the statistics.
 
 A fake connection answers the publisher's statements and records each with
 the commit that ends it; the loader is replaced so no table is needed. The

@@ -1,20 +1,14 @@
-# ported-from: modules/utils/rapid_data_analysis.py @ d56078f0
-"""The 5-sigma point-source limiting magnitude of an L2 image, as `dev` computes it.
+"""The 5-sigma point-source limiting magnitude of an L2 image.
 
-Ported from `dev`'s ``modules/utils/rapid_data_analysis.py``
-(``compute_limiting_magnitude_for_l2_image`` and the helpers it calls),
-which ``database/sims/db_backfill_l2files_limmag.py`` runs per ``l2files``
-row. The foundation computes the value before publication instead of
-backfilling it (foundation plan, Part 1: a published row never changes).
-
-Only the path the backfill takes is ported: the background sigma from
-iterative sigma clipping of the image pixels (``noise_method = "image"``,
-no mask), converted to DN/s with ``BUNIT`` and ``EXPTIME``, and the PSF's
-noise pixels. `dev`'s sky-limited (Poisson) comparison only prints a
-warning and does not change the value, so it is not ported.
+The background sigma comes from iterative sigma clipping of the image's
+finite pixels, no mask, converted to DN/s with ``BUNIT`` and ``EXPTIME``;
+``N_p`` is the PSF's noise pixels.
 
     f_lim = n_sigma * sqrt(N_p) * sigma_bkg
     m_lim = ZPTMAG - 2.5 * log10(f_lim)
+
+The value is computed before the image's row is published, since a
+published row never changes.
 """
 
 from __future__ import annotations
@@ -26,12 +20,12 @@ import numpy.ma as ma
 from astropy.io import fits
 from astropy.stats import sigma_clip
 
-#: `dev`'s BUNIT spellings for data already in counts per second.
+#: The BUNIT spellings, upper-cased, for data already in counts per second.
 DN_PER_SEC_BUNITS = ("DN/S", "DN / S", "DN S-1", "DN/SEC", "DN / SEC", "ELECTRONS/S", "E-/S")
 
 
 def image_hdu_index(hdul) -> int:
-    """The index of the first HDU holding a two-dimensional image (`dev`: ``get_image_hdu_index``)."""
+    """The index of the first HDU holding a two-dimensional image."""
     for index, hdu in enumerate(hdul):
         if hdu.header.get("NAXIS") == 2 or hdu.header.get("ZNAXIS") == 2:
             return index
@@ -39,7 +33,7 @@ def image_hdu_index(hdul) -> int:
 
 
 def dn_per_sec_factor(bunit, exptime) -> float:
-    """1 / EXPTIME for data in DN, 1.0 for data already in DN/s (`dev`: ``get_dn_per_sec_factor``)."""
+    """1 / EXPTIME for data in DN, 1.0 for data already in DN/s."""
     if bunit is not None and str(bunit).strip().upper() in DN_PER_SEC_BUNITS:
         return 1.0
     if exptime is None or exptime <= 0.0:
@@ -48,7 +42,7 @@ def dn_per_sec_factor(bunit, exptime) -> float:
 
 
 def psf_noise_pixels(psf) -> float:
-    """``(sum p)^2 / sum p^2`` over the PSF model (`dev`: ``compute_psf_noise_pixels``)."""
+    """``(sum p)^2 / sum p^2`` over the PSF model, non-finite pixels as 0."""
     p = np.array(psf, dtype=np.float64)
     p = np.where(np.isfinite(p), p, 0.0)
     total, total_sq = np.sum(p), np.sum(p * p)
@@ -58,7 +52,7 @@ def psf_noise_pixels(psf) -> float:
 
 
 def clip_sigma_correction(n_clip_sigma: float) -> float:
-    """The factor that reinflates an iteratively clipped Gaussian sigma (`dev`: ``compute_iterative_clip_sigma_corr``)."""
+    """The factor that reinflates an iteratively clipped Gaussian sigma."""
     c = 1.0
     for _ in range(100):
         t = n_clip_sigma * c
@@ -73,7 +67,7 @@ def clip_sigma_correction(n_clip_sigma: float) -> float:
 
 
 def background_sigma(data, n_clip_sigma: float = 3.0, maxiters: int = 10) -> float:
-    """The clipped, reinflated standard deviation of the finite pixels (`dev`: ``estimate_background_sigma``)."""
+    """The clipped, reinflated standard deviation of the finite pixels."""
     a = np.array(data, dtype=np.float64)
     clipped = sigma_clip(ma.masked_array(a, ~np.isfinite(a)), sigma=n_clip_sigma,
                          maxiters=maxiters, masked=True)
@@ -88,7 +82,7 @@ def limiting_magnitude(image_path, psf_path, n_sigma_limit: float = 5.0,
     """The ``n_sigma_limit`` point-source limiting magnitude of the image at ``image_path`` [AB mag].
 
     ``ZPTMAG`` (for flux in DN/s), ``BUNIT`` and ``EXPTIME`` are read from
-    the image HDU's header, then the primary header, as `dev` does.
+    the image HDU's header, then the primary header.
     """
     with fits.open(image_path) as hdul:
         index = image_hdu_index(hdul)

@@ -1,5 +1,5 @@
 """The products duty's passes against the real planner, snapshot and record: no admitted image is
-left in a state nothing moves (keep-current-stuck-states).
+left in a state nothing moves.
 
 A pass is killed while it submits (:class:`Killed` is raised where the process would die, before or
 after Batch takes the job) and the next one is a new planner on the same database. Batch is

@@ -1,4 +1,4 @@
-"""rapidpipe.science.crossmatch.xsources: dev's crossMatchXSources on the in-memory matcher."""
+"""rapidpipe.science.crossmatch.xsources: the xsources' cross-match on the in-memory matcher."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import pytest
 from rapidpipe.science.crossmatch.catalog import new_object_id
 from rapidpipe.science.crossmatch.xsources import accepted, xassociate_epoch
 
-R = 0.00001528                          # degrees, dev's match_radius
+R = 0.00001528                          # degrees, the shipped match_radius
 JOB = 50
 
 
@@ -27,7 +27,7 @@ def test_only_xsources_with_the_flags_and_a_finite_position_and_flux_are_matched
 
 def test_each_unmatched_xsource_founds_in_its_field_with_its_fluxap_and_both_signs_match_together():
     """A positive detection founds; a negative one at that star in a later exposure joins the same
-    xobject, as dev does not partition on isdiffpos (an xobject founded by an exposure is visible
+    xobject, as the match does not partition on isdiffpos (an xobject founded by an exposure is visible
     to the next exposure, not to the rest of its own)."""
     rows = [xsource(1, 10.0, 5.0, fluxap=40.0, field=7),
             xsource(2, 10.0 + 0.3 * R, 5.0, fluxap=-12.0, isdiffpos=False, field=7, expid=2,

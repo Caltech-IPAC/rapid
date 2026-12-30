@@ -1,19 +1,14 @@
-# ported-from: none
 """The alert's per-filter flux statistics.
 
-:func:`flux_statistics` (rebuild only, Emily 2026-11-12) is computed by the
-packet stage from the detections it holds in memory rather than waiting for
-a database table of them: for each Roman filter, the count, mean,
+:func:`flux_statistics` is computed by the packet stage from the detections
+it holds in memory: for each Roman filter, the count, mean,
 uncertainty of the mean, population standard deviation, minimum, maximum,
 maximum slope between any two epochs and mean error of the fluxes of an
 object's detections up to its trigger. A negative detection's flux enters
 with a negative sign.
 
-`dev`'s per-object statistics (``computeStatisticsForAstroObjects.py`` and
-``compute_radec_statistics``) were ported here and had no caller after the
-foundation's verbs replaced the run model (2026-10-20); the pipeline's own
-are :mod:`rapidpipe.science.statistics.sums`. The port is in this file's
-history.
+An object's statistics over all its filters together are
+:mod:`rapidpipe.science.statistics.sums`.
 """
 
 from __future__ import annotations
@@ -35,8 +30,8 @@ class FluxStatistics:
 
     ``mean_err`` is the propagated uncertainty of the mean,
     ``sqrt(sum(err²)) / n`` over the detections with an error (None when
-    none has one); ``sigma`` is the population standard deviation, as
-    `dev`'s ``stdevflux`` (0.0 for one detection); ``max_slope`` is the
+    none has one); ``sigma`` is the population standard deviation
+    (0.0 for one detection); ``max_slope`` is the
     largest ``|Δflux / Δt|`` in flux per day over any two detections at
     different epochs (None with fewer than two epochs); ``err_mean`` is the
     mean of the errors (None when none has one).
@@ -57,8 +52,7 @@ def signed_flux(flux: float, isdiffpos: bool) -> float:
 
     The catalogs measure a negative source as a positive flux on the
     negated image and mark it ``isdiffpos`` false; here it counts as a
-    dimming, so a fading object's mean falls rather than looking steady
-    (Emily, 2026-11-12).
+    dimming, so a fading object's mean falls rather than looking steady.
     """
     return flux if isdiffpos else -flux
 

@@ -1,9 +1,8 @@
 """The loop: ``rapidpipe loop``, one verb that carries a selection one stage forward per pass.
 
-Foundation plan, Part 2: the live run admits what is new under its source
-root, and each stage runs when its inputs are official; association is in
-the difference job (the plan's amendment of 2026-10-24), so there are no
-field chains, no admission order and no pass interval per epoch: the
+The live run admits what is new under its source
+root, and each stage runs when its inputs are official. Association is in
+the difference job, so epochs need no order: the
 loop's only waits are the reference's frames and the queue. One pass, :func:`run_pass`, reads the source root's listing of the
 selected filters' observations (:func:`list_stems`) and one snapshot of the
 tables (:func:`snapshot`), resolves the exposure ids of the new stems' names
@@ -43,7 +42,7 @@ mapped for the listing, a pointing is the survey's observing-sequence row
 holds RimTimSim's lite files,
 ``rimtimsim_WFI_<filter>_SCA<NN>_<exposure>_lite.fits.gz``, flat; a pointing
 is GBTDS's exposure number (``411``), and there are no passes.
-With ``socsims-lite`` the source root holds `dev`'s socsims lite files,
+With ``socsims-lite`` the source root holds socsims lite files,
 ``<SOC stem>_cal_lite.fits.gz``, flat, listed and selected as the SOC's.
 
 ``--exposures`` bounds the selection by the exposure's name, the stem with
@@ -68,7 +67,7 @@ differenced and packeted, while an official reference of the field, built
 from any program, is reused. A difference job matches its sources against
 the dataset's objects of every run, whatever program founded them.
 
-Every term is ``all`` when left out (2026-11-17). ``--stems`` names files by
+Every term is ``all`` when left out. ``--stems`` names files by
 stem, comma separated or ``@FILE`` with one per line: the listing is cut to
 them and an official row is selected when its exposure name, SCA and filter
 are a named stem's. ``--mjd LO-HI`` bounds the official rows by ``mjdobs``,
@@ -114,7 +113,7 @@ its Batch slot until Batch's attempt limit ends it. The ceiling is that
 publish step, not this number, and a run on sky that does not overlap
 raises it by ``--set`` at ``run create``. No other stage is capped.
 
-Spot, a probe and never production (Ben, 2026-10-24), only when the run's
+Spot is for a probe, never production, and only when the run's
 ``[batch.spot]`` names a ``queue`` (:func:`assign_queues`, :func:`reconcile`):
 
 - queue by backlog: a stage's submission goes to the Spot queue while the
@@ -167,10 +166,8 @@ One pass, in order:
   official reference and none pending or failed, while no intake of the
   run is pending (so a reference coadds every epoch a drain admits). Its
   frames are the selected official rows of the filter, of any SCA, whose
-  ``overlapfields`` list the field, in ``mjdobs`` order, as `dev`'s
-  ``get_overlapping_l2files`` selects them (not its second key, the
-  distance from the tile centre), at least ``[reference.selection]
-  min_frames`` of them; its scope's SCA is the first in order among the
+  ``overlapfields`` list the field, in ``mjdobs`` order, at least
+  ``[reference.selection] min_frames`` of them; its scope's SCA is the first in order among the
   rows that will be differenced against it. A dithered visit's later
   epoch so gets a reference from earlier epochs centred in other fields.
   With ``[reference.psfcat] enabled`` its PSF follows ``[difference]
@@ -268,16 +265,16 @@ RTS_STEM = re.compile(r"rimtimsim_WFI_(?P<filter>F\d{3})_SCA(?P<sca>\d{2})_(?P<e
 RTS_SUFFIX = ".fits.gz"
 #: The ``[intake] reader`` whose stems are :data:`RTS_STEM`'s; every other is the SOC's.
 RIMTIMSIM = "rimtimsim"
-#: The ``[intake] reader`` of `dev`'s socsims lite files: SOC stems, :data:`LITE_SUFFIX`.
+#: The ``[intake] reader`` of the socsims lite files: SOC stems, :data:`LITE_SUFFIX`.
 SOCSIMS_LITE = "socsims-lite"
 LITE_SUFFIX = "_cal_lite.fits.gz"
 #: The readers whose data have no passes: a pointing is one integer.
 PASSLESS = (OPENUNIVERSE, RIMTIMSIM)
 PENDING = ("launched", "running")
 
-#: ``[batch] max_differences_in_flight`` for a run whose settings lack the key (a run created
-#: before the key shipped: a run's settings are frozen at ``run create``); the shipped
-#: setting's value, its measurement in foundation-thin.toml's comment.
+#: ``[batch] max_differences_in_flight`` for a run whose settings lack the key (a run's settings
+#: are frozen at ``run create``, so one may have been stored without it); the shipped
+#: setting's value, its measurement in base.toml's comment.
 DIFFERENCES_IN_FLIGHT = 500
 #: Batch's job states before it ends one (``SUCCEEDED`` and ``FAILED`` end it).
 BATCH_ACTIVE = ("SUBMITTED", "PENDING", "RUNNABLE", "STARTING", "RUNNING")
@@ -1105,8 +1102,8 @@ def packet_catalogs(snap: Snapshot) -> list[str]:
         The names, in that order; ``NotFound`` names any the dataset has no official
         ``catalogs`` binding for.
     """
-    # A switch the run's body lacks is off: the body was resolved before that catalog
-    # existed and the run never named it (ss joined on 2026-11-12).
+    # A switch the run's body lacks is off: a body stored without that catalog's switch
+    # is of a run that never named the catalog.
     wanted = [n for n in ("gaia", "ned", "lvs", "ss") if snap.settings["packet"].get(f"{n}_match", False)]
     missing = [n for n in wanted if n not in snap.catalogs]
     if missing:

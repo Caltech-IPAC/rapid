@@ -129,7 +129,7 @@ def test_the_sources_prefilter_is_its_own_table_or_an_older_bodys_sumrat_alone()
                                         "rb_prefilter_threshold": 0.0, "snr_prefilter_threshold": ""},
          "xsources_database_prefilter": shared}) == {
         "sumrat_prefilter_threshold": 0.3, "rb_prefilter_threshold": 0.0, "snr_prefilter_threshold": None}
-    assert catalogs.sources_prefilter({"database_prefilter": shared}) == {   # a body before the split
+    assert catalogs.sources_prefilter({"database_prefilter": shared}) == {   # one table for both catalogs
         "sumrat_prefilter_threshold": 0.7, "rb_prefilter_threshold": None, "snr_prefilter_threshold": None}
     with pytest.raises(ValueError, match="sources_database_prefilter. rb_prefilter_threshold"):
         catalogs.sources_prefilter({"sources_database_prefilter": {"rb_prefilter_threshold": "0.0"}})

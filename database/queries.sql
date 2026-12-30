@@ -1,11 +1,11 @@
--- queries.sql: the read queries the foundation's official views must answer
--- (foundation plan v5, Part 2): the plan's eight queries, then the team's
--- twelve spatial and status shapes (dev's SQL, re-expressed on the views).
+-- queries.sql: the read queries the official views must answer: ten on
+-- histories, lineage and bindings, then the team's twelve spatial and status
+-- shapes.
 --
 -- One statement per block. Each block opens with
 --   -- name: <name>          a stable handle (tests/db/test_queries.py runs each)
 --   -- returns: <columns>    the result's column names, in order
--- then comment lines saying what it answers and where its shape comes from.
+-- then comment lines saying what it answers.
 -- Parameters are psycopg2 named placeholders, %(name)s; in psql, substitute
 -- them by hand.
 --
@@ -14,10 +14,9 @@
 --   (dataset, expid, sca, fid), a reference's (dataset, field, fid). A
 --   difference image's rid and rfid are lineage, not join keys.
 -- - A failed execution publishes nothing, so `status` is a filter each
---   query states where dev's did (status > 0), never a view's.
+--   query states where it wants usable rows only (status > 0), never a view's.
 -- - A query "within a named set" reads the base tables through that set's
---   recorded inputs (Part 1 statement 4: inputs named at launch are the
---   authority), not the official views.
+--   recorded inputs, which are the authority, not the official views.
 -- - sources, xsources, objects, memberships, xobjects, xmemberships and forced
 --   are each divided by sky into a fixed number of pieces (schema.sql). A query
 --   that names no sky cell is right and looks in every piece's index; one for
@@ -27,13 +26,13 @@
 --   Avro file is in the set's index file, packets.index_filename.
 
 --------------------------------------------------------------------------------
--- The plan's eight queries
+-- Histories, lineage and bindings: ten queries
 --------------------------------------------------------------------------------
 
 -- name: current_image_and_source_set
 -- returns: rid, l2file, pid, diffimage, source_set, nsources
 -- The current L2 file, difference image and source set for a dataset,
--- exposure, SCA and filter (dev: providers.py's resolve_pid and chip sources).
+-- exposure, SCA and filter.
 SELECT l.rid, l.filename AS l2file, d.pid, d.filename AS diffimage, o.job AS source_set,
        (SELECT count(*) FROM sources s WHERE s.job = o.job) AS nsources
 FROM l2files_official l
@@ -46,9 +45,8 @@ WHERE l.dataset = %(dataset)s AND l.expid = %(expid)s AND l.sca = %(sca)s AND l.
 
 -- name: field_objects_and_members
 -- returns: object_job, aid, ra0, dec0, nsources, source_job, sid
--- A field's official objects and their official members (dev: merges_<field>
--- joined to astroobjects_<field>). An object is its founding job and id; a
--- superseded source set's members are absent (plan amendment 2026-10-24).
+-- A field's official objects and their official members. An object is its
+-- founding job and id; a superseded source set's members are absent.
 SELECT o.job AS object_job, o.aid, o.ra0, o.dec0, o.nsources, m.source_job, m.sid
 FROM objects_official o
 JOIN memberships m ON m.cell = o.cell AND m.object_job = o.job AND m.aid = o.aid
@@ -224,7 +222,7 @@ ORDER BY side DESC, binding;
 -- name: diffimages_in_cone
 -- returns: pid, expid, sca, fid, filename, status, mjdobs, l2file
 -- Difference images whose centre lies within a cone, usable, in one filter
--- and an MJD window (dev: forced_phot.py's image search, R6). q3c index.
+-- and an MJD window (R6). q3c index.
 SELECT d.pid, d.expid, d.sca, d.fid, d.filename, d.status, l.mjdobs, l.filename AS l2file
 FROM diffimages_official d
 JOIN l2files_official l ON (l.dataset, l.expid, l.sca, l.fid) = (d.dataset, d.expid, d.sca, d.fid)
@@ -236,8 +234,7 @@ ORDER BY l.mjdobs;
 -- name: l2files_in_cone_overlapping_field
 -- returns: rid, expid, sca, mjdobs, dist, filename
 -- L2 files within a cone that overlap a field, usable, in one filter and an
--- MJD window, less one L2 row (dev: rapid_db.py's reference-input search,
--- R14). q3c index and the overlapfields GIN index.
+-- MJD window, less one L2 row (R14). q3c index and the overlapfields GIN index.
 SELECT l.rid, l.expid, l.sca, l.mjdobs, q3c_dist(l.ra0, l.dec0, %(ra)s, %(dec)s) AS dist,
        l.filename
 FROM l2files_official l
@@ -250,7 +247,7 @@ ORDER BY l.mjdobs;
 -- name: diffimages_in_cone_with_reference
 -- returns: pid, expid, sca, jd, checksum, rfid, reffile, refchecksum
 -- Difference images near a position with the reference of their field and
--- filter, in a JD window (dev: rapid_db.py R16). The reference joins on its
+-- filter, in a JD window (R16). The reference joins on its
 -- scientific key, not the image's rfid. q3c index.
 SELECT d.pid, d.expid, d.sca, d.jd, d.checksum, r.rfid, r.filename AS reffile,
        r.checksum AS refchecksum
@@ -262,8 +259,8 @@ ORDER BY d.jd;
 
 -- name: l2files_overlapping_fields
 -- returns: rid, dateobs, sca, field, overlapfields
--- Usable L2 files overlapping any of a list of fields (dev:
--- rapid_pipeline_subs.py R19). GIN index on overlapfields.
+-- Usable L2 files overlapping any of a list of fields (R19). GIN index on
+-- overlapfields.
 SELECT l.rid, l.dateobs, l.sca, l.field, l.overlapfields
 FROM l2files_official l
 WHERE l.overlapfields && %(fields)s::integer[] AND l.dataset = %(dataset)s AND l.status > 0
@@ -271,8 +268,8 @@ ORDER BY l.dateobs, l.sca;
 
 -- name: objects_in_cone
 -- returns: aid, ra0, dec0, nsources, object_job
--- Official objects within a cone (the association read's spatial shape, R25,
--- now a query rather than the matcher's: the matcher runs in memory).
+-- Official objects within a cone (R25; the association itself matches in
+-- memory, not by this).
 -- fields: the tessellation fields the cone touches (the caller's, from
 -- rapidpipe.science.spatial), by which the objects' index narrows the read.
 SELECT o.aid, o.ra0, o.dec0, o.nsources, o.job AS object_job
@@ -283,8 +280,8 @@ ORDER BY o.aid;
 
 -- name: chip_sources
 -- returns: sid, ra, dec, fluxfit, fluxerr, filter, exptime
--- The alertable sources of one chip with band and exposure time (dev:
--- providers.py R2): no rejecting flag, the informational bright-footprint
+-- The alertable sources of one chip with band and exposure time (R2): no
+-- rejecting flag, the informational bright-footprint
 -- bit 16384 cleared (rapidpipe.products.diffimage.INFORMATIONAL_SOURCE_FLAGS).
 SELECT s.sid, s.ra, s.dec, s.fluxfit, s.fluxerr, f.filter, e.exptime
 FROM sources s
@@ -300,15 +297,14 @@ ORDER BY s.sid;
 
 -- name: reference_for_field
 -- returns: rfid, filename, infobits, status, nframes, cov5percent
--- The usable reference for a field and filter (dev: rapid_db.py R9).
+-- The usable reference for a field and filter (R9).
 SELECT r.rfid, r.filename, r.infobits, r.status, r.nframes, r.cov5percent
 FROM refimages_official r
 WHERE r.dataset = %(dataset)s AND r.field = %(field)s AND r.fid = %(fid)s AND r.status > 0;
 
 -- name: l2files_for_field_in_window
 -- returns: rid, expid, sca, mjdobs, dateobs
--- The L2 work list for a field and filter in an MJD window (dev: rapid_db.py
--- R13, the time-window shape).
+-- The L2 work list for a field and filter in an MJD window (R13).
 SELECT l.rid, l.expid, l.sca, l.mjdobs, l.dateobs
 FROM l2files_official l
 WHERE l.dataset = %(dataset)s AND l.field = %(field)s AND l.fid = %(fid)s
@@ -318,8 +314,7 @@ ORDER BY l.mjdobs, l.sca;
 -- name: l2files_without_diffimage
 -- returns: rid, expid, sca, fid, mjdobs
 -- The work list: usable official L2 files with no official difference image,
--- an anti-join of two views on the image key (dev: rapid_db.py R22, which
--- joined on rid).
+-- an anti-join of two views on the image key (R22).
 SELECT l.rid, l.expid, l.sca, l.fid, l.mjdobs
 FROM l2files_official l
 WHERE l.dataset = %(dataset)s AND l.status > 0
@@ -330,7 +325,7 @@ ORDER BY l.mjdobs, l.sca;
 -- name: frame_counts
 -- returns: field, fid, nframes
 -- Fields and filters with at least a number of official L2 frames in an MJD
--- window (dev: rapid_db.py R17).
+-- window (R17).
 SELECT l.field, l.fid, count(*) AS nframes
 FROM l2files_official l
 WHERE l.dataset = %(dataset)s AND l.mjdobs BETWEEN %(mjd_min)s AND %(mjd_max)s
@@ -341,7 +336,7 @@ ORDER BY l.field, l.fid;
 -- name: diffimage_by_pid
 -- returns: pid, ra0, dec0, field, mjdobs, filename, binding
 -- One difference image by its product id with its L2 row's time, if it is
--- official (dev: providers.py R7, the point-lookup shape).
+-- official (R7, the point-lookup shape).
 SELECT d.pid, d.ra0, d.dec0, d.field, l.mjdobs, d.filename, d.binding
 FROM diffimages_official d
 JOIN l2files_official l ON (l.dataset, l.expid, l.sca, l.fid) = (d.dataset, d.expid, d.sca, d.fid)
@@ -350,7 +345,7 @@ WHERE d.pid = %(pid)s;
 -- name: l2files_with_usable_reference
 -- returns: rid, expid, sca, rfid, nframes, cov5percent
 -- Usable L2 files in a field and filter whose reference is usable and deep
--- enough (dev: rapid_db.py R15).
+-- enough (R15).
 SELECT l.rid, l.expid, l.sca, r.rfid, r.nframes, r.cov5percent
 FROM l2files_official l
 JOIN refimages_official r ON (r.dataset, r.field, r.fid) = (l.dataset, l.field, l.fid)

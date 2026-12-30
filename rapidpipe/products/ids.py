@@ -25,9 +25,8 @@ class Identifier(str):
 
     A thin string subclass rather than a bare ``str`` alias: it lets type
     signatures say ``Identifier`` instead of ``str`` for values that name a
-    run, unit, stage, attempt or product, without imposing a parsed structure this PR does not define.
-    Identifier vocabulary (exposure, detector image, field, processing date)
-    is specification work tracked separately; this type only marks the role.
+    run, unit, stage, attempt or product, without imposing a parsed structure.
+    This type only marks the role.
     """
 
     __slots__ = ()

@@ -1,7 +1,7 @@
 """A publish records its field-lock tries, its wait and its hold split by step in the job's metrics.
 
-The publisher's field-lock wait was 27.8 % of run 232's prompt host-hours and was read only as
-an upper bound from log lines (throughput-record-4); its tries, wait and hold become
+The publisher's field-lock wait can be a large part of a run (27.8 % of the host-hours of 1,980
+differences on overlapping sky, 2026-11-11, an upper bound); its tries, wait and hold are
 ``job_metrics`` fields: the publish returns them and ``run_job`` adds them to the job's manifest
 in its write after the commit that releases the locks.
 """

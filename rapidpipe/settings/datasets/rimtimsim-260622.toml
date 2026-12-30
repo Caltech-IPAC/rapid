@@ -1,51 +1,44 @@
 # The overlay for RimTimSim's 2026-06-22 delivery (TRExS's simulator, one
-# Galactic-bulge field, dev's field 4682737, SCA 2, F087 and F213), read as
-# dev's converted `_lite.fits.gz` files, given at `rapidpipe run create
-# --overlay`. It holds only the keys whose value differs from the shipped
-# defaults (foundation-thin.toml, dev's values) for this dataset, each with
-# the measurement that earned it; a key the base does not have is refused
-# (rapidpipe.foundation.layers). `intake.source_root` (the lite prefix) and
-# `reference.selection.before_mjd` come by `--set` at `run create`. The
-# measurements are runbook part 13 step rimtimsim-reader's, file
-# rimtimsim_WFI_F213_SCA02_000000411_lite unless named.
+# Galactic-bulge field, SCA 2, F087 and F213), read as converted
+# `_lite.fits.gz` files, given at `rapidpipe run create --overlay`. It holds
+# only the keys whose value differs from the shipped defaults (base.toml) for
+# this dataset, each with the measurement that earned it; a key the base does
+# not have is refused (rapidpipe.foundation.layers). `intake.source_root` (the
+# lite prefix) and `reference.selection.before_mjd` come by `--set` at `run
+# create`. The measurements are of file rimtimsim_WFI_F213_SCA02_000000411_lite
+# unless named.
 
 [intake]
-# dev's converter's output: the image in DN in HDU 1, a CD-matrix TAN-SIP
-# WCS with zero SIP terms, ZPTMAG per filter (rapidpipe.science.intake_rimtimsim).
+# The converter's output: the image in DN in HDU 1, a CD-matrix TAN-SIP WCS
+# with zero SIP terms, ZPTMAG per filter (rapidpipe.science.intake_rimtimsim).
 reader = "rimtimsim"
-# surveys: (-3, 'RimTimSims', 'SIM'), dev's db_register_rimtimsim_files.py.
+# surveys: (-3, 'RimTimSims', 'SIM').
 program_id = -3
 
 [psf.epsf]
 # The file names no ePSF reference. CRDS's operational context roman_0077
-# answers these for WFI02 at the field's start time (get_best_references,
-# 2026-10-24). On 60 isolated stars of the file the F213 stamp leaves a
-# residual 0.024 of the stack's peak inside 8 px (0.022 transposed: the
-# stamp is within 0.0017 of its own transpose). dev transposes the science
-# PSF for RimTimSim (2025-05-30); measured on epoch 4571 against the same
-# reference (runs 99 and 101), ZOGY's core -0.0694 -> -0.0688, ring -0.0339
-# -> -0.0385: not taken, no setting.
+# answers these for WFI02 at the field's start time (get_best_references). On
+# 60 isolated stars of the file the F213 stamp leaves a residual 0.024 of the
+# stack's peak inside 8 px (0.022 transposed: the stamp is within 0.0017 of its
+# own transpose). The difference stage transposes the science PSF of a file
+# named rimtimsim; importing the stamp already transposed moves ZOGY's core
+# -0.0694 -> -0.0688 and ring -0.0339 -> -0.0385 on F213 exposure 4571
+# against one reference, so it is imported as it is.
 F087 = "roman_wfi_epsf_0266.asdf"
 F213 = "roman_wfi_epsf_0280.asdf"
 
-# [difference] reference_psf stays "measured" (no key here). F213 over-
-# subtracts the stars' cores (core -0.050 to -0.075 on run 99's five epochs,
-# outside the gate's 0.025). Measured on epoch 4571 against the same
-# reference, PSF and settings (runs 124 and 133, only this key different),
-# read on run 124's 30 residual stars: "science" moves core -0.0694 ->
-# -0.0044, inside its bound, but ring -0.0339 -> -0.0557, further outside
-# 0.015. Not taken. Runbook part 13 step rts-f213-core.
+# [difference] reference_psf stays "measured" (no key here). F213
+# over-subtracts the stars' cores (core -0.050 to -0.075 on five epochs,
+# outside the gate's 0.025). On exposure 4571 against one reference, read on
+# the same 30 residual stars, "science" moves core -0.0694 -> -0.0044, inside
+# its bound, but ring -0.0339 -> -0.0557, further outside 0.015.
 
 [difference.sfft]
-# dev's [SFFT] socsims block (launchSingleSciencePipeline.ini, "--- socsims
-# ---"), as gbtds-r00340-fakesrc carries it: no cross-convolution (dev's
-# rule turns it off for a RimTimSim file anyway), the bright-source mask at
-# 20000 DN/s within 30 px, no gain-match catalogs, no segmentation. The
-# base's OpenUniverse block fails this dataset's kernel solve: F213 epoch
-# 4571's SFFT difference (82,866 SExtractor sources) raised "Singular
-# matrix", exit 70, on both attempts (run 156, rapid-rebuild:95, sfft-block-
-# base 2026-10-27); under this block RimTimSim ran SFFT through rapid 490 to
-# 494. (Ben, 2026-11-07, sfft-singular)
+# No cross-convolution (the stage turns it off for a RimTimSim file anyway),
+# the bright-source mask at 20000 DN/s within 30 px, no gain-match catalogs, no
+# segmentation. The base's block fails this dataset's kernel solve: F213
+# exposure 4571's SFFT difference (82,866 SExtractor sources) raises "Singular
+# matrix", exit 70; under this block SFFT solves.
 crossconv_flag = false
 sfft_bsmask_value = "20000.0"
 sfft_bsmask_radius = "30.0"
@@ -53,15 +46,15 @@ sfft_use_gainmatch_catalogs = false
 sfft_use_segmentation = false
 
 [difference.instrument]
-# dev's [INSTRUMENT] rimtimsims block: the converter writes DN at gain 1.
+# The converter writes DN at gain 1.
 sca_gain = 1.0
 sca_readout_noise = 11.0
 
 [difference.sci_image]
-# dev's [SCI_IMAGE] rimtimsims value: the simulation's rate saturation, 20000
-# DN/s x 55 s; the brightest pixel of the file is 1,085,418 DN.
+# The simulation's rate saturation, 20000 DN/s x 55 s; the brightest pixel of
+# the file is 1,085,418 DN.
 saturation_level = 1100000.0
-# dev leaves the artefact repair off for the rimtimsims (no cosmic rays, hot
-# or dead pixels, no DQ): its 10000 DN/s threshold is below the stars' cores,
-# and the file's 99.99th-percentile pixel is 14,600 DN/s.
+# No artefact repair (no cosmic rays, hot or dead pixels, no DQ): its 10000
+# DN/s threshold is below the stars' cores, and the file's 99.99th-percentile
+# pixel is 14,600 DN/s.
 repair_extreme_artifact_pixels = false

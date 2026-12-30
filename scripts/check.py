@@ -1,6 +1,6 @@
 """Run any named check of a run, or all of them, on a sample or in full, and say what each examined.
 
-The on-request toolbox (Ben, 2026-12-09): a person asks a closer
+The on-request toolbox: a person asks a closer
 question of one run, typically a test run, at the depth they choose;
 nothing schedules it. The after-every-run account is ``rapidpipe run
 account``, not this. It reads the database, the job prefixes and the topic
@@ -47,8 +47,9 @@ The checks are the scripts' own functions, called unchanged:
 (:func:`validate_run.reuse_failures` per set); ``read_packets.py``'s
 :func:`read_packets.read_set` per set as ``reader``; ``consume_packets.py``'s
 :func:`consume_packets.check` as ``delivery`` (every set counted) and
-``bytes`` (sampled sets compared with the outbox). Their costs are the
-2026-12-04 measurements on runs 288, 289 and 298.
+``bytes`` (sampled sets compared with the outbox). Their costs were
+measured on 2026-12-04, on runs of up to 7,091 packet sets and 2.58 billion
+forced rows.
 
 ``forced`` holds the forced rows it compares in memory, about 600 bytes a
 row: by default it examines one set, the median by forced rows, with its
@@ -56,11 +57,8 @@ recorded predecessors, and ``--full`` is refused above
 :data:`FORCED_FULL_ROWS` rows in the run's packet sets. Not here:
 ``validate_run.py --twice A,B``, which needs two executions of one key made
 for it and is not a read-only check of a run; ``inspect_run.py``, a report
-for eyes with no failure; and any check of the object catalog. The
-``catalog`` check of ``sources``, ``objects`` and ``memberships`` was cut
-because under ``alert_catalog = "xsources"`` it examined nothing, and
-nothing yet checks the contract of the ``xobjects`` and ``xmemberships``
-catalog.
+for eyes with no failure; and any check of the object catalog, whose
+contract (``xobjects`` and ``xmemberships``) nothing checks yet.
 
 The database is named as for every rapidpipe command
 (``rapidpipe.db.connection``); the topic as ``rapidpipe publish`` names it,
@@ -89,7 +87,7 @@ from rapidpipe.exitcodes import ArgumentParser, ExitCode  # noqa: E402
 from rapidpipe.products import storage  # noqa: E402
 
 #: ``forced --full`` is refused above this many forced rows in the run's packet sets: at about 600
-#: bytes a row held (measured 2026-12-04) about 12 GB; run 288's 9.7 million fit, run 298's 2.58
+#: bytes a row held (measured 2026-12-04) about 12 GB; a run of 9.7 million fits, one of 2.58
 #: billion would need 1.5 TB.
 FORCED_FULL_ROWS = 20_000_000
 
@@ -365,35 +363,35 @@ class Check:
 CHECKS = (
     Check("lineage", "every row, input row and binding of the run resolves to a published job's row of its"
           " key, except those declared empty", "the run's rows and input rows, one database pass (more than"
-          " an hour at run 298's size)", "jobs", None, run_lineage),
+          " an hour for a run of 7,091 packet sets)", "jobs", None, run_lineage),
     Check("counts", "the run has jobs and none is failed, launched or running", "the run's rows in every"
-          " table, counted (about an hour at run 298's size)", "jobs", None, run_counts),
+          " table, counted (about an hour for a run of 7,091 packet sets)", "jobs", None, run_counts),
     Check("tables", "every published job's Parquet outputs hold the rows its stage made at its manifest's"
           " checksums, its tables the rows selected of them, and no table rows the job did not declare", "the jobs' Parquet bytes, the"
-          " packet sets' forced.parquet most of it (100 jobs: about 2 minutes at run 298's size)",
+          " packet sets' forced.parquet most of it (100 jobs: about 2 minutes, of a run of 7,091 packet sets)",
           "published jobs", 100, run_tables),
     Check("packets", "every packet's locator decodes to its record, of its recorded source set, its trigger"
           " a member of its object with nDiaSources its members at or before it, its history before it,"
           " its cutouts at the stamp size and every forced entry its forced.parquet row",
-          "about 6 s a set and 30 us a forced row (20 sets: about 6 minutes at run 298's size)",
+          "about 6 s a set and 30 us a forced row (20 sets: about 6 minutes, of a run of 7,091)",
           "packet sets", 20, run_packets),
     Check("reader", "read_packets.py's contracts: every record valid against its schema version, the"
           " container exactly the index's records, cutouts open at the stamp size with off-chip pixels 0.0,"
           " forced entries the forced rows calibrated to nJy, history before the trigger, the index"
           " decoding to its record, of a recorded source and an object the trigger belongs to",
-          "about 5 s a set and 38 us a forced row (20 sets: about 7 minutes at run 298's size)",
+          "about 5 s a set and 38 us a forced row (20 sets: about 7 minutes, of a run of 7,091)",
           "bound packet sets", 20, run_reader),
     Check("forced", "a forced row a recorded predecessor set also holds is a predecessor's measurement, value"
           " for value: reused, never measured again", "the chosen sets' and their predecessors' forced"
-          f" rows, held at about 600 bytes a row (one median set: about 3 minutes at run 298's size;"
+          f" rows, held at about 600 bytes a row (one median set: about 3 minutes, of a run of 7,091;"
           f" --full refused above {FORCED_FULL_ROWS:,} rows)", "packet sets", 1, run_forced),
     Check("delivery", "every packet of every stamped set is read back from the topic at its recorded"
           " partition and offsets, none missing and none unknown, and every stamped set carries its"
           " offsets", "the messages in the run's offset ranges, about 1,100 a second (about 20 minutes"
-          " at run 298's size)", "packets", None, lambda *a: _topic(*a, compare=False)),
+          " for a run of 7,091 packet sets)", "packets", None, lambda *a: _topic(*a, compare=False)),
     Check("bytes", "each sampled set's messages decode to one record valid against its schema version and"
           " equal the outbox's bytes", "the sampled sets' messages, about 37 ms each (3 sets: about"
-          " 4 minutes at run 298's size)", "packets", 3, lambda *a: _topic(*a, compare=True)),
+          " 4 minutes, of a run of 7,091)", "packets", 3, lambda *a: _topic(*a, compare=True)),
 )
 BY_NAME = {c.name: c for c in CHECKS}
 

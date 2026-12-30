@@ -42,7 +42,7 @@ OVERLAY = Path(__file__).resolve().parents[2] / "rapidpipe/settings/datasets/rim
 
 
 def write_lite(path: Path, **cards) -> np.ndarray:
-    """A lite file as dev's converter writes it, at ``path``; ``cards`` replace (``None`` drops) keywords.
+    """A lite file as the dataset holds it, at ``path``; ``cards`` replace (``None`` drops) keywords.
     Returns its image."""
     header = fits.Header()
     header.update({"WCSAXES": 2, "CRPIX1": (N + 1) / 2, "CRPIX2": (N + 1) / 2,
@@ -177,7 +177,7 @@ SS_OVERLAY = OVERLAY.parent / "gbtds-r00340-fakesrc.toml"
 
 
 def write_socsims(path: Path) -> np.ndarray:
-    """A socsims lite file as dev's converter wrote it: PRIMARY and SCI_ORIG, both with the keywords."""
+    """A socsims lite file as the dataset holds it: PRIMARY and SCI_ORIG, both with the keywords."""
     header = fits.Header()
     header.update({"WCSAXES": 2, "CRPIX1": (N + 1) / 2, "CRPIX2": (N + 1) / 2,
                    "CD1_1": -2.6331e-05, "CD1_2": 1.5240e-05, "CD2_1": 1.5688e-05, "CD2_2": 2.5932e-05,

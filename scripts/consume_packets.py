@@ -17,12 +17,10 @@ latest stamped of the field), it also checks that each message decodes
 (``rapid_alert_packet.deserialize_alert``) to a record that validates
 against the schema version its index row names (``read_packets.py``'s
 check) and that its bytes equal the outbox's (the wire header and the
-record the packet's block holds; a set sent before 2026-12 was a
-container and fails here).
+record the packet's block holds).
 That is the per-run contract: the acknowledgements, every set counted,
-and the sample compared byte for byte (byte equality of every packet was
-milestone 8's proof). A stamped set without recorded offsets (stamped
-before they were recorded) is a failure, never read.
+and the sample compared byte for byte. A stamped set without recorded
+offsets is a failure, never read.
 
 The verdict is one line: messages read, kept, valid, byte-equal, packets
 expected and seen, sets and sets sampled, and the offset ranges read per
@@ -40,7 +38,7 @@ Usage::
 
 with the database named as for every rapidpipe command and the topic as
 ``rapidpipe publish`` names it (the ``[kafka]`` table of ``--settings``,
-by default the shipped ``foundation-thin.toml``).
+by default the shipped ``base.toml``).
 """
 
 from __future__ import annotations
@@ -65,7 +63,7 @@ from rapidpipe.science.alerts.assemble import load_schema
 #: Index files read at once.
 INDEX_READS = 16
 
-SHIPPED = Path(__file__).resolve().parents[1] / "rapidpipe" / "settings" / "foundation-thin.toml"
+SHIPPED = Path(__file__).resolve().parents[1] / "rapidpipe" / "settings" / "base.toml"
 
 
 def stamped_sets(conn, run: int) -> list[dict]:

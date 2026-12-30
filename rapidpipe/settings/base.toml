@@ -1,0 +1,1366 @@
+# The base settings of a run. `rapidpipe run create` resolves a run's body from
+# this file, an overlay or recipe and the `--set`s, and stores it whole on the
+# run; each stage reads its own table from there. An overlay or `--set` naming
+# a key this file lacks is refused, but for the few its comments leave to a run
+# (rapidpipe.foundation.layers). Data locations are never here: the import's
+# source directory is its job's scope, the outputs root is
+# RAPIDPIPE_OUTPUTS_ROOT.
+
+[import]
+# A difference image made elsewhere and its catalogs, loaded as the difference
+# job loads its own, both signs (rapid_docs decision-import-both-signs,
+# decision-negative-sources).
+# The brightest sources kept from each of a difference image's two PSF-fit
+# catalogs, by fluxfit / fluxerr; -1 is no cap, keeping every source; 0 keeps
+# none; below -1 is refused. The import's xsources are never capped, as the
+# difference job's are not.
+max_sources = -1
+# The fit-position bounds [pixels]: a source is kept when its fit position is
+# within [xy_fit_min, naxis - xy_fit_max_offset].
+xy_fit_min = -0.5
+xy_fit_max_offset = 0.5
+# The L2 row's limiting magnitude (l2files.limmag, rapidpipe.science.limmag):
+# the S/N it is for, and the background sigma's clip and its iterations.
+limmag_nsigma = 5.0
+limmag_clip_sigma = 3.0
+limmag_maxiters = 10
+
+[intake]
+# The source root (an s3:// or file:// prefix holding <stem>_cal.asdf) is the
+# run's: `source_root` in the overlay given at `run create`, never here.
+# Read the source root anonymously (a public bucket).
+unsigned = false
+# The input format: "soc-l2", the SOC's L2 `<stem>_cal.asdf` read as a Roman
+# data model, or "openuniverse", OpenUniverse 2024's
+# `<filter>/<pointing>/<stem>_simple.asdf`
+# (rapidpipe.science.intake_openuniverse), or "rimtimsim", RimTimSim's images
+# as converted `<stem>.fits.gz` files (rapidpipe.science.intake_rimtimsim), or
+# "socsims-lite", the SOC simulation's files from the same converter, `<SOC
+# stem>_cal_lite.fits.gz`, or "kept", the fetch duty's kept copy of a SOC L2
+# file, the one the job names or the newest `<SOC stem>/<file date>.asdf` (the
+# SOC's file, unchanged) or `.fits.gz` (a FITS conversion of it, no
+# rederive_wcs) under the source root (rapidpipe.vpo.fetch), read by what it
+# is: the products are the SOC file's. "kept-fits" is the same reader.
+reader = "soc-l2"
+# The SIP fit to the file's gWCS, its degree and its largest error [pixels]
+# (gwcs's to_fits_sip), and the gzip level of the FITS file written.
+sip_degree = 5
+sip_max_pix_error = 0.1
+gzip_level = 1
+# -1 is the SOC GBTDS simulation's id in `surveys`. "" reads each file's own
+# PROGRAM (flight's overlay); a set value must be negative, a simulation's id,
+# and a file's own PROGRAM positive.
+program_id = -1
+# The L2 row's limiting magnitude, as [import] has it.
+limmag_nsigma = 5.0
+limmag_clip_sigma = 3.0
+limmag_maxiters = 10
+# DQ bits whose pixels the conversion sets NaN in SCI, ERR and VAR_*. 0 masks
+# none. A nonzero value is written in decimal with a comment giving it as a sum
+# of the named roman_datamodels pixel flags: DO_NOT_USE 1, SATURATED 2, DEAD
+# 1024, HOT 2048, NONLINEAR 65536, NO_LIN_CORR 1048576, UNRELIABLE_FLAT
+# 33554432.
+dq_mask_bits = 0
+# Pixels, in rows and columns, by which the mask is grown about every pixel L2
+# flags JUMP_DET (4), that flag only: romancal sets it on a hit's peak pixel in
+# 23.5 % of hits and somewhere in the 3 x 3 about the peak in 96.5 %. 1 masks
+# the 3 x 3 about each jump. 0 grows nothing.
+jump_grow = 0
+# Guide-window ghost boxes the L2 DQ does not flag, set NaN as the DQ mask sets
+# its pixels. One inline table per SCA: `sca`, `columns = [first, last]`
+# (science pixels, 0-based, inclusive) and `rows = [start, stop]`, added to the
+# exposure's guide window rows (meta.guide_star.window_ystart/ystop less the 4
+# reference pixels), padding included. Only soc-l2 files carry a window. []
+# masks none.
+gw_ghost = []
+# Pixels [dx, dy] added to CRPIX1 and CRPIX2 at intake, a dataset's measured
+# WCS translation (measured minus predicted star position). [0.0, 0.0] leaves
+# the file's WCS unchanged.
+crpix_shift = [0.0, 0.0]
+# Re-derive the gWCS from the file's meta.wcsinfo and its own distortion
+# reference (read by name from [crds_store]'s distortion/) before the SIP fit:
+# the GBTDS WCS fix (STScI roman_notebooks fix_gbtds_wcs.py). false keeps the
+# file's gWCS.
+rederive_wcs = false
+# Carry each Gaia star of the intake's offset metric (gaia_dx_px / gaia_dy_px)
+# by its proper motion from the copy's ref_epoch to the frame's mid-exposure
+# before measuring. false: the copy's positions as they are, right for the SOC
+# simulations, which place their stars at Gaia DR3's 2016.0; a sky that moves
+# (flight) sets it.
+gaia_proper_motion = false
+
+[intake.nominal_zptmag]
+# Nominal WFI AB zero points [mag], keyed by Roman filter name: intake's ZPTMAG
+# when the file carries no meta.photometry, and the reference stage's input
+# scaling under [reference.awaicgen] use_nominal_zptmag.
+F062 = 26.4
+F087 = 26.3
+F106 = 26.4
+F129 = 26.3
+F146 = 27.5
+F158 = 26.4
+F184 = 25.9
+F213 = 25.4
+
+[crds_store]
+# The pipeline's own copies of the STScI reference files its jobs read
+# (rapidpipe.science.references): the ePSF, the pixel area map and the
+# distortion reference, each under its CRDS name, written once. No job asks
+# STScI for a file: a job reads the store, and one serial daily job supplies it
+# (python -m rapidpipe.science.catalogs.store sync-crds). The store is the
+# bucket the SSM parameter bucket_parameter holds, under key, one prefix per
+# kind (epsf/, area/, distortion/), as [difference.rubrat] finds its model: the
+# deployment names the bucket, never this file. A Batch job is given that
+# bucket in its environment by its job definition (RAPIDPIPE_REFERENCES_BUCKET)
+# and never reads the parameter; a person's shell and the daily supply job read
+# it. The name is under the environment the reader runs in
+# (rapidpipe.products.parameters: the first component of RAPID_PARAMETER_PATH,
+# rapid without it); one starting with / is used as written. root, a full s3://
+# or file:// prefix holding the three, replaces both for a run (--set): a local
+# walkthrough's directory.
+root = ""
+bucket_parameter = "pipeline/s3/catalogs-bucket"
+key = "crds"
+
+[pixel_area_map]
+# CRDS's area reference, one per detector. True (flight's overlay): intake
+# records each file's map by its CRDS name, from the file, else from the area
+# store's index: the detector's map that applied at the exposure's start, none
+# when the index has no such entry. False: none recorded.
+# TODO(crds-area-keyword): flight L2 files carry INCOMPLETE in
+# meta.ref_file.area; if CRDS fills it, the index is no longer read.
+lookup = false
+# A run's own prefix holding each map under its CRDS name, with an index,
+# read in place of [crds_store]'s area/; a location, so a run's --set,
+# never here.
+store = ""
+
+[calibration]
+# The calibration inputs a version label's run names, which its jobs and its
+# dataset's imports read and never whatever is newest or installed
+# (rapidpipe.science.inputs says what each is). The products duty and vpo
+# candidate write them; empty, as here and in every run of no label, names
+# nothing: the newest index is read. A prefix is a key under the deployment's
+# bucket, and digest is of its listing when the label was made.
+area_index = ""
+
+[calibration.psf_set]
+name = ""
+prefix = ""
+digest = ""
+
+[calibration.reference_psf_set]
+# Its name is [difference] reference_psf_set.
+prefix = ""
+digest = ""
+
+[calibration.gaia]
+version = ""
+prefix = ""
+digest = ""
+
+[calibration.ned]
+version = ""
+prefix = ""
+digest = ""
+
+[calibration.lvs]
+version = ""
+prefix = ""
+digest = ""
+
+[psf]
+# The psf stage (rapidpipe.stages.psf) reads the CRDS ePSF reference an L2 file
+# names from the reference store, by name, and reduces it to a size x size
+# stamp at the detector's pixel scale. 61 is the side of the F146 WebbPSF files
+# (NAXIS1 of sciimage_psf_f146_sca08.fits).
+size = 61
+# A run's own prefix holding the ePSF references by their CRDS names, read in
+# place of [crds_store]'s epsf/; a location, so a run's --set, never here. A
+# reference the store lacks fails the psf job by name.
+epsf_cache = ""
+# The model the PSF fits use (rapidpipe.science.psfmodel): "native", the
+# science PSF at the detector's pixel scale; "oversampled", the stamp the
+# import keeps beside it (<science PSF stem>_oversampled.fits), for SFFT's
+# PSF-fit catalogs, the xsources and the packet's forced photometry, which
+# needs science PSFs that carry their companions and is refused with
+# [difference.sfft] crossconv_flag true (rapid_docs
+# decision-flight-psf-fit-oversampled).
+fit_model = "native"
+
+[psf.epsf]
+# The CRDS ePSF reference the psf stage reduces for a file that names none (a
+# lite FITS, [intake] reader = "rimtimsim" or "socsims-lite"), by filter, or by
+# filter a list of 18, one per SCA from SCA 1; a dataset's overlay names them.
+# Empty: the file names its own (the SOC's).
+F062 = ""
+F087 = ""
+F106 = ""
+F129 = ""
+F146 = ""
+F158 = ""
+F184 = ""
+F213 = ""
+
+[associate]
+# Read by the difference job, which associates its sources with the field's
+# objects.
+# The match radius [degrees].
+match_radius = 0.00001528
+# Sources matched: flags equal to this once the informational bit
+# (INFORMATIONAL_SOURCE_FLAGS) is cleared, and fluxfit / fluxerr at least
+# min_snr.
+source_flags = 0
+min_snr = 5.0
+# Xsources matched (the xsources' cross-match into xobjects and xmemberships,
+# rapid_docs decision-xobjects): SExtractor flags equal to this, both signs, no
+# S/N cut.
+xsource_flags = 0
+
+[packet]
+# The alert packets (rapid_docs decision-packets-from-xsources).
+# Cutouts are (2 * half width + 1) pixels square.
+stamp_half_width = 64
+# Days before the trigger: the previous detections' window and the forced
+# photometry's.
+prv_window_days = 365.25
+forced_window_days = 30.0
+# false keeps the forced rows out of the database. The set's forced.parquet
+# under its prefix is the record, holding every row its packets carry; no
+# forced_<field> row is loaded and no stored row is reused, so every pair in a
+# window is measured. Loaded, one flight run of the Kepler survey (December
+# 2026) was 3.04 B rows, about 751 GB, 94 % of the database; on 688 of its sets
+# measuring again what reuse supplied is 2 to 12 % of the pairs. true: loaded
+# and reused.
+forced_in_database = false
+# The trigger's forced apertures on its difference, science and reference
+# images (rapid_docs decision-trigger-forced-photometry): their diameter
+# [pixels], 0.66 arcsec. One of SExtractor's PHOT_APERTURES (6 px, the one gain
+# matching uses), wide enough for the reference's broader PSF; each flux is
+# aperture-corrected from its image's PSF stamp.
+aperture_diameter_px = 6.0
+# The least fraction of the PSF's light in its 7 x 7 px box that a forced PSF
+# fit's unmasked pixels may hold, on the difference, science and reference
+# images; below it the flux and error are null and flagged, as for a star too
+# bright to recover. A fit left with the PSF's wings gives a wrong flux and a
+# small error: on 16 images of program 1043 (F158), against the light 5 to 9 px
+# from the star, the median fit is 0.55 to 0.78 of the flux below 0.25 and 0.88
+# or more above it. 0: no cut.
+forced_min_psf_light = 0.25
+# The triggers kept per source set, the highest |snr| first (fluxfit / fluxerr,
+# the 3 px aperture's for an unfitted xsource), so everything after it
+# (history, matches, forced photometry, the packets) sees only the survivors;
+# -1 keeps every trigger, 0 none. A stand-in for a real/bogus cut. The value is
+# absolute so that a negative source ranks by its strength, not last.
+max_alerts = 2000
+# The packets are made from the set's xsources (prefiltered by
+# [difference.xsources_database_prefilter]), xobjects and xmemberships only
+# (rapid_docs decision-packets-from-xsources).
+# The three catalog matches, each on by default: a switched-on catalog must be
+# official for the loop to plan a packet job, and a match that cannot run at
+# execution ships its field null with the reason in the manifest; the set still
+# issues (rapid_docs decision-catalog-matches). Off: the catalog is not named
+# and the field is null by decision.
+gaia_match = true
+ned_match = true
+lvs_match = true
+# The solar-system match (rapidpipe.science.alerts.kona): the "ss" catalog is
+# the daily propagated JPL small-body (SBDB) orbits under one registered root,
+# the day at or before the trigger read, or the oldest day for an exposure
+# taken before the first; the trigger chip's cone of ss_cone_radius_deg about
+# its footprint centre, matches within ss_radius_arcsec (12, beyond the 129
+# pixel cutout's corners at 10 arcsec), at most ss_max_matches, smallest
+# normSep first. A match is judged against an ellipse along the object's
+# motion, ss_floor_arcsec across and, along it, min(hypot(ss_floor_arcsec,
+# ss_along_nsigma * sigmaAlong), ss_along_cap_arcsec), never below the floor
+# (rapid_docs decision-ss-match-uncertainty). The along-track misses of flight
+# program 1049 set the multiplier. The floor of 1 and the cap of 4 come from a
+# look at cutouts: over 0.5 and 3 they add 14 sources, about 9 of them real and
+# 0.4 to 0.7 arcsec across the track. Starting values, to tune with more flight
+# data.
+ss_match = true
+ss_cone_radius_deg = 0.15
+ss_radius_arcsec = 12.0
+ss_max_matches = 3
+ss_floor_arcsec = 1.0
+ss_along_nsigma = 3.0
+ss_along_cap_arcsec = 4.0
+# The kernel set kete is imported with, by name. kete 3.3.0 downloads at import
+# every kernel its cache lacks, so the packet job first copies the set to local
+# disk and checks each file against the set's SHA256SUMS; a set that is not
+# whole leaves the match not run, naming the file, and kete is not imported. A
+# set is the files one kete version looks for and is never changed: a new set
+# is a new name here. The packet manifest's ss record names it. 3.3.0-1 is the
+# ten files kete 3.3.0 runs on with no network. ss_kernels_root is a run's own
+# prefix holding sets by name (a location, so a run's --set, never here);
+# empty, the sets are under kete/ in [crds_store]'s bucket.
+ss_kernels = "3.3.0-1"
+ss_kernels_root = ""
+# Gaia DR3 matches: radius in arcseconds, at most this many.
+gaia_radius_arcsec = 1.0
+gaia_max_matches = 3
+# NED host matches, likewise. ned_host_selection keeps only candidate hosts, by
+# an allowlist of types or a redshift; it is off because that rule keeps
+# 0.2-2.5% of NED in the local copy, and awaits a re-evaluation there.
+ned_radius_arcsec = 10.0
+ned_max_matches = 3
+ned_host_selection = false
+# NED-LVS galaxy matches, likewise.
+lvs_radius_arcsec = 30.0
+lvs_max_matches = 3
+# Reference-catalog star and galaxy matches, likewise.
+refcat_radius_arcsec = 5.0
+refcat_max_matches = 3
+# A scored trigger's reliabilityThreshold and reliabilityVersion. rb_threshold
+# MUST equal threshold.json of the [difference.rubrat] model; rb_version "" is
+# that model's version, the last path component of its prefix. An unscored
+# trigger (sources.rb or xsources.rb null) carries neither, and its reliability
+# is null.
+rb_threshold = 0.5134
+rb_version = ""
+
+[batch]
+# The most jobs one loop pass submits, in stage order; the rest wait for the
+# next pass. 250 at the loop's 30 s interval is 500 a minute, under the 3,456
+# intakes submitted at once that throttled SSM and failed 1,448. A Batch job
+# reads no Parameter Store parameter (its job definition gives it the
+# database's values and the two buckets), so that limit no longer binds, and
+# the rate is to be re-derived from a large run.
+max_submissions_per_pass = 250
+# The most differences a run has in Batch at once (submitted and not ended); a
+# pass submits a difference only under it and plans the rest again next pass
+# (`deferred_differences` in its summary). No other stage is capped. A guard
+# against the publish queue feeding itself on overlapping sky, and nothing
+# more: a difference publishes under the locks of its fields and their
+# neighbours, about two publishers hold them at once however many wait, and a
+# waiting job keeps its Batch slot. The ceiling is that publish step, not this
+# number: a run on sky that does not overlap raises it by `--set
+# batch.max_differences_in_flight=N` at `run create`. On flight's Kepler set
+# (2026-12-02) the publish step cleared 3,288 differences in its best hour at
+# about 750 s of compute each, about 700 in flight; with 2,202 in flight the
+# median lock wait reached 8,362 s and the waiting jobs died on Batch's 4-hour
+# attempt limit. 500 leaves margin under the 700.
+max_differences_in_flight = 500
+
+[batch.memory_mib]
+# The memory each stage's Batch job asks for (a resourceRequirements override
+# of the one job definition's 24 GiB), and [batch.vcpus] below its vCPUs. Each
+# stage asks for a whole number of sixteenths of the node the runs land on
+# (r8a.4xlarge and r7i.4xlarge: 16 vCPU, 128 GiB, a 250 GB disk), vCPU and
+# memory together: a sixteenth is 1 vCPU and 7,680 MiB, sixteen of them 120
+# GiB, the rest left to the host and the ECS agent (eight differences at 15,360
+# MiB fill such a node). So the stages pack by the same unit and no stage
+# strands the other's resource; on an instance with less memory per vCPU (the
+# m7 types) the same asks fit fewer jobs. The packing itself is not yet sized
+# from profiling. Peaks are cgroup memory (anon) of the published jobs of
+# flight's Kepler set and a sample of program 1062 (2026-12-02), unless named.
+# Intake, 1/16: peak 1,971 MiB (anon 1,143), under one core (median 0.91).
+intake = 7680
+# Psf, 1/16: peak 629 MiB, from other runs: those two imported their PSFs.
+psf = 7680
+# Import, 1/16: peak 170 MiB (anon 2,763). It uses more than its core when the
+# node has them (median 2.9 cores, a vCPU being a share, not a limit), and it
+# is rare.
+import = 7680
+# Reference, 1/4, for its disk and not its memory: a reference stages about 42
+# GB, and sixteen on a 250 GB node fill it (191 references of one run and 202
+# of another failed on a full disk); four fit. Its peak, 6,176 MiB (anon
+# 3,188), was read under a 6,144 MiB limit.
+reference = 30720
+# Difference, 1/8: 1,980 differences of the GBTDS simulation with injected
+# sources ran at 15,360 MiB with a cgroup anon peak of median 14,939 MiB, max
+# 15,050, and no exit 137; the Kepler set's peak is 10,870 (anon 6,746) at 1.5
+# cores.
+difference = 15360
+# Packet, 1/16: peak 4,461 MiB (anon 3,949), the 2,000-packet sets of
+# `max_alerts` 2000; median 0.78 cores.
+packet = 7680
+
+[batch.vcpus]
+# The vCPUs each stage's Batch job asks for (a resourceRequirements override of
+# the job definition's 1), the same sixteenths as [batch.memory_mib] above,
+# each stage's reason there. The difference's 2 also sets its onnxruntime
+# session's intra-op threads (measured on rapid_docs' findings page).
+intake = 1
+psf = 1
+import = 1
+reference = 4
+difference = 2
+packet = 1
+
+# [batch.spot] (a table, absent by default): Spot as a probe, never production.
+# `queue` names the Spot job queue; a stage's submission goes there while a
+# pass has more than `backlog` (an integer) of that stage's jobs still to
+# submit, else to the prompt queue, one attempt each; a Spot job that ends
+# unpublished is rerun on the prompt queue, and one past `hedge_factor` (a
+# float) times its stage's median container time is terminated and rerun there
+# (rapidpipe.foundation.loop). Absent, every submission goes to the prompt
+# queue.
+
+[gate]
+# The difference job grades its difference into diffimages.infobitssci, each
+# bit set when its condition below holds, and the quality gate
+# (rapidpipe.foundation.gate) holds a packet set when infobitssci &
+# fatal_infobitssci_bit_mask is nonzero (rapid_docs decision-infobitssci-gate).
+# Bits 0 to 5 are the differencers' SExtractor catalogs not made. 253952 is
+# bits 13 to 17; it is to be tuned.
+fatal_infobitssci_bit_mask = 253952
+# Bits 6 to 12, on the science image and the reference PSF; the decision's
+# values, none yet read on recorded differences. Bit 6: the L2 image's global
+# median (fits_data_statistics_with_clipping, finite pixels, DN over EXPTIME)
+# above sciimage_gmedian_max DN/s; bit 7: its global data scale, 0.5 * (p84 -
+# p16), above sciimage_gdatascale_max DN/s; bit 8: the per cent of its finite
+# pixels at or above [difference.sci_image] saturation_level above
+# sciimage_percentpixsat_max; bit 9: its point-source FWHM above
+# sciimage_fwhm_max arcsec; bit 10: its 5-sigma limiting magnitude
+# (rapidpipe.science.limmag) below maglim_min; bit 11: SFFT's positive
+# SExtractor catalog's rows below sfft_n_pos_sxcat_sources_min; bit 12: the
+# resampled reference's PSF could not be measured.
+sciimage_gmedian_max = 1.0
+sciimage_gdatascale_max = 0.1
+sciimage_percentpixsat_max = 10.0
+sciimage_fwhm_max = 5.0
+maglim_min = 22.0
+sfft_n_pos_sxcat_sources_min = 1000
+#
+# Bits 13 to 17, the checks whose bounds are measured: bit 15 when the
+# difference job's n_xsources_snr_gt20 (the kept positive xsources above
+# PSF-fit S/N 20) is above snr_gt20_fraction_max times n_xsources_read_positive
+# (the positive SExtractor catalog's rows before the edge cut and the
+# prefilter), judged only when that catalog read at least snr_gt20_min_read
+# rows; bits 16 and 17 when core_fraction or ring_fraction is beyond its
+# absolute bound. Every bound reads the difference's own metrics and no other
+# job's, so a run's first epoch is judged as its last is (rapid_docs
+# decision-gate-xsources-fraction). 0.32 is read on 3,794 recorded differences
+# (2026-12-04): the fraction is at most 0.288 but for two epochs, at 0.352 and
+# 0.401, whose PSF-fit sources above S/N 20 were 13 and 33 times their run's
+# median. 100 is the decision's value: no recorded catalog read fewer than 291
+# rows. Core and ring are from the HLWAS simulation's 001_0001 in seven
+# filters: core within 0.011 on SCA 8 and 0.0224 at worst (F146 SCA 5), F213's
+# known residual 0.031 to 0.037 beyond it; ring within 0.015 (F213 0.022 beyond
+# it).
+#
+# Bit 13 when usable_fraction is below usable_fraction_min, bit 14 when the
+# registration offset hypot(registration_dx_px, registration_dy_px) is above
+# registration_max_px, both read on every difference of the simulations
+# recorded by 2026-10-24. Usable fraction: healthy 0.9385 (HLWAS SCA 16) to
+# 1.0, constant per SCA to 1e-4 across epochs, so set by the SCA's reference
+# coverage and mask, not by epoch; HLWAS SCA 8 0.9888 to 0.9994, GBTDS 0.990,
+# OpenUniverse 0.993 to 1.0; the one recorded coverage failure, an HLWAS SCA 9
+# whose reference came from another SCA's frames, 0.704. The margin below
+# 0.9385 is for an SCA's reference edge a few per cent short. Registration:
+# healthy at most 0.123 px (HLWAS F129, 25 stars), 0.060 on SCA 8 F146 over 162
+# epochs with 59 to 97 stars, GBTDS 0.094, OpenUniverse 0.034; the tail grows
+# as the stars fall, hence twice the healthy maximum; the SCA 9 failure sits at
+# 0.13 to 0.16, inside it, and is held by its usable fraction. HLWAS's 1 px WCS
+# offset is the failure it catches.
+#
+# Core and ring are image metrics (quality.residuals on the gain-matched
+# reference and the difference), not read from the source set, so the prefilter
+# leaves them unchanged. On HLWAS 001_0001 SCA 8, ZOGY's four healthy
+# differences (usable 0.9994, offset at most 0.019 px) read core -0.0011 to
+# +0.0032, ring -0.0000 to +0.0017, inside both bounds. SFFT under
+# [difference.sfft]'s block reads core -0.0002 to +0.0004, ring -0.0092 to
+# -0.0069, inside both; without cross-convolution and with the bright-source
+# mask at 20000 DN/s its core is +0.251 to +0.271 (ring -0.002 to +0.021), its
+# bright-star residual, a failure the bounds hold, never a healthy range.
+snr_gt20_fraction_max = 0.32
+snr_gt20_min_read = 100
+core_fraction_max_abs = 0.025
+ring_fraction_max_abs = 0.015
+usable_fraction_min = 0.9
+registration_max_px = 0.25
+#
+# Bits 18 to 21, the resampled reference's PSF as the difference job measures
+# it under every [difference] reference_psf mode (rapid_docs
+# decision-infobitssci-refpsf-bits): bit 18 when refpsf_stars, the stars its
+# PSF is built from, is below refpsf_stars_min (on too few stars, the stars
+# that passed the cuts); bits 19 and 20 when ref_sci_added_variance_px2,
+# ref_sigma_px**2 - sci_star_sigma_px**2 (the chosen stars' median sigma on the
+# resampled reference less the science image's own stars' at the same
+# positions), the blur the coadd and the resample added, is below
+# ref_sci_added_variance_min_px2 or above ref_sci_added_variance_max_px2 px^2;
+# bit 21 when psf_centroid_offset_radial_px, sqrt(psf_centroid_offset_x_px**2 +
+# psf_centroid_offset_y_px**2), the reference stamp's centroid off the science
+# stamp's, is above psf_centroid_offset_radial_px_max px. The bits are outside
+# fatal_infobitssci_bit_mask. The measurement fails below 10 stars
+# (refpsf.MIN_STARS), with bit 12; 20 also sets bit 18 on a measurement built
+# from 10 to 19 stars. The added variance's bounds bracket the one measurement,
+# 0.30 px^2 (HLWAS F146 SCA 8: awaicgen 0.173 and SWarp BILINEAR 0.131), at
+# half and about 1.7 times; LANCZOS3 added 0.13 in all, below the minimum. They
+# are the decision's values, to be set from the per-filter distribution
+# diffimmeta records.
+refpsf_stars_min = 20
+ref_sci_added_variance_min_px2 = 0.15
+ref_sci_added_variance_max_px2 = 0.50
+psf_centroid_offset_radial_px_max = 0.05
+
+[kafka]
+# `rapidpipe publish` produces official packet sets to the topic. The SSM
+# parameter names, never their values: the deployment holds the cluster's
+# bootstrap servers (IAM auth), the topic and the largest request the producer
+# may send. Each is under the reader's environment, as [crds_store]
+# bucket_parameter is. An environment without a cluster holds "none" as its
+# bootstrap servers: its alerts are files and none is sent.
+bootstrap_servers_parameter = "scratch/kafka/bootstrap-servers"
+topic_parameter = "scratch/kafka/topic"
+max_request_bytes_parameter = "scratch/kafka/max-request-bytes"
+# Whether the run's packet sets are sent at all. false: none is, to any topic,
+# by its packet jobs, a sweep or a copy. The run of a version label is
+# sent to the topic its label names, not topic_parameter's
+# (rapidpipe.foundation.publish_kafka).
+send = true
+
+# The reference stage (rapidpipe.stages.reference), one subtable per step or
+# tool.
+[reference.paths]
+# Where the SExtractor parameter, filter and star/galaxy files are:
+# rapidSexParamsRefImage.inp, rapidSexRefImageFilter.conv and
+# rapidSexRefImageStarGalaxyClassifier.nnw. The pipeline image copies the
+# repository to /code.
+cfg_path = "/code/cdf"
+# Both by bare name on PATH: the rapid-awaicgen and rapid-sextractor RPMs
+# install into /opt/rapid/bin.
+awaicgen = "awaicgen"
+sextractor = "sex"
+# Where the published files go, beneath the attempt's prefix. The reformatted
+# inputs and awaicgen's list files are written to a scratch directory outside
+# the output location and never published.
+work_subdirectory = "ref"
+
+[reference.selection]
+# Fewer input frames than min_frames fails the job. The frames are ordered by
+# mjdobs, then by their centre's distance from the mosaic's centre, then by L2
+# file name, which settles an exact tie, never by the l2files row id; frames
+# past max_frames in that order are not coadded and the manifest names them.
+min_frames = 2
+max_frames = 25
+# before_mjd (a float, absent by default): the loop builds a field's reference
+# only from its official L2 rows with mjdobs < before_mjd, once the selection's
+# intake has drained, and differences only the rows at or after it; absent, a
+# reference coadds every epoch (rapidpipe.foundation.loop).
+# selection_type: "nframes" is the rule above (the field's own rows, the first
+# max_frames); under "coverage" the loop takes rows under any tile of the
+# reference's footprint, in mjdobs, distance, key order, skips frames that miss
+# it and stops once max_coverage_fraction of its pixels reach
+# max_coverage_depth or at max_frames; it holds the field when the estimated
+# fraction at min_coverage_depth is below min_coverage_fraction less
+# coverage_estimate_tolerance, and the stage fails a coadd whose coverage map
+# is below min_coverage_fraction, exit 65 (rapidpipe.products.coverage).
+# min_frames is not used under "coverage", and "nframes" ignores the coverage
+# keys.
+selection_type = "nframes"
+min_coverage_depth = 1
+min_coverage_fraction = 0.5
+max_coverage_depth = 4
+max_coverage_fraction = 1.0
+coverage_estimate_tolerance = 0.05
+
+[reference.instrument]
+# The SOC simulations' values, as [difference.instrument].
+sca_gain = 2.0
+sca_readout_noise = 9.4
+
+[reference.mosaic]
+# The mosaic's pixel counts, pixel scale [degrees] and rotation [degrees].
+# awaicgen's -X/-Y are |cdelt1| * naxis1 and |cdelt1| * naxis2 (degrees) and
+# its -C the rotation; awaicgen truncates size / pixel scale to the pixel
+# count, so cdelt is written out rather than derived from the 0.11 arcsec pixel
+# scale ([reference.awaicgen] awaicgen_pixelscale_absolute).
+naxis1 = 9100
+naxis2 = 9100
+cdelt1 = -0.000030555555556
+cdelt2 = 0.000030555555556
+rotation = 0.0
+# Mosaic centre, degrees. Empty (the default) = the centre of the unit's Roman
+# tessellation tile from the closed-form tessellation
+# (rapidpipe.science.spatial.field_center).
+ra_center = ""
+dec_center = ""
+
+[reference.awaicgen]
+# awaicgen's options. Its mosaic size, centre and rotation are filled in from
+# [reference.mosaic].
+awaicgen_input_images_list_file = "refimage_sci_inputs.txt"
+awaicgen_input_uncert_list_file = "refimage_unc_inputs.txt"
+awaicgen_pixelscale_absolute = 0.11
+awaicgen_inv_var_weight_flag = 0
+# 0: the inputs already carry the mosaic pixel's area (prep scales each to
+# surface brightness per mosaic pixel), and awaicgen's 1 multiplies the coadd
+# by (0.11")^2 over the FIRST input's CDELT1 * CDELT2 only, 1.015 to 1.081
+# across flight SCAs, so the reference's level would follow its input order
+# (rapid_docs decision reference-surface-brightness).
+awaicgen_pixelflux_scale_flag = 0
+awaicgen_simple_coadd_flag = 1
+awaicgen_num_threads = 2
+awaicgen_output_mosaic_image_file = "awaicgen_output_mosaic_image.fits"
+awaicgen_output_mosaic_cov_map_file = "awaicgen_output_mosaic_cov_map.fits"
+awaicgen_output_mosaic_uncert_image_file = "awaicgen_output_mosaic_uncert_image.fits"
+# The reference-image zero point per filter (AB, the SOC simulations' medians),
+# keyed by the RAPID filter name lower-cased; either spelling of a frame's
+# FILTER resolves. The scalar is the fallback for a filter with no entry of its
+# own.
+zprefimg_r062 = 25.8939023158
+zprefimg_z087 = 25.5924495668
+zprefimg_y106 = 25.6351909166
+zprefimg_j129 = 25.6306327632
+zprefimg_h158 = 25.6549325807
+zprefimg_f184 = 25.1999194557
+zprefimg_k213 = 25.1449429981
+zprefimg_w146 = 26.8630336165
+zprefimg = 17.0
+# true scales each input frame by its filter's [intake.nominal_zptmag] value
+# instead of its own ZPTMAG; zptmag_rms still reads the header. Flight's
+# overlay turns it on. Either way the factor also takes ZPTMAG's pixel area out
+# and the mosaic pixel's in (rapidpipe.science.reference.prep).
+use_nominal_zptmag = false
+# The pixel area [sr] the nominal ZPTMAG refers to, which the nominal factor
+# takes out: the 0.11 arcsec mosaic pixel's here, (0.11 / 206264.806)^2, for
+# nominal zero points that are for 0.11 arcsec pixels (rapid_docs decision
+# reference-surface-brightness).
+nominal_pixel_area = 2.8440e-13
+
+[reference.psfcat]
+# The mosaic's Photutils PSF-fit catalog, made with the reference PSF
+# [difference] reference_psf chooses and grading InfoBits 5, 6, 7 and 16; off
+# in the base, so the simulations' references make none.
+enabled = false
+n_clip_sigma = "3.0"
+n_thresh_sigma = "5"
+fwhm = "2.0"
+fit_shape = "(17, 17)"
+aperture_radius = "8"
+sharplo = "0.2"
+sharphi = "1.0"
+roundlo = "-1.0"
+roundhi = "1.0"
+# 1.5, the 3x3 box on photutils 3.1, as [difference.psfcat_diffimage].
+min_separation = "1.5"
+output_psfcat_filename = "refimage_psfcat.txt"
+output_psfcat_finder_filename = "refimage_psfcat_finder.txt"
+output_psfcat_residual_filename = "refimage_psfcat_residual.fits"
+
+[reference.statistics]
+# Seed for the clipped-statistics correction factor's Monte Carlo draw (as
+# [difference.statistics]). Negative draws from numpy.random unseeded. Pinned
+# as the difference stage's is, so the same frames give the same reference
+# catalog.
+clip_correction_seed = 0
+
+[reference.infobits]
+# PROVISIONAL values, loose enough that a normal reference image raises no bit.
+# The bits are cdf/infobitsref.txt's (tNN its thresholds); a bit is set when
+# its condition holds and a metric that could not be computed sets none. Pixels
+# are DN/s at the filter's reference zero point.
+# bit 0: median background (gmedian) > t00 DN/s.
+t00 = 1.0
+# bit 1: robust pixel noise (datascale, 0.5 * (p84 - p16)) > t01 DN/s.
+t01 = 0.1
+# bit 2: per cent of the covered pixels (coverage > 0) NaN or saturated > t02.
+t02 = 65.0
+# bit 3: mode of FWHM_IMAGE over the catalog's point sources > t03 arcsec.
+t03 = 1.0
+# bit 4: the fwhm_percentile percentile of the same sources' FWHM > t04 arcsec.
+t04 = 2.0
+fwhm_percentile = 90.0
+# bits 5 and 6: limiting magnitude from the PSF-fit catalog's flux
+# uncertainties < t05, from the background noise and the PSF < t06, at
+# maglim_snr; computed only with [reference.psfcat] enabled, else neither bit is set.
+t05 = 15.0
+t06 = 15.0
+maglim_snr = 5.0
+# bit 7: PSF-fit catalog sources < t07; bit 16: the PSF-fit catalog could
+# not be made. Neither is evaluated while [reference.psfcat] enabled =
+# false: a catalog not attempted is not one that failed.
+t07 = 10
+# bit 8: SExtractor catalog sources < t08.
+t08 = 10
+# bit 10: robust spread (0.5 * (p84 - p16)) of the input frames' ZPTMAG > t10 mag.
+t10 = 3.5
+# Bits that make the reference bad (status 0). A reference with a fatal bit set
+# is published but not made official, and its job fails.
+fatalinfobits = [2, 5, 7, 8, 16]
+
+# SExtractor's options for the reference catalog. The per-call values
+# (detection and input image, WEIGHT_IMAGE, PARAMETERS_NAME, FILTER_NAME,
+# STARNNW_NAME, CATALOG_NAME) are set by the stage; the params, filter and nnw
+# files come from [reference.paths] cfg_path.
+[reference.sextractor_refimage]
+sextractor_input_image = "fill_in_by_launch_script"
+sextractor_catalog_name = "fill_in_by_launch_script"
+sextractor_catalog_type = "ASCII_HEAD"
+sextractor_parameters_name = "fill_in_by_pipeline_script"
+sextractor_detect_type = "CCD"
+sextractor_detect_minarea = "5"
+sextractor_detect_maxarea = "0"
+sextractor_thresh_type = "RELATIVE"
+sextractor_detect_thresh = "2.5"
+sextractor_analysis_thresh = "2.5"
+sextractor_filter = "Y"
+sextractor_filter_name = "fill_in_by_pipeline_script"
+sextractor_filter_thresh = "100"
+sextractor_deblend_nthresh = "32"
+sextractor_deblend_mincont = "0.005"
+sextractor_clean = "Y"
+sextractor_clean_param = "1.0"
+sextractor_mask_type = "CORRECT"
+sextractor_weight_type = "MAP_RMS,MAP_RMS"
+sextractor_rescale_weights = "Y"
+sextractor_weight_image = "weight.fits"
+sextractor_weight_gain = "N,N"
+sextractor_weight_thresh = "1000000"
+sextractor_flag_image = "fill_in_by_launch_script"
+sextractor_flag_type = "OR"
+sextractor_phot_apertures = "2.0,3.0,4.0,6.0,10.0,14.0"
+sextractor_phot_autoparams = "2.5,3.5"
+sextractor_phot_petroparams = "2.0,3.5"
+sextractor_phot_autoapers = "0.0,0.0"
+sextractor_phot_fluxfrac = "0.25,0.5,0.75,0.85,0.95,0.99,0.999"
+sextractor_satur_level = "100000.0"
+sextractor_satur_key = "SATURATE"
+sextractor_mag_zeropoint = "0.0"
+sextractor_mag_gamma = "4.0"
+sextractor_gain = "999999999999999.9"
+sextractor_gain_key = "GAIN"
+sextractor_pixel_scale = "0"
+sextractor_seeing_fwhm = "0.25"
+sextractor_starnnw_name = "fill_in_by_pipeline_script"
+sextractor_back_type = "AUTO"
+sextractor_back_value = "0.0"
+sextractor_back_size = "512"
+sextractor_back_filtersize = "3"
+sextractor_backphoto_type = "LOCAL"
+sextractor_backphoto_thick = "15"
+sextractor_back_filtthresh = "0.0"
+sextractor_checkimage_type = "NONE"
+sextractor_checkimage_name = "check.fits"
+sextractor_memory_objstack = "3000"
+sextractor_memory_pixstack = "300000"
+sextractor_memory_bufsize = "1024"
+sextractor_assoc_name = "sky.list"
+sextractor_assoc_data = "2,3,4"
+sextractor_assoc_params = "2,3,4"
+sextractor_assoccoord_type = "PIXEL"
+sextractor_assoc_radius = "2.0"
+sextractor_assoc_type = "NEAREST"
+sextractor_assocselec_type = "MATCHED"
+sextractor_verbose_type = "NORMAL"
+sextractor_header_suffix = ".head"
+sextractor_write_xml = "N"
+sextractor_nthreads = "1"
+sextractor_fits_unsigned = "N"
+sextractor_interp_maxxlag = "16"
+sextractor_interp_maxylag = "16"
+sextractor_interp_type = "ALL"
+
+# The difference stage (rapidpipe.stages.difference), one subtable per step or
+# tool. Options that go on a tool's command line are kept as strings.
+[difference]
+# The brightest sources kept per difference image and sign, by fluxfit /
+# fluxerr; -1 is no cap, keeping every source; 0 keeps none; below -1 is
+# refused (rapid_docs decision-negative-sources). Both signs load: the positive
+# and the negative SFFT PSF-fit catalogs. The packet stage's [packet]
+# max_alerts is the one cap on what alerts.
+max_sources = -1
+# true: the difference job loads no sources records. Its source set is still
+# declared, with no rows, so the set's binding opens and its xsources, which
+# are always loaded, are official through it; with no sources nothing is
+# associated into objects or memberships, while the xsources still found their
+# xobjects and xmemberships and the epoch's packets come from them. The quality
+# metrics are still those of the set computed.
+skip_loading_sources_records = false
+# The fit-position bounds [pixels], as [import] has them.
+xy_fit_min = -0.5
+xy_fit_max_offset = 0.5
+# The reference PSF ZOGY and SFFT are given. "measured" measures it on the
+# resampled reference's stars (rapid_docs decisions.md); "science" hands them
+# the science PSF for both images, for a field whose stars cannot be measured
+# that way (a confusion-limited one: the GBTDS overlay's comment). The quality
+# metrics' stars (core and ring residuals, the ring count, registration):
+# "measured" takes the measurement's finder stars, "science" the reference
+# mosaic's SExtractor catalog mapped onto the science grid.
+# "precomputed" reads the reference_psf_set's official reference psfs row; its
+# metrics' stars are the catalog's.
+# The resampled reference's PSF is measured under every mode, a failure setting
+# infobitssci bit 12; only "measured" gives the measurement to the differencers
+# (rapid_docs decision-infobitssci-gate).
+reference_psf = "measured"
+# The imported reference PSF set a run reads, by name
+# (scripts/import_psf_set.py); "measured" falls back to it on any measurement
+# error, and with none named to the science PSF.
+reference_psf_set = ""
+
+[difference.paths]
+# The tools' parameter, filter and classifier files. The pipeline image copies
+# the repository to /code.
+cfg_path = "/code/cdf"
+# The interpreter that runs py_zogy.py; empty means the interpreter running
+# this stage (the pipeline image's conda environment).
+python = ""
+zogy_code = "/code/modules/zogy/v21Aug2018/py_zogy.py"
+# From the rapid-cmodules RPM (rapid_systems
+# rpms/rapid-cmodules/rapid-cmodules.spec), which installs the binary at
+# /opt/rapid/bin, on PATH like sextractor and swarp below, and bkgest's own
+# runtime message catalogue (bkgest_errcodes.h, read by -a at run time to
+# decode a status code, not merely compiled in) at /opt/rapid/share/bkgest.
+bkgest_code = "bkgest"
+bkgest_include_dir = "/opt/rapid/share/bkgest"
+# By bare name on PATH.
+sextractor = "sex"
+swarp = "swarp"
+# Where the stage's working files and products go, beneath the attempt's output
+# location.
+work_subdirectory = "diff"
+
+[difference.instrument]
+# The SOC simulations' values.
+sca_gain = 2.0
+sca_readout_noise = 9.4
+
+[difference.sci_image]
+# Saturation level in DN.
+saturation_level = 2500000.0
+repair_extreme_artifact_pixels = true
+extreme_artifact_threshold = 10000.0
+
+[difference.ref_image]
+# [reference.sextractor_refimage] sextractor_satur_level's value.
+saturation_level = 100000.0
+
+[difference.awaicgen]
+# An explicit override of the reference-image zero point gain matching uses.
+# Empty (the default) means the stage reads the zero point from the reference
+# image's own MAGZP header keyword, the value the reference stage stamped when
+# it built the coadd, so gain matching reads the reference it is given rather
+# than a fixed setting. A non-empty value here overrides the header, whether or
+# not the header carries one; the stage logs which source was used.
+zprefimg = ""
+
+[difference.zogy]
+# false skips ZOGY: no ZOGY difference image, S_corr image or catalogs, and
+# their two outcome bits are never set (rapid_docs decision-run-zogy). ZOGY's
+# catalogs are diagnostics: nothing published comes from them (rapid_docs
+# decision-sfft-only-registered).
+run_zogy = true
+# Gain matching's fallback x/y RMS when too few sources match.
+astrometric_uncert_x = 0.05
+astrometric_uncert_y = 0.05
+# ZOGY's astrometric-uncertainty inputs (dx = dy), registered as
+# dxrmsfin/dyrmsfin. 0.0 gives ZOGY no astrometric uncertainty, whatever RMS
+# gain matching measured.
+astrometric_sigma = 0.0
+post_zogy_keep_diffimg_lower_cov_map_thresh = 0.5
+zogy_sn_sr_from_uncertainty_maps = true
+zogy_output_diffimage_file = "zogy_diffimage.fits"
+zogy_output_diffpsf_file = "diffpsf.fits"
+zogy_output_scorrimage_file = "scorrimage.fits"
+
+[difference.sfft]
+# SFFT cross-convolved, every source with FLUX_MAX >= 50 masked within 100 px
+# and the kernel fitted on the gain-match catalogs' sources and the
+# segmentation's (rapid_docs decisions.md). The stage's zeroed DQ-masked
+# science cores would otherwise enter the kernel fit and pull its photometric
+# ratio down. Measured on one HLWAS epoch pair, 001_0001 SCA 8 F146 pass 4,
+# against a block without cross-convolution, gain-match catalogs or
+# segmentation and with the mask at 20000 DN/s within 30 px: the zeroed cores
+# are 5,096 px, 0.03% of the frame, 31% of the sum of the reference's squared
+# pixels; core fraction +0.251, ring +0.021 under that block; this one fits the
+# 1.6% of pixels left on the segmentation's sources: core -0.000, ring -0.009
+# (ZOGY -0.001, +0.002), S/N > 20 candidates 184 positive and 12 negative
+# against 771 and 300, 179 of the epoch's 200 injected sources in its PSF-fit
+# catalog against 130. Its reference catalog selects 62 sources and its
+# decorrelation sigmas come from pixels 96% segmentation background. The
+# catalog path alone (sfft_use_gainmatch_catalogs = true at 20000) selects
+# nothing and reproduces the other block to the digit.
+# SFFT always runs: its positive difference image is the only one registered in
+# diffimages, and the sources and xsources are its catalogs', both signs;
+# ZOGY's PSF-fit catalogs stay under the prefix as diagnostics. The measured
+# trade against ZOGY is in rapid_docs decisions.md.
+crossconv_flag = true
+sfft_bsmask_value = "50.0"
+sfft_bsmask_radius = "100.0"
+sfft_use_gainmatch_catalogs = true
+sfft_use_segmentation = true
+# The kernel-fit masking: --zeromargin leaves out of the fit pixels that are 0
+# in either image (the stage's NaN fill) and those within this many pixels of
+# one; --bsmaskisoarea also masks catalog sources with ISOAREA_IMAGE >= this,
+# radius max(bsmask radius, isofactor * sqrt(ISOAREA_IMAGE / pi)). Empty, as
+# here, leaves the option off the command; flight sets them.
+sfft_zero_margin = ""
+sfft_bsmask_isoarea = ""
+sfft_bsmask_isofactor = ""
+sfft_code = "/code/modules/sfft/sfft_rapid_crowded.py"
+# The interpreter that runs sfft_code; empty means the interpreter running this
+# stage (the pipeline image's main conda environment, where sfft is installed),
+# as [difference.paths] python means for ZOGY.
+python_cmd = ""
+# The shell command to activate SFFT's environment before running it (and to
+# deactivate after, joined by " && "); empty means no activation, no
+# deactivation: python_cmd runs directly.
+activate_cmd = ""
+
+[difference.naive_diffimage]
+# The naive subtraction is a diagnostic, never published as rows.
+naive_diffimage_flag = true
+naive_output_diffimage_file = "naive_diffimage_masked.fits"
+
+[difference.bkgest]
+# Command-line strings.
+clippedmean_calc_type = "3"
+output_image_type = "2"
+local_clippedmean_grid_spacing = "500"
+local_clippedmean_input_window = "501"
+filename_bkg_subbed_science_image = "bkg_subbed_science_image.fits"
+filename_global_clippedmean_sciimage_tbl = "global_clippedmean_science_image.tbl"
+# The resampled reference is background-subtracted by the same bkgest, SWarp's
+# own subtraction being off ([difference.swarp] swarp_subtract_back = "N").
+subtract_from_reference = true
+filename_global_clippedmean_refimage_tbl = "global_clippedmean_reference_image.tbl"
+
+[difference.gainmatch]
+# Thresholds for the simulations. The two catalogs are always kept.
+verbose = 1
+zero_point_sci_keyword = "ZPTMAG"
+magrefthresmin = 19.0
+magrefthresmax = 24.0
+refexclbox = 10.5
+refmagkeep = 23.5
+edgebuffer = 100
+numsrcgmatchmin = 20
+radscirefmatch = 1.0
+# 0.0: no CLASS_STAR cut.
+min_class_star_thresh = 0.0
+max_isoareaf_image_thresh = 100
+max_awin_to_bwin_world_ratio_thresh = 1.3
+
+[difference.psfcat_diffimage]
+# The Photutils PSF-fit catalogs of the difference images.
+n_clip_sigma = 3.0
+n_thresh_sigma = 5.0
+fwhm = 2.0
+fit_shape = [17, 17]
+aperture_radius = 8.0
+sharplo = 0.2
+sharphi = 1.0
+roundlo = -1.0
+roundhi = 1.0
+# The finder's local-maximum footprint is the 3x3 box by intent. From photutils
+# 3.1.0 a radius's footprint is its circle, so 1.0 is the 4-neighbour plus and
+# 1.5 (xx**2 + yy**2 <= 2.25) the full 3x3 box; 3.0.0 drew the box at 1.0, its
+# region for a radius under 2 being larger than the circle (CHANGES.rst,
+# #2493). On one difference 1.5 gives 11,930 / 16,547 rows (+ / -) against
+# 3.0.0's 11,930 / 16,506; the residual is 3.1's masked-pixel and
+# off-image-centroid changes (rapid_docs decisions.md).
+min_separation = 1.5
+output_zogy_psfcat_filename = "zogy_diffimage_masked_psfcat.txt"
+output_zogy_psfcat_finder_filename = "zogy_diffimage_masked_psfcat_finder.txt"
+output_zogy_psfcat_residual_filename = "zogy_diffimage_masked_psfcat_residual.fits"
+output_sfft_psfcat_filename = "sfftdiffimage_masked_psfcat.txt"
+output_sfft_psfcat_finder_filename = "sfftdiffimage_masked_psfcat_finder.txt"
+output_sfft_psfcat_residual_filename = "sfftdiffimage_masked_psfcat_residual.fits"
+
+[difference.sumrat]
+# ZTF's sumrat, sum(p) / sum(|p|) over a median-filtered stamp on each SFFT
+# PSF-fit source (rapidpipe.science.difference.columns), a column of the
+# catalogs and of `sources`; nothing is cut on it here.
+# The stamp's side [pixels], odd (ZTF negbadlinsz).
+stamp_size = 5
+# The median filter's box [pixels], odd; 1 = no filter.
+filter_size = 3
+# false takes the mean of the two middle values of an even count, so pure
+# noise's sumrat is about 0; true reproduces ZTF (PDL med2d), biased to about
+# -0.32.
+lower_median = false
+
+[difference.sources_database_prefilter]
+# The sources' cuts, applied by source_set to both of SFFT's PSF-fit catalogs
+# after the fit-position bounds and before the max_sources cap, in the
+# difference job and the import. Kept apart from the xsources' thresholds below
+# so either can change without the other (rapid_docs
+# decision-sources-prefilter).
+# A source is kept when its sumrat is above this, finite (a null sumrat is
+# rejected), and its nearest pixel is at least 2 px from the image edge; ""
+# applies neither. ZOGY's catalog carries no sumrat and is not prefiltered.
+sumrat_prefilter_threshold = 0.4
+# A source with a finite rb score at or below this is dropped, an unscored one
+# kept; "" is no such cut.
+rb_prefilter_threshold = 0.0
+# A source whose PSF-fit S/N, flux_fit / flux_err (the S/N max_sources ranks
+# by), is at or below this is dropped; "" is no such cut. Shipped off, because
+# what a cut costs in recovered transients is unmeasured.
+snr_prefilter_threshold = ""
+
+[difference.xsources_database_prefilter]
+# The xsources' cuts. A run body that holds the shared
+# [difference.database_prefilter] instead has it read in this table's place
+# (rapid_docs decision-sources-prefilter). The xsources
+# (rapidpipe.science.difference.xsources; rapid_docs decision-xsources): a
+# source is dropped when it is not inside the image by more than 2 px from its
+# edge, or its finite sumrat is at or below sumrat_prefilter_threshold, its
+# finite rb score at or below rb_prefilter_threshold, or its finite S/N in the
+# 3 px aperture (FLUX_APER_1 / FLUXERR_APER_1) at or below
+# snr_prefilter_threshold; a missing value is never cut. The PSF fits of
+# xsources run only on the sources that pass the sumrat and S/N cuts
+# (extra_catalog_cols photutils_cols_prefilter_only), and the packets are made
+# from the xsources that pass (rapid_docs decision-packets-from-xsources). ""
+# is no such cut.
+sumrat_prefilter_threshold = 0.4
+rb_prefilter_threshold = 0.0
+snr_prefilter_threshold = 5.0
+
+[difference.extra_catalog_cols]
+# The xsources' extra columns (rapid_docs decision-xsources). The rb columns
+# are RuBR-AT's, set in [difference.rubrat].
+# nneg and nbad, the negative and the non-finite pixels of an unfiltered stamp
+# of this side [pixels], odd.
+nneg_nbad_stamp_size = 5
+# sumrat, nneg and nbad are measured after a local background (photutils
+# Background2D, mesh pixel_cols_bkg_box [pixels], median filter
+# pixel_cols_bkg_filter_size [mesh cells]) is subtracted from a copy of the
+# image: sumrat > 0.4 keeps 0.60 of the injected brightening sources at SNR
+# 5-10 on the image itself and 0.95 after a 64 px background (250 SCAs of the
+# SOC simulation with injected sources, 2026-08-21).
+pixel_cols_bkg_box = 64
+pixel_cols_bkg_filter_size = 3
+# The PhotUtils-style columns of xsources: DAOStarFinder's sharpness and
+# roundness at the convolved image's peak within photutils_cols_snap_radius
+# [pixels] of the SExtractor position, and a PSF fit in a
+# photutils_cols_fit_shape box ([] takes psfcat_diffimage fit_shape), its
+# position free (photutils_cols_xy_bounds "", or a bound [pixels]), split among
+# photutils_cols_num_processes forked processes; the kernel's FWHM and the
+# initial flux's aperture are psfcat_diffimage's fwhm and aperture_radius.
+# photutils_cols_prefilter_only fits only the sources that pass
+# xsources_database_prefilter's sumrat and S/N cuts and lie inside the image.
+photutils_cols_snap_radius = 1
+photutils_cols_xy_bounds = ""
+photutils_cols_fit_shape = [5, 5]
+photutils_cols_num_processes = 2
+photutils_cols_prefilter_only = true
+
+[difference.rubrat]
+# The RuBR-AT real/bogus classifier (modules/rubrat;
+# rapidpipe.science.difference.realbogus) scores every source of SFFT's
+# positive and negative PSF-fit catalogs and of the xsources: rb_score and
+# rb_label, a column of each catalog, of `sources` (rb, rblabel) and of
+# `xsources` (rb, rblabel); ZOGY's catalogs are not scored (rapid_docs
+# decision-reliability-scored, decision-negative-sources, decision-xsources).
+# The model is a prefix holding SHA256SUMS and the three files below, each
+# verified. model_prefix, a full s3:// or file:// prefix, is set by --set for a
+# run; "" (shipped) takes the bucket the SSM parameter model_bucket_parameter
+# holds, as [kafka] names its deployment values, under model_key: a Batch job
+# from its environment, where its job definition gives it
+# (RAPIDPIPE_MODEL_BUCKET), anything else by reading the parameter. The model's
+# version is the prefix's last path component. The parameter is in the
+# environment's pipeline tree, /rapid/pipeline in production, which the scratch
+# and production job roles and the Operators' workstations all read; under
+# /rapid/scratch the production job role could not read it. The bucket is named
+# by the deployment, never here (AGENTS.md).
+# model is the ONNX file exported from the trained Keras checkpoint
+# (modules/rubrat/training/export_onnx.py), run on onnxruntime in the stage's
+# process; TensorFlow and Keras are not in the pipeline. The export has a
+# prefix of its own, rubrat-onnx/, beside the checkpoint's rubrat/ and with the
+# same version string, because the inputs bucket is write-once and rubrat/'s
+# SHA256SUMS cannot take the file.
+model_prefix = ""
+model_bucket_parameter = "pipeline/s3/inputs-bucket"
+model_key = "rubrat-onnx/2026-10-06_canonical9_seed42"
+model = "best.onnx"
+feats_scaler = "canonical_9.json"
+threshold_json = "threshold.json"
+# Survey context token the model was trained with: 0 = HLTDS, 1 = GBTDS.
+survey_id = 0
+# Sources per model prediction batch.
+batch_size = 256
+
+[difference.statistics]
+# Seed for the clipped-statistics correction factor's Monte Carlo draw.
+# Negative draws from numpy.random unseeded, so the clipped standard deviations
+# move by about 3e-4 between runs, and with them the uncertainty images, S_corr
+# and the PSF-fit threshold: on identical inputs one GBTDS epoch gave 5,539,
+# 5,542 and 5,544 sources. Pinned so the same inputs give the same rows.
+clip_correction_seed = 0
+
+# The SExtractor and SWarp options, as strings. The values the pipeline fills
+# in per call (input and catalog names, weight images,
+# parameter/filter/classifier files) are overwritten.
+
+[difference.sextractor_sciimage]
+sextractor_input_image = "fill_in_by_launch_script"
+sextractor_catalog_name = "fill_in_by_launch_script"
+sextractor_catalog_type = "ASCII_HEAD"
+sextractor_parameters_name = "default.param"
+sextractor_detect_type = "CCD"
+sextractor_detect_minarea = "5"
+sextractor_detect_maxarea = "0"
+sextractor_thresh_type = "RELATIVE"
+sextractor_detect_thresh = "2.5"
+sextractor_analysis_thresh = "2.5"
+sextractor_filter = "Y"
+sextractor_filter_name = "default.conv"
+sextractor_filter_thresh = "100"
+sextractor_deblend_nthresh = "32"
+sextractor_deblend_mincont = "0.005"
+sextractor_clean = "Y"
+sextractor_clean_param = "1.0"
+sextractor_mask_type = "CORRECT"
+sextractor_weight_type = "MAP_RMS,MAP_RMS"
+sextractor_rescale_weights = "Y"
+sextractor_weight_image = "weight.fits"
+sextractor_weight_gain = "N,N"
+sextractor_weight_thresh = "1000000"
+sextractor_flag_image = "fill_in_by_launch_script"
+sextractor_flag_type = "OR"
+sextractor_phot_apertures = "2.0,3.0,4.0,6.0,10.0,14.0"
+sextractor_phot_autoparams = "2.5,3.5"
+sextractor_phot_petroparams = "2.0,3.5"
+sextractor_phot_autoapers = "0.0,0.0"
+sextractor_phot_fluxfrac = "0.25,0.5,0.75,0.85,0.95,0.99,0.999"
+sextractor_satur_level = "100000.0"
+sextractor_satur_key = "SATURATE"
+sextractor_mag_zeropoint = "0.0"
+sextractor_mag_gamma = "4.0"
+sextractor_gain = "999999999999999.9"
+sextractor_gain_key = "GAIN"
+sextractor_pixel_scale = "0"
+sextractor_seeing_fwhm = "0.25"
+sextractor_starnnw_name = "default.nnw"
+sextractor_back_type = "AUTO"
+sextractor_back_value = "0.0"
+sextractor_back_size = "512"
+sextractor_back_filtersize = "3"
+sextractor_backphoto_type = "LOCAL"
+sextractor_backphoto_thick = "15"
+sextractor_back_filtthresh = "0.0"
+sextractor_checkimage_type = "NONE"
+sextractor_checkimage_name = "check.fits"
+sextractor_memory_objstack = "3000"
+sextractor_memory_pixstack = "300000"
+sextractor_memory_bufsize = "1024"
+sextractor_assoc_name = "sky.list"
+sextractor_assoc_data = "2,3,4"
+sextractor_assoc_params = "2,3,4"
+sextractor_assoccoord_type = "PIXEL"
+sextractor_assoc_radius = "2.0"
+sextractor_assoc_type = "NEAREST"
+sextractor_assocselec_type = "MATCHED"
+sextractor_verbose_type = "NORMAL"
+sextractor_header_suffix = ".head"
+sextractor_write_xml = "N"
+sextractor_nthreads = "1"
+sextractor_fits_unsigned = "N"
+sextractor_interp_maxxlag = "16"
+sextractor_interp_maxylag = "16"
+sextractor_interp_type = "ALL"
+
+[difference.sextractor_gainmatch]
+sextractor_input_image = "fill_in_by_launch_script"
+sextractor_catalog_name = "fill_in_by_launch_script"
+sextractor_catalog_type = "ASCII_HEAD"
+sextractor_parameters_name = "fill_in_by_pipeline_script"
+sextractor_detect_type = "CCD"
+sextractor_detect_minarea = "5"
+sextractor_detect_maxarea = "0"
+sextractor_thresh_type = "RELATIVE"
+sextractor_detect_thresh = "2.5"
+sextractor_analysis_thresh = "2.5"
+sextractor_filter = "Y"
+sextractor_filter_name = "fill_in_by_pipeline_script"
+sextractor_filter_thresh = "100"
+sextractor_deblend_nthresh = "32"
+sextractor_deblend_mincont = "0.005"
+sextractor_clean = "Y"
+sextractor_clean_param = "1.0"
+sextractor_mask_type = "CORRECT"
+sextractor_weight_type = "MAP_RMS,MAP_RMS"
+sextractor_rescale_weights = "Y"
+sextractor_weight_image = "weight.fits"
+sextractor_weight_gain = "N,N"
+sextractor_weight_thresh = "1000000"
+sextractor_flag_image = "fill_in_by_launch_script"
+sextractor_flag_type = "OR"
+sextractor_phot_apertures = "2.0,3.0,4.0,6.0,10.0,14.0"
+sextractor_phot_autoparams = "2.5,3.5"
+sextractor_phot_petroparams = "2.0,3.5"
+sextractor_phot_autoapers = "0.0,0.0"
+sextractor_phot_fluxfrac = "0.25,0.5,0.75,0.85,0.95,0.99,0.999"
+sextractor_satur_level = "100000.0"
+sextractor_satur_key = "SATURATE"
+sextractor_mag_zeropoint = "0.0"
+sextractor_mag_gamma = "4.0"
+sextractor_gain = "999999999999999.9"
+sextractor_gain_key = "GAIN"
+sextractor_pixel_scale = "0"
+sextractor_seeing_fwhm = "0.25"
+sextractor_starnnw_name = "fill_in_by_pipeline_script"
+sextractor_back_type = "AUTO"
+sextractor_back_value = "0.0"
+sextractor_back_size = "512"
+sextractor_back_filtersize = "3"
+sextractor_backphoto_type = "LOCAL"
+sextractor_backphoto_thick = "15"
+sextractor_back_filtthresh = "0.0"
+sextractor_checkimage_type = "NONE"
+sextractor_checkimage_name = "check.fits"
+sextractor_memory_objstack = "3000"
+sextractor_memory_pixstack = "300000"
+sextractor_memory_bufsize = "1024"
+sextractor_assoc_name = "sky.list"
+sextractor_assoc_data = "2,3,4"
+sextractor_assoc_params = "2,3,4"
+sextractor_assoccoord_type = "PIXEL"
+sextractor_assoc_radius = "2.0"
+sextractor_assoc_type = "NEAREST"
+sextractor_assocselec_type = "MATCHED"
+sextractor_verbose_type = "NORMAL"
+sextractor_header_suffix = ".head"
+sextractor_write_xml = "N"
+sextractor_nthreads = "1"
+sextractor_fits_unsigned = "N"
+sextractor_interp_maxxlag = "16"
+sextractor_interp_maxylag = "16"
+sextractor_interp_type = "ALL"
+
+[difference.sextractor_diffimage]
+sextractor_input_image = "fill_in_by_launch_script"
+sextractor_catalog_name = "fill_in_by_launch_script"
+sextractor_catalog_type = "ASCII_HEAD"
+sextractor_parameters_name = "default.param"
+sextractor_detect_type = "CCD"
+sextractor_detect_minarea = "5"
+sextractor_detect_maxarea = "0"
+sextractor_thresh_type = "RELATIVE"
+sextractor_detect_thresh = "2.5"
+sextractor_analysis_thresh = "2.5"
+sextractor_filter = "Y"
+sextractor_filter_name = "default.conv"
+sextractor_filter_thresh = "3.0"
+sextractor_deblend_nthresh = "32"
+sextractor_deblend_mincont = "0.005"
+sextractor_clean = "Y"
+sextractor_clean_param = "1.0"
+sextractor_mask_type = "CORRECT"
+sextractor_weight_type = "MAP_RMS,MAP_RMS"
+sextractor_rescale_weights = "Y"
+sextractor_weight_image = "weight.fits"
+sextractor_weight_gain = "N,N"
+sextractor_weight_thresh = "1000000"
+sextractor_flag_image = "fill_in_by_launch_script"
+sextractor_flag_type = "OR"
+sextractor_phot_apertures = "2.0,3.0,4.0,6.0,10.0,14.0"
+sextractor_phot_autoparams = "2.5,3.5"
+sextractor_phot_petroparams = "2.0,3.5"
+sextractor_phot_autoapers = "0.0,0.0"
+sextractor_phot_fluxfrac = "0.25,0.5,0.75,0.85,0.95,0.99,0.999"
+sextractor_satur_level = "100000.0"
+sextractor_satur_key = "SATURATE"
+sextractor_mag_zeropoint = "0.0"
+sextractor_mag_gamma = "4.0"
+sextractor_gain = "999999999999999.9"
+sextractor_gain_key = "GAIN"
+sextractor_pixel_scale = "0"
+sextractor_seeing_fwhm = "0.25"
+sextractor_starnnw_name = "default.nnw"
+sextractor_back_type = "AUTO"
+sextractor_back_value = "0.0"
+sextractor_back_size = "512"
+sextractor_back_filtersize = "3"
+sextractor_backphoto_type = "LOCAL"
+sextractor_backphoto_thick = "15"
+sextractor_back_filtthresh = "0.0"
+sextractor_checkimage_type = "NONE"
+sextractor_checkimage_name = "check.fits"
+sextractor_memory_objstack = "3000"
+sextractor_memory_pixstack = "300000"
+sextractor_memory_bufsize = "1024"
+sextractor_assoc_name = "sky.list"
+sextractor_assoc_data = "2,3,4"
+sextractor_assoc_params = "2,3,4"
+sextractor_assoccoord_type = "PIXEL"
+sextractor_assoc_radius = "2.0"
+sextractor_assoc_type = "NEAREST"
+sextractor_assocselec_type = "MATCHED"
+sextractor_verbose_type = "NORMAL"
+sextractor_header_suffix = ".head"
+sextractor_write_xml = "N"
+sextractor_nthreads = "1"
+sextractor_fits_unsigned = "N"
+sextractor_interp_maxxlag = "16"
+sextractor_interp_maxylag = "16"
+sextractor_interp_type = "ALL"
+
+[difference.sextractor_diffimage_sfft]
+# Laid over [difference.sextractor_diffimage] for the SFFT passes, unless
+# [difference.sfft] crossconv_flag is set; a relative filter name is a file in
+# [difference.paths] cfg_path.
+sextractor_filter = "Y"
+sextractor_filter_name = "rapidSexDiffImageSfftFilter.conv"
+sextractor_detect_minarea = "2"
+sextractor_detect_thresh = "2.5"
+sextractor_analysis_thresh = "2.5"
+
+[difference.sextractor_diffimage_naive]
+# Laid over [difference.sextractor_diffimage] for the naive passes, likewise.
+sextractor_filter = "Y"
+sextractor_filter_name = "rapidSexDiffImageSfftFilter.conv"
+sextractor_detect_minarea = "2"
+sextractor_detect_thresh = "2.5"
+sextractor_analysis_thresh = "2.5"
+
+[difference.swarp]
+swarp_input_image = "fill_in_by_launch_script"
+swarp_imageout_name = "fill_in_by_launch_script"
+swarp_weightout_name = "fill_in_by_launch_script"
+swarp_header_only = "N"
+swarp_header_suffix = ".head"
+swarp_weight_type = "NONE"
+swarp_rescale_weights = "Y"
+swarp_weight_suffix = ".weight.fits"
+swarp_weight_image = "None"
+swarp_weight_thresh = "1000.0"
+swarp_combine = "Y"
+swarp_combine_type = "MEDIAN"
+swarp_clip_ampfrac = "0.3"
+swarp_clip_sigma = "4.0"
+swarp_clip_writelog = "N"
+swarp_clip_logname = "clipped.log"
+swarp_blank_badpixels = "N"
+swarp_celestial_type = "NATIVE"
+swarp_projection_type = "TAN"
+swarp_projection_err = "0.001"
+swarp_center_type = "ALL"
+swarp_center = "00:00:00.0,+00:00:00.0"
+swarp_pixelscale_type = "MEDIAN"
+swarp_pixel_scale = "0.0"
+swarp_image_size = "0"
+swarp_resample = "Y"
+swarp_resample_dir = "."
+swarp_resample_suffix = ".resamp.fits"
+swarp_resampling_type = "BILINEAR"
+swarp_oversampling = "0"
+swarp_interpolate = "N"
+swarp_fscalastro_type = "FIXED"
+swarp_fscale_keyword = "FLXSCALE"
+swarp_fscale_default = "1.0"
+swarp_gain_keyword = "GAIN"
+swarp_gain_default = "0.0"
+swarp_satlev_keyword = "SATURATE"
+swarp_satlev_default = "100000.0"
+swarp_subtract_back = "N"
+swarp_back_type = "AUTO"
+swarp_back_default = "0.0"
+swarp_back_size = "128"
+swarp_back_filtersize = "3"
+swarp_back_filtthresh = "0.0"
+swarp_vmem_dir = "."
+swarp_vmem_max = "2047"
+swarp_mem_max = "256"
+swarp_combine_bufsize = "256"
+swarp_delete_tmpfiles = "Y"
+swarp_copy_keywords = "OBJECT"
+swarp_write_fileinfo = "N"
+swarp_write_xml = "N"
+swarp_verbose_type = "NORMAL"
+swarp_nnodes = "1"
+swarp_node_index = "0"
+swarp_nthreads = "1"
+swarp_nopenfiles_max = "512"

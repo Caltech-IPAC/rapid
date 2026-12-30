@@ -1,21 +1,17 @@
-# ported-from: alerts/catalog_readers.py, alerts/providers.py @ a41c4d7b
 """Cone readers over the pipeline's copies of the external catalogs.
 
-`dev`'s ``alerts/catalog_readers.py`` (Emily Everetts, Claude Code,
-09/2026), ported whole, with the NED and NED-LVS column contracts and the
-separation helper from `dev`'s ``alerts/providers.py`` beside them (the
-Gaia contract is :mod:`rapidpipe.science.alerts.crossmatch`'s). No
-default location: a reader is given the copy's root, which the pipeline
-takes from a ``catalogs`` product.
+The column contracts are :mod:`rapidpipe.science.alerts.crossmatch`'s, what
+its matchers take. No default location: a reader is given the copy's root,
+which the pipeline takes from a ``catalogs`` product.
 
-A NedSliceReader over the local copy of the NED object directory: the
+Hp6NedReader reads the local copy of the NED object directory: the
 order-6 HEALPix parquet files that :mod:`rapidpipe.science.catalogs.store`
 builds under ``<prefix>/objectdir_hp6/hp6=<pixel>/part.parquet`` (S3 or a
 local dir).
 
     reader = Hp6NedReader("s3://<the catalogs bucket>/ned")
 
-Contract (`dev`'s ``providers.NedSliceReader``): ``reader(ra_deg, dec_deg,
+Contract, every reader's with its own columns: ``reader(ra_deg, dec_deg,
 radius_arcsec)`` returns column arrays keyed by NED_COLUMNS for every NED
 object in the cone, an EMPTY table when NED has nothing there, and None
 only when the slice could not be obtained. With a complete local copy that
@@ -23,10 +19,9 @@ last case means the copy could not be read at all; a pixel with no file is
 genuinely empty sky, because the ingest writes a file for every pixel
 that has rows.
 
-Why this exists: the web service (`dev`'s AstroqueryNedReader) took 3-24 s
-per chip and timed out for hours at a time (2026-09-18/21). A cone here is
-a few parquet reads, one file per order-6 pixel the cone touches, at most
-four for a Roman chip, served from an in-process cache, so repeat visits to
+Why a copy: NED's web service took 3-24 s per chip and timed out for hours
+at a time (2026-09). A cone here is a few parquet reads, one file per
+order-6 pixel the cone touches, at most four for a Roman chip, served from an in-process cache, so repeat visits to
 a field (GBTDS every ~15 min) do not touch S3 again.
 
 Also here: LvsReader, the same contract over NED-LVS (``<prefix>/lvs/
@@ -70,7 +65,7 @@ NSIDE = 2 ** HP6_ORDER
 
 def sep_arcsec(ra: np.ndarray, dec: np.ndarray,
                ra0: float, dec0: float) -> np.ndarray:
-    """Angular separation of positions from (ra0, dec0) [arcsec] (`dev`'s ``_sep_arcsec``)."""
+    """Angular separation of positions from (ra0, dec0) [arcsec]."""
     ra_r, dec_r = np.radians(ra), np.radians(dec)
     ra0_r, dec0_r = np.radians(ra0), np.radians(dec0)
     cos_sep = (np.sin(dec_r) * np.sin(dec0_r)
@@ -158,7 +153,7 @@ class Hp6NedReader:
                                inclusive=True, nest=True)
         return [int(p) for p in pixels]
 
-    # -- the NedSliceReader protocol ----------------------------------------
+    # -- the cone read ----------------------------------------
     def __call__(self, ra_deg: float, dec_deg: float,
                  radius_arcsec: float) -> dict[str, np.ndarray] | None:
         """All NED rows within `radius_arcsec` of (ra, dec), or None when a
@@ -188,8 +183,8 @@ class Hp6NedReader:
 
 def lvs_table_to_columns(table: pa.Table) -> dict[str, np.ndarray]:
     """NED-LVS rows as the LVS_COLUMNS contract arrays: numeric nulls become
-    NaN, string nulls (and "") become None, logical nulls stay None (00.10;
-    they were False, which read as a real "not flagged")."""
+    NaN, string nulls (and "") become None, logical nulls stay None (False
+    would read as a real "not flagged")."""
     out: dict[str, np.ndarray] = {}
     for name in LVS_NUMERIC_COLUMNS:
         out[name] = np.asarray(table[name].to_numpy(zero_copy_only=False), dtype=float)
@@ -214,7 +209,7 @@ class LvsReader:
     separation cut, and only the rows inside are converted to the contract
     arrays.
 
-    Contract (NedSliceReader, LVS_COLUMNS): column arrays for every LVS
+    Contract (LVS_COLUMNS): column arrays for every LVS
     galaxy in the cone, an EMPTY table when there is none. It never returns
     None: a table that cannot be read raises, and the caller reports that
     as "not run".
@@ -257,7 +252,7 @@ class LvsReader:
             logger.info("NED-LVS table loaded: %s rows", f"{table.num_rows:,}")
         return self._table
 
-    # -- the NedSliceReader protocol ----------------------------------------
+    # -- the cone read ----------------------------------------
     def __call__(self, ra_deg: float, dec_deg: float,
                  radius_arcsec: float) -> dict[str, np.ndarray]:
         """All NED-LVS rows within `radius_arcsec` of (ra, dec)."""
@@ -287,9 +282,9 @@ GAIA_QUERY_ORDER = 12
 
 def gaia_table_to_columns(table: pa.Table) -> dict[str, np.ndarray]:
     """Gaia rows as the GAIA_COLUMNS contract arrays: numeric nulls become
-    NaN, string nulls None, and int and bool nulls stay None (00.10; they
-    were 0 and False, which read as real values). ``source_id`` is never
-    null and stays int64."""
+    NaN, string nulls None, and int and bool nulls stay None (0 and False
+    would read as real values). ``source_id`` is never null and stays
+    int64."""
     out: dict[str, np.ndarray] = {}
     for name in GAIA_NUMERIC_COLUMNS:
         out[name] = np.asarray(table[name].to_numpy(zero_copy_only=False), dtype=float)
@@ -341,7 +336,7 @@ class GaiaReader:
     touches one row group of ~30 k rows; with the proper-motion padding,
     one or two.
 
-    Contract (NedSliceReader, GAIA_COLUMNS): column arrays for every Gaia
+    Contract (GAIA_COLUMNS): column arrays for every Gaia
     source in the cone, an EMPTY table when there is none, None when a
     needed partition file is missing from a copy whose ingest record does
     not say complete. A file that cannot be read raises, and the caller
@@ -438,7 +433,7 @@ class GaiaReader:
                 out.append(i)
         return out
 
-    # -- the NedSliceReader protocol ----------------------------------------
+    # -- the cone read ----------------------------------------
     def __call__(self, ra_deg: float, dec_deg: float,
                  radius_arcsec: float) -> dict[str, np.ndarray] | None:
         """All Gaia rows within `radius_arcsec` of (ra, dec), or None when a
@@ -469,7 +464,7 @@ class GaiaReader:
 
 
 # ---------------------------------------------------------------------------
-# A catalogs product's location (rebuild only, 2026-10-29)
+# A catalogs product's location
 # ---------------------------------------------------------------------------
 
 def mirror_root(location: str) -> str:

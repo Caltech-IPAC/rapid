@@ -1,9 +1,6 @@
-# ported-from: modules/utils/rapid_data_analysis.py, modules/utils/rapid_pipeline_subs.py @ c931b001
-"""`dev`'s pixel columns of a difference-image catalog: ``sumrat``, ``nneg``, ``nbad``.
+"""The pixel columns of a difference-image catalog: ``sumrat``, ``nneg``, ``nbad``.
 
-ZTF's candidate metrics (``imgdiffextract.pl``), as `dev` computes them
-for every source of the SFFT PSF-fit catalogs (fa600637, babd5d16,
-9af0f59f, e4a49c97, 0c1ef727, c32e28f6, 41473d60), measured on a copy of
+ZTF's candidate metrics (``imgdiffextract.pl``), measured on a copy of
 the difference image with a local background subtracted (photutils
 ``Background2D``, a 64 px mesh), because sumrat and nneg count on the
 sign of each pixel and an SFFT difference image can sit on a pedestal.
@@ -17,15 +14,14 @@ The copy is in memory; the image itself is unchanged.
 - ``nbad``: the stamp's non-finite pixels.
 
 A source whose position is not finite, whose stamp leaves the image or
-whose filtered stamp has no usable pixel gets NaN, where `dev` writes
-``-999`` and its loader loads NULL. When the background fails (photutils
-drops every mesh box that keeps under 90 % of its pixels after the 3-sigma
-clip, as on a heavy-tailed SFFT difference), the columns are measured on
-the image itself, as `dev` does, with a warning.
+whose filtered stamp has no usable pixel gets NaN. When the background
+fails (photutils drops every mesh box that keeps under 90 % of its pixels
+after the 3-sigma clip, as on a heavy-tailed SFFT difference), the columns
+are measured on the image itself, with a warning.
 
-`dev`'s functions read and write FITS files; these take arrays, and the
-catalog is the parquet file the stage publishes, rewritten with the three
-columns appended (:func:`add_pixel_columns`).
+The functions take arrays; the PSF-fit catalog is the parquet file the
+stage publishes, rewritten with the three columns appended
+(:func:`add_pixel_columns`).
 """
 
 from __future__ import annotations
@@ -39,19 +35,19 @@ import numpy as np
 
 logger = logging.getLogger(__name__)
 
-#: The columns, in `dev`'s order.
+#: The columns, in the order they are appended.
 PIXEL_COLUMNS = ("sumrat", "nneg", "nbad")
 
-#: `dev`'s chunk of stamps per median-filter stack, to bound its memory.
+#: Stamps per median-filter stack, to bound its memory.
 CHUNK = 20000
 
-#: `dev`'s Background2D sigma clip (``SigmaClip(sigma=3.0)``).
+#: The local background's sigma clip.
 BACKGROUND_CLIP_SIGMA = 3.0
 
 
 def median_filter_truncate_stack(stamps: np.ndarray, filter_size: int = 3,
                                  lower_median: bool = False) -> np.ndarray:
-    """`dev` ``median_filter_truncate_stack``: PDL ``med2d`` with ``Boundary => 'Truncate'``.
+    """Each stamp median-filtered as PDL's ``med2d`` with ``Boundary => 'Truncate'``.
 
     Box positions outside a stamp and NaN pixels are skipped; an even count
     takes the mean of the two middle values, or the lower one when
@@ -83,7 +79,7 @@ def _stamp_centres(shape: tuple[int, int], x: np.ndarray, y: np.ndarray,
                    stamp_size: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """The nearest pixel of each zero-based position, and the positions whose stamp fits.
 
-    `dev`: pixel ``floor(x + 0.5)``; a stamp must lie wholly inside the image.
+    The pixel is ``floor(x + 0.5)``; a stamp must lie wholly inside the image.
     """
     if stamp_size <= 0 or stamp_size % 2 == 0:
         raise ValueError(f"stamp_size = {stamp_size} must be a positive odd integer")
@@ -108,7 +104,7 @@ def _stamps(data: np.ndarray, xind, yind, index, stamp_size: int) -> np.ndarray:
 
 def sumrat(data: np.ndarray, x, y, *, stamp_size: int = 5, filter_size: int = 3,
            lower_median: bool = False) -> np.ndarray:
-    """`dev` ``compute_sumrat_for_diff_image`` on an array, zero-based positions; NaN where unmeasurable."""
+    """``sumrat`` at zero-based positions; NaN where unmeasurable."""
     data = np.asarray(data, dtype=np.float64)
     xind, yind, index_valid = _stamp_centres(data.shape, x, y, stamp_size)
     out = np.full(len(xind), np.nan)
@@ -126,7 +122,7 @@ def sumrat(data: np.ndarray, x, y, *, stamp_size: int = 5, filter_size: int = 3,
 
 
 def nneg_nbad(data: np.ndarray, x, y, *, stamp_size: int = 5) -> tuple[np.ndarray, np.ndarray]:
-    """`dev` ``compute_nneg_nbad_for_diff_image`` on an array, zero-based positions; NaN where unmeasurable."""
+    """``nneg`` and ``nbad`` at zero-based positions; NaN where unmeasurable."""
     data = np.asarray(data, dtype=np.float64)
     xind, yind, index = _stamp_centres(data.shape, x, y, stamp_size)
     nneg = np.full(len(xind), np.nan)
@@ -141,7 +137,7 @@ def nneg_nbad(data: np.ndarray, x, y, *, stamp_size: int = 5) -> tuple[np.ndarra
 
 def subtract_local_background(data: np.ndarray, *, box_size: int = 64,
                               filter_size: int = 3) -> np.ndarray:
-    """`dev` ``write_background_subtracted_diff_image``, in memory; non-finite pixels stay so.
+    """``data`` less its local background; non-finite pixels stay so.
 
     photutils ``Background2D`` on a ``box_size`` mesh, 3-sigma clipping, the
     SExtractor mode estimator, a ``filter_size`` median filter of the mesh,
@@ -157,22 +153,22 @@ def subtract_local_background(data: np.ndarray, *, box_size: int = 64,
                        sigma_clip=SigmaClip(sigma=BACKGROUND_CLIP_SIGMA),
                        bkg_estimator=SExtractorBackground(),
                        bkg_rms_estimator=StdBackgroundRMS())
-    # dev writes the copy as float32 and reads it back as float64; the same rounding here.
+    # Rounded to float32, the precision the images are written in.
     return np.where(bad, data, data - bkg.background).astype(np.float32).astype(np.float64)
 
 
 def pixel_columns(data: np.ndarray, x, y, settings: dict[str, Any]) -> dict[str, np.ndarray]:
     """The three columns for zero-based positions, measured after the local background.
 
-    ``settings`` is the stage's ``[difference]`` table: ``sumrat`` (`dev`'s
-    ``[SUMRAT]``) and ``extra_catalog_cols`` (``[EXTRA_CATALOG_COLS]``).
+    ``settings`` is the stage's ``[difference]`` table: ``sumrat`` and
+    ``extra_catalog_cols``.
     """
     s, e = settings["sumrat"], settings["extra_catalog_cols"]
     try:
         image = subtract_local_background(data, box_size=int(e["pixel_cols_bkg_box"]),
                                           filter_size=int(e["pixel_cols_bkg_filter_size"]))
     except ValueError as exc:
-        # dev's _compute_pixel_catalog_cols: the columns on the image itself.
+        # Too few mesh boxes survived the clip: the columns on the image itself.
         logger.warning("pixel columns: the local background failed (%s); measured on the image itself", exc)
         image = np.asarray(data, dtype=np.float64)
     nneg, nbad = nneg_nbad(image, x, y, stamp_size=int(e["nneg_nbad_stamp_size"]))
@@ -185,8 +181,7 @@ def pixel_columns(data: np.ndarray, x, y, settings: dict[str, Any]) -> dict[str,
 def add_pixel_columns(catalog: Path, image: Path, settings: dict[str, Any]) -> int:
     """Append the three columns to a joined PSF-fit catalog (parquet) from its image; the row count.
 
-    `dev` ``compute_extra_cols_photutils``: positions ``x_fit``, ``y_fit``
-    (zero-based), the catalog paired with the image its sources are
+    Positions are ``x_fit``, ``y_fit`` (zero-based), the catalog paired with the image its sources are
     positive in (the negative catalog with the negated image). Every other
     column and the row order are kept.
     """

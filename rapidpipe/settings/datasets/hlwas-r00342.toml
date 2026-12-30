@@ -1,41 +1,40 @@
 # The overlay for dataset family r00342 (STScI's SOC HLWAS simulation, L2
 # ASDF), given at `rapidpipe run create --overlay`. It holds only the keys
-# whose value differs from the shipped defaults (foundation-thin.toml, dev's
-# values) for this dataset, each with the measurement that earned it; a key
-# the base does not have is refused (rapidpipe.foundation.layers). Locations
-# and per-run values are not here: `intake.source_root` (the L2 prefix) and
+# whose value differs from the shipped defaults (base.toml) for this dataset,
+# each with the measurement that earned it; a key the base does not have is
+# refused (rapidpipe.foundation.layers). Locations and per-run values are not
+# here: `intake.source_root` (the L2 prefix) and
 # `reference.selection.before_mjd` (the bound, which differs per filter) come
 # by `--set` at `run create`.
 
 [intake]
 # The SOC simulations sit in a public bucket, read anonymously: a Batch
-# container read 204 MB unsigned in 0.8 s (runbook part 7 step 6, run 12).
+# container reads 204 MB unsigned in 0.8 s.
 unsigned = true
-# surveys: (-4, 'SOCSIMS HLWAS', 'SIM'), one id per simulation (Azalee, 2026-11-05).
+# surveys: (-4, 'SOCSIMS HLWAS', 'SIM'), one id per simulation.
 program_id = -4
-# #238's default mask 34671619 without SATURATED 2: the six flags summed
-# below (run 17 pass 4, F146 SCA 8; rapid_docs measurements.md, DQ mask). Every isolated pixel
-# above 1000 DN/s carries one of these bits and the reference-only spikes are
-# all UNRELIABLE_FLAT, wild in all three reference frames, so no median or
-# clip could reject them; SATURATED sits on the core of every star above
-# about 100 DN/s, and #238's default cut 15 of 30 bright stars' aperture
-# flux to 0.23 to 0.83 of the unmasked value.
+# The six flags summed below, without SATURATED 2 (F146 SCA 8 pass 4;
+# rapid_docs measurements.md, DQ mask). Every isolated pixel above 1000 DN/s
+# carries one of these bits and the reference-only spikes are all
+# UNRELIABLE_FLAT, wild in all three reference frames, so no median or clip
+# could reject them; SATURATED sits on the core of every star above about 100
+# DN/s, and masking it cut 15 of 30 bright stars' aperture flux to 0.23 to 0.83
+# of the unmasked value.
 # DO_NOT_USE 1 + DEAD 1024 + HOT 2048 + NONLINEAR 65536 + NO_LIN_CORR 1048576 + UNRELIABLE_FLAT 33554432
 dq_mask_bits = 34671617
 # The L2 WCS sits a constant (+0.12, -0.99) px from the stars, measured minus
 # predicted: the simulation's own input catalog (Gaia DR3 positions at epoch
-# 2016.0) through the file's gWCS, 30 stars, scatter 0.03 px, no trend
-# across the frame, identical through the intake's SIP (F146 SCA 8 pass 4,
-# 001_0001, 2026-10-24; rapid_docs measurements.md, WCS against the stars). The intake's
-# gaia_dx_px / gaia_dy_px read it on every file.
+# 2016.0) through the file's gWCS, 30 stars, scatter 0.03 px, no trend across
+# the frame, identical through the intake's SIP (F146 SCA 8 pass 4, 001_0001;
+# rapid_docs measurements.md, WCS against the stars). The intake's gaia_dx_px /
+# gaia_dy_px read it on every file.
 crpix_shift = [0.12, -0.99]
 
 [difference]
-# The cutover's scope, as the flight and HLWAS overlays share it: SFFT's
-# difference, its xsources and their packets, which is what commissioning
-# publishes. No sources records (the PSF-fit catalogs stay as files), no
-# ZOGY and no naive subtraction, whose products are diagnostics nothing
-# published reads (Ben, 2026-11-14).
+# Published here, as under the flight overlay: SFFT's difference, its xsources
+# and their packets. No sources records (the PSF-fit catalogs stay as files),
+# no ZOGY and no naive subtraction, whose products are diagnostics nothing
+# published reads.
 skip_loading_sources_records = true
 
 [difference.zogy]

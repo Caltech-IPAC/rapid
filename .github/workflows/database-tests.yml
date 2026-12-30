@@ -1,8 +1,8 @@
-# foundation: applies database/schema.sql, the one foundation schema
-# (foundation plan v5, Part 1), to an empty PostgreSQL 18 with Q3C and runs
-# every test that needs a database against it: tests/db (the schema, the
-# operations and the procedure proof) and tests/cli (the verbs).
-name: foundation
+# database-tests: applies database/schema.sql, the whole schema, to an empty
+# PostgreSQL 18 with Q3C and runs every test that needs a database against
+# it: tests/db (the schema, the operations and the procedure proof) and
+# tests/cli (the verbs).
+name: database-tests
 
 on:
   push:
@@ -13,11 +13,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: foundation-${{ github.ref }}
+  group: database-tests-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  schema:
+  database-tests:
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -66,7 +66,7 @@ jobs:
 
       - name: install postgresql client and pgbouncer
         # pgbouncer: tests/db/test_publish_pool.py runs its own, a pool of three, in front of
-        # the service (publish-pool-wedge, run 177).
+        # the service.
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends postgresql-client pgbouncer
@@ -93,7 +93,7 @@ jobs:
           uv pip install --system -e . --no-deps
           uv pip install --system -r requirements.txt pytest
 
-      - name: run the foundation tests against this database
+      - name: run tests/db and tests/cli against this database
         env:
           PGDATABASE: rapid
         run: |

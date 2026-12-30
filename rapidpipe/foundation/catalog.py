@@ -1,7 +1,6 @@
 """Reconcile at publish: a difference job's founded objects against those founded since its read.
 
-Foundation plan, amendment of 2026-10-24 (association in the difference
-job), with the field rule (runbook part 12 step 1): a difference job
+A difference job
 matches its sources against the objects of their fields and those fields'
 neighbours as it read them, and founds an object for each source that
 matched none, in the source's own field. Two epochs differenced at once
@@ -21,14 +20,14 @@ match radius of one of them to that object instead: its memberships are
 attached to the existing object, each one whose source is within the
 radius of it, and the founded object is not inserted. Object ids never
 change after publication. A job matches every run's objects of its dataset,
-not its own run's alone (objects-across-runs): surveys overlap, and an
+not its own run's alone: surveys overlap, and an
 object's members may come from runs of more than one survey.
 
 A job that founded nothing in a catalog has nothing to reconcile there:
 :func:`attach` with no founded object returns its memberships as they are,
 and a membership onto an object already published needs no lock (the object
 never changes, and ``COPY`` into its table waits for no other loader). The publisher therefore neither locks that catalog's
-fields nor reads them (publish-lock, run 313).
+fields nor reads them.
 
 A membership's sums are its source's offsets from the object's founding
 position (:mod:`rapidpipe.science.statistics.sums`), so an attached
@@ -37,12 +36,12 @@ shift ``d`` (the founded object's origin minus the surviving one's, RA
 wrapped) each offset gains ``d``, which over an object's ``n`` attached
 members is ``S' = S + n d`` and ``Q' = Q + 2 d S + n d²`` per axis.
 
-`dev`'s alternative, tolerating the duplicates and merging them later
-(``xmerges``), changes object ids after alerts have carried them; not
-taken (rapid_docs ``decisions.md``).
+The alternative, tolerating the duplicates and merging them later, would
+change object ids after alerts have carried them (rapid_docs
+``decisions.md``).
 
-The xsources' catalog, ``xobjects`` and ``xmemberships`` (`dev`'s
-XAstroObjects and XMerges), is reconciled the same way, by the same
+The xsources' catalog, ``xobjects`` and ``xmemberships``, is reconciled
+the same way, by the same
 functions over its own tables and ids (:data:`CATALOGS`); a job that
 publishes both takes the locks of both catalogs' fields at once, in one
 ascending order.
@@ -91,9 +90,10 @@ def try_lock(cur, dataset: str, fields: list[int]) -> bool:
     datasets only serialises their publishers. One statement of ``pg_try_advisory_xact_lock``, which never waits: true
     when every lock is taken, false when another transaction holds any, and
     the caller then rolls back, releasing those it did take with its pool
-    connection. A publisher that waited on the locks instead held a pooler
-    server connection for the wait, and run 177's 800 waiters filled the
-    pipeline's pool (publish-pool-wedge, 2026-11-08).
+    connection. A publisher that waited on the locks instead would hold a
+    pooler server connection for the wait, and a run's waiters can fill the
+    pipeline's pool (800 of them did on a run of 1,998 overlapping images,
+    2026-11-08).
     """
     ordered = sorted({int(f) for f in fields})
     if not ordered:
@@ -108,7 +108,7 @@ def held(cur, dataset: str, fields: list[int]) -> bool:
 
     Read from ``pg_locks`` (a two-key advisory lock is ``classid``, ``objid``, ``objsubid`` 2), so
     the publisher loads its unlocked tables in a try only once its fields read free, and a try
-    that finds one held has loaded nothing (publish-hold-trim). A lock taken after the read makes
+    that finds one held has loaded nothing. A lock taken after the read makes
     :func:`try_lock` fail, and that try's loads roll back with it.
     """
     ordered = sorted({int(f) for f in fields})
@@ -128,9 +128,9 @@ def between(cur, job: int, catalog: dict, read_jobs: list[int],
     A job publishes all its objects in one transaction, so a founding job
     the read saw had published every object it has; one founded since is
     one whose job the read did not see, of any run (:data:`BETWEEN_SQL`). Reading
-    the fields' every object and dropping the seen jobs' gives the same rows, but
-    held the fields' whole catalog under the locks, up to 3.4 million rows in run
-    313 (publish-lock).
+    the fields' every object and dropping the seen jobs' would give the same rows, but
+    read the fields' whole catalog under the locks, up to 3.4 million rows in a run of
+    7,101 differences on overlapping sky (2026-12-05).
 
     Parameters
     ----------
@@ -151,8 +151,8 @@ def between(cur, job: int, catalog: dict, read_jobs: list[int],
         ``(job, id, ra0, dec0, field)``, ordered by job and id.
     """
     # The read's jobs go as bigint[], the type of ``job``: as the integer[] a list of ints is sent
-    # as, the test of each row walked the whole list (thousands of jobs on overlapping sky, 12 s
-    # for job 188378 of run 289 under its locks) where bigint[] is hashed once (0.7 s).
+    # as, the test of each row walks the whole list (12 s under the locks for one job whose read saw
+    # thousands of jobs on overlapping sky) where bigint[] is hashed once (0.7 s).
     locked = fields(catalog)
     cur.execute(BETWEEN_SQL.format(table=table, ident=CATALOGS[table][2]),
                 {"fields": locked, "field_cells": [sky_cell(f) for f in locked],
@@ -162,7 +162,7 @@ def between(cur, job: int, catalog: dict, read_jobs: list[int],
 
 
 def fields(catalog: dict) -> list[int]:
-    """The manifest's locked fields, each once; a manifest written before the field rule names its one ``field``."""
+    """The manifest's locked fields, each once: its ``fields``, or its one ``field`` where it names that instead."""
     return sorted({int(f) for f in catalog.get("fields", [catalog.get("field")])})
 
 
@@ -181,7 +181,7 @@ def attach(job: int, founded: list[dict], memberships: list[dict], others: list[
     """
     # Only an object within two radii in declination can be within one on the sky, so each
     # founded object tests that band of ``others`` (sorted by declination), in ``others``' order:
-    # founded times others pairs took run 177's holder ten minutes under its locks.
+    # testing every founded and other pair can take ten minutes under the locks on overlapping sky.
     by_dec = sorted(range(len(others)), key=lambda i: others[i][3])
     decs = [others[i][3] for i in by_dec]
     targets = {}

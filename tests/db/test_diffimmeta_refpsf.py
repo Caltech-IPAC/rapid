@@ -4,7 +4,7 @@ Contract (decision-infobitssci-refpsf-bits): on ``diffimmeta`` as
 ``2026-12-06-diffimmeta-infobitssci.sql`` left it, the file adds the ten
 nullable columns of the resampled reference's PSF measurement, null on a row
 written before it, and recreates ``diffimmeta_official`` with the table's
-columns, as ``schema.sql`` has them. Run by foundation.yml against
+columns, as ``schema.sql`` has them. Run by database-tests.yml against
 database/schema.sql, the 2026-12-06 state made from it inside the test's
 transaction, which is rolled back.
 """

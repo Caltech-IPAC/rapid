@@ -1,8 +1,7 @@
-"""The Roman-to-RAPID filter-name map and normalisation, as `dev` has it.
+"""The Roman-to-RAPID filter-name map and normalisation.
 
-`dev`'s ``roman_to_rapid_filter_names`` and the ``rapid_filter_name``
-lookup it backs (``modules/utils/rapid_pipeline_subs.py``): Roman filter
-designations (``F062`` etc.) to the RAPID spelling that FITS ``FILTER``
+Roman filter
+designations (``F062`` etc.) map to the RAPID spelling that FITS ``FILTER``
 headers and the `filters` table carry (``R062`` etc.); ``F184`` is spelled
 the same either way.
 
@@ -12,8 +11,8 @@ re-exports it under its own name.
 
 from __future__ import annotations
 
-#: `dev`'s ``roman_to_rapid_filter_names``: Roman designations to the RAPID
-#: names FITS ``FILTER`` headers and the ``filters`` table carry.
+#: Roman designations to the RAPID names FITS ``FILTER`` headers and the
+#: ``filters`` table carry.
 ROMAN_TO_RAPID_FILTER_NAMES = {
     "F062": "R062",
     "F087": "Z087",
@@ -28,7 +27,7 @@ RAPID_TO_ROMAN_FILTER_NAMES = {v: k for k, v in ROMAN_TO_RAPID_FILTER_NAMES.item
 
 
 def filter_spellings(name: str) -> set[str]:
-    """Every spelling of ``name`` `dev` treats as the same filter (upper case)."""
+    """Every spelling of ``name`` that names the same filter (upper case)."""
     upper = str(name).strip().upper()
     spellings = {upper}
     alternate = ROMAN_TO_RAPID_FILTER_NAMES.get(upper, RAPID_TO_ROMAN_FILTER_NAMES.get(upper))

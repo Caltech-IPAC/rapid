@@ -1,23 +1,20 @@
-# ported-from: pipeline/referenceImageSubs.py, modules/utils/rapid_pipeline_subs.py @ 2851627b
 """The reference image's header stamp.
 
-`dev`: ``addKeywordsToReferenceImageHeader`` (``pipeline/referenceImageSubs.py``),
-called on the mosaic and again on its uncertainty image: ``BUNIT``,
-``FIELD``, ``FID``, ``FILTER``, ``COV5PERC``, ``NFRAMES``, ``JDSTART``,
-``JDEND``, ``MAGZP``, ``TOTEXPTM``, ``INFOBITS`` (its comment listing the
-set bits, dev 2851627b), ``STATUS`` and the ``BITnn`` definitions in use
-(dev cb53d2c7), one ``INFILnnn`` per input file, then the HDU rewritten as a float32 ``PrimaryHDU`` with astropy's
-``CHECKSUM``/``DATASUM``.
+Written on the mosaic and again on its uncertainty image: ``BUNIT``,
+``FIELD``, ``FILTER``, ``COV5PERC``, ``NFRAMES``, ``JDSTART``,
+``JDEND``, ``MAGZP``, ``ZPSOURCE``, ``TOTEXPTM``, ``INFOBITS`` (its comment
+listing the set bits), ``STATUS`` and the ``BITnn`` definitions in use, one
+``INFILnnn`` per input file, and the identifiers ``RPRUN``, ``RPJOB``,
+``RPATTMPT`` and ``RPSTAGE`` (``reference``); then the HDU is rewritten as a
+float32 ``PrimaryHDU`` with astropy's ``CHECKSUM``/``DATASUM``.
 
 The WCS awaicgen wrote is kept as is (the header is rewritten, never
 re-derived): no PV or SIP is added.
 
-Departures (reference page): ``FID`` is not stamped (a database id; the
-``refimages`` row carries ``fid``); the foundation's identifiers are added
--- ``RPRUN``, ``RPJOB``, ``RPATTMPT`` and ``RPSTAGE`` (``reference``);
-and ``ZPSOURCE`` after ``MAGZP``, which zero point scaled the inputs
-(``header``, each frame's ``ZPTMAG``, or ``nominal``, the per-filter table
-under commissioning's ``use_nominal_zptmag``, 8a4a172d).
+``ZPSOURCE`` is which zero point scaled the inputs: ``header``, each frame's
+``ZPTMAG``, or ``nominal``, the per-filter table under
+``use_nominal_zptmag``. ``FID`` is not stamped: it is a database id, and the
+``refimages`` row carries ``fid`` (rapid_docs, the reference page).
 A reference selected by coverage also carries ``COVFRAC``, ``COVDEPTH``
 and ``COVTARG`` after the ``BITnn`` cards. No ``GAIN`` or ``RDNOISE`` card
 is kept (:mod:`rapidpipe.science.effective_gain`).
@@ -64,7 +61,7 @@ class StampValues:
 
 
 def infile_keyword(i: int) -> str:
-    """`dev`'s ``INFILnnn`` name for the ``i``-th input (1-based)."""
+    """The ``INFILnnn`` keyword for the ``i``-th input (1-based)."""
     zero_padding = ""
     if i < 10:
         zero_padding = "00"
@@ -74,7 +71,7 @@ def infile_keyword(i: int) -> str:
 
 
 def stamp_cards(values: StampValues) -> list[tuple[str, Any, str | None]]:
-    """The ``(keyword, value, comment)`` cards in `dev`'s order, then the foundation's."""
+    """The ``(keyword, value, comment)`` cards, in header order."""
     cards: list[tuple[str, Any, str | None]] = [
         ("BUNIT", "DN/s", None),
         ("FIELD", values.field, "Roman sky-tile number"),
@@ -107,7 +104,7 @@ def stamp_cards(values: StampValues) -> list[tuple[str, Any, str | None]]:
 
 def add_keywords_to_reference_image_header(reference_image_filename: str | Path,
                                            values: StampValues) -> None:
-    """`dev` ``addKeywordsToReferenceImageHeader``, in place, with the stamp above."""
+    """Stamp :func:`stamp_cards` on the image, in place."""
     hdu_index = 0
     hdul = fits.open(reference_image_filename)
     hdr = hdul[hdu_index].header

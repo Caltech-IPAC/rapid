@@ -1,10 +1,7 @@
-# ported-from: modules/utils/rapid_pipeline_subs.py @ d6aac515
 """The naive subtraction: science minus gain-matched reference.
 
-`dev`: ``compute_naive_difference_image``
-(``modules/utils/rapid_pipeline_subs.py``). A diagnostic only: its file
-and catalogs are made as `dev` makes them, and it is never a registered
-difference-image instance (products page, lead 2026-09-22).
+A diagnostic only: its files and SExtractor catalogs are kept, and it is
+never a registered difference image.
 """
 
 from __future__ import annotations

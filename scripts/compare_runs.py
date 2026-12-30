@@ -53,8 +53,8 @@ its spread, ``column = [low, high]``, the lowest and highest a sample of runs
 recorded (a column equal across the sample is ``[v, v]``, compared for
 equality). Each run's row is printed beside the spread, and run B's is the one
 judged: a value outside its spread, or absent, is **red**, and the script
-exits 1. The nightly drift run passes the previous day's run as A and its own
-as B (rapid_docs, the drift page).
+exits 1. A run repeated to watch for drift is given as B, the one before it as
+A (rapid_docs, the drift page).
 """
 
 from __future__ import annotations

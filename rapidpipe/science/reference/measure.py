@@ -1,15 +1,12 @@
-# ported-from: pipeline/referenceImageSubs.py, pipeline/awsBatchSubmitJobs_runSingleReferenceImagePipeline.py @ c740f3e3
-"""The reference mosaic's quality measurements, as `dev` computes them.
+"""The reference mosaic's quality measurements.
 
-`dev`: ``compute_cov5percent`` (``pipeline/referenceImageSubs.py``) and the
-statistics block in ``awsBatchSubmitJobs_runSingleReferenceImagePipeline.py``:
-3-sigma clipped statistics (``fits_data_statistics_with_clipping``, HDU 0)
-of the coverage map (``medncov`` = its ``gmed``), of the uncertainty image
-(``medpixunc`` = its ``gmed``) and of the mosaic, whose saturation level
-is `dev`'s stopgap ``sextractor_SATUR_LEVEL / 60.0`` ("The following is
-incorrect (60 seconds), but used as a stopgap for now"). The names of the
-returned fields are ``refimmeta``'s columns (products page, "Registration
-metadata").
+``cov5percent`` (:func:`compute_cov5percent`) and 3-sigma clipped statistics
+(``fits_data_statistics_with_clipping``, HDU 0) of the coverage map
+(``medncov`` = its ``gmed``), of the uncertainty image (``medpixunc`` = its
+``gmed``) and of the mosaic, whose saturation level is approximate
+(:func:`saturation_level_refimage_rate`). The names of the
+returned fields are ``refimmeta``'s columns (rapid_docs, the products page,
+"Registration metadata").
 """
 
 from __future__ import annotations
@@ -27,7 +24,7 @@ logger = logging.getLogger(__name__)
 
 
 def compute_cov5percent(reference_cov_map_filename) -> float:
-    """`dev` ``compute_cov5percent``.
+    """How fully the mosaic is covered to a depth of 5 frames, per cent.
 
     The percentage of the summed coverage, each pixel's capped at 5,
     relative to 5 times the pixel count.
@@ -72,13 +69,16 @@ class MosaicMeasurements:
 
 
 def saturation_level_refimage_rate(sextractor_satur_level: float) -> float:
-    """`dev`'s stopgap: the SExtractor saturation level over 60 seconds."""
+    """The mosaic's saturation level [DN/s]: SExtractor's, in DN, over 60 seconds.
+
+    An approximation: 60 s is a fixed number, not the inputs' exposure time.
+    """
     return sextractor_satur_level / 60.0
 
 
 def measure_mosaic(image: Path, coverage: Path, uncertainty: Path, *,
                    sextractor_satur_level: float, seed: int | None = None) -> MosaicMeasurements:
-    """`dev`'s order: cov5percent, coverage and uncertainty medians, image statistics."""
+    """Measure the mosaic: cov5percent, the coverage and uncertainty medians, the image statistics."""
     cov5percent = compute_cov5percent(coverage)
 
     n_sigma = 3.0
@@ -112,9 +112,9 @@ def measure_mosaic(image: Path, coverage: Path, uncertainty: Path, *,
 #: least this, no other catalog source within this, px.
 STAR_SNR_MIN, STAR_ISOLATION_PX = 50.0, 14.0
 #: The stars are the narrowest population: widths within this of the sources' 5th percentile, px.
-#: On run 46's F146 SCA 8 mosaic the stars sit at 0.95 to 1.05 px and the galaxies at 1.3 to 1.7
+#: On the HLWAS (r00342) F146 SCA 8 mosaic the stars sit at 0.95 to 1.05 px and the galaxies at 1.3 to 1.7
 #: with none between 1.1 and 1.2; SExtractor's CLASS_STAR does not separate them (median 0.69
-#: for the stars, 0.71 for the galaxies), and a CLASS_STAR cut gave 1.55 px (PR 352).
+#: for the stars, 0.71 for the galaxies), and a CLASS_STAR cut gives 1.55 px.
 STAR_LOCUS_PX = 0.15
 _STAMP_HALF = 15
 
@@ -135,7 +135,7 @@ def quality_metrics(image: Path, coverage: Path, catalog_rows: list[list[str]],
     - ``coverage_lt1``, ``coverage_lt2``, ``coverage_lt3``: the share of the
       mosaic's covered pixels (coverage above 0) whose coverage is below 1,
       2 and 3 frames.
-    - ``gmin`` and ``gmax``: the mosaic's extremes (`dev`'s, above).
+    - ``gmin`` and ``gmax``: the mosaic's extremes.
     """
     from rapidpipe.science.difference.refpsf import moments
 

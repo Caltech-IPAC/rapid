@@ -1,8 +1,7 @@
 """A run's settings body, resolved at ``run create`` from three layers.
 
-Foundation plan v9, Part 1 (amended 2026-10-23): the layers, low to high,
-are the base (the shipped ``foundation-thin.toml``, dev's values and
-behaviour, or another full body named by ``--settings``, among them one a
+The layers, low to high,
+are the base (the shipped ``base.toml``, or another full body named by ``--settings``, among them one a
 run stores, written back by :func:`to_toml`), one dataset
 overlay (a TOML holding only the keys that differ for that dataset, each
 with the measurement that earned it in a comment) and the run's own
@@ -31,7 +30,7 @@ from typing import Any, Sequence
 
 #: Keys the base documents as absent by default and a higher layer may add:
 #: the source root is a location (never in the repository) and the reference
-#: bound differs per run (foundation-thin.toml's comments on both).
+#: bound differs per run (base.toml's comments on both).
 OPTIONAL_KEYS = frozenset({
     ("intake", "source_root"),
     ("reference", "selection", "before_mjd"),
@@ -196,7 +195,7 @@ def override(body: dict[str, Any], record: dict[str, Any] | None, sets: Sequence
     """A stored body with ``sets`` (``TABLE.key=value``) applied, and its layers record with them added.
 
     A key is known when ``shipped`` has it: the base shipped with the code that will read the body.
-    So a newer image's new setting can be given to a body that predates it, and a key only the
+    So a newer image's new setting can be given to a body that lacks it, and a key only the
     stored body has is refused, since nothing says that code reads it.
     """
     resolved = body

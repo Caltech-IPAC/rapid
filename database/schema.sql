@@ -1,9 +1,9 @@
--- schema.sql: the whole RAPID foundation schema, applied once to an empty
+-- schema.sql: the whole RAPID schema, applied once to an empty
 -- PostgreSQL 18 database:
 --
 --   psql -v ON_ERROR_STOP=1 -f database/schema.sql
 --
--- Design authority: the foundation plan (PLAN.md v5, 2026-10-20), Part 1.
+-- Design authority: rapid_docs foundation.
 -- Every published product row names the job that wrote it; the job names
 -- its run. Published rows are never changed. `official` says, per product
 -- and scientific key, which job's rows are official, and which run is live
@@ -23,9 +23,8 @@
 --   catalogs                           dataset, name, version
 --
 -- An `expid` is the integer `exposure_ids` handed out for the producer's
--- own name for the exposure within its dataset (rapid_docs exposure-id,
--- Ben's ruling of 2026-11-14); it carries no meaning, and the name beside it
--- says which exposure it is.
+-- own name for the exposure within its dataset (rapid_docs exposure-id); it
+-- carries no meaning, and the name beside it says which exposure it is.
 --
 -- A set (a reference image, a source set, a packet set) is identified by its
 -- job: its child rows (refimimages, refimcatalogs, refimmeta, sources,
@@ -40,17 +39,14 @@
 -- for it. The rest of what a job made and read is in its attempt's files,
 -- which its row leads to: jobs.manifest names the attempt's prefix and each
 -- output's file (rapidpipe.foundation.published).
--- The object catalog has no binding of its own (plan amendment 2026-10-24):
--- a difference job's founded objects and memberships ride on its source
--- set's binding.
+-- The object catalog has no binding of its own: a difference job's founded
+-- objects and memberships ride on its source set's binding.
 --
--- Columns are dev's names and types (database/schema/rapidOpsTables.sql and
--- rapidOpsSourcesTable.sql on dev) for the columns the team's queries read,
--- without vbest, version or ppid: a binding replaces vbest, a job replaces
--- version, and a run has one pipeline.
+-- No row carries a "best" flag or a version number: which rows are official is
+-- a binding's to say, and which execution made a row is its job's.
 
 --------------------------------------------------------------------------------
--- Static tables (dev's columns and insert data)
+-- Static tables
 --------------------------------------------------------------------------------
 
 CREATE TABLE filters (
@@ -75,7 +71,7 @@ CREATE TABLE surveys (
     created timestamp without time zone DEFAULT now() NOT NULL
 );
 
--- One negative id per simulation, the commissioning programs (Azalee, 2026-11-10), and the calibration, core community (CCS) and general astrophysics (GAS) programs, titled from STScI's Roman program pages (Azalee, 2026-11-17).
+-- One negative id per simulation, the commissioning programs, and the calibration, core community (CCS) and general astrophysics (GAS) programs, titled from STScI's Roman program pages.
 INSERT INTO surveys (program_id, program_title, category) VALUES
     (-1, 'SOCSIMS GBTDS', 'SIM'),
     (-2, 'OpenUniverse', 'SIM'),
@@ -146,7 +142,7 @@ CREATE TABLE fields (
 -- datasets): registered once, by `rapidpipe dataset create`, before its first
 -- run. runs.dataset references it, so `run create` refuses a name it does not
 -- hold and a misspelt name cannot found an object catalog of its own. A run
--- records its own survey and overlay (Russ Laher, 2026-11-24).
+-- records its own survey and overlay.
 CREATE TABLE datasets (
     name text PRIMARY KEY,                           -- the dataset every scientific key carries
     description text NOT NULL,
@@ -165,7 +161,7 @@ CREATE TABLE runs (
     why text NOT NULL,
     revision text NOT NULL,                          -- code revision
     settings jsonb NOT NULL,                         -- the full settings body, resolved
-    layers jsonb,                                    -- its hash and the layers it was resolved from (rapidpipe.foundation.layers); null on earlier runs
+    layers jsonb,                                    -- its hash and the layers it was resolved from (rapidpipe.foundation.layers); null when it was recorded without them
     survey text NOT NULL,
     dataset text NOT NULL REFERENCES datasets (name),
     stopped timestamp with time zone,              -- when `rapidpipe run stop` closed the run to further jobs; null while it takes them
@@ -253,11 +249,10 @@ CREATE INDEX official_closed_group_idx ON official (closed_group);
 -- images (sources), their science PSFs (psfs) and the packet sets whose forced
 -- rows it reused (packets). The complete list is the `reads` of the attempt's
 -- manifest.json, under the prefix the job's row names. The founding jobs of the
--- objects a difference matched are its xmemberships' object_job.
+-- objects a difference matched are its memberships' and xmemberships' object_job.
 --   input     a set the job reads (product, key, source_job)
 --   expects   per output key, the open binding the job expects to replace
 --             (binding), or none (binding null)
--- SMDC also holds `excludes` rows, the retired set chain's (2026-10-24).
 CREATE TABLE job_inputs (
     job bigint NOT NULL REFERENCES jobs (id),
     kind text NOT NULL CHECK (kind IN ('input', 'expects')),
@@ -285,10 +280,10 @@ CREATE INDEX job_inputs_source_job_idx ON job_inputs (source_job);
 -- Rows are never changed or deleted, so a name keeps its id across passes,
 -- reruns and runs of its dataset; one identity serves every dataset, so no two
 -- exposures share an id the identity handed out, and the same exposure taken
--- into two datasets has two. The key is (dataset, expid), not expid alone: an
--- exposure a database stored before this table keeps the id it had
--- (2026-11-20-exposure-ids.sql), and those ids are unique within a dataset and
--- repeat across datasets, so every join to this table matches on dataset too.
+-- into two datasets has two. The key is (dataset, expid), not expid alone: a
+-- database brought forward by 2026-11-20-exposure-ids.sql holds ids that are
+-- unique within a dataset and repeat across datasets, so every join to this
+-- table matches on dataset too.
 CREATE TABLE exposure_ids (
     expid integer GENERATED ALWAYS AS IDENTITY,
     dataset text NOT NULL,
@@ -309,8 +304,8 @@ CREATE TABLE exposures (
     dateobs timestamp without time zone NOT NULL,    -- DATE-OBS
     exptime real NOT NULL,                           -- EXPTIME
     program_id integer,                              -- the file's PROGRAM, or the dataset's [intake] program_id
-    -- The Roman observation identifiers, ASDF meta.observation, dev's
-    -- migration 20261015 (5ba96e38): null for a source that has none.
+    -- The Roman observation identifiers, ASDF meta.observation: null for a
+    -- source that has none.
     execution_plan smallint,                         -- EXECPLAN
     pass smallint,                                   -- PASS
     segment smallint,                                -- SEGMENT
@@ -322,7 +317,7 @@ CREATE TABLE exposures (
     UNIQUE (dataset, expid, job)
 );
 
--- l2files with dev's l2filemeta centre and corners folded in.
+-- An L2 file taken in: its WCS, its centre and corners, and its calibration.
 CREATE TABLE l2files (
     rid integer GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
     job bigint NOT NULL REFERENCES jobs (id),
@@ -365,7 +360,7 @@ CREATE TABLE l2files (
     dec4 double precision NOT NULL,
     created timestamp without time zone DEFAULT now() NOT NULL,
     pixel_area_map text,                             -- PAMREF, the map's CRDS name; null when none
-    mjdmid double precision,                         -- MJD-AVG, the exposure's mid-time; null: stored before the column
+    mjdmid double precision,                         -- MJD-AVG, the exposure's mid-time; null: none recorded
     gain_eff real,                                   -- GAINEFF [e-/DN], effective gain from the L2 err; null: not derivable
     read_noise_eff real,                             -- RDNOIEFF [e-], effective readout noise from the L2 err; null: not derivable
     UNIQUE (dataset, expid, sca, fid, job)
@@ -376,7 +371,7 @@ CREATE INDEX l2files_field_idx ON l2files (field);
 CREATE INDEX l2files_mjdobs_idx ON l2files (mjdobs);
 CREATE INDEX l2files_overlapfields_idx ON l2files USING gin (overlapfields);
 
--- refimages with dev's refimmeta columns the team reads folded in.
+-- A reference image, with the two of its quality numbers the queries select on.
 CREATE TABLE refimages (
     rfid integer GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
     job bigint NOT NULL REFERENCES jobs (id),
@@ -415,10 +410,10 @@ CREATE TABLE refimcatalogs (
     UNIQUE (job, rfid, cattype)
 );
 
--- dev's RefImMeta: a reference's quality measurements, dev's columns by name
--- and type (child of refimages; rapid_docs decision-refimmeta). hp6 and hp9 are
--- of the reference's centre, mjdobsmin and mjdobsmax of its coadded frames;
--- npucatsources is null, since no Photutils catalog of the reference is made.
+-- A reference's quality measurements (child of refimages; rapid_docs
+-- decision-refimmeta). hp6 and hp9 are of the reference's centre, mjdobsmin
+-- and mjdobsmax of its coadded frames; npucatsources is null when no Photutils
+-- catalog of the reference is made ([reference.psfcat] enabled).
 CREATE TABLE refimmeta (
     rfid integer PRIMARY KEY REFERENCES refimages (rfid),
     job bigint NOT NULL REFERENCES jobs (id),        -- the reference's job
@@ -444,7 +439,7 @@ CREATE TABLE refimmeta (
     fwhmminpix real NOT NULL,                        -- minimum FWHM_IMAGE [pixels]
     fwhmmaxpix real NOT NULL,                        -- maximum FWHM_IMAGE [pixels]
     nsxcatsources integer NOT NULL,                  -- sources in the SExtractor catalog
-    npucatsources integer                            -- sources in the Photutils catalog (null: none is made)
+    npucatsources integer                            -- sources in the Photutils catalog (null: none made)
 );
 
 CREATE INDEX refimmeta_job_idx ON refimmeta (job);
@@ -489,13 +484,11 @@ CREATE INDEX diffimages_job_idx ON diffimages (job);
 CREATE INDEX diffimages_field_idx ON diffimages (field);
 CREATE INDEX diffimages_jd_idx ON diffimages (jd);
 
--- dev's DiffImMeta: a difference's quality measurements, dev's columns by name
--- and type (child of diffimages; rapid_docs decision-diffimmeta), with the
--- quality gate's numbers beside them, null when the job could not compute
--- them. hp6 and hp9 are of the field's centre; nsexcatsources counts both
--- signs' SExtractor catalogs, where dev counts the positive one; dxrmsfin and
--- dyrmsfin are the gain match's measured RMS, where dev's code since 3ed9514b
--- registers 0.0.
+-- A difference's quality measurements (child of diffimages; rapid_docs
+-- decision-diffimmeta), with the quality gate's numbers beside them, null when
+-- the job could not compute them. hp6 and hp9 are of the field's centre;
+-- nsexcatsources counts both signs' SExtractor catalogs; dxrmsfin and dyrmsfin
+-- are the gain match's measured RMS.
 CREATE TABLE diffimmeta (
     pid integer PRIMARY KEY REFERENCES diffimages (pid),
     job bigint NOT NULL REFERENCES jobs (id),        -- the difference's job
@@ -595,16 +588,16 @@ CREATE TABLE sources (
     roundness1 real NOT NULL,
     roundness2 real NOT NULL,
     peak real NOT NULL,
-    sumrat real,                                     -- dev's pixel columns (rapidpipe.science.difference.columns),
+    sumrat real,                                     -- pixel columns (rapidpipe.science.difference.columns),
     nneg smallint,                                   -- on a 5 x 5 stamp after a 64 px local background; null where
-    nbad smallint,                                   -- unmeasurable (stamp off the image) and on rows made before them
-    rb real,                                         -- dev's RuBR-AT score (rapidpipe.science.difference.realbogus), SFFT
+    nbad smallint,                                   -- unmeasurable (stamp off the image) or not computed
+    rb real,                                         -- RuBR-AT score (rapidpipe.science.difference.realbogus), SFFT
     rblabel smallint,                                -- only; label 1 real, 0 bogus, -1 not scored; null: not computed
     UNIQUE (job, sid, cell)
 ) PARTITION BY HASH (cell);
 
 -- A source set's SExtractor sources that can trigger an alert or be matched
--- to an object: of dev's xsources (rapidpipe.science.difference.xsources), the
+-- to an object: of its xsources (rapidpipe.science.difference.xsources), the
 -- rows whose SExtractor flags equal the run's [associate] xsource_flags, with
 -- the columns the packet stage, the matching and the sky search read
 -- (rapidpipe.science.difference.xsources.DATABASE_COLUMNS). Every row of the
@@ -635,7 +628,7 @@ CREATE TABLE xsources (
     hp6 integer NOT NULL,
     hp9 integer NOT NULL,
     mjdobs double precision NOT NULL,
-    rb real,                                         -- dev's extra columns; null: not computed
+    rb real,                                         -- RuBR-AT score; it and the columns to rblabel null: not computed
     sharpness real,
     roundness1 real,
     roundness2 real,
@@ -657,13 +650,13 @@ CREATE TABLE xsources (
     UNIQUE (job, xsid, cell)
 ) PARTITION BY HASH (cell);
 
--- The object catalog, per run and field, append-only (plan amendment
--- 2026-10-24): an object is founded by the difference job whose unmatched
--- source it was; its id is the position hash of that source. The publisher
+-- The object catalog, per dataset and field, append-only: an object is founded
+-- by the difference job whose unmatched source it was; its id is the position
+-- hash of that source. The publisher
 -- reconciles a job's founded objects against those founded since its read
 -- (rapidpipe.foundation.catalog), so no two jobs found one object. An object
 -- names no survey: surveys overlap, and its members may come from more than
--- one (objects-without-survey); its run records the survey it was run for.
+-- one; its run records the survey it was run for.
 --
 -- Each row of objects, memberships and forced is filed under its object's field
 -- and that field's sky cell, so an object's row, memberships and forced
@@ -704,11 +697,10 @@ CREATE TABLE memberships (
 CREATE INDEX memberships_source_idx ON memberships (source_job, sid);
 CREATE INDEX memberships_object_idx ON memberships (object_job, aid);
 
--- The xsources' object catalog, dev's XAstroObjects (crossMatchXSources.py):
--- objects and memberships as above, of the xsources of the SFFT difference
--- image (both signs) instead of the sources. An xobject is founded by the
--- difference job whose unmatched xsource it was, with that xsource's
--- position, its aperture flux (flux0, dev's) and its field; the publisher
+-- The xsources' object catalog: objects and memberships as above, of the
+-- xsources of the SFFT difference image (both signs) instead of the sources. An
+-- xobject is founded by the difference job whose unmatched xsource it was, with
+-- that xsource's position, its aperture flux (flux0) and its field; the publisher
 -- reconciles it as it does an object. Divided as objects is.
 CREATE TABLE xobjects (
     job bigint NOT NULL,                             -- the difference job that founded it
@@ -725,7 +717,7 @@ CREATE TABLE xobjects (
 CREATE INDEX xobjects_job_idx ON xobjects (job, xaid);
 CREATE INDEX xobjects_field_idx ON xobjects (dataset, field, job);
 
--- A difference job's xmemberships, dev's XMerges: each of its xsources
+-- A difference job's xmemberships: each of its xsources
 -- (source_job, xsid) in each xobject (object_job, xaid) it matched, with the
 -- xsource's offsets from the xobject's founding position (degrees, RA wrapped
 -- into [-180, 180)) and its fluxap, the xobject's sufficient sums.
@@ -758,7 +750,7 @@ CREATE TABLE packets (
     sca smallint NOT NULL,
     fid smallint NOT NULL,
     source_job bigint NOT NULL REFERENCES jobs (id), -- the source set its triggers are of
-    trigger_mjd double precision NOT NULL,           -- its alerts' midpointMjd: the trigger's exposure start plus half its exposure time (2026-11-16)
+    trigger_mjd double precision NOT NULL,           -- its alerts' midpointMjd: the mid-time of the trigger's exposure
     band character varying(16) NOT NULL,
     schema_version text NOT NULL,
     npackets integer NOT NULL,                       -- its alerts: the records of the Avro file, the rows of the index
@@ -769,7 +761,7 @@ CREATE TABLE packets (
 CREATE INDEX packets_key_idx ON packets (dataset, expid, sca, fid);
 CREATE INDEX packets_source_job_idx ON packets (source_job);
 
--- Forced photometry rows of a packet set (dev's FORCED_TABLE_DTYPE).
+-- Forced photometry rows of a packet set.
 CREATE TABLE forced (
     job bigint NOT NULL,                             -- the packet set's job
     forced_id bigint NOT NULL,                       -- hash of image, object and position
@@ -793,7 +785,7 @@ CREATE TABLE forced (
     science_fluxerr double precision,
     flags integer NOT NULL,
     time_proc double precision NOT NULL,
-    mjdmid double precision,                         -- its image's l2files.mjdmid; null: measured before the column
+    mjdmid double precision,                         -- its image's l2files.mjdmid; null: none recorded
     UNIQUE (job, forced_id, cell)
 ) PARTITION BY HASH (cell);
 
@@ -856,8 +848,8 @@ CREATE INDEX arrivals_exposure_start_idx ON arrivals (exposure_start);
 -- is the Kafka topic its run's packet sets are sent to, null for none: a
 -- candidate and a first label have none, and a person names one when the
 -- marker moves (rapidpipe vpo current LABEL --topic). store is the working
--- store its products are in, under <label>/, chosen when it is made; null
--- only on a label made before 2026-12-24.
+-- store its products are in, under <label>/, chosen when it is made; a label
+-- with none gets no job.
 CREATE TABLE processing_versions (
     label text PRIMARY KEY,
     run bigint NOT NULL UNIQUE REFERENCES runs (id),
@@ -983,7 +975,7 @@ CREATE TABLE alert_sends (
 );
 
 --------------------------------------------------------------------------------
--- The pieces of the divided tables: a fixed number each, made here and never again
+-- The pieces of the divided tables: a fixed number each, made here only
 --------------------------------------------------------------------------------
 
 -- A row's sky cell is the level-8 HEALPix cell (NESTED, 13.7 arcminutes across,
@@ -996,9 +988,9 @@ CREATE TABLE alert_sends (
 -- every piece's index, a fixed cost. A job's rows are in the cells jobs.cells
 -- names.
 --
--- The number of pieces is the one value below. 64: the Kepler rehearsal's one
--- small region is 12 cells, the largest holding 18 % of the detections, and a
--- wide survey is tens of thousands, so 64 spreads both; ten billion detections
+-- The number of pieces is the one value below. 64: a program of one small
+-- region (the Kepler field's) is 12 cells, the largest holding 18 % of the
+-- detections, and a wide survey is tens of thousands, so 64 spreads both; ten billion detections
 -- at 300 bytes are then 47 GB a piece; and as a power of two it can be doubled
 -- later one piece at a time, each splitting into two.
 --
@@ -1173,7 +1165,7 @@ JOIN official o ON o.closed_at IS NULL AND o.product = 'sources' AND o.job = t.j
 JOIN jobs j ON j.id = t.job;
 
 -- An xobject with at least one official xmembership, its statistics the sums
--- of its official xmemberships' (dev's XAstroObjectsMeta, here from the sums).
+-- of its official xmemberships' sufficient sums.
 CREATE VIEW xobjects_official AS
 SELECT t.*, j.run, s.nsources, s.sumra, s.sumra2, s.sumdec, s.sumdec2, s.sumflux, s.sumflux2
 FROM xobjects t
@@ -1208,7 +1200,7 @@ JOIN official o ON o.closed_at IS NULL AND o.product = 'catalogs' AND o.job = t.
     AND o.key = jsonb_build_object('dataset', t.dataset, 'name', t.name, 'version', t.version)
 JOIN jobs j ON j.id = t.job;
 
--- The jobs' quality numbers, one row per job and metric (PR 350).
+-- The jobs' quality numbers, one row per job and metric.
 CREATE VIEW job_metrics AS
 SELECT j.run, j.id AS job, j.stage, r.dataset, r.survey, j.state, j.scope,
        (j.scope ->> 'expid')::integer AS expid,

@@ -4,7 +4,7 @@ Contracts (decision-infobitssci-gate, decision-infobitssci-refpsf-bits):
 ``grade`` sets bits 6 to 21, each
 when its number is beyond its ``[gate]`` threshold and sent just inside it,
 none for a number the job could not compute, never bits 0 to 5; bits 13 to
-17 are the five checks the gate made before, so the shipped mask holds
+17 are the five fatal checks, so the shipped mask holds
 exactly them and not 18 to 21, the resampled reference's PSF, every bound applying from a run's first epoch and reading no
 other job (decision-gate-xsources-fraction); ``judge`` holds a set when
 ``infobitssci & fatal_infobitssci_bit_mask`` is nonzero and names each fatal
@@ -27,7 +27,7 @@ from rapidpipe.foundation import gate
 from rapidpipe.products.diffimage import INFOBITSSCI_BITS, infobitssci_cards
 
 ROOT = Path(__file__).resolve().parents[2]
-SHIPPED = ROOT / "rapidpipe" / "settings" / "foundation-thin.toml"
+SHIPPED = ROOT / "rapidpipe" / "settings" / "base.toml"
 DEFINITIONS = ROOT / "cdf" / "infobitssci.txt"
 HEALTHY = {"sciimage_gmedian": 0.4, "sciimage_gdatascale": 0.05, "sciimage_percentpixsat": 0.1,
            "sciimage_fwhm": 0.3, "sciimage_maglim": 25.0, "sfft_n_pos_sxcat_sources": 4000,
@@ -45,13 +45,13 @@ HEALTHY = {"sciimage_gmedian": 0.4, "sciimage_gdatascale": 0.05, "sciimage_perce
     (10, "sciimage_maglim", 22.0, 21.99),
     (11, "sfft_n_pos_sxcat_sources", 1000, 999),
     (12, "refpsf_failed", False, True),
-    (13, "usable_fraction", 0.9, 0.8999),            # run 72 SCA 9's reference from another SCA: 0.704
+    (13, "usable_fraction", 0.9, 0.8999),            # HLWAS SCA 9, its reference from another SCA: 0.704
     (14, "registration_px", 0.25, 0.2546),           # synthetic: no recorded job is past it
     (15, "n_xsources_snr_gt20", 128.0, 129.0),       # 0.32 of the 400 rows read
     (16, "core_fraction", -0.025, -0.0251),
     (17, "ring_fraction", 0.015, 0.0151),
     (18, "refpsf_stars", 20, 19),
-    (19, "ref_sci_added_variance_px2", 0.15, 0.1499),          # LANCZOS3 on run 17's mosaic: 0.13
+    (19, "ref_sci_added_variance_px2", 0.15, 0.1499),          # HLWAS F146 SCA 8 with LANCZOS3: 0.13
     (20, "ref_sci_added_variance_px2", 0.50, 0.5001),
     (21, "psf_centroid_offset_radial_px", 0.05, 0.0501),
 ])

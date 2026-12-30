@@ -1,4 +1,3 @@
-# ported-from: none
 """The effective gain and readout noise of an L2 image, from its own ``err`` and variance arrays.
 
 romancal writes, per pixel and in DN/s,

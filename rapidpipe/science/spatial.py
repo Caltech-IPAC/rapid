@@ -1,26 +1,17 @@
-# ported-from: database/sims/db_register_socsim_files.py, database/modules/utils/overlapping_fields.py, modules/utils/rapid_pipeline_subs.py @ c740f3e3
-"""Spatial helpers for `crossmatch`, over the Roman tessellation.
+"""Spatial helpers over the Roman tessellation, for the stages and the crossmatch.
 
-The pure derivations `register` needs (``healpix_indexes``,
+The pure derivations ``rapidpipe.db`` needs too (``healpix_indexes``,
 ``unit_vector``, ``tessellation_field``, ``overlapping_fields`` and its
-``tan_proj2``) live in ``rapidpipe.products.spatial``, so ``rapidpipe.db``
-can use them without importing this package (stage-contract.md
-§The package); they are re-exported here, so
-``rapidpipe.science.spatial.<name>`` keeps naming every one of them.
+``tan_proj2``, ``sky_cell``) live in ``rapidpipe.products.spatial``, so
+``rapidpipe.db`` can use them without importing this package
+(stage-contract.md §The package); they are re-exported here.
 
-``radec_index``/``index_to_radec`` and the
-``field_neighbours``/``field_center`` tessellation
-wrappers below are `crossmatch`'s science helpers (crossmatch page),
-ported here rather than imported because their only home in this tree
-(``modules/utils/rapid_pipeline_subs.py``) imports boto3 and scipy at
-module scope. Like ``tessellation_field``, the two wrappers go through
-``RomanTessellationClosedForm`` and so need no SQLite tessellation
-database and no ``ROMANTESSELLATIONDBNAME`` env var -- unlike the legacy
-``crossMatchSources.py`` stage 2, which still opens the deprecated
-``RomanTessellationNSIDE512`` for the same queries. `dev`'s
-``compute_angular_separation`` and the tile-corner wrapper were ported
-here too and had no caller after the foundation's verbs replaced the run
-model (2026-10-20); they are in this file's history.
+Defined here are the object id's packing (``radec_index`` and its inverse
+``index_to_radec``), a tile's neighbours and centre
+(``field_neighbours``, ``field_center``) and an image's centre and corners
+(``image_centre_and_corners``). The two tile functions, like
+``tessellation_field``, go through ``RomanTessellationClosedForm``, which
+computes its answers and so needs no tessellation database.
 """
 
 from __future__ import annotations
@@ -48,7 +39,7 @@ def _closed_form() -> RomanTessellationClosedForm:
     """The module's lazily-created, shared `RomanTessellationClosedForm`.
 
     Created on first use and reused after: the class holds no connection
-    or open file (module docstring), and the method below that writes
+    or open file, and the method below that writes
     its answer onto instance attributes (`get_center_sky_position`) is
     read back before this module makes another call through the same
     instance, so sharing it across calls to
@@ -63,13 +54,10 @@ def _closed_form() -> RomanTessellationClosedForm:
 def field_neighbours(rtid: int) -> list[int]:
     """rtids of every tile sharing an edge or corner with ``rtid``.
 
-    Thin wrapper over ``RomanTessellationClosedForm.get_all_neighboring_rtids``
-    -- see that method's docstring for what its certification does and does
-    not cover (tile-for-tile verified against the deprecated SQLite class,
-    poles included; see also this module's own docstring on certification
-    depth). Crossmatch stage 2 uses this to build its per-field neighbour
-    list (dev: ``roman_tessellation_db.get_all_neighboring_rtids``, called
-    on the deprecated SQLite class).
+    Thin wrapper over ``RomanTessellationClosedForm.get_all_neighboring_rtids``;
+    that class's docstring says what its certification covers. The difference
+    and packet stages read a field's neighbours beside it, since an object or
+    a source near a tile's edge may be filed under the next tile.
     """
     return [int(n) for n in _closed_form().get_all_neighboring_rtids(int(rtid))]
 
@@ -79,18 +67,15 @@ def field_center(rtid: int) -> tuple[float, float]:
 
     Thin wrapper over ``RomanTessellationClosedForm.get_center_sky_position``,
     which sets ``self.ra0``/``self.dec0`` rather than returning them; this
-    reads them back into a plain tuple. Crossmatch stage 2 uses the centre
-    as the origin of its per-field inclusion cone (dev:
-    ``roman_tessellation_db.get_center_sky_position``, then
-    ``util.compute_angular_separation`` from this point to each corner).
+    reads them back into a plain tuple. It is the centre of a field's
+    reference mosaic unless the settings name another.
     """
     tessellation = _closed_form()
     tessellation.get_center_sky_position(int(rtid))
     return tessellation.ra0, tessellation.dec0
 
 
-#: Packing constants for `radec_index`/`index_to_radec` (legacy
-#: `modules/utils/rapid_pipeline_subs.py:2799-2808`). `_RADEC_UNITS_PER_DEG
+#: Packing constants for `radec_index`/`index_to_radec`. `_RADEC_UNITS_PER_DEG
 #: = 11_880_000 = 3300 * 3600` packs each axis at 1/3300 arcsecond
 #: (~0.33 mas) precision. `_DEC_MODULUS = 2_138_400_001 = 180 *
 #: _RADEC_UNITS_PER_DEG + 1` is the dec-axis modulus used to pack the two
@@ -104,13 +89,9 @@ _DEC_MODULUS = 180 * _RADEC_UNITS_PER_DEG + 1
 
 
 def radec_index(ra_deg, dec_deg):
-    """Pack ``(ra_deg, dec_deg)`` into a single AstroObjects id ("aid").
+    """Pack ``(ra_deg, dec_deg)`` into a single object id (``aid``).
 
-    Ported verbatim from ``modules/utils/rapid_pipeline_subs.py:2799-2805``
-    (``util.radec_index``). Works on scalars, lists, and numpy arrays --
-    ``np.asarray`` is a no-op on an existing array -- since crossmatch
-    calls this both per-source (a scalar `aid` for one unmatched source)
-    and, potentially, over whole catalogs.
+    Works on scalars, lists, and numpy arrays.
     """
     ra_units = np.rint(np.asarray(ra_deg) * _RADEC_UNITS_PER_DEG).astype(np.int64)
     dec_units = np.rint((np.asarray(dec_deg) + 90.0) * _RADEC_UNITS_PER_DEG).astype(np.int64)
@@ -120,8 +101,7 @@ def radec_index(ra_deg, dec_deg):
 def index_to_radec(idx):
     """Inverse of :func:`radec_index`: return ``(ra_deg, dec_deg)``.
 
-    Ported verbatim from ``modules/utils/rapid_pipeline_subs.py:2806-2808``
-    (``util.index_to_radec``). Works on scalars, lists, and numpy arrays.
+    Works on scalars, lists, and numpy arrays.
     """
     idx = np.asarray(idx, dtype=np.int64)
     dec_units = idx % _DEC_MODULUS
@@ -130,16 +110,13 @@ def index_to_radec(idx):
 
 
 def image_centre_and_corners(wcs, naxis1: int, naxis2: int) -> tuple[dict[str, float], list[list[float]]]:
-    """An image's sky centre and four corners from its WCS, as `dev` registers them.
+    """An image's sky centre and four corners from its WCS.
 
-    Legacy ``compute_center_sky_position``/``compute_corner_sky_positions``
-    (database/sims/db_register_socsim_files.py) use 1-based FITS pixel
-    coordinates shifted to the 0-based convention astropy's
-    ``pixel_to_world`` expects (``x = 0.5 * naxis + 0.5 - 1.0`` for the
+    The pixel positions are 1-based FITS coordinates shifted to the 0-based
+    convention astropy's ``pixel_to_world`` expects (``x = 0.5 * naxis + 0.5 - 1.0`` for the
     centre; ``x = 0.5 - 1.0`` and ``x = naxis + 0.5 - 1.0`` for the outer
     edges), i.e. ``origin=0``. Corner order is (bottom-left, bottom-right,
-    top-right, top-left) in that (x, y) pixel sense. ``admit`` and the
-    foundation's ``import`` stage both use it.
+    top-right, top-left) in that (x, y) pixel sense.
     """
     cx = 0.5 * naxis1 + 0.5 - 1.0
     cy = 0.5 * naxis2 + 0.5 - 1.0

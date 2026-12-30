@@ -118,7 +118,7 @@ def test_the_peak_floor_follows_the_noise_not_the_count_rate():
 
 
 class _Overshooting:
-    """An ePSF whose evaluated centroid moves 1.8 times its shift, 0.15 px off at no shift (job 20184's)."""
+    """An ePSF whose evaluated centroid moves 1.8 times its shift, 0.15 px off at no shift (as on r00342 F146, SCA 5)."""
 
     def evaluate(self, x, y, flux, x0, y0):
         c = (x.shape[0] - 1) / 2
@@ -132,7 +132,7 @@ def test_the_centring_converges_where_the_centroid_overshoots_the_shift():
 
 
 def test_the_search_centres_what_the_stepping_does_not():
-    # One shift is too few for the stepping (job 21029's ePSF stalled it over ten); the search finishes.
+    # One shift is too few for the stepping (an ePSF of r00342 F146, SCA 8, stalls it over ten); the search finishes.
     stamp = refpsf._evaluate_centred(_Overshooting(), 61, iterations=1)
     assert max(map(abs, refpsf.moments(stamp)[:2])) < refpsf.CENTRING_TOLERANCE_PX
 

@@ -1,10 +1,7 @@
-# ported-from: alerts/catalog_store.py @ a41c4d7b
 """The external catalogs behind the alert cross-matches, each copied into S3
 or a local directory without ever staging it on a disk: the NED object
 directory (ingest-ned), NED-LVS (ingest-lvs) and Gaia DR3 (ingest-gaia,
-gaia-from-table). `dev`'s ``alerts/catalog_store.py`` (Emily Everetts,
-Claude Code, 09/2026), ported whole; the departures are listed at the end
-of this docstring. NED first.
+gaia-from-table). NED first.
 
 Caltech/IPAC-IRSA publishes NED as a HATS collection (HEALPix-partitioned
 parquet). Its 264 leaves are order-2/3 pixels of 50-200 square degrees, up to
@@ -59,19 +56,18 @@ healpy on release 36.1_20260527_v2), so the order-6 pixel is
 ``_healpix_29 >> 46`` and every order-6 pixel lies inside exactly one leaf:
 leaves are re-cut independently, no merge step.
 
-Departures from `dev` (rapid_docs ``decision-gaia-mirror``, 2026-10-29):
+Rules (rapid_docs ``decision-gaia-mirror``):
 
 - No bucket name is written here; a destination is always the caller's.
 - :meth:`Store._bucket_region` trusts ``AWS_DEFAULT_REGION`` with a warning
-  when ``GetBucketLocation`` is denied, which a job role may be; `dev`
-  refused. An unset or contradicted region still refuses.
+  when ``GetBucketLocation`` is denied, which a job role may be. An unset or
+  contradicted region refuses.
 - :func:`ingest_gaia` recovers a leaf that is present without its done
   marker (an interrupted run on a bucket that refuses overwrites, where the
   leaf cannot be written again) instead of rewriting it.
 - :func:`gaia_from_table` writes the Gaia layout from one Parquet table of
   rows on Gaia's schema: a synthetic catalog, or a box extract for a local
   walkthrough.
-- The command line's parser is :class:`rapidpipe.exitcodes.ArgumentParser`.
 """
 
 import argparse
@@ -147,10 +143,10 @@ def parse_partition_info(text: str) -> list[tuple[int, int]]:
     """``partition_info.csv`` -> [(Norder, Npix), ...], by column NAME.
 
     The published file is ``Norder,Dir,Npix,num_rows`` (release 36.1);
-    older/hand-made ones are ``Norder,Npix``. Positional parsing of the
-    former read ``Dir`` (0 for every leaf) as the pixel and sent all 264
-    leaves to pixel 0 (live, 2026-09-22). Raises ValueError on a missing
-    column or a duplicated leaf.
+    others, :func:`gaia_from_table`'s among them, are ``Norder,Npix``.
+    Parsed by position, the former would give ``Dir`` (0 for every leaf) as
+    the pixel and send all 264 leaves to pixel 0. Raises ValueError on a
+    missing column or a duplicated leaf.
     """
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     if not lines:
@@ -450,7 +446,7 @@ def mirror_file(url: str, store: Store, dest_rel: str,
 
 class _ThreadSessions:
     """One ``requests.Session`` per worker thread, all closed at the end
-    (a session per file leaked sockets: ResourceWarning in the tests).
+    (a session per file would leak sockets).
     Shared by ingest_ned() and ingest_gaia()."""
 
     def __init__(self) -> None:
@@ -539,11 +535,11 @@ def ingest_ned(base_url: str, dest: str, jobs: int = 2, leaves: list[str] | None
     """Re-cut the collection at `base_url` into order-6 files under `dest`,
     leaf by leaf from the collection itself, storing no leaf.
 
-    The catalogs bucket refuses every delete, so `dev`'s recipe, mirror the
-    collection and delete each leaf once it is re-cut, cannot run there and
-    is not carried. This one copies the collection's metadata files under
-    ``objectdir/hats`` (on S3 only those absent, as the Gaia ingest does on
-    a bucket that refuses overwrites), then by `jobs` threads reads each
+    The catalogs bucket refuses every delete, so a leaf cannot be mirrored
+    there and deleted once re-cut. The ingest copies the collection's
+    metadata files under ``objectdir/hats`` (on S3 only those absent, as the
+    Gaia ingest does on a bucket that refuses overwrites), then by `jobs`
+    threads reads each
     leaf of ``partition_info.csv`` (or just `leaves`, for dry runs) into
     memory, checks its md5 against ``md5sums.txt``, writes its order-6
     files and its done marker, and drops it.
@@ -919,8 +915,8 @@ GAIA_METADATA_FILES = ("hats.properties", "partition_info.csv")
 # The columns kept: identity, astrometry (to propagate the 2016.0 positions
 # to the Roman epoch), astrometric quality, mean photometry, and the
 # star/galaxy/quasar/variable classification. `_healpix_29` is the row key
-# every HATS reader prefilters on. `ref_epoch` is new on the rebuild
-# (2026-10-29): the epoch travels with the rows, so a leaf is complete alone.
+# every HATS reader prefilters on. `ref_epoch` is kept so that the epoch
+# travels with the rows and a leaf is complete alone.
 GAIA_COLUMNS = (
     "_healpix_29", "source_id", "ra", "dec", "ra_error", "dec_error",
     "ref_epoch",

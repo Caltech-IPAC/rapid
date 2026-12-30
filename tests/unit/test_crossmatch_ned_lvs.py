@@ -1,9 +1,7 @@
-"""The NED and NED-LVS matchers over in-memory slices (`dev`'s
-``alerts/test/test_ned_match.py`` and ``test_lvs_match.py``, the
-pure-function layers, ported 2026-10-30).
+"""The NED and NED-LVS matchers over in-memory slices.
 
 - select_host_candidates / build_nedcat / match_nedcat: the host-candidate
-  selection (an argument here, `dev`'s module switch), the slice built with
+  selection (an argument), the slice built with
   its rows aligned, tied positions as distinct matches, ordering, radius
   and cap, absent values as None.
 - build_lvscat / match_lvscat: every LVS column through to the match with

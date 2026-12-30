@@ -1,33 +1,28 @@
-# ported-from: pipeline/crossMatchSources.py @ c740f3e3
-"""The in-memory matcher: `dev`'s crossmatch pass 1, with each source founding in its own field.
+"""The in-memory matcher: each source joins the objects near it, or founds one in its own field.
 
-Foundation plan v5, "Stages read, compute in memory": the branch's
-crossmatch matched exposure k in SQL against the objects it had itself
-written for exposure k-1 inside one open transaction; with outputs going
-to Parquet there is nothing for q3c to query mid-job, so the match runs
-here with the same semantics (rapid_docs ``system/measurements.md``, association), exposure
-by exposure in ascending MJD
-(:func:`~rapidpipe.science.crossmatch.catalog.expid_order`): a source
+Outputs go to Parquet, so the objects one exposure founds are not in the
+database for the next to match; the match runs in memory instead (rapid_docs
+``system/measurements.md``, association), exposure by exposure in ascending
+MJD (:func:`~rapidpipe.science.crossmatch.catalog.expid_order`): a source
 matches **every** object within ``match_radius``, not the nearest, so a
 source may join several objects; a source that matches none founds a new
 object whose id is ``radec_index`` of its position
 (:func:`~rapidpipe.science.crossmatch.catalog.new_object_id`) in the
 source's own field, and two such sources at one packed position share
 that one object. Objects founded by an exposure are visible to the next
-exposure, not to the rest of their own (the branch copied them in after
-each exposure).
+exposure, not to the rest of their own.
 
-The field rule (runbook part 12 step 1, rapid_docs ``decisions.md``): a
-source is matched against the objects of its own field and its
-neighbouring fields and founds in its own field, whichever image detected
-it. `dev`'s pass 2, where a source outside the image's own field only
-joined an object already there (inside the field's inclusion cone), is
-not taken: a field no image is centred on founded nothing, and run 72
-alerted 0.40 of the injected sources it detected at 0.96. The catalog
-handed in holds the objects of every field the sources fall in and those
-fields' neighbours; a radius far below a field's width means an object
-within it of a source is in the source's field or a neighbour, so
-matching against the whole catalog is matching against those.
+The field rule (rapid_docs decision-association-by-source-field): a source
+is matched against the objects of its own field and its neighbouring fields
+and founds in its own field, whichever image detected it. If a source
+outside its image's own field could only join an object already there, a
+field no image is centred on would found nothing: on the injected footprint
+(r00342, F146, SCA 8, 162 epochs) that rule alerted 0.40 of the injected
+sources of AB 21 to 24 while 0.96 were detected. The catalog handed in holds the objects of
+every field the sources fall in and those fields' neighbours; a radius far
+below a field's width means an object within it of a source is in the
+source's field or a neighbour, so matching against the whole catalog is
+matching against those.
 
 "Within the radius" is q3c's ``q3c_join`` test, a strict inequality on
 the haversine of the separation,
@@ -36,13 +31,11 @@ the same order so a pair on the boundary falls the same side. Candidates
 come from a grid of unit vectors whose cell is the radius's chord, so the
 27 cells about a source hold every object it can match.
 
-The one change from the branch, named: the catalog is a dictionary
-grown in memory instead of the per-field table the branch's SQL queried.
-Since the plan's amendment of 2026-10-24 it runs inside the difference
-job, one epoch against the objects as the job read them
-(:func:`associate_epoch`); the publisher reconciles founders that two jobs
-in flight at once both made (``rapidpipe.foundation.catalog``).
-Parity with the SQL matcher on one field is ``tests/db/test_associate_parity.py``.
+It runs inside the difference job, one epoch against the objects as the job
+read them (:func:`associate_epoch`); the publisher reconciles founders that
+two jobs in flight at once both made (``rapidpipe.foundation.catalog``).
+Agreement with a q3c SQL matcher on one field is
+``tests/db/test_associate_parity.py``.
 """
 
 from __future__ import annotations
@@ -129,8 +122,7 @@ def associate(catalog: Catalog, sources: Iterable[Source]) -> Association:
 
     Sources are taken in ``(source_job, sid)`` order within an exposure,
     so which of two coincident founders gives the object its position is
-    reproducible (the branch's ``ON CONFLICT DO NOTHING`` kept whichever
-    row came first).
+    reproducible.
     """
     by_expid: dict[int, list[Source]] = defaultdict(list)
     pairs = []
@@ -187,7 +179,7 @@ def associate_epoch(objects: dict[int, tuple[int, float, float]], sources: Itera
     with ``sid, expid, mjdobs, field, ra, dec, fluxfit``, the job's own (its id ``job``
     is their source set); a founded object's job is ``job`` and its field
     the founding source's. ``flux`` names the column a membership's flux is
-    taken from (``fluxap`` for the xsources, `dev`'s crossMatchXSources).
+    taken from (``fluxap`` for the xsources).
     """
     sources = list(sources)
     catalog = Catalog(radius, {aid: (ra0, dec0) for aid, (_, ra0, dec0) in objects.items()})

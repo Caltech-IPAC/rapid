@@ -1,7 +1,6 @@
 """Running one job on AWS Batch.
 
-Foundation plan v5, Part 5 item 1: the launcher is reduced to submitting a
-job under a run. The job row and its recorded inputs are written first by
+The launcher submits a job under a run and does nothing else. The job row and its recorded inputs are written first by
 ``rapidpipe.foundation.create_job``; :func:`submit` starts one Batch job
 whose command is ``job run --job <id>`` after the image's ``rapidpipe``
 entrypoint, and records the Batch job id on the job row
@@ -227,7 +226,7 @@ def job_environment(settings: dict, ssm: Any = None) -> dict[str, str]:
 
 def spot(settings: dict) -> dict | None:
     """The run's ``[batch.spot]`` table (``queue``, ``backlog``, ``hedge_factor``); ``None`` when it names
-    no Spot queue, and then every submission goes to the prompt queue as before."""
+    no Spot queue, and then every submission goes to the prompt queue."""
     table = settings.get("batch", {}).get("spot") or {}
     return table if table.get("queue") else None
 

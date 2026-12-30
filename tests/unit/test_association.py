@@ -1,7 +1,7 @@
 """Association in the difference job and reconcile at publish, without a database.
 
-Contracts (the plan's amendment of 2026-10-24 with the field rule, runbook
-part 12 step 1): an epoch's accepted sources match every object of the
+Contracts (the field rule: rapid_docs
+decision-association-by-source-field): an epoch's accepted sources match every object of the
 catalog as read within the radius, each membership carrying its source's
 offsets from that object's founding position and its flux; a source that
 matches none founds an object in its own field, whichever field the image
@@ -93,7 +93,7 @@ def test_the_publisher_tries_each_fields_lock_once_in_ascending_order_in_one_sta
     ((statement, params),) = cur.calls
     assert statement.count("pg_try_advisory_xact_lock(hashtext(%s), %s)") == 3
     assert "pg_advisory_xact_lock" not in statement
-    # The dataset's locks, not the run's (objects-across-runs).
+    # The dataset's locks, not the run's.
     assert params == ["D", 4, "D", 7, "D", 9]
 
 
@@ -101,8 +101,8 @@ def test_the_reconcile_reads_every_locked_field_and_an_old_manifest_its_one_fiel
     cur = Recorder()
     between(cur, JOB, {"dataset": "D", "fields": [8, 7], "radius": R}, [40, 41])
     ((statement, params),) = cur.calls
-    # The dataset's objects of every run (objects-across-runs), founded by neither the job nor a
-    # job its read saw, found by founding job (publish-lock), in the fields' own sky cells.
+    # The dataset's objects of every run, founded by neither the job nor a
+    # job its read saw, found by founding job, in the fields' own sky cells.
     assert "FROM objects o" in statement
     assert params == {"fields": [7, 8], "field_cells": [sky_cell(7), sky_cell(8)], "cells": sky_cells([7, 8]),
                       "dataset": "D", "own": JOB, "seen": [40, 41]}
@@ -164,7 +164,7 @@ def test_memberships_onto_objects_already_read_are_untouched():
 
 def test_a_founder_attaches_to_every_object_within_the_radius_in_their_order_however_many_are_far():
     """The reconcile's matches are every one of ``others`` within the radius of a founded object,
-    in ``others``' order, among many far in declination (run 177's holder tested 1.27e9 pairs)."""
+    in ``others``' order, among many far in declination (a reconcile can pair 14,343 founded with 88,213 others)."""
     others = [(40 + i, i, 10.0, 5.0 + i * 3 * R, 6) for i in range(2000)]   # a column, 3" apart
     others.insert(0, (39, 999, 10.0 + 0.5 * R, 5.0 + 1000 * 3 * R + 0.2 * R, 6))  # near aid 1000
     founded = [{"aid": 1, "ra0": 10.0 + 0.2 * R, "dec0": 5.0 + 1000 * 3 * R},

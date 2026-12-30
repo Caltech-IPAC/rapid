@@ -1,7 +1,7 @@
 """The intake stage on a small synthetic SOC L2 ASDF file and a faked PSF.
 
-Contracts: the FITS file is `dev`'s layout, its science header carrying
-the keywords the difference stage reads and its data in DN; the SIP header
+Contracts: the FITS file's science header carries
+the keywords the difference stage reads and its data are in DN; the SIP header
 reproduces the gWCS at the corners and the centre to within the fit's own
 bound, ``sip_max_pix_error`` (0.1 px: ``to_fits_sip`` raises when a
 fixed-degree fit misses it, and a corner is the domain's edge, where a
@@ -26,11 +26,11 @@ mask (``[intake] dq_mask_bits``, default 0, nothing masked; flight's
 overlay 34671619 with SATURATED, which masks a SATURATED pixel) sets ``SCI``, ``ERR`` and ``VAR_*`` NaN where ``DQ`` has a masked
 bit, leaves ``DQ`` as it was, carries ``DQMASK`` and ``NDQMASK`` on each
 masked HDU and counts the file's own NaN, the masked pixels and their union
-in the manifest; the HLWAS overlay's bits are #238's names without
+in the manifest; the HLWAS overlay's bits are flight's without
 SATURATED; ``[intake] crpix_shift`` (default ``[0, 0]``) is added to
 ``CRPIX1`` and ``CRPIX2`` and recorded in the manifest, and the HLWAS overlay
 carries the measured translation (rapid_docs measurements.md); ``[intake] rederive_wcs``
-(default false, `dev`'s behaviour) reads no reference and keeps the file's
+(default false) reads no reference and keeps the file's
 gWCS, and on reads the distortion reference the file names from the
 reference store (failing by the file's name when the store lacks it, CRDS
 never asked) and writes
@@ -279,7 +279,7 @@ def test_the_converted_file_carries_the_mid_time_as_mjd_avg_between_its_start_an
 
 
 def test_the_zptmag_is_the_files_own_and_the_nominal_table_only_without_photometry():
-    """The ingest fallback is unchanged by the reference stage's use of the same table."""
+    """The intake's fallback reads the table the reference stage also uses."""
     from rapidpipe.science.intake import compute_zptmag
 
     table = {"F146": 27.01}
@@ -396,7 +396,7 @@ def test_flight_reads_the_files_program_and_every_simulation_resolves_to_a_negat
 
     settings = REPO / "rapidpipe/settings"
     for path in sorted((settings / "datasets").glob("*.toml")):
-        program = resolve(settings / "foundation-thin.toml", path)[0]["intake"]["program_id"]
+        program = resolve(settings / "base.toml", path)[0]["intake"]["program_id"]
         if path.stem == "flight":
             assert program == "", path.name
         else:
@@ -467,7 +467,7 @@ def test_the_flight_mask_masks_a_saturated_pixel(tmp_path, source):
     from rapidpipe.foundation.layers import resolve
 
     settings = REPO / "rapidpipe/settings"
-    body, _ = resolve(settings / "foundation-thin.toml", settings / "datasets/flight.toml")
+    body, _ = resolve(settings / "base.toml", settings / "datasets/flight.toml")
     bits = body["intake"]["dq_mask_bits"]
     assert bits & int(pixel.SATURATED)
     images = hdus(run_intake(tmp_path, source, dq_mask_bits=bits))
@@ -504,9 +504,9 @@ def test_the_flight_ghost_box_is_wfi12s_fixed_columns_over_the_window_rows():
     from rapidpipe.science.intake import gw_ghost_pixels
 
     settings = REPO / "rapidpipe/settings"
-    base, _ = resolve(settings / "foundation-thin.toml")
+    base, _ = resolve(settings / "base.toml")
     assert base["intake"]["gw_ghost"] == []
-    body, _ = resolve(settings / "foundation-thin.toml", settings / "datasets/flight.toml")
+    body, _ = resolve(settings / "base.toml", settings / "datasets/flight.toml")
     ghosts = body["intake"]["gw_ghost"]
     # r0104901001001002002_0003_wfi12_f158: window rows 1804 to 1819, the ghost at science rows 1801 to 1816
     box = gw_ghost_pixels((4088, 4088), 12, 1804, 1819, ghosts)
@@ -548,12 +548,12 @@ def test_the_hlwas_mask_is_238s_named_bits_without_saturated():
     for name in names:
         named |= int(pixel[name])
     assert overlay["intake"]["dq_mask_bits"] == named
-    assert named | int(pixel.SATURATED) == 34671619  # #238's default, dqMaskSubs.py
+    assert named | int(pixel.SATURATED) == 34671619  # flight's mask
     assert not named & int(pixel.SATURATED) and not named & int(pixel.JUMP_DET)
 
 
 def test_crpix_shift_defaults_to_nothing_and_translates_the_wcs_by_the_setting(tmp_path, source):
-    shipped = tomllib.loads((REPO / "rapidpipe/settings/foundation-thin.toml").read_text())
+    shipped = tomllib.loads((REPO / "rapidpipe/settings/base.toml").read_text())
     assert shipped["intake"]["crpix_shift"] == [0.0, 0.0]
     still, _, _ = science_header(run_intake(tmp_path / "still", source))
     prefix = run_intake(tmp_path / "moved", source, crpix_shift=(0.25, -0.5))
@@ -703,7 +703,7 @@ def test_without_proper_motion_the_offset_is_the_copys_positions_as_they_are(tmp
 
 
 def test_the_shipped_setting_reads_the_copy_as_it_is_and_flight_propagates():
-    shipped = tomllib.loads((REPO / "rapidpipe/settings/foundation-thin.toml").read_text())
+    shipped = tomllib.loads((REPO / "rapidpipe/settings/base.toml").read_text())
     flight = tomllib.loads((REPO / "rapidpipe/settings/datasets/flight.toml").read_text())
     assert shipped["intake"]["gaia_proper_motion"] is False
     assert flight["intake"]["gaia_proper_motion"] is True
