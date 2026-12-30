@@ -1,17 +1,14 @@
 """Write the packaged ``.avsc`` Avro schema files from ``param_registry.py``.
 
-`dev`'s ``alerts/gen_schema.py``, unchanged in what it writes: one
-``rapid.v<major>_<minor>.<record>.avsc`` per registry record under
+One ``rapid.v<major>_<minor>.<record>.avsc`` per registry record under
 ``rapid_alert_packet/schema/<major>/<minor>/`` (the reader package ships
-them, as Rubin's ``lsst.alert.packet`` does its own), each a record of the registry's non-NOT_USED
-params in declaration order, nullable ones defaulting to null, ``@name``
-type references qualified by the namespace. The files are never edited
-by hand; :func:`rapidpipe.science.alerts.assemble.load_schema` refuses a
-production set that differs from the registry.
-
-Two departures from `dev`: ``latest.txt`` is not written (the version is
-``param_registry.VERSION`` alone), and a parse failure exits 64 through
-:class:`rapidpipe.exitcodes.ArgumentParser`.
+them, as Rubin's ``lsst.alert.packet`` does its own), each a record of the
+registry's non-NOT_USED params in declaration order, nullable ones
+defaulting to null, ``@name`` type references qualified by the namespace.
+The files are never edited by hand;
+:func:`rapidpipe.science.alerts.assemble.load_schema` refuses a production
+set that differs from the registry. The current version is
+``param_registry.VERSION`` alone; no file beside the schemas names it.
 
 Usage::
 
@@ -91,7 +88,7 @@ def record_schema(record: Record, version: str, namespace: str | None = None) ->
 
 
 def schema_text(schema: dict[str, Any]) -> str:
-    """The bytes written for a schema dict (`dev`'s ``json.dumps(indent=4)`` plus a newline)."""
+    """The text written for a schema dict: JSON indented by 4, plus a newline."""
     return json.dumps(schema, indent=4) + "\n"
 
 

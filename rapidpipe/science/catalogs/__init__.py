@@ -1,8 +1,6 @@
 """The external catalogs behind the alert cross-matches, as copies the pipeline owns.
 
-`dev`'s ``alerts/catalog_store.py`` and ``alerts/catalog_readers.py``
-(Emily Everetts, 2026-09 and 2026-10), ported whole on 2026-10-29
-(rapid_docs ``decision-gaia-mirror``):
+Two modules (rapid_docs ``decision-gaia-mirror``):
 
 - :mod:`store`: a :class:`~rapidpipe.science.catalogs.store.Store` over
   ``s3://bucket/prefix`` or a local directory, and the builders that fill

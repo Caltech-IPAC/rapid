@@ -1,34 +1,29 @@
-"""Cutout stamps, ported from `dev`'s ``alerts/providers.py`` onto ``astropy.io.fits``.
+"""Cutout stamps: a square of an image about a source, as FITS-file bytes.
 
-`dev`'s ``extract_stamp`` (providers.py L676-745) and ``load_fits_image``
-(L644-673), with ``fitsio`` replaced by ``astropy.io.fits`` (the rebuild reads
-and writes FITS through astropy only). The geometry is `dev`'s, unchanged:
+The geometry:
 
-- the stamp is ``2 * half_width + 1`` pixels square (`dev`: 64, so 129x129),
-  centered on the 1-based FITS position ``(x + 1, y + 1)`` -- the caller
-  adds the one, as `dev`'s ``get_cutouts`` does (L2866-2871), because the
-  alert record's ``x``, ``y`` are zero-based;
+- the stamp is ``2 * half_width + 1`` pixels square (129x129 at the default
+  64), centered on the 1-based FITS position ``(x + 1, y + 1)`` -- the caller
+  adds the one, because the alert record's ``x``, ``y`` are zero-based;
 - pixels beyond the chip edge are :data:`STAMP_FILL_VALUE` (0.0);
 - a stamp that would not overlap the chip at all is ``None``;
 - the stamp carries the parent's WCS cards (:data:`WCS_CARD_PREFIXES`) with
   CRPIX shifted to the stamp frame;
-- pixels are float32, stored RICE-compressed (not `dev`'s: schema 00.09).
+- pixels are float32, stored RICE-compressed.
 
 The bytes are a complete FITS file in ``fpack``'s layout, an empty primary
 HDU and the image as a tile-compressed extension, which astropy, cfitsio
 and ``funpack`` read as an image; ``rapid_alert_packet.read_cutout`` gives
-it back. The
-compression is lossy: the pixels are quantized to a quarter of the stamp's
-measured background noise (``fpack``'s default level, 4), which adds 0.07
-sigma rms to a pixel and at most 0.14 sigma (measured on 609 stamps of the
-alert topic, 2026-12-04), for a stamp about a fifth the size. The whole
-stamp is one tile, so one noise estimate sets the step everywhere (row
-tiles, the format's default, gave steps of up to 3.7 sigma on rows crossing
-a bright source). The dither is the method that keeps exact zeros
+it back. The compression is lossy: the pixels are quantized to a quarter of
+the stamp's measured background noise (``fpack``'s default level, 4), which
+adds 0.07 sigma rms to a pixel and at most 0.14 sigma (measured on 609
+stamps of the alert topic, 2026-12-04), for a stamp about a fifth the size.
+The whole stamp is one tile, so one noise estimate sets the step everywhere
+(row tiles, the format's default, gave steps of up to 3.7 sigma on rows
+crossing a bright source). The dither is the method that keeps exact zeros
 (``SUBTRACTIVE_DITHER_2``: off-chip fill stays :data:`STAMP_FILL_VALUE`) and
 its seed is the data's checksum, so the same pixels give the same bytes.
-NaN pixels stay NaN. `dev` round-trips each stamp through a temporary file
-because cfitsio only writes to paths; astropy writes to a buffer.
+NaN pixels stay NaN.
 
 No database; files only through the path the caller gives.
 """
@@ -61,7 +56,7 @@ STAMP_DEFAULT_BUNIT = "DN/s"
 # The three cutout images all come from the difference image's pipeline job
 # directory and share one pixel grid (the template is the mosaic already
 # resampled and gain-matched onto the science grid), so a source's fitted
-# pixel position is valid in all of them. (`dev`, providers.py, as of 54fd7ea8.)
+# pixel position is valid in all of them.
 DIFF_FLAVORS = {
     "sfft": "sfftdiffimage_masked.fits",
     "zogy": "zogy_diffimage_masked.fits",
@@ -73,8 +68,7 @@ CUTOUT_FILES = {
 
 # Header cards copied from the parent image into each cutout, so every clip
 # is a self-describing FITS image with a valid WCS. CRPIX1/2 are shifted by
-# the stamp's corner offset; everything else copies unchanged. (`dev`,
-# providers.py L635-641.)
+# the stamp's corner offset; everything else copies unchanged.
 WCS_CARD_PREFIXES = (
     "CTYPE", "CUNIT", "CRVAL", "CRPIX", "CDELT", "CD1_", "CD2_",
     "PC1_", "PC2_", "PV1_", "PV2_",
@@ -85,7 +79,7 @@ WCS_CARD_PREFIXES = (
 
 
 def load_fits_image(path: str | Path | None) -> tuple[np.ndarray | None, fits.Header | None]:
-    """The pixels and header of the first HDU with image data, as `dev` reads them.
+    """The pixels and header of the first HDU with image data.
 
     ``(None, None)`` when the path is None, unreadable, or has no image HDU.
     """
@@ -97,7 +91,7 @@ def load_fits_image(path: str | Path | None) -> tuple[np.ndarray | None, fits.He
                 if isinstance(hdu, (fits.PrimaryHDU, fits.ImageHDU)) and hdu.data is not None:
                     return np.asarray(hdu.data), hdu.header.copy()
         logger.warning("No image HDU in %s", path)
-    except Exception:  # noqa: BLE001 - dev's rule: an unreadable image is a missing one
+    except Exception:  # noqa: BLE001 - an unreadable image is a missing one
         logger.warning("Could not load image %s", path, exc_info=True)
     return None, None
 

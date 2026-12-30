@@ -1,48 +1,37 @@
-"""Alert assembly and the Avro container, ported from `dev`'s ``alerts/produce.py``.
-
-`origin/dev`'s ``alerts/produce.py`` (Emily Everetts, 07/26), as pure
-functions over plain records instead of methods over a live provider:
+"""Alert assembly and the Avro container, as pure functions over plain records.
 
 - the registry check run at import (``_validate_registry``) and the
-  registry-driven builders (``build_record`` and ``build_*``), unchanged;
-- :func:`assemble_alert`: `dev`'s ``assemble_alert_for_source``, given the
-  object, history, matches and cutouts the provider used to fetch, and
-  `dev`'s stamping of ``rb_threshold`` and ``rb_version`` (883e3876) passed
-  in as ``reliability``, stamped only on a scored trigger (``source.rb``
-  not null), where `dev` stamps every trigger;
+  registry-driven builders (``build_record`` and ``build_*``);
+- :func:`assemble_alert`: one alert from its source, object, history,
+  matches and cutouts. The run's ``reliability`` (threshold and model
+  version) is stamped only on a scored trigger (``source.rb`` not null);
 - :func:`load_schema`: the reader package's ``schema/<major>/<minor>/*.avsc``,
-  checked against the registry first (:func:`schema_problems`, `dev`'s
-  ``gen_schema.schema_problems``);
-- :func:`serialize_alert`, unchanged;
-- :class:`AlertContainer`: `dev`'s ``open_alert_archive`` (a fastavro
-  object container, codec deflate (at level 6, `dev`'s is 1), fastavro's default
-  block size), with a caller-given sync marker so the bytes are
-  reproducible.
-
-`dev`'s ``batch_produce``, its ``BatchStats`` and the read-back of a closed
-container's blocks (``locate_records``) were ported here and had no caller
-after the foundation's verbs replaced the run model (2026-10-20): the packet
-stage (``rapidpipe/stages/packet.py``) assembles each alert itself. The port
-is in this file's history.
+  checked against the registry first (:func:`schema_problems`);
+- :func:`serialize_alert`: one alert as schemaless Avro bytes;
+- :class:`AlertContainer`: a fastavro object container (codec deflate at
+  level 6, fastavro's default block size), with a caller-given sync marker
+  so the bytes are reproducible.
 
 Blocks. fastavro writes a container as a header followed by sync-marked
 blocks, packing records into a block until it reaches the sync interval
-(16 000 bytes, `dev`'s default, kept); a block decodes on its own given the
-header. An alert with three 129x129 cutouts (about 90 kB; 251 kB before
-00.09 compressed them) fills a block alone; smaller alerts share one.
+(16 000 bytes, fastavro's default); a block decodes on its own given the
+header. An alert with three 129x129 cutouts (about 90 kB) fills a block
+alone; smaller alerts share one unless the caller flushes between them, as
+the packet stage does.
 
 Reproducible bytes. Given the same records in the same order, the same
 schema, codec, level and sync marker, fastavro writes the same bytes: the
 header carries only the schema (key-sorted by :func:`load_schema`, since
 fastavro's own key order follows the process's hash seed) and the codec,
-deflate is deterministic, and the FITS cutouts carry no date and take their dither's seed from the pixels. The one clock value in an alert is
+deflate is deterministic, and the FITS cutouts carry no date and take their
+dither's seed from the pixels. The one clock value in an alert is
 ``timeProcessedMjd``; the caller gives :func:`assemble_alert` one value for
-every alert of the container (`dev` stamps each alert with its own
-``Time.now()``), so a rerun that reuses it reproduces the container.
+every alert of the container, so a rerun that reuses it reproduces the
+container.
 
-Kafka. `dev`'s ``publish_alert`` is not ported: a packet job sends its set
-through :func:`rapidpipe.foundation.publish_kafka.deliver`, and nothing here
-imports a Kafka client.
+Kafka. A packet job sends its set through
+:func:`rapidpipe.foundation.publish_kafka.deliver`; nothing here imports a
+Kafka client.
 
 No database access; files only through the paths and handles callers give.
 """
@@ -78,14 +67,13 @@ logger = logging.getLogger(__name__)
 #: The packaged ``.avsc`` files, in the reader package: ``<major>/<minor>/rapid.v<major>_<minor>.<record>.avsc``.
 SCHEMA_ROOT = rapid_alert_packet.get_schema_root()
 
-#: The alert schema version this port produces (`dev`'s ``param_registry.VERSION``).
+#: The alert schema version produced.
 SCHEMA_VERSION = VERSION
 
-#: `dev`'s archive codec (``open_alert_archive``): "part of the MAST delivery contract". The level
-#: is not part of the format (any reader inflates any level): `dev`'s 1 suited float pixels that
-#: do not deflate; 6 takes 5 % more off a record of RICE-compressed cutouts, whose FITS headers
-#: and padding are what deflates (36,923 to 34,941 bytes mean over 203 topic alerts, 2026-12-04),
-#: and 9 no more.
+#: The container's codec, part of the MAST delivery contract. The level is not part of the format
+#: (any reader inflates any level): 6 takes 5 % more than 1 off a record of RICE-compressed
+#: cutouts, whose FITS headers and padding are what deflates (36,923 to 34,941 bytes mean over 203
+#: alerts of the alert topic, 2026-12-04), and 9 no more.
 DEFAULT_CODEC = "deflate"
 DEFAULT_COMPRESSION_LEVEL = 6
 
@@ -110,7 +98,7 @@ MATCH_ID_TYPES = ("string", "long")
 
 
 # ---------------------------------------------------------------------------
-# Registry validation -- runs at import, as in dev
+# Registry validation -- runs at import
 # ---------------------------------------------------------------------------
 
 def _available_attributes(data_cls: type) -> set[str]:
@@ -121,7 +109,7 @@ def _available_attributes(data_cls: type) -> set[str]:
 
 
 def _validate_registry() -> None:
-    """Check every IMPLEMENTED param against its builder data class (`dev`, unchanged)."""
+    """Check every IMPLEMENTED param against its builder data class."""
     problems = []
     for record in RECORDS:
         if record.name == "alert":
@@ -155,7 +143,7 @@ _validate_registry()
 
 
 # ---------------------------------------------------------------------------
-# Record builders (registry-driven, dev unchanged)
+# Record builders (registry-driven)
 # ---------------------------------------------------------------------------
 
 def build_record(param_list: Sequence[Param], data: Any) -> dict[str, Any]:
@@ -180,7 +168,7 @@ def build_record(param_list: Sequence[Param], data: Any) -> dict[str, Any]:
             raise ValueError(
                 f"param {p.name!r} is IMPLEMENTED and non-nullable but its "
                 f"value is None (was the {type(data).__name__} populated by "
-                f"the provider?)")
+                f"the packet stage?)")
         out[p.name] = value
     return out
 
@@ -233,20 +221,20 @@ def assemble_alert(source: Source, obj: ObjectRecord, prv: list[Source], *,
                    reliability: tuple[float | None, str | None] = (None, None),
                    detections: list[Source] | None = None,
                    pipeline_version: str) -> dict[str, Any]:
-    """`dev`'s ``assemble_alert_for_source``, with the provider's answers passed in.
+    """One alert, as the dict the schema serializes, from its source, object, history and matches.
 
     ``ss_matches`` come from :func:`~rapidpipe.science.alerts.crossmatch.match_ss_predictions`,
     and ``source.is_ss_candidate``, which the diaSource record reads, from
     :func:`~rapidpipe.science.alerts.crossmatch.ss_candidate`.
-    ``time_proc`` defaults to now, as `dev` stamps it. Each match list is
-    None when that cross-match did not run, as in `dev`. ``reliability`` is
-    the run's ``(rb_threshold, rb_version)``, stamped on the trigger when it
-    was scored; prior detections keep both null, as in `dev`.
+    ``time_proc`` defaults to now. Each match list is None when that
+    cross-match did not run. ``reliability`` is the run's ``(rb_threshold,
+    rb_version)``, stamped on the trigger when it was scored; prior
+    detections keep both null.
 
     ``detections`` is every detection of the object up to and including
     the trigger, the set ``nDiaSources`` counts, over which the diaObject's
-    first and last detection times and per-filter flux statistics are computed (rebuild, not `dev`: `dev` ships
-    them null); it defaults to the trigger and ``prv``, the same set when
+    first and last detection times and per-filter flux statistics are
+    computed; it defaults to the trigger and ``prv``, the same set when
     the history is within the window.
 
     ``pipeline_version`` is the set's, given by the packet stage (its
@@ -259,15 +247,14 @@ def assemble_alert(source: Source, obj: ObjectRecord, prv: list[Source], *,
     if source.rb is not None:
         source.rb_threshold, source.rb_version = reliability
 
-    # Empty, not null, without earlier detections: the history read always runs (00.10)
+    # Empty, not null, without earlier detections: the history read always runs
     prv_dia_sources = [build_dia_source(p) for p in prv]
 
     if detections is None:
         detections = [source, *prv]
     # Over every detection nDiaSources counts, not only prv's window, so the
     # first is the object's real first detection.
-    # Every time is the exposure's midpoint, as midpointMjd is (00.10; the start before, Emily,
-    # 2026-12-08).
+    # Every time is the exposure's midpoint, as midpointMjd is.
     def mid(d: Source) -> float:
         return midpoint_mjd(d.mjdobs, d.exptime, d.mjdmid)
 
@@ -326,7 +313,7 @@ def assemble_alert(source: Source, obj: ObjectRecord, prv: list[Source], *,
 # ---------------------------------------------------------------------------
 
 def schema_paths(version: str = SCHEMA_VERSION, schema_root: str | Path = SCHEMA_ROOT) -> list[Path]:
-    """The ``.avsc`` paths for a schema version, in load order (`dev`, unchanged)."""
+    """The ``.avsc`` paths for a schema version, in load order."""
     major, minor = version.split(".")
     namespace = f"rapid.v{major}_{minor}"
     schema_dir = Path(schema_root) / major / minor
@@ -336,8 +323,7 @@ def schema_paths(version: str = SCHEMA_VERSION, schema_root: str | Path = SCHEMA
 def schema_problems(schema_root: str | Path = SCHEMA_ROOT) -> list[str]:
     """Where the packaged ``.avsc`` files and the registry disagree; empty when they agree.
 
-    `dev`'s comparison (``gen_schema.schema_problems``): each record's file
-    must equal, as parsed JSON, what the generator writes from the registry,
+    Each record's file must equal, as parsed JSON, what the generator writes from the registry,
     so a type, doc, order, namespace or version difference is a problem.
     ``python -m rapidpipe.science.alerts.gen_schema --check`` prints the diff.
     """
@@ -371,7 +357,7 @@ def _key_sorted(value: Any) -> Any:
 
 
 def serialize_alert(alert_dict: dict[str, Any], schema: Any = None) -> bytes:
-    """Schemaless Avro bytes for one alert, as `dev` counts and would publish them."""
+    """Schemaless Avro bytes for one alert."""
     if schema is None:
         schema = load_schema()
     buf = io.BytesIO()
@@ -385,11 +371,11 @@ def sync_marker_for(seed: str) -> bytes:
 
 
 class AlertContainer:
-    """`dev`'s ``open_alert_archive``: one Avro object container, `dev`'s block packing.
+    """One Avro object container of alerts, blocks packed as fastavro packs them.
 
     :meth:`write` appends one alert and returns its 0-based ordinal in the
-    container. :meth:`flush` writes out the last block (call it before
-    closing the file; `dev` flushes on exit, also after an error).
+    container. :meth:`flush` writes out the open block (call it before
+    closing the file).
     """
 
     def __init__(self, fo: BinaryIO, schema: Any = None, *, codec: str = DEFAULT_CODEC,

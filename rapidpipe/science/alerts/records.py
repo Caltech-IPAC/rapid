@@ -1,19 +1,15 @@
-"""The alert's normalized records, ported from `dev`'s ``alerts/providers.py``.
+"""The alert's normalized records: what the registry-driven builders read.
 
-`dev`'s provider translates database rows into these dataclasses and the
-registry-driven builders read them (``assemble``). They are copied from
-`origin/dev`'s ``alerts/providers.py`` (the "Normalized records" section)
-unchanged, with the constants and exceptions the port keeps:
+The packet stage makes these dataclasses from its rows, the matchers
+(:mod:`rapidpipe.science.alerts.crossmatch`) make the match records, and
+:mod:`rapidpipe.science.alerts.assemble` builds the alert from them. No
+database, no files: plain records. Beside them:
 
-- :data:`PRV_WINDOW_DAYS`: `dev`'s previous-detection look-back window; the
-  stage exposes it as ``[alerts] prv_window_days``.
-- :data:`ALERTABLE_FLAGS`: only ``flags = 0`` sources get alerts, `dev`'s
-  rule (the cross-match associates only those).
-- :class:`AssociationError`: a source with no usable object (no merges row,
-  or a merges row whose astroobjects row is missing -- an orphan). `dev`'s
-  batch path records it and skips the source; so does the stage.
-
-No database, no files: plain records.
+- :data:`PRV_WINDOW_DAYS`: the default look-back window for previous
+  detections; the stage reads ``[packet] prv_window_days``.
+- :data:`ALERTABLE_FLAGS`: the ``flags`` value a source must have to be
+  associated.
+- :class:`AssociationError`: a source with no associated object.
 """
 
 import dataclasses
@@ -22,27 +18,21 @@ from typing import Any
 
 PRV_WINDOW_DAYS = 365.25  # default look-back window for previous detections
 
-ALERTABLE_FLAGS = 0   # the sources.flags value the cross-match associates
+ALERTABLE_FLAGS = 0   # the flags value the cross-match associates
 
 class AssociationError(RuntimeError):
     """A detection reached alert assembly without an associated object.
 
-    Source cross-matching creates an object for every source it processes
-    -- and it processes exactly the flags = 0 sources (ALERTABLE_FLAGS).
-    The alert path selects that same population, so by alert time every
-    detection it handles has a merges_<field> row by definition. A missing
-    association -- or a missing merges/astroobjects partition -- means
-    cross-matching did not run or failed for the field, or that the two
-    components' flags rules have drifted apart (see ALERTABLE_FLAGS).
-    Raised loudly rather than shipping an object-less alert. The
-    single-alert path lets it propagate; produce.batch_produce() logs
-    the source, records it in its BatchStats, and continues with the
-    rest of the chip.
+    The cross-match gives every source it processes an object, and it
+    processes exactly the flags = 0 sources (ALERTABLE_FLAGS). The alert
+    path selects that same population, so a missing association means the
+    cross-match did not run or failed, or that the two flags rules
+    disagree.
     """
 
 
 # ---------------------------------------------------------------------------
-# Normalized records (the provider contract)
+# Normalized records
 # ---------------------------------------------------------------------------
 
 @dataclass
@@ -92,8 +82,8 @@ class Source:
     sharpness: float | None = None
     roundness1: float | None = None
     roundness2: float | None = None
-    # the ratio of the windowed long to short width (new, not dev's: an xsource's AWIN_IMAGE
-    # over BWIN_IMAGE); 1 is round. None for a source without them
+    # the ratio of the windowed long to short width (an xsource's AWIN_IMAGE over BWIN_IMAGE);
+    # 1 is round. None for a source without them
     elongation: float | None = None
     peak: float | None = None
     # SExtractor's 3 px aperture flux and its error, stored (an xsource's FLUX_APER_1 and
@@ -124,19 +114,19 @@ class Source:
     exptime: float | None = None
     # its image's stored mid-time, l2files.mjdmid (decision-exposure-midpoint); None: not stored
     mjdmid: float | None = None
-    # the nJy calibration (new, not dev's; rapid_docs decision-fluxes-in-njy): the image's AB
+    # the nJy calibration (rapid_docs decision-fluxes-in-njy): the image's AB
     # zero point and its pixel area map's CRDS name, read from its l2files row, and the map's
     # value at (x, y), set when the fluxes are calibrated; None where there is none
     zptmag: float | None = None
     pixel_area_map: str | None = None
     pixel_area_factor: float | None = None
-    # the reference's dates at this position (new, not dev's; rapid_docs
-    # decision-reference-dates), set by the packet stage; None where no frame holds it
+    # the reference's dates at this position (rapid_docs decision-reference-dates), set by
+    # the packet stage; None where no frame holds it
     first_ref_mjd: float | None = None
     last_ref_mjd: float | None = None
-    # Roman observation identifiers, from the exposures row (migration
-    # 20261015; null for exposures ingested before it). `pass` is a Python
-    # keyword, hence obs_pass; the wire name is still "pass".
+    # Roman observation identifiers, from the exposures row (None where it
+    # holds none). `pass` is a Python keyword, hence obs_pass; the wire name
+    # is "pass".
     program_id: int | None = None
     execution_plan: int | None = None
     obs_pass: int | None = None
@@ -147,15 +137,16 @@ class Source:
     observation_id: str | None = None
     survey: str | None = None           # surveys.program_title, via program_id
     program_category: str | None = None  # surveys.category, via program_id
-    # real/bogus: the score and label stored with the detection by the
-    # science pipeline (sources.rb / sources.rblabel; null = not scored)
+    # real/bogus: the score and label the difference job stored with the
+    # detection (rb, rblabel; null = not scored)
     rb: float | None = None
     rblabel: int | None = None
-    # solar-system candidate flag, set by get_ss_matches(); None = KONA
-    # association not run for this detection (e.g. all prv sources)
+    # solar-system candidate flag, crossmatch.ss_candidate()'s, set by the
+    # packet stage; None = association not run for this detection (e.g. all
+    # prv sources)
     is_ss_candidate: bool | None = None
-    # real/bogus run-level facts, stamped at assembly from the provider's
-    # configuration (the threshold and model in force for this run); None
+    # real/bogus run-level facts, stamped at assembly from the run's
+    # settings (the threshold and model in force for this run); None
     # on prior detections, whose scores may come from other model versions
     rb_threshold: float | None = None
     rb_version: str | None = None
@@ -219,16 +210,12 @@ class Source:
 
 @dataclass
 class ObjectRecord:
-    """Persistent astronomical object: an ``astroobjects_<field>`` row
-    joined with its ``astroobjectsmeta_<field>`` statistics row.
+    """Persistent astronomical object: its founding position and statistics.
 
-    aid/ra0/dec0 come from astroobjects_<field> (the cross-match's
-    product). stdevra/stdevdec/nsources come from astroobjectsmeta_<field>
-    (the statistics stage's product, computed after cross-matching). When
-    that table or the aid's row does not exist yet the sigmas are None --
-    they map to the schema's nullable raSigma/decSigma -- and nsources,
-    which maps to the non-nullable nDiaSources, falls back to the aid's
-    merges_<field> row count (see AlertDataProvider._stats_sql).
+    aid/ra0/dec0 are the xobject's id and founding position.
+    stdevra/stdevdec come from the object's sums over its members
+    (:mod:`rapidpipe.science.statistics.sums`), and nsources is the count
+    of its members up to and including the trigger.
     """
     aid: int
     ra0: float
@@ -237,7 +224,7 @@ class ObjectRecord:
     stdevdec: float | None
     nsources: int
     # the mean position over the object's members, from the same sums as
-    # the sigmas (rebuild: objects' sufficient sums; None until known)
+    # the sigmas; None until known
     meanra: float | None = None
     meandec: float | None = None
     first_mjd: float | None = None
@@ -261,7 +248,7 @@ class ObjectRecord:
         Parameters
         ----------
         row : dict
-            An ``astroobjects_<field>`` row (column name -> value).
+            An object's row (column name -> value).
         strict : bool, optional
             If True, every field must be present as a key in `row`
             Errors on dropped columns instead of null.
@@ -293,13 +280,13 @@ class ForcedPhot:
     the difference image and on the science image of the same exposure,
     both at the same fixed (ra, dec).
 
-    Filled by AlertDataProvider from the per-chip forced-photometry run
-    (alerts.forced_phot), cached per chip as a table and expanded per
-    object. Fluxes are in nJy, like diaSource.psfFlux, calibrated by the
-    measured image's zero point and pixel area map when the record is made
-    (rapid_docs decision-fluxes-in-njy); the ``forced`` table keeps them
-    instrumental. ``flags`` ORs the difference-
-    and science-image fit flags (photutils bits plus forced_phot.FLAG_*).
+    Made by the packet stage from a row of its forced-photometry step
+    (:mod:`rapidpipe.science.alerts.forced`), measured or reused. Fluxes are
+    in nJy, like diaSource.psfFlux, calibrated by the measured image's zero
+    point and pixel area map when the record is made (rapid_docs
+    decision-fluxes-in-njy); the ``forced`` table keeps them instrumental.
+    ``flags`` ORs the difference- and science-image fit flags (photutils bits
+    plus forced.FLAG_*).
     """
     forced_id: int
     aid: int
@@ -316,7 +303,7 @@ class ForcedPhot:
     science_fluxerr: float | None = None
     flags: int = 0
     # midpointMjd is the row's own mjdmid, its image's stored mid-time (decision-exposure-midpoint);
-    # a row measured before the column has none, and mjdobs + exptime / 2 stands in, the exposure
+    # for a row stored without one, mjdobs + exptime / 2 stands in, the exposure
     # time passed by the packet stage from the window image's l2files row
     exptime: float | None = None
     mjdmid: float | None = None
@@ -348,7 +335,7 @@ class RefMatch:
     """One reference-image catalog source near a detection.
 
     Built by match_refcat() from the field's mosaic SExtractor catalog
-    (see the reference-catalog cross-match section below); becomes one
+    (see the reference-catalog section of crossmatch.py); becomes one
     entry of the alert's refStarMatches or refGalaxyMatches array. The
     star/galaxy split is made at match time by CLASS_STAR, but each match
     keeps its own class_star so consumers can re-cut.
@@ -399,7 +386,7 @@ class LvsMatch:
     """One NED-LVS galaxy near a detection.
 
     Built by match_lvscat() from the local NED-LVS table (see the NED-LVS
-    cross-match section below); becomes one entry of the alert's
+    section of crossmatch.py); becomes one entry of the alert's
     lvsMatches array. NED-LVS is NED's vetted local-volume galaxy sample
     (D < 1000 Mpc) carrying the distances, angular diameters, photometry,
     SFR and stellar mass the object directory lacks. The NED-LVS `objname`
@@ -443,7 +430,7 @@ class GaiaMatch:
     """One Gaia DR3 source near a detection.
 
     Built by match_gaiacat() from the local Gaia copy (see the Gaia
-    cross-match section below); becomes one entry of the alert's
+    section of crossmatch.py); becomes one entry of the alert's
     gaiaMatches array. Gaia answers "is this a known star, and is it
     variable, moving or a known non-single system" -- it reaches G ~ 21,
     far shallower than Roman, so most detections match nothing, and that
@@ -467,7 +454,7 @@ class GaiaMatch:
     phot_rp_mean_mag: float | None = None   # RP
     bp_rp: float | None = None              # BP - RP colour [mag]
     phot_g_mean_flux_over_error: float | None = None  # G flux S/N; low = variable
-    # The flag ints and bools are None when the copy does not hold the value (00.10; 0 and False before)
+    # The flag ints and bools are None when the copy does not hold the value
     phot_variable_flag: bool | None = None  # Gaia's "VARIABLE" flag
     non_single_star: int | None = None      # 0 = none; bit flags for astrometric/spectroscopic/eclipsing binary
     in_qso_candidates: bool | None = None
