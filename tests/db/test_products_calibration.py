@@ -22,6 +22,7 @@ import numpy as np
 import pytest
 from astropy.io import fits
 
+from rapidpipe import launch
 from rapidpipe.foundation import create_job
 from rapidpipe.foundation.local import run_job
 from rapidpipe.products import storage
@@ -239,7 +240,8 @@ class OwnRoots(Planner):
 
 
 @pytest.mark.parametrize("image", ["this code's", "an older one"])
-def test_a_labels_jobs_are_given_both_roots_and_its_imports_here_write_under_the_kept_one_alone(world, image):
+def test_a_labels_jobs_are_given_both_roots_and_its_imports_here_write_under_the_kept_one_alone(world, monkeypatch, image):
+    monkeypatch.setattr(launch, "job_environment", lambda settings: {})       # the brokers' endpoint is a parameter
     world.planner = OwnRoots(world.planner.connect, world.planner.store, "test", batch=world.batch)
     world.fill()
     if image == "this code's":
