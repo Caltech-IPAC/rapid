@@ -18,8 +18,7 @@
 # By default the working copy must be clean at the requested ref (release
 # images come from a recorded commit, not an uncommitted edit) --
 # --allow-dirty lifts that for a scratch build against the working tree
-# as it stands, matching build.sh's own uncommitted-scratch-run allowance
-# elsewhere in this project.
+# as it stands.
 #
 # The consumer gate: once the image is built, this script runs it twice
 # with consumer-gate.py mounted in (that file's header says what it

@@ -1,13 +1,13 @@
-"""A job's seconds by named step, each second counted once, for ``job_metrics`` (throughput-metrics).
+"""A job's seconds by named step, each second counted once, for ``job_metrics``.
 
 A stage wraps a piece of its work in :func:`step`; :func:`metrics` gives
 ``step_<name>_s`` for every step the job entered, the wall seconds spent in
 it and in no step nested inside it, so the steps' sum never exceeds the
 job's own seconds and nothing is counted twice (entering ``s3_read`` inside
 ``read_inputs`` pauses ``read_inputs`` until it returns). :func:`add`
-counts a quantity beside them (``s3_read_bytes``). The stage's own older
-timers (``rb_s``, ``xsources_s``, the packet's ``packet_*_s``) stay as
-they were; these sit beside them.
+counts a quantity beside them (``s3_read_bytes``). A stage's own timers
+(``rb_s``, ``xsources_s``, the packet's ``packet_*_s``) are apart from
+these and may overlap them.
 
 What no step covers is the job's remainder: ``container_seconds`` less the
 steps' sum, which the throughput report states. ``run_job``

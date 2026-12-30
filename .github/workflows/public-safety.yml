@@ -5,8 +5,7 @@
 # workflow is the check that still runs when a contributor has not
 # installed the hook.
 #
-# actions/checkout is pinned by SHA, following the convention this repo's
-# other workflow already uses (see .github/workflows/contract-tests.yml).
+# actions/checkout is pinned by SHA, as in this repository's other workflows.
 name: public-safety
 
 on:

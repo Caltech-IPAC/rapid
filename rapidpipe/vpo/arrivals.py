@@ -1,9 +1,6 @@
 """The arrivals duty: one record of every delivered L2 version RAPID has seen, each marked process
 or hold by a named, dated rule.
 
-(The shape is keep-current-record task 1's, read from the catalogue's and the fetch duty's tables
-and from ``dev``'s pipeline database on 2026-12-20.)
-
 The duty
 --------
 ``arrivals``, group ``plan``, every 300 s: ``rapidpipe vpo run arrivals``, the command a person runs and
@@ -46,17 +43,17 @@ conditions all hold sets the mark, ``process`` or ``hold``, with the rule's name
 the last rule has no conditions, so every row is marked. The conditions read the record's own
 columns, ``later_version``, whether a copy is kept, and two values read from the catalogue's record
 at each pass and not kept here: ``calibration_software_version`` and ``crds_context``. A delivery
-the catalogue lists without them, or no longer lists, matches no value a rule accepts.
+the catalogue lists without them, or does not list, matches no value a rule accepts.
 
 **The first-version rule.** A file set's first version is the delivery with the earliest
 ``first_seen``, ties broken by ``delivered``. It does not depend on the order a pass meets rows or
 on whether that version was kept. A later delivery is held by the rule ``first-version`` until a
-person approves a reprocess (requirement 5).
+person approves a reprocess.
 
 **A mark follows its inputs.** A pass sets the mark of a row it adds, and sets again the mark of
 a row whose inputs changed: its kept copy appeared, or the rule that governs it now is another, or
 has another date. Such a row gets a new ``marked_at``; no other row is touched. A kept copy, once
-recorded, stays recorded, and a row the catalogue no longer lists stays as it is, so a fresh start
+recorded, stays recorded, and a row the catalogue stops listing stays as it is, so a fresh start
 of the stores changes nothing already recorded.
 
 The version label and the current marker

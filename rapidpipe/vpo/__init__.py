@@ -17,9 +17,8 @@ Every duty looks the same from outside:
   says so, with who paused it, when and why.
 
 A duty is named for what it keeps up to date, in whole lowercase words joined by hyphens: never
-an abbreviation, and never the name of a job it took over, which its row's text names instead.
-``schedule``, ``catalogue``, ``solar-system`` and ``calibration`` follow the rule; ``fetch``, the older name,
-names its action and not what it keeps, and is left as it is.
+an abbreviation, and never the name of a command it calls, which its row's text names instead.
+``fetch`` alone names its action and not what it keeps.
 
 Every duty reports a backlog where one has meaning: ``backlog``, the number of things known to be
 outstanding, and ``oldest_hours``, the age of the oldest of them, in its pass line and in ``vpo
@@ -44,14 +43,13 @@ neither due nor in need of attention.
 
 Seven duties are built. Five are in ``supply``: ``schedule``, the SOC's site; ``catalogue``, MAST's
 rows of what is delivered, apart from it so that a slow site never delays the check for new L2; ``fetch``, which works off what the
-catalogue records; and the two daily duties that took over the jobs ``ingest-ss`` and
-``sync-crds``, ``solar-system`` and ``calibration``. Two are in ``plan``: ``arrivals``, the record
+catalogue records; and the two daily duties, ``solar-system`` and ``calibration``, which do the work
+of the catalog store's commands ``ingest-ss`` and ``sync-crds``. Two are in ``plan``: ``arrivals``, the record
 of every delivered version with its mark, process or hold, which works off what ``catalogue`` and
 ``fetch`` record; and ``products``, which works off
 that record and takes each arrival marked process to finished products at the current version
 through the pipeline's planner. A daily duty is due at its hour, and
-a duty first seen is due at its next hour, not at once, so the first pass after a changeover is
-the scheduled one.
+a duty first seen is due at its next hour, not at once, so its first pass is the scheduled one.
 """
 
 from __future__ import annotations
@@ -86,15 +84,15 @@ class Duty:
 
 DAILY = 27 * 3600     # a daily duty's attention: a pass missed or failed is noticed three hours after its hour
 
-POLLED = 3 * 3600     # a duty that asks an outside source every few minutes: as when it asked hourly, a short outage tells nobody
+POLLED = 3 * 3600     # a duty that asks an outside source every few minutes: a short outage tells nobody
 
 DUTIES = {d.name: d for d in (
     Duty("schedule", "supply", "what the SOC's program-information site says is planned and done: every program's page, "
          "segment table and APT file, each distinct content kept once", 3600, schedule.work,
          "none: each pass copies what the site says at that moment, so nothing is known to be outstanding between "
          "passes; how current the copy is, is its freshness"),
-    # catalogue and fetch every 300 s (Ben, 2026-12-29): hourly, a new file waited 31 minutes at the median to be
-    # listed and 19 more to be kept. A pass of catalogue takes a minute or two, nearly all of it the search answering.
+    # catalogue and fetch every 300 s: with hourly passes a new file waits 31 minutes at the median to be listed and
+    # 19 more to be kept (measured 2026-12-29). A pass of catalogue takes a minute or two, nearly all of it the search answering.
     Duty("catalogue", "supply", "the L2 the SOC has delivered: MAST's row for each exposure and detector, every version "
          "seen; once a day it asks for every row, not the last days' alone", 300, catalogue.work,
          "none: each pass copies what the search says at that moment, so nothing is known to be "
@@ -104,17 +102,17 @@ DUTIES = {d.name: d for d in (
          "the versions the selections take that are neither kept nor missing at source, failing ones included; "
          "the oldest's age from when the catalogue first saw it", attention=POLLED),
     Duty("solar-system", "supply", "each day's solar-system catalogue: JPL's orbits propagated to the day's noon, written "
-         "once under the catalogs bucket's ss/ (the job ingest-ss, whose work it calls); JPL is asked at most once a day",
+         "once under the catalogs bucket's ss/ (the command ingest-ss, whose work it calls); JPL is asked at most once a day",
          86400, solar_system.work,
          "today's catalogue once its hour has come and it is not written: 1 or 0, aged from the hour; past days are "
          "never written, so nothing older is outstanding", solar_system.AT, DAILY),
     Duty("calibration", "supply", "the calibration reference files the pipeline reads (ePSF, pixel area, distortion) "
-         "that the operational CRDS context names, copied once under the catalogs bucket's crds/ (the job sync-crds, "
+         "that the operational CRDS context names, copied once under the catalogs bucket's crds/ (the command sync-crds, "
          "whose work it calls)", 86400, calibration.work,
          "the files the operational context names that the store lacks after the pass (for a dry pass, those it would "
          "copy); their age is not known, since CRDS records no time a file joined a context", calibration.AT, DAILY),
-    # arrivals every 300 s, as products: a kept copy waited 40 minutes on average for an hourly pass
-    # (keep-current-replay, 2026-12-22), and a pass takes 4 s. It may run while a fetch pass does: the
+    # arrivals every 300 s, as products: a kept copy waits 40 minutes on average for an hourly pass
+    # (measured 2026-12-22), and a pass takes 4 s. It may run while a fetch pass does: the
     # fetch record is written a row a version, so a pass reads the copies kept so far and the next the rest.
     Duty("arrivals", "plan", "the record of every delivered L2 version the catalogue lists, one row each in the "
          "pipeline database's arrivals table, with its kept copy and its mark, process or hold, set by a named, "
@@ -123,8 +121,8 @@ DUTIES = {d.name: d for d in (
          "(their kept copy appeared or their rule changed): what a dry pass would write, zero after a pass that "
          "worked; the oldest's age from its first sight"),
     # products every 300 s: an image takes about four passes (admission and intake, then difference,
-    # then packet, then finished), so the interval is most of its wait; by hand a pass took 0.6 to
-    # 56 s, 1.2 s with nothing to do (keep-current-admit task 1), so it never overlaps itself.
+    # then packet, then finished), so the interval is most of its wait; a pass takes 0.6 to
+    # 56 s, 1.2 s with nothing to do (measured 2026-12-21), so it never overlaps itself.
     Duty("products", "plan", "every arrival marked process taken to finished products at the current version of the "
          "processing: admitted from the arrivals record, at most a bound a pass, submitted by the pipeline's own "
          "planner under a ceiling on outstanding jobs, then the arrivals a person approved for the candidate version, a job failed for a passing cause submitted once more, each "

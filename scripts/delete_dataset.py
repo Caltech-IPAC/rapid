@@ -1,8 +1,7 @@
 """List a dataset's rows and, when told to, delete them in one transaction.
 
 Deletion is by dataset, never by run, and is an administrator's deliberate
-act (rapid_docs tool.md, What the tool does not have, and foundation.md;
-Ben, 2026-12-09): a
+act (rapid_docs tool.md, What the tool does not have, and foundation.md): a
 dataset is a closed world, its runs sharing its objects, references and
 intake and later runs pointing at earlier runs' rows, and the schema has no
 cascades. Outside the pipeline, like ``validate_run.py``.

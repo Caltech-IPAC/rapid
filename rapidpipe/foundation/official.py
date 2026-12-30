@@ -1,4 +1,4 @@
-"""Official bindings: one change operation, and undo (Part 1 statement 5).
+"""Official bindings: one change operation, and undo.
 
 A change group is a list of items, each a dict with either or both of:
 

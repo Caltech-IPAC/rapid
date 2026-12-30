@@ -1,31 +1,15 @@
 """Canonical generator for the Roman sky tessellation at NSIDE=512.
 
-ONE COPY. Until 2026-10-13 this file was a byte-for-byte duplicate of
-rapid_systems ``tools/tessellation/roman_tessellation.py``, edited there
-and copied here; rapid_systems deleted its copy with the SMDC-era
-tables' consumers (532d2f80), so this file is the one source and is
-edited here. Its contract is asserted by
+This module is the *authority* for the tessellation: it produces all
+6,291,458 rows deterministically from closed-form rules, the two pole
+tiles included. Its contract is asserted by
 ``tests/unit/test_tessellation.py``.
 
-This module is the *authority* for the tessellation: it produces all
-6,291,458 rows deterministically from closed-form rules, with the 2024
-hand-applied repairs encoded programmatically rather than carried as
-opaque bytes. Its output is identified by content digest
-(`digest.py`), and the versioned PostgreSQL installation is loaded from
-it (`cloudformation/db-migrations/015-tessellation.sql` + `load.sh`).
-
-Provenance and the derivation
------------------------------
-The operative artifact until 2026-08-06 was
-`roman_tessellation_nside512.db` (SQLite, sha256 `fc554b06…`), itself
-converted by Thoth in August 2024 from `romantessellation_nside512.fits`
-— the conversion story, the decmin/decmax column swap, and the two
-pole-tile patches are recorded in git history for that conversion.
-
-The generation rule was recovered by inspection and proved by exhaustive
-row-identical comparison against that carried copy (`certify.py
---compare-sqlite`): **all 6,291,458 rows match bit-for-bit, on every
-column, with no tolerance**.
+The reference it reproduces is `roman_tessellation_nside512.db` (SQLite,
+sha256 `fc554b06…`), converted in 2024 from the FITS table
+`romantessellation_nside512.fits`. An exhaustive comparison of this
+generator's rows with that file (2026-08-06) found **all 6,291,458 rows
+matching bit-for-bit, on every column, with no tolerance**.
 
 The scheme is HEALPix ring *latitudes* with doubled RA resolution — it
 is NOT HEALPix proper, and the row count reflects that:
@@ -39,46 +23,31 @@ in polar-cap ring `i` where HEALPix uses `4*i`, hence twice the tiles.
 
 Float32 is load-bearing, not incidental
 ---------------------------------------
-Every stage of the original FITS pipeline was float32, and the stored
-SQLite doubles are the *shortest decimal representation* of those
-float32 values, re-parsed as doubles. Reproducing the artifact bit-for-
-bit therefore requires reproducing that rounding exactly, and requires
-knowing which quantity was rounded at which step:
+The FITS table was computed in float32, and the SQLite doubles are the
+*shortest decimal representation* of those float32 values, re-parsed as
+doubles. Reproducing the reference bit-for-bit therefore requires
+reproducing that rounding exactly, and requires knowing which quantity
+was rounded at which step:
 
   * `cdec`      — float32 of the exact ring-centre declination.
   * `decmin`/`decmax` — float32 of the exact ring-*boundary* declination
     at half-integer ring index. NOT the midpoint of the already-rounded
     neighbouring centres: those two differ by one ULP on 1,595 of the
-    2,047 rings, and only the boundary form reproduces the artifact.
+    2,047 rings, and only the boundary form reproduces the reference.
   * `cra`/`ramin`/`ramax` — computed in float32 *arithmetic* as
     `360*k/n` and `180*(2k±1)/n`. Computing `cra ± 180/n` in double and
     rounding once does not reproduce it.
-  * the two pole-tile `cdec` values — plain doubles. They were typed by
-    hand as SQL literals in 2024 (`update skytiles set … cdec =
-    89.9771575 …`), so no float32 rounding was ever applied to them.
+  * the two pole-tile `cdec` values — plain doubles, with no float32
+    rounding (89.9771575).
 
 `s32()` below is that "float32 then shortest-decimal" projection.
 
-The south-pole degenerate box — already repaired upstream
---------------------------------------------------------
-The 2024 conversion note records the south-pole tile arriving with
-`ramin = ramax = 0.0`, a degenerate bounding box invisible to every RA
-overlap predicate, and `roman_tessellation_db.py` carries a special case
-that appends rtid 6291458 by hand for exactly that reason.
-
-**That defect is not present in the carried copy.** Both `skytiles` and
-`vskytiles` hold `ramin = 0.0, ramax = 360.0` there — the repair was
-applied at some point after the note was written and was never recorded.
-This generator emits the same correct full-RA encoding, so the canonical
-output is row-identical to the carried copy on every column of all
-6,291,458 rows, with NO differences at all.
-
-The consequence for the pipeline is that the access module's south-pole
-special case is dead code against this artifact, and the versioned
-PostgreSQL install inherits a correct box with no fix-up needed. The
-`fix_south_pole=False` switch below reproduces the *documented* degenerate
-encoding, so certification can demonstrate which of the two the carried
-copy actually holds rather than asserting it from the note.
+The south-pole tile's box is the full RA circle (`ramin = 0.0, ramax =
+360.0`), as the north's is and as the reference holds it, so it overlaps
+every RA range and a caller needs no special case for it.
+`gen_rows(fix_south_pole=False)` gives it the degenerate box
+`ramin = ramax = 0.0` instead, which no RA overlap test sees, for
+comparison with a copy that carries that defect.
 """
 
 import math
@@ -92,7 +61,7 @@ NROWS = 24 * NSIDE * NSIDE + 2      # 6,291,458 sky tiles
 
 F32 = np.float32
 
-# Column order matches the carried SQLite `skytiles` table exactly, so a
+# Column order matches the reference's SQLite `skytiles` table exactly, so a
 # row tuple from `gen_rows()` compares directly against a row read from it.
 COLUMNS = ("cra", "cdec", "ramin", "ramax", "decmax", "decmin", "rtid", "dbid")
 
@@ -119,9 +88,9 @@ def dec_at(x):
 def s32(v):
     """Project a double through float32 and its shortest decimal form.
 
-    This is the FITS-float32 -> Thoth text -> SQLite double path that the
-    2024 conversion went through; reproducing it is what makes the output
-    bit-identical to the carried copy rather than merely close.
+    This is the path the reference's values took, FITS float32 to decimal
+    text to SQLite double; reproducing it is what makes the output
+    bit-identical to the reference rather than merely close.
     """
     return float(str(F32(v)))
 
@@ -135,9 +104,8 @@ def nrabins(i):
     return 8 * (4 * NSIDE - i)
 
 
-# Cap boundary and pole-tile centre, both closed-form. The 2024 note
-# records `decmin=89.954315, cdec=89.9771575` as hand-applied repairs;
-# they are reproduced here from the rule instead of being transcribed.
+# Cap boundary and pole-tile centre, both closed-form: the pole tile spans
+# the first ring's boundary to the pole.
 CAP_BOUNDARY = s32(dec_at(0.5))             # 89.954315
 POLE_CDEC = (90.0 + CAP_BOUNDARY) / 2.0     # 89.9771575 (a plain double)
 
@@ -145,9 +113,9 @@ POLE_CDEC = (90.0 + CAP_BOUNDARY) / 2.0     # 89.9771575 (a plain double)
 def gen_rows(fix_south_pole=True):
     """Yield every tile as a `COLUMNS`-ordered tuple, rtid ascending.
 
-    `fix_south_pole=False` reproduces the carried copy's degenerate
-    `ramin = ramax = 0.0` south-pole box; the default emits the corrected
-    full-RA box. See the module docstring.
+    The south-pole tile's box is the full RA circle by default;
+    `fix_south_pole=False` gives it the degenerate `ramin = ramax = 0.0`.
+    See the module docstring.
     """
     yield (0.0, POLE_CDEC, 0.0, 360.0, 90.0, CAP_BOUNDARY, 1, NDECBINS)
 
@@ -182,9 +150,9 @@ def gen_decbins():
 
 # --- the closed-form inverse: rtid(ra, dec) with no I/O ---------------------
 #
-# Certification (`certify.py --regularity`) proves this equivalent to a
-# lookup against the generated table over all 6,291,458 tiles, which is
-# what lets the pipeline hot path drop the per-source query entirely.
+# Equivalent to a lookup against the generated table over all 6,291,458
+# tiles (checked exhaustively, 2026-08-06), so the pipeline resolves a
+# source's tile with no query.
 
 # Ring boundaries, descending: _BOUND[i-1] is ring i's decmax, _BOUND[i]
 # its decmin. Built once at import (2,048 entries, ~16 KB).
@@ -276,25 +244,12 @@ def center_of(rtid):
 def corners_of(rtid, widened=False):
     """`(ramin, ramax, decmin, decmax)` of `rtid` — closed form, no I/O.
 
-    Returns the CANONICAL bounds: the same values the ``skytiles`` table
-    and the builder's rows carry.
-
-    A note on what the SQLite class returned, because it is not the same
-    thing and the difference is real if small. That class read corners
-    from the R-tree ``vskytiles``, with a comment claiming the R-tree had
-    "more precision". It does not — it has *different* values. SQLite's
-    R-tree stores float32 and rounds every box OUTWARD by design, so no
-    contained point can be missed: ``min`` bounds round down, ``max``
-    bounds round up. Measured across the carried copy, ``vskytiles``
-    differs from ``skytiles`` by up to **2 float32 ULPs**, always
-    outward.
-
-    That widening is a property of SQLite's index, not of the
-    tessellation, and it is not reproducible from the generation rule —
-    it depends on the double the R-tree was handed at insert time. So it
-    is not reproduced here. The canonical bounds are the tessellation's;
-    the R-tree's were a slightly-too-large box that happened to be what
-    one caller read.
+    Returns the CANONICAL bounds: the values the reference's ``skytiles``
+    table and :func:`gen_rows` carry. The reference's R-tree table,
+    ``vskytiles``, does not hold these: SQLite's R-tree stores float32 and
+    rounds every box OUTWARD so that no contained point can be missed, so
+    its bounds are up to **2 float32 ULPs** wider. That widening belongs to
+    the index, not to the tessellation, and is not reproduced here.
 
     ``widened=True`` returns the float32 values widened to doubles
     (44.6173477172852 rather than 44.617348) — the same numbers, printed
@@ -322,9 +277,8 @@ def corners_of(rtid, widened=False):
 def neighbors_of(rtid):
     """rtids of every tile sharing an edge or corner with `rtid`.
 
-    Closed form, no I/O. Same contract as the SQLite class's
-    `get_all_neighboring_rtids`: left/right within the ring, then every
-    tile in the rings above and below whose RA span overlaps this one.
+    Closed form, no I/O: left/right within the ring, then every tile in
+    the rings above and below whose RA span overlaps this one.
     A pole tile's neighbours are the whole adjacent ring.
     """
     if rtid == 1:

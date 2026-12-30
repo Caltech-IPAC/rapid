@@ -8,8 +8,8 @@ archive's own ``content-md5``. Conversion to FITS and masking happen in each pro
 intake job, so a better conversion is an ordinary reprocess. The SOC replaces files in place: what
 is not kept cannot be fetched again. The duty decides nothing about processing.
 
-Until 2026-12-24 the duty kept RAPID's own unmasked FITS conversion, gzipped (``.fits.gz``), and
-not the ASDF. Those copies stay as they are: a version kept as FITS is kept, and is not fetched
+Some versions are kept instead as RAPID's own unmasked FITS conversion, gzipped (``.fits.gz``),
+which the duty does not write. A version kept so is kept, and is not fetched
 again as ASDF. A later delivery of its file set is another version, kept as ASDF beside it.
 
 The source and what ties a download to a version
@@ -29,9 +29,9 @@ A download is the version's when all three hold:
 3. ``0 <= catalogue filedate - file's own file_date <= TIE_SECONDS`` (10 s).
 
 The catalogue's ``filedate`` is the date of whichever file of the set the search row stands for
-(``fileType``). On a row for the L4 segmentation map it ran 0.94 to 2.63 s after the L2's own
-date, on 360 of 360 science-set rows. On a row for the L2 itself it was equal, on 28 of 28. The
-object's stamp was 0.46 to 1.06 s after the file's own date on all 388.
+(``fileType``). On a row for the L4 segmentation map it runs 0.94 to 2.63 s after the L2's own
+date (360 of 360 rows measured, all of one program). On a row for the L2 itself it is equal (28 of
+28). The object's stamp is 0.46 to 1.06 s after the file's own date (all 388).
 
 When the check fails:
 
@@ -56,12 +56,12 @@ catalogue rows of one delivery share one object, and a redelivery gets a new key
 put-once (``If-None-Match: *``). Each object's S3 metadata carries its record's identity:
 ``sha256`` and ``bytes`` (of the stored bytes), and the source's ``content-md5``, stamp and
 ``file_date``. The kept copies' root is the duty store's parent, so
-a store under a scratch prefix keeps its copies under that prefix too (the rehearsal's way).
+a store under a scratch prefix keeps its copies under that prefix too.
 
 The record
 ----------
 The table ``fetches`` in the pipeline database (the one :func:`rapidpipe.db.connection.connect`
-reaches; until 2026-12-24 ``tables/fetch.parquet`` in the duty store, which nothing reads now).
+reaches).
 It is one row for each catalogue version a selection has taken that a pass has tried, and a row
 is written, and committed, as its version ends. Nothing else is built on it: RAPID's kept copy is
 temporary, and the table goes with the duty. Its columns, under the names the duty uses (the
@@ -92,7 +92,7 @@ one table for each named selection under ``[selections]``:
 
 Every selection takes only rows with L2 (``l2``). A version is taken when any selection that is
 on matches it, and it is taken once. A selection with no conditions takes every L2 version, so
-taking everything is a change of that file, not of code. Two of ``dev``'s::
+taking everything is a change of that file, not of code. Two examples::
 
     [selections.science]       # the ice characterization pointing at NGC 6811, F158, since the pause
     on = true
@@ -134,7 +134,7 @@ A pass, in order
    reported, not retried within it.
 5. Stop taking new versions after ``MAX_VERSIONS`` (4,000) or once ``STOP_AFTER`` (2,700 s, three
    quarters of an hour) has passed, and let those in hand finish. A pass that outlasts the duty's
-   interval, as one with many files does (749 s was the longest of 2026-12-25 to 29), is followed by
+   interval, as one with many files does (749 s the longest, 2026-12-25 to 29), is followed by
    the next at once: what arrived meanwhile waits for the overrun and nothing is lost. "Where it
    runs" has the timing these are set from.
 6. Return the line's ``did``: ``kept``, ``missing``, ``failing`` (the versions
@@ -147,21 +147,21 @@ The backlog figure
 ``backlog`` is the number of versions the selections take that are neither kept nor ``missing``
 at source. ``failed`` versions count. ``oldest_hours`` is the age, at the pass, of the oldest of
 them, counted from its ``first_seen`` in the catalogue. Rows of the catalogue's first poll
-carry no ``first_seen``, and for them the first poll's time is used (``poll/`` keys' oldest,
-``2026-12-20T04:03:37Z`` in ``dev``). An empty backlog has no age. ``vpo status`` shows both
+carry no ``first_seen``, and for them the first poll's time is used (the oldest of the ``poll/``
+keys). An empty backlog has no age. ``vpo status`` shows both
 figures from the last pass's line.
 
 Where it runs, and why
 ----------------------
 In the duty's own pass on the admin host, inside the pipeline image as every duty runs. The rule:
 the pass must keep at least 800 versions an hour, which is twice the live set's estimated 400 an
-hour (45,000 detector images in 112 hours). On ``dev``'s admin host (m8a.4xlarge, 16 vCPU, 61 GiB),
-50 versions, 42 from the private bucket and 8 from the open one, 12 at once, took 32.3 s on
-2026-12-24, which is 5,579 an hour; converting, 360 versions at 4 at once were kept at 1,201 an
-hour. A version's download took 4.2 s from the private bucket and 2.6 s from the open one, and its
+hour (45,000 detector images in 112 hours). On an m8a.4xlarge (16 vCPU, 61 GiB),
+50 versions, 42 from the private bucket and 8 from the open one, 12 at once, took 32.3 s
+(measured 2026-12-24), which is 5,579 an hour. A version's download took 4.2 s from the private
+bucket and 2.6 s from the open one, and its
 upload 2.0 s. The pass's peak was 4.5 GiB of memory over the idle host, 411 MiB in the largest
-process, and 2.4 GiB of local disk. So 12 workers stay: they give seven times the rule's rate and
-ask no more of the archive than before. 4,000 versions take about 2,580 s at that rate, inside
+process, and 2.4 GiB of local disk. So 12 workers give seven times the rule's rate.
+4,000 versions take about 2,580 s at that rate, inside
 ``STOP_AFTER``, which stops a slower pass.
 """
 
@@ -193,7 +193,7 @@ STOP_AFTER = 2700.0
 RETRY_AFTER = 3600
 #: The archive's answers that stop a pass: a refusal or a throttle, reported and not retried within it.
 REFUSED = (403, 429, 503)
-#: The kinds of kept copy: the SOC's ASDF, and RAPID's FITS conversion of it, kept before 2026-12-24's change.
+#: The kinds of kept copy: the SOC's ASDF, which the duty writes, and RAPID's FITS conversion of it, which some versions are kept as.
 KINDS = (".asdf", ".fits.gz")
 VERSION = ["fileSetName", "filedate", "productLevel"]
 RECORD = VERSION + [

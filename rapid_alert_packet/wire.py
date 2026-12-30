@@ -13,7 +13,7 @@ there is no registry service to ask, and a reader can follow the stream
 across a schema change without being told of it.
 
 The value is not compressed. Kafka compresses the producer's batches
-(zstd; gzip before 2026-12-11), and every Kafka client undoes that before
+(zstd), and every Kafka client undoes that before
 handing over the value.
 
 Each message also has two Kafka headers, ``rapid-set`` and ``rapid-sid``,

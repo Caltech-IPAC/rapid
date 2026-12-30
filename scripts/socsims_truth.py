@@ -1,12 +1,11 @@
-"""Write the truth table of `dev`'s socsims fake-source dataset from its injection catalogs.
+"""Write the truth table of the socsims fake-source dataset from its injection catalogs.
 
-One-time, outside the pipeline: `dev`'s injection (``sims/src/socsims/
-inject_fake_sources_into_l2_asdf_files.py``, 2026-08-11 to 08-18) drew one
+Run once a dataset, outside the pipeline. The dataset's injection drew one
 JSON catalog per Roman tessellation field, ``injection_catalog_rtid<N>.json``
 (100 sources each, 50 ``sinusoidal`` and 50 ``gaussian``, their light-curve
 parameters), evaluated the catalogs of the image's centre field and its
 neighbours at the exposure's start MJD and rendered the sources that fell
-within 50 px of the image (``modules/fake_src/rapid_l2_injections.py``,
+within 50 px of the image (``scripts/rapid_l2_injections.py``,
 ``_evaluate_catalogs_at_mjd``); it kept no record per exposure. This script
 repeats the evaluation, never the rendering, for every lite file of the
 dataset and writes the truth table ``inject_dataset.py`` writes (``src_id,
@@ -15,15 +14,14 @@ ra, dec, x, y, mag_ab, dnps, zp, exposure, sca, fid, mjd, dataset``,
 filter) so ``completeness.py`` reads it unchanged:
 
 - the file's first 32 KB (one ranged read; both headers, nothing of the
-  image) give ``MJD-OBS`` (the start, as `dev` evaluated), ``ZPTMAG``, the
-  shape and the TAN-SIP WCS `dev` fitted to the re-derived gWCS the sources
+  image) give ``MJD-OBS`` (the start, as the injection evaluated), ``ZPTMAG``,
+  the shape and the TAN-SIP WCS fitted to the re-derived gWCS the sources
   were placed through; ``x``, ``y`` are zero-based pixels through it;
-- the centre field is the closed-form tessellation's (`dev` used the SQLite
-  class; tile identity is certified identical, neighbours verified
-  tile-for-tile), the catalogs are read once from ``--catalogs``, and a field
-  whose catalog is absent fails the file: `dev` generated every catalog it
-  needed and uploaded it to the prefix the copy came from;
-- the models are `dev`'s: a sinusoid in magnitude, ``m + A sin(2 pi (t / P +
+- the centre field and its neighbours are the closed-form tessellation's,
+  the catalogs are read once from ``--catalogs``, and a field
+  whose catalog is absent fails the file: the injection made every catalog it
+  needed;
+- the models are the injection's: a sinusoid in magnitude, ``m + A sin(2 pi (t / P +
   phase))``; a gaussian burst in flux over a static magnitude, ``f (1 + (10 ^
   (0.4 A) - 1) exp(-(t - t0)^2 / 2 sigma^2))``; ``mag_ab`` is the evaluated
   AB magnitude and ``dnps`` its DN/s through the file's zero point, the
@@ -57,7 +55,7 @@ from rapidpipe.foundation.loop import LITE_SUFFIX, SOCSIMS_LITE, STEM, Selection
 from rapidpipe.products import storage
 from rapidpipe.stages.intake import FIDS
 
-#: `dev`'s on-image test keeps a source within this many pixels outside the image.
+#: The injection's on-image test keeps a source within this many pixels outside the image.
 DEV_EDGE = 50.0
 #: Bytes of the gzipped file that hold both headers (16 KB does on every file read; twice that).
 HEAD_BYTES = 32768
@@ -90,7 +88,7 @@ def headers_from_gz(raw: bytes) -> list:
 
 
 def evaluate(sources: list[dict], mjd: float) -> np.ndarray:
-    """`dev`'s light curves at ``mjd``, in maggies (``_evaluate_catalogs_at_mjd``)."""
+    """The injection's light curves at ``mjd``, in maggies (``_evaluate_catalogs_at_mjd``)."""
     flux = np.empty(len(sources))
     for i, s in enumerate(sources):
         p = s["parameters"]
@@ -121,15 +119,15 @@ def image(header, stem: str) -> dict:
 
 
 def fields(ra: float, dec: float) -> list[int]:
-    """The tessellation field holding (``ra``, ``dec``) and its neighbours, as `dev` chose the
-    catalogs to inject from."""
+    """The tessellation field holding (``ra``, ``dec``) and its neighbours, whose catalogs the
+    injection drew from."""
     tess = RomanTessellationClosedForm()
     centre = int(tess.get_rtid(ra, dec))
     return [centre] + [int(r) for r in tess.get_all_neighboring_rtids(centre)]
 
 
 def truth_rows(catalogs: dict[int, dict], image: dict, dataset: str) -> list[dict]:
-    """One row per source of the image's fields' catalogs that `dev`'s function placed on
+    """One row per source of the image's fields' catalogs that the injection placed on
     ``image``, at its evaluated magnitude."""
     sources = [(int(k), s) for f in fields(*image["centre"]) for k, s in catalogs[f].items()]
     if not sources:

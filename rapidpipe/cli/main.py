@@ -1,7 +1,6 @@
 """The ``rapidpipe`` command-line tool.
 
-The foundation verbs (foundation plan v5, milestone 0, and those added since) wrap
-``rapidpipe.foundation``:
+The foundation verbs wrap ``rapidpipe.foundation``:
 
 - ``run create [--who] --why [--revision] [--settings FILE] [--overlay FILE]
   [--set TABLE.key=value ...] --survey --dataset`` records a run and prints
@@ -458,8 +457,7 @@ def _build_parser() -> argparse.ArgumentParser:
                                   "RAPIDPIPE_BATCH_JOB_QUEUE); the run's [batch.spot] names the Spot one.")
     loop_parser.add_argument("--max-intake", type=int, default=125,
                              help="At most this many intake jobs per pass (default 125, half of a pass's "
-                                  "[batch] max_submissions_per_pass as shipped; 25 until 2026-12-11, while "
-                                  "a job still read the parameter store as it started).")
+                                  "[batch] max_submissions_per_pass as shipped).")
     loop_parser.add_argument("--interval", type=float, default=30.0,
                              help="Seconds between passes (default 30: a stage's jobs are planned on the "
                                   "pass after their input publishes, so the interval is the wait at each "

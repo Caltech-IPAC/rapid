@@ -1,7 +1,6 @@
 """Write an injected dataset: constant sources in every epoch after a bound (and, from a catalog, before it).
 
-One-time, outside the pipeline (plan Part 6 rows 13 and 14, Ben 2026-10-22:
-injection outside the pipeline as a dataset): the pipeline never sees this
+Run once a dataset, outside the pipeline: the pipeline never sees this
 script, only a source root whose files carry sources a truth table names.
 For a selection of an L2 source root (``--filter``, ``--scas``,
 ``--pointings``, ``--programs``, the loop's grammar; the SOC's public ``l2/`` or a flat
@@ -9,8 +8,8 @@ private prefix such as flight program 1049's, read with the caller's
 credentials either way), every file whose exposure starts after
 ``--bound-mjd`` (``meta.exposure.start_time``, read from the file's own
 ASDF header by ranged requests, not the whole file) gets constant
-sources by dev's ``inject_variable_stars_into_l2`` as it stands
-(``scripts/rapid_l2_injections.py``, its CLI's ``fix_wcs=False``); every
+sources by ``inject_variable_stars_into_l2``
+(``scripts/rapid_l2_injections.py``, with ``fix_wcs=False``); every
 file before the bound is copied byte for byte. Each goes to
 ``<dest>l2/<stem>_cal.asdf``, the name and the file's ``meta`` unchanged, so
 the intake reads it as it reads the source root; nothing else goes under
@@ -22,8 +21,8 @@ injected file's own stored WCS to RA/Dec, and AB magnitudes uniform in
 ``--mag-range``, drawn from a generator seeded by (``--seed``, visit,
 exposure, SCA), so a rerun draws the same catalog and the same source sits
 at the same sky position in every later epoch of its pointing (each file
-places it through its own stored WCS, as dev's function does). The catalog
-is dev's JSON shape, ``sinusoidal`` with ``amplitude`` 0 (dev has no
+places it through its own stored WCS). The catalog
+is that function's JSON shape, ``sinusoidal`` with ``amplitude`` 0 (it has no
 constant type; a zero-amplitude sinusoid is one).
 
 ``--catalog`` replaces the drawn catalog with a local Parquet of sources
@@ -38,9 +37,9 @@ with both (a fade when ``mag_sci`` is the fainter), a transient a row with
 ``mag_ref`` alone. A file none of the catalog's sources falls on is copied
 byte for byte. A position is placed only where the stored WCS's forward
 transform at its pixel returns it to within ``ROUND_TRIP_ARCSEC``: the
-inverse folds positions 0.6 to 1 degree off the image back onto it, and
-datasets injected before this check (``flight-1062-inj2``) carry such
-rows. The catalog is refused when a required column is missing, a
+inverse folds positions 0.6 to 1 degree off the image back onto it (the
+dataset ``flight-1062-inj2``, injected without this check, carries such
+rows). The catalog is refused when a required column is missing, a
 ``src_id`` repeats or a row has neither magnitude; ``--per-image`` and
 ``--mag-range`` are not used.
 
@@ -53,11 +52,10 @@ source was rendered; ``dnps`` the injected DN/s from the file's own
 photometric zero point ``zp``), is written to ``--truth`` and uploaded once
 to ``<dest>catalog/<its file name>``, never rewritten; ``completeness.py``
 reads every file there. Each file's injection noise is seeded from
-``--seed``, the SHA-256 digest of the exposure's name and the SCA, so a new
-injection differs from one made under the packed id of the time before the
-serial (the footprint already written, ``r00342-inj1``, is not rewritten
-and its truth still carries packed ids, which ``completeness.py`` reads
-through its legacy mapping).
+``--seed``, the SHA-256 digest of the exposure's name and the SCA. (The
+footprint ``r00342-inj1`` is seeded otherwise, so this script does not
+reproduce it, and its truth names an epoch by a packed ``expid``, which
+``completeness.py`` also reads.)
 
 Writes are one ``put-object`` per object with ``If-None-Match: *`` (the
 inputs bucket's policy refuses anything else): an object already there is
@@ -74,8 +72,7 @@ The sources are drawn with the file's own CRDS ePSF unless ``--epsf-library``
 names an empirical ePSF library: a filename template, a local path or an
 ``s3://`` URI, whose ``FILTER`` becomes the file's filter in lower case
 (``f146``) and ``SCAID`` its zero-padded SCA, one oversampled stamp per filter
-and SCA, constant across the SCA (dev's ``modules/fake_src/library_epsf.py``,
-``scripts/library_epsf.py`` here). A missing library file is an error, never a
+and SCA, constant across the SCA (``scripts/library_epsf.py``). A missing library file is an error, never a
 fall back to CRDS. The truth table's ``psf`` column records which: ``crds`` or
 the template.
 
@@ -116,7 +113,7 @@ from rapidpipe.products import storage  # noqa: E402
 
 #: Pixels kept clear of the edge when drawing positions (the packet stamp is 129 px).
 MARGIN = 100
-#: Dev's on-image test keeps a source within this many pixels outside the image.
+#: The injection's on-image test keeps a source within this many pixels outside the image.
 DEV_EDGE = 50.0
 #: A position is placed only where the stored WCS's forward transform at its pixel returns it to within this
 #: many arcseconds (about a pixel): the inverse folds positions 0.6 to 1 degree off the image back onto it.
@@ -159,7 +156,7 @@ def draw_catalog(seed: int, key: tuple[int, int, int], n: int, mag_range: tuple[
 
 
 def catalog_json(sources: list[dict]) -> dict:
-    """Dev's injection catalog JSON for constant sources (a sinusoid of amplitude 0)."""
+    """The injection's catalog JSON for constant sources (a sinusoid of amplitude 0)."""
     return {str(s["src_id"]): {"type": "sinusoidal", "ra": s["ra"], "dec": s["dec"],
                                "parameters": {"period": 10.0, "amplitude": 0.0, "magnitude": s["mag"],
                                               "phase": 0.0}}
@@ -186,7 +183,7 @@ def place(image: dict, ra, dec) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 
 def truth_rows(sources: list[dict], image: dict, dataset: str, psf: str = "crds",
                extras: tuple[str, ...] = ()) -> list[dict]:
-    """One row per source dev's function places on ``image`` (its ``to_pixel``, ``shape``, ``mjd``,
+    """One row per source the injection places on ``image`` (its ``to_pixel``, ``shape``, ``mjd``,
     ``zp``, ``exposure``, ``sca``, ``fid``); ``psf`` the ePSF it was drawn with, ``crds`` or the library's
     template; ``extras`` the source's own columns carried through (a ``--catalog``'s ``source_type`` and the
     like)."""
@@ -204,8 +201,8 @@ def truth_rows(sources: list[dict], image: dict, dataset: str, psf: str = "crds"
 
 
 def catalog_sources(catalog: list[dict], epoch: str, image: dict) -> list[dict]:
-    """The rows of a ``--catalog`` with a magnitude in ``epoch`` (``mag_ref`` or ``mag_sci``) that dev's
-    function places on ``image``, as ``draw_catalog``'s sources (``mag`` the epoch's) with the rest of
+    """The rows of a ``--catalog`` with a magnitude in ``epoch`` (``mag_ref`` or ``mag_sci``) that the
+    injection places on ``image``, as ``draw_catalog``'s sources (``mag`` the epoch's) with the rest of
     each row's columns."""
     rows = [c for c in catalog if c[epoch] is not None and np.isfinite(c[epoch])]
     if not rows:
@@ -258,11 +255,11 @@ def keyed(image: dict, stem: str) -> dict:
 
 def inject_file(path: Path, list_file: Path, out: Path, seed: int, context: str,
                 epsf_library: str | None = None) -> None:
-    """Dev's injection, its CRDS context pinned to the file's own; the CRDS ePSF unless ``epsf_library``
+    """The injection of one file, its CRDS context pinned to the file's own; the CRDS ePSF unless ``epsf_library``
     names a library template."""
     os.environ["CRDS_CONTEXT"] = context
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import rapid_l2_injections  # noqa: E402 - the copy of dev's module beside this script
+    import rapid_l2_injections  # noqa: E402 - the module beside this script
 
     rapid_l2_injections.inject_variable_stars_into_l2(str(path), str(list_file), str(out), fix_wcs=False,
                                                       seed=seed, epsf_library=epsf_library)

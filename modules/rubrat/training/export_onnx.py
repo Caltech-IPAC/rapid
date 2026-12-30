@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Export a trained RuBR-AT checkpoint to ONNX, the model the pipeline runs.
 
-ONNX is the model contract (Ben, 2026-11-07): the pipeline scores with
+ONNX is the model contract: the pipeline scores with
 ``onnxruntime`` and carries no TensorFlow or Keras, so this export runs in
 the training environment (TensorFlow, Keras and ``tf2onnx``), as the last
 act of a training run (``train_rb.py``) or by hand on a checkpoint. A

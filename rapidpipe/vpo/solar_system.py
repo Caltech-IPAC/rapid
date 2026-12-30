@@ -1,13 +1,12 @@
-"""The solar-system duty: each day's solar-system catalogue, as the job ``ingest-ss`` writes it.
+"""The solar-system duty: each day's solar-system catalogue, as the command ``ingest-ss`` writes it.
 
 The work is ``ingest-ss``'s, called: :func:`rapidpipe.science.alerts.kona.ingest_day` writes
 ``<catalogs bucket>/ss/<day>/`` from one request to JPL's small-body API and leaves a day already
-written alone. The day is today's (UTC), as the job's.
+written alone. The day is today's (UTC).
 
 Whether a pass may ask JPL
 --------------------------
-JPL is asked no more often than the job asked it, one request a day, whoever starts the pass. A
-pass decides from what is recorded:
+JPL is asked at most once a day, whoever starts the pass. A pass decides from what is recorded:
 
 - the day already written (its ``ss.json``): nothing to do, no request;
 - a request already made today by this duty, whether it worked or not: no request until the next
@@ -16,9 +15,9 @@ pass decides from what is recorded:
   all it adds;
 - otherwise one request.
 
-The contact address the request's User-Agent gives JPL is the job's: the environment's
+The contact address the request's User-Agent gives JPL is the environment's
 ``host/ingest-contact`` parameter (``/<environment>/host/ingest-contact``); with no address there,
-no request is made and the pass fails, as the job did.
+no request is made and the pass fails.
 
 The backlog
 -----------
@@ -38,7 +37,7 @@ from rapidpipe.vpo import failing
 from rapidpipe.vpo.store import Store
 
 NAME = "solar-system"
-AT = "13:20"          # the hour the job ingest-ss ran at
+AT = "13:20"          # the duty's hour, UTC
 
 
 def _now() -> datetime.datetime:
@@ -50,13 +49,13 @@ def _stamp(t: datetime.datetime) -> str:
 
 
 def destination() -> str:
-    """The ``ss`` root the job wrote to: ``s3://<the environment's catalogs bucket>/ss``."""
+    """The ``ss`` root: ``s3://<the environment's catalogs bucket>/ss``."""
     from rapidpipe.science import references
     return f"s3://{references.bucket(references.DEFAULTS['bucket_parameter'], references.BUCKET_VARIABLE)}/ss"
 
 
 def contact(ssm: Any = None) -> str:
-    """The address JPL is given, from the parameter the job read; an error when it holds none."""
+    """The address JPL is given, from the environment's parameter; an error when it holds none."""
     from rapidpipe.products import parameters
     name = parameters.full_name("host/ingest-contact")
     if ssm is None:
@@ -77,7 +76,7 @@ def written(dest: str, day: str) -> dict | None:
 
 
 def ingest(dest: str, day: str, contact: str) -> dict:
-    """The job's work: ``ingest-ss --dest DEST --day DAY --contact CONTACT``."""
+    """The command's work: ``ingest-ss --dest DEST --day DAY --contact CONTACT``."""
     from rapidpipe.science import references
     from rapidpipe.science.alerts.kona import ingest_day
     return ingest_day(dest, day, kernels=references.kernel_set({}), contact=contact)

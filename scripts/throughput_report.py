@@ -1,4 +1,4 @@
-"""Where one run's hours go, from its records alone: the throughput report (throughput-metrics).
+"""Where one run's hours go, from its records alone: the throughput report.
 
     scripts/throughput_report.py --run <id> --batch-records FILE [--out FILE] [--hosts N]
 
@@ -15,7 +15,7 @@ is the job's ``host_vcpus`` metric where the job wrote one, else EC2's
 
 What it prints, in Markdown, for the run's published jobs:
 
-- **Job vCPU-hours** (the historical view, the exercise's ranking): each
+- **Job vCPU-hours**: each
   job's ``container_seconds`` times its Batch vCPU reservation, split by
   the stage's named timers (difference ``rb_s``, ``xsources_s``,
   ``refpsf_s``, ``gzip_s``, ``pixel_columns_s``; packet ``packet_*_s``),
@@ -23,7 +23,7 @@ What it prints, in Markdown, for the run's published jobs:
 - **Steps**: the same seconds split by the ``step_<name>_s`` metrics
   (:mod:`rapidpipe.foundation.steps`) where the jobs wrote them, the
   remainder stated, the S3 bytes and the CPU seconds against wall
-  (``cgroup_cpu_s`` / ``cgroup_cpu_wall_s``); absent on older runs.
+  (``cgroup_cpu_s`` / ``cgroup_cpu_wall_s``); absent where the jobs wrote none.
 - **Host-hours**: a host is a container instance. Its hours are the span
   from its first job's start to its last job's stop among every job the
   records place on it (the run's and other runs', which is the coverage
@@ -67,12 +67,13 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-#: The stage timers of the historical view (stage-timing, rapid PR 550), in the exercise's order.
+#: The stages' own named timers.
 TIMERS = {"difference": ["rb_s", "xsources_s", "refpsf_s", "gzip_s", "pixel_columns_s"],
           "packet": ["packet_read_s", "packet_forced_s", "packet_matching_s", "packet_cutouts_s",
                      "packet_assembly_s"]}
-#: The steps counted as a job's fixed cost: what it reads and loads before its sources matter. The last
-#: two are of runs before the reference store, whose jobs fetched from CRDS; a store read is an s3_read.
+#: The steps counted as a job's fixed cost: what it reads and loads before its sources matter. A run
+#: whose jobs read the reference store has none of the last two (a store read is an s3_read); one whose
+#: jobs fetched from CRDS has.
 FIXED_STEPS = ("step_read_inputs_s", "step_rb_model_load_s", "step_stage_inputs_s", "step_read_s",
                "step_s3_read_s", "step_catalog_mirror_s", "step_crds_fetch_s", "step_distortion_s")
 #: A stage's source count for the per-source cost.
@@ -398,7 +399,7 @@ def render(run: dict, batch: dict, vcpus_by_type: dict, n_hosts: int = 20) -> st
              + (" Published without it (left out): " + ", ".join(
                  f"{s} {n}" for s, n in sorted(unseconded.items())) + "." if unseconded else ""), ""]
 
-    lines += ["## Job vCPU-hours, by the stage timers (the historical view)", ""]
+    lines += ["## Job vCPU-hours, by the stage timers", ""]
     hours, total, _ = vcpu_hours(jobs, batch, "timers")
     lines += [f"Denominator: {total:,.1f} vCPU-h, every published job's `container_seconds`"
               " times its Batch vCPU.", "", "| Rank | Item | vCPU-h | Share |", "|---|---|---|---|"]
@@ -408,7 +409,7 @@ def render(run: dict, batch: dict, vcpus_by_type: dict, n_hosts: int = 20) -> st
     lines += ["", "## Job vCPU-hours, by the steps", ""]
     shours, stotal, covered = vcpu_hours(jobs, batch, "steps")
     if not covered:
-        lines.append("absent: no job of this run wrote `step_*_s` metrics (before throughput-metrics).")
+        lines.append("absent: no job of this run wrote `step_*_s` metrics.")
     else:
         lines += [f"{covered} of {len(jobs)} published jobs wrote steps; {stotal:,.1f} vCPU-h."
                   " The remainder is `container_seconds` less the job's steps.", "",
@@ -448,8 +449,8 @@ def render(run: dict, batch: dict, vcpus_by_type: dict, n_hosts: int = 20) -> st
               f" its unpublished attempts {host['unpublished']:,.1f}, other runs' jobs (coverage)"
               f" {host['other']:,.1f} ({pct(host['other'], host['span'])}), idle {host['idle']:,.1f}"
               f" ({pct(host['idle'], host['span'])}). Boot and idle time outside the span is not in the"
-              " records and not counted. A job's share is split across its steps (or, before"
-              " throughput-metrics, its timers) in proportion to their seconds.", "",
+              " records and not counted. A job's share is split across its steps (or, where it wrote"
+              " none, its timers) in proportion to their seconds.", "",
               "| Rank | Item | Host-h | Share of the run's |", "|---|---|---|---|"]
     for i, (name, h) in enumerate(sorted(host["parts"].items(), key=lambda x: -x[1]), 1):
         lines.append(f"| {i} | {name} | {h:,.2f} | {pct(h, host['run'])} |")

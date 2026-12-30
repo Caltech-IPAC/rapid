@@ -5,13 +5,8 @@
 # `rapid_systems` builds and publishes the image and records the
 # resulting digest").
 #
-# This recipe replaces the equivalent Containerfile that used to live in
-# `rapid_systems` (containers/rapid-pipeline/Containerfile there), and
-# `dev`'s per-repo `docker/Dockerfile_ubuntu_runSingleSciencePipeline` and
-# its siblings under `docker/`, which are not carried on this branch.
-# There is no `pipeline.entrypoints.job` entrypoint here — a Batch job
-# runs `rapidpipe job run --job <id>` (rapidpipe.launch.submit), and that
-# is the only invocation this image knows.
+# The entrypoint is the `rapidpipe` command line; a Batch job runs
+# `rapidpipe job run --job <id>` (rapidpipe.launch.submit).
 #
 # Base contract: RAPID_BASE_IMAGE must be a UBI10 image (or compatible)
 # carrying the `rapid-pipeline` RPM group's C tools under /opt/rapid, and
@@ -51,14 +46,14 @@ LABEL org.opencontainers.image.title="rapid-pipeline" \
 # sibling of this Containerfile (see build.sh's header for the include
 # list). It is mounted at /code for the install, never copied whole: the
 # image runs rapidpipe, modules and database from site-packages. Mounted
-# at /code, not elsewhere, so pip's record of where it installed from is
-# the one earlier images carry. rw: setuptools writes its build/ and
+# at /code, where the scripts below also go, so pip's record of where it
+# installed from is the same in every image. rw: setuptools writes its build/ and
 # egg-info beside the source, and those writes go with the mount.
 # --no-deps: the base environment supplies every runtime dependency
 # (numpy, astropy, healpy, psycopg2, ...); this step installs only
 # rapidpipe itself. PIP_NO_CACHE_DIR rather than --no-cache-dir: the
 # build-isolation pip that fetches setuptools reads the environment, not
-# the flag, and left its download cache under /root.
+# the flag, and would leave its download cache under /root.
 #
 # CI-only, RAPID_INSTALL_REQUIREMENTS=1: install requirements.txt into a
 # stand-in base that has no science stack, so the steps below can prove
@@ -103,7 +98,7 @@ WORKDIR /work
 # ENTRYPOINT cannot expand a build ARG at container-run time -- so bake a
 # two-line wrapper script at build time (when the ARG is in scope) and
 # ENTRYPOINT that. `exec` in the wrapper keeps the interpreter as PID 1,
-# same reasoning as the legacy image's own exec-form ENTRYPOINT.
+# so a signal sent to the container reaches it.
 RUN printf '#!/bin/sh\nexec "%s" -m rapidpipe.cli.main "$@"\n' "${RAPID_PYTHON}" \
       > /usr/local/bin/rapidpipe-entrypoint && \
     chmod +x /usr/local/bin/rapidpipe-entrypoint

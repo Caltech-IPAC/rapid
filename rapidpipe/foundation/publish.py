@@ -1,4 +1,4 @@
-"""The publisher: load one completed attempt, then bind it if it may (Part 1 statement 6).
+"""The publisher: load one completed attempt, then bind it if it may.
 
 A stage writes its files under an immutable prefix that includes its job
 id and attempt, and declares its catalog outputs in ``<prefix>/manifest.json``::
@@ -28,8 +28,8 @@ stage's, or a statement that loads fewer rows than it was given raises
 counts no loaded rows, so none is expected of it.
 
 Two optional manifest keys, written by a stage that reads at execution
-what Part 1 statement 4 otherwise names at launch (amendment of
-2026-10-24): ``reads``, a list of ``{"product", "key", "source_job"}``,
+what other jobs' inputs name at launch: ``reads``, a list of
+``{"product", "key", "source_job"}``,
 of which the ones no other row gives (:func:`recorded_reads`) become
 ``input`` rows of the job in ``job_inputs`` when it publishes: the packet job's
 forced-photometry window and the members outside it. The list itself stays in
@@ -42,7 +42,7 @@ field that gained an object or a membership and its neighbours) against
 the objects founded in them since its read before they load (:mod:`rapidpipe.foundation.catalog`),
 the outcome recorded in the stored manifest as ``reconcile``. A catalog the job founded no
 object in has nothing to reconcile: its fields are not locked and not read, and its outcome
-is recorded with ``objects_between`` null, the read not made (publish-lock).
+is recorded with ``objects_between`` null, the read not made.
 
 A third, ``empty_ok``, lists the tables a stage declares may validly load
 zero rows (a difference's ``sources`` when nothing passes the cut). The
@@ -72,19 +72,20 @@ The prefix is a URL, ``file://`` or ``s3://``; each file is read through
 
 The publisher returns its own lock and hold timings as ``metrics``, which
 :func:`rapidpipe.foundation.local.run_job` adds to the job's ``manifest``
-``metrics`` in its write after the commit, so ``job_metrics`` carries them
-(publish-lock-metrics): ``publish_lock_fields``, the fields it locked;
+``metrics`` in its write after the commit, so ``job_metrics`` carries them:
+``publish_lock_fields``, the fields it locked;
 ``publish_lock_tries``, the lock loop's tries, 1 when the first took
 them; ``publish_lock_wait_s``, the loop's start to the locks taken, its
 waits between tries included and the verification before it and the
 loads below not; ``publish_load_sources_s`` and ``publish_load_xsources_s``,
 the ``COPY`` of the detection tables, which no field
 lock protects and so load in the publishing transaction before the locks
-are taken (publish-hold-trim: 58.0 % of run 234's hold), at the job's first
+are taken (under the locks they would be 58 % of the hold, measured over 110
+differences), at the job's first
 try, and likewise ``publish_load_<table>_s`` for each
 other table not of :data:`FIELD_LOCKED` (a difference's ``diffimages`` and
-``diffimmeta``), whose ``INSERT`` no field lock protects either
-(publish-lock); ``publish_hold_s``, the locks taken to the commit's return, when they are
+``diffimmeta``), whose ``INSERT`` no field lock protects either;
+``publish_hold_s``, the locks taken to the commit's return, when they are
 released; and that hold split by the steps run under the locks, each
 ``publish_hold_<step>_s``: ``between`` (reading the objects founded since
 the read), ``attach`` (the reconcile's match), ``load_<table>`` (the
@@ -94,11 +95,12 @@ and the job row), ``bind`` (the automatic binding) and
 ``commit``, which sum to ``publish_hold_s`` but for the few statements
 between them.
 
-A job that has lost a try takes its locks before it loads (publish-retry).
+A job that has lost a try takes its locks before it loads.
 The first try loads before the locks, which keeps the hold short when
 nothing contends. A load before the locks is thrown away when the try then
-loses one, and under contention nearly every load was: run 313's
-``xsources`` loads summed to 77,006 s over its tries, an estimated 73,000
+loses one, and under contention nearly every load is: over a run of 7,101
+differences on overlapping sky (2026-12-05) in which every try loaded first,
+the ``xsources`` loads summed to 77,006 s, an estimated 73,000
 to 76,000 s of it rolled back, against 12,272 s of hold. So from the second try on a job
 looks, takes its locks, and makes those loads under them, once; they are
 then steps of the hold (``publish_hold_load_<table>_s``), and the
@@ -174,8 +176,8 @@ LOCK_RETRY_INITIAL_S = 0.5
 def lock_wait(tries: int) -> float:
     """Seconds to wait before try ``tries + 1`` of a field's lock: full jitter under a doubling
     capped at :data:`LOCK_RETRY_CAP_S`. The doubling stops at the cap, so a publisher that has
-    tried a thousand times still waits (run 229: ``0.5 * 2 ** 1024`` overflowed a float and
-    failed 945 finished differences after about 85 minutes of tries)."""
+    tried a thousand times still waits (``0.5 * 2 ** 1024`` overflows a float, which would fail a
+    finished difference after about 85 minutes of tries)."""
     doublings = min(tries, math.ceil(math.log2(LOCK_RETRY_CAP_S / LOCK_RETRY_INITIAL_S)))
     return random.uniform(0, min(LOCK_RETRY_CAP_S, LOCK_RETRY_INITIAL_S * 2 ** doublings))
 
@@ -189,8 +191,8 @@ def _rollback(conn) -> None:
 
     A connection dropped mid-statement raises ``OperationalError`` (exit 75,
     so Batch repeats the job); its rollback then raises ``InterfaceError:
-    connection already closed``, which replaced it and exited 70 (run 313's
-    packet job 315887, mid-COPY). A closed connection has nothing to roll back.
+    connection already closed``, which would replace it and exit 70. A closed
+    connection has nothing to roll back.
     """
     with suppress(psycopg2.InterfaceError, psycopg2.OperationalError):
         conn.rollback()
@@ -215,11 +217,11 @@ def publish(conn, job_id: int, attempt: int, prefix: str) -> dict[str, Any]:
 
     It runs no ``ANALYZE``: autovacuum keeps the tables' statistics. Each
     ``ANALYZE`` takes its table's self-conflicting lock until its
-    transaction ends, so a post-commit ``ANALYZE`` serialised every
-    publisher behind the first table they shared (run 215: 794 sessions
-    queued, 376 published differences held on their hosts to the attempt
-    timeout); the stages' reads plan the same with or without
-    its statistics (publish-analyze's plan check).
+    transaction ends, so a post-commit ``ANALYZE`` serialises every
+    publisher behind the first table they share (on a run of 1,998 images
+    794 sessions queued and 376 published differences were held on their
+    hosts to the attempt timeout); the stages' reads plan the same with or
+    without its statistics.
 
     Returns ``{"job", "attempt", "published", "group", "refusal", "live"}``:
     ``published`` is whether this call published, ``group`` the automatic
@@ -292,8 +294,8 @@ def publish(conn, job_id: int, attempt: int, prefix: str) -> dict[str, Any]:
             cells = sorted({_cell(table, r) for table in DIVIDED & rows.keys() for r in rows[table]})
             recorded = recorded_reads(reads)
             if recorded:
-                # One statement whatever the read's length: execute_values' pages of 100 were
-                # 115 round trips under the locks for a read of 11,507 entries (run 313).
+                # One statement whatever the read's length: execute_values' pages of 100 would be
+                # 115 round trips under the locks for a read of 11,507 entries.
                 execute_values(cur, "INSERT INTO job_inputs (job, kind, product, key, source_job)"
                                " VALUES %s", [(job_id, "input", r["product"], Json(r["key"]),
                                                r["source_job"]) for r in recorded],

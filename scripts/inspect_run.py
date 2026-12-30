@@ -20,7 +20,7 @@ shown at ±:data:`FLUX_STRETCH` per pixel, so every star's residual
 pattern is seen at the scale the core and ring fractions measure it. The sample is the first and last epoch of the run by
 ``mjdobs`` (the difference's ``jd``; the ``expid`` is a serial that carries no meaning)
 and every epoch whose ``n_sources_snr_gt20`` is more than twice the run's
-median, of the jobs that published a difference image: run 17's hand-made pictures (rapid_docs measurements.md) made by code, not every job.
+median, of the jobs that published a difference image.
 A difference job's row is labelled by its epoch's id and SCA, the gallery's title by the id and
 the exposure's name beside it; an intake job's by its file.
 
@@ -40,8 +40,8 @@ from pathlib import Path
 #: A gallery's residual-star cutouts, at most; their half width, px; the thumbnail's block, px.
 GALLERY_STARS, CUTOUT_HALF, THUMB_BLOCK = 8, 15, 8
 #: The difference cutout's stretch, a fraction of its star's flux per pixel: a +0.006 core
-#: fraction over the 2.5 px core's 20 pixels is 3e-4 per pixel; ±1e-3 saturated the cores,
-#: ±3e-3 shows the core and the spikes at once (PR 373's gallery).
+#: fraction over the 2.5 px core's 20 pixels is 3e-4 per pixel; ±1e-3 saturates the cores,
+#: ±3e-3 shows the core and the spikes at once.
 FLUX_STRETCH = 3e-3
 #: Files beside a difference image that the gallery reads, by their plain names: each is read
 #: under the name its difference job published, plain or gzipped (the packet stage's ``neighbour``).
@@ -120,7 +120,7 @@ def _fmt(value, signed: bool = False) -> str:
 
 
 def thumbnail(image, block: int = THUMB_BLOCK):
-    """The largest-magnitude pixel of each ``block x block`` block (run 17's thumbnail)."""
+    """The largest-magnitude pixel of each ``block x block`` block."""
     import numpy as np
 
     ny, nx = (s // block * block for s in image.shape)

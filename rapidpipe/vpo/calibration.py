@@ -1,4 +1,4 @@
-"""The calibration duty: the STScI calibration reference files the pipeline reads, as the job
+"""The calibration duty: the STScI calibration reference files the pipeline reads, as the command
 ``sync-crds`` keeps them.
 
 The work is ``sync-crds``'s, called: :func:`rapidpipe.science.crds.sync` asks Roman's CRDS server
@@ -20,17 +20,17 @@ from __future__ import annotations
 
 from rapidpipe.vpo.store import Store
 
-AT = "14:20"          # the hour the job sync-crds ran at
+AT = "14:20"          # the duty's hour, UTC
 
 
 def destination() -> str:
-    """The store the job wrote to: ``s3://<the environment's catalogs bucket>/crds``."""
+    """The store: ``s3://<the environment's catalogs bucket>/crds``."""
     from rapidpipe.science import references
     return f"s3://{references.bucket(references.DEFAULTS['bucket_parameter'], references.BUCKET_VARIABLE)}/crds"
 
 
 def sync(dest: str, dry: bool) -> dict:
-    """The job's work: ``sync-crds --dest DEST`` with its defaults."""
+    """The command's work: ``sync-crds --dest DEST`` with its defaults."""
     from rapidpipe.science import crds
     return crds.sync(dest, dry=dry)
 
