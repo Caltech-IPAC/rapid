@@ -1,7 +1,6 @@
-"""Product identifiers, kinds and the storage layout.
+"""The storage layout and what the stages and the publisher share of the products.
 
-Holds the four unit-of-work kinds and identifier types (``ids.py``), the
-storage layout beneath a run, the difference image's bits
+Holds the storage layout beneath a run, the difference image's bits
 (``diffimage.py``), the filter names (``filters.py``) and the pure spatial
 derivations the stages and the publisher need (``spatial.py``). Above the leaf modules
 (``exitcodes``, ``log``) it imports no other part

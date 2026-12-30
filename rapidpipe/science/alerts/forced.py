@@ -7,8 +7,7 @@
   image, its error meshes, the difference PSF and uncertainty;
 - the PSF photometry (:func:`open_image` to :func:`forced_photometry`);
 - the aperture photometry (:func:`apphot`, :func:`aperture_correction`);
-- the table's layout (:data:`FORCED_TABLE_DTYPE`) and the id of its rows
-  (:func:`forced_measurement_id`).
+- the id of a row of the forced table (:func:`forced_measurement_id`).
 
 Which images are measured, their files and each image's science PSF are the
 packet stage's (:mod:`rapidpipe.stages.packet`); :func:`load_psf` normalizes
@@ -856,19 +855,8 @@ def aperture_correction(psf_data, oversampling, diameter):
 
 
 # ---------------------------------------------------------------------------
-# Table: one row per object and epoch, both products merged
+# The id of a row of the forced table
 # ---------------------------------------------------------------------------
-
-#: Columns of the forced-photometry table.
-FORCED_TABLE_DTYPE = np.dtype([
-    ("forced_id", "i8"), ("aid", "i8"), ("rid", "i8"), ("pid", "i8"),
-    ("expid", "i8"), ("sca", "i2"), ("fid", "i2"), ("band", "U8"),
-    ("mjdobs", "f8"), ("ra", "f8"), ("dec", "f8"), ("x", "f4"), ("y", "f4"),
-    ("psf_flux", "f8"), ("psf_fluxerr", "f8"),
-    ("science_flux", "f8"), ("science_fluxerr", "f8"),
-    ("flags", "i4"), ("time_proc", "f8"),
-])
-
 
 def forced_measurement_id(rid, aid, ra, dec):
     """63-bit id of one forced measurement: a hash of the epoch, the object

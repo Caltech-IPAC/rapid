@@ -159,8 +159,6 @@ def match_ss_predictions(ra: float, dec: float,
 # cleanly means "no counterpart above the reference-catalog depth".
 # ---------------------------------------------------------------------------
 
-REFCAT_CATTYPE = 1  # refimcatalogs.cattype of the mosaic SExtractor catalog
-
 # Maximum separation for a reported match. TODO: tune against the measured
 # chance-coincidence rate (rho * pi * r^2) once run over real fields.
 REF_MATCH_RADIUS_ARCSEC = 5.0
