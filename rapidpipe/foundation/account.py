@@ -119,6 +119,13 @@ def _unbound(job: dict, unbound: str | None) -> bool:
     return unbound is not None and job["state"] == "published" and job.get("refusal") == unbound
 
 
+def failed(job: dict, unbound: str | None) -> bool:
+    """Whether ``job``'s end is a failure: it failed, or was published with its binding refused
+    for any reason but its run's not being live (:func:`_unbound`)."""
+    return job["state"] == "failed" or (
+        job["state"] == "published" and bool(job.get("refusal")) and not _unbound(job, unbound))
+
+
 def jobs_summary(jobs: list[dict], unbound: str | None = None) -> dict:
     """``jobs``' counts by stage and state, ``refused`` and ``unbound`` apart, and their failures grouped.
 
@@ -144,7 +151,7 @@ def jobs_summary(jobs: list[dict], unbound: str | None = None) -> dict:
             continue
         refused = job["state"] == "published" and bool(job.get("refusal"))
         stages[job["stage"]]["refused" if refused else job["state"]] += 1
-        if refused or job["state"] == "failed":
+        if failed(job, unbound):
             groups[job["stage"], refusal_group(job.get("refusal"))].append(job["id"])
     states = ("launched", "running", "published", "failed", "refused", "unbound")
     return {"stages": {stage: {s: counts[s] for s in states} for stage, counts in sorted(stages.items())},
@@ -369,6 +376,24 @@ def inputs_seen(cur, run: int, earlier: list[int]) -> dict:
     return out
 
 
+def _live(cur, run: int) -> bool:
+    """Whether ``run`` holds its survey and dataset's live binding."""
+    return bool(_rows(cur, "SELECT 1 FROM official WHERE run = %s AND closed_at IS NULL LIMIT 1", (run,)))
+
+
+def failures(conn, states: dict[int, str]) -> dict[int, str | None]:
+    """The jobs whose end is a failure (:func:`failed`), each with its ``refusal``.
+
+    ``states`` is each job's state as :func:`rapidpipe.foundation.loop.wait` returned it, so the
+    answer is of the ends that wait saw.
+    """
+    with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        jobs = _rows(cur, "SELECT id, run, refusal FROM jobs WHERE id = ANY(%s) ORDER BY id", (list(states),))
+        unbound = {run: None if _live(cur, run) else NOT_LIVE.format(run=run) for run in {j["run"] for j in jobs}}
+    conn.commit()
+    return {j["id"]: j["refusal"] for j in jobs if failed({**j, "state": states[j["id"]]}, unbound[j["run"]])}
+
+
 def account(conn, run: int) -> dict:
     """The run's account, on one connection; see the module docstring for its parts.
 
@@ -384,8 +409,7 @@ def account(conn, run: int) -> dict:
         metrics = quality(cur, run, earlier)
         seen = inputs_seen(cur, run, earlier)
         not_run = matches_not_run(cur, run)
-        cur.execute("SELECT EXISTS (SELECT 1 FROM official WHERE run = %s AND closed_at IS NULL) AS live", (run,))
-        live = cur.fetchone()["live"]
+        live = _live(cur, run)
     conn.commit()
     unbound = None if live else NOT_LIVE.format(run=run)
     report = {"run": run, "dataset": snap.dataset, "survey": snap.survey, "live": live,
