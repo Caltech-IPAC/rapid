@@ -3,8 +3,8 @@
 Outside the pipeline, like ``read_packets.py``: it reads the database and
 the job prefixes, never writes, prints one line per check (``PASS`` with
 its counts, or ``FAIL`` with the first counter-example) and exits non-zero
-on any failure. The checks (``docs/foundation-smdc-step.md``, Validation)
-are one function each, scoped to the jobs of ``--run``:
+on any failure. The checks (rapid_docs' foundation page, Validation) are
+one function each, scoped to the jobs of ``--run``:
 
 - ``lineage``: every row of the run's jobs, every ``input`` row they
   recorded (those a stage recorded at its read included) and every binding naming them resolves to
