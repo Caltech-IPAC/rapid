@@ -1,8 +1,7 @@
-"""``import``: publish another system's stored products as foundation rows.
+"""``import``: publish another system's stored products as this pipeline's rows.
 
-Foundation plan v5, milestone 1. The stage reads products already made by
-the team's existing pipeline from a directory on disk, copies their files
-under its attempt prefix and writes the rows the publisher loads. It runs
+The stage reads products already made by another pipeline (the source
+system) from a directory on disk, copies their files under its attempt prefix and writes the rows the publisher loads. It runs
 as ``rapidpipe job local --stage import``; the module is
 ``import_products`` because ``import`` is a keyword. Its contract is
 :class:`rapidpipe.foundation.local.JobContext`: ``run(job)`` writes files
@@ -33,10 +32,10 @@ manifest records how many and the oldest and newest.
 one key of ``sources`` (``schema.sql``). ``rid``, ``pid`` and ``rfid`` are
 the source system's and are kept as they are in the id columns. An epoch's
 ``expid`` is the destination dataset's: the id ``rapidpipe exposure id
---dataset D --name N`` gives for the L2 file's exposure name (`dev`'s
-converted L2 file keeps the SOC file's stem, so the name is that stem
+--dataset D --name N`` gives for the L2 file's exposure name (the source
+system's converted L2 file keeps the SOC file's stem, so the name is that stem
 without its detector and ``_cal``, the ``soc-l2`` reader's,
-:func:`rapidpipe.foundation.loop.stem_ids`), never `dev`'s own serial, so
+:func:`rapidpipe.foundation.loop.stem_ids`), never the source system's own serial, so
 an imported and a pipeline exposure of one name in one dataset share one
 id (rapid_docs exposure-id).
 
@@ -51,30 +50,29 @@ rows and completeness under its name. With a ``digest``, a version label's
 (:mod:`rapidpipe.science.inputs`), the copy is first compared with it and
 refused, naming the input, when it is not what the label named; so is the
 prefix a ``psf``'s files were taken from, given with its ``input``, ``name``
-and ``digest`` as ``bound``. The box per dataset that preceded
-the mirror is no longer a form of this scope.
+and ``digest`` as ``bound``.
 
 An epoch writes ``exposures``, ``l2files``, ``diffimages``, ``sources``
 and ``xsources`` and copies the L2 file and the difference job's images (difference image,
 its uncertainty, its PSF, the background-subtracted science image and the
 resampled gain-matched reference: the packet stage's cutout inputs). Its
 ``exposures`` row carries the L2 header's Roman observation identifiers
-(:func:`rapidpipe.science.intake.exposure_identifiers`, null where `dev`'s
-file predates them) and no ``program_id``. Its
+(:func:`rapidpipe.science.intake.exposure_identifiers`, null where the
+file has none) and no ``program_id``. Its
 L2 row's ``limmag`` is measured with the science PSF (``kind``
 ``science``) of the ``psfs`` set the job names as an input. ``sources`` holds,
 for each of the difference job's two PSF-fit catalogs, the ``max_sources``
 brightest rows by ``flux_fit / flux_err`` (-1 is no cap, keeping every row),
-inside `dev`'s fit-position bounds and through the run's
+inside ``[import]``'s fit-position bounds and through the run's
 ``[difference.sources_database_prefilter]``, mapped as
 :func:`rapidpipe.science.load.catalogs.source_set` maps them, as the
 difference stage does: the negative catalog's rows ``isdiffpos`` false, each
 ``sid`` its catalog ``id`` plus the positive catalog's largest. A directory
 without the negative catalog imports no negative sources. ``xsources`` holds
-the rows of SFFT's two SExtractor catalogs that `dev`'s XSources loader
-(``loadSECatIntoDBSourcesTable.py``) keeps, with the extra columns and rb
-scores `dev` wrote into them (:mod:`rapidpipe.science.difference.xsources`)
-and the run's ``[difference.xsources_database_prefilter]`` cuts; a directory with
+the rows of SFFT's two SExtractor catalogs that
+:func:`rapidpipe.science.difference.xsources.xsource_rows` keeps under the
+run's ``[difference.xsources_database_prefilter]`` cuts, with the extra
+columns and rb scores the source system wrote into them; a directory with
 neither catalog imports none, and one with only one is rejected (exit 65). The
 database takes those that can trigger or be matched (``database_rows``).
 The manifest records the sources kept per sign (``sources_kept``) and the
@@ -103,7 +101,7 @@ files giving one (filter, SCA), or rows that are not the job's ``psfs``
 expects one to one fail the job with exit 65 before a manifest.
 
 A ``psf`` may also name the science PSF's oversampled stamp
-(``oversampled``, commissioning's ``epsf_os3_<filter>_scaNN.fits``): of the
+(``oversampled``, a file such as ``epsf_os3_<filter>_scaNN.fits``): of the
 same filter and SCA, with an ``OVERSAMP`` card above 1, it is copied beside
 the science PSF as ``<science PSF stem>_oversampled.fits``, where the
 difference and packet stages fit with it under ``[psf] fit_model =
@@ -149,7 +147,7 @@ logger = logging.getLogger(__name__)
 PROVENANCE = "imported from IMSS socsimsdb 20260821 run; producer unknown"
 
 #: The difference job's files the import copies, and its PSF-fit catalog: SFFT's,
-#: the differencer `dev` loads since b725007d (2026-04-20) and the difference stage publishes.
+#: the differencer the difference stage publishes.
 DIFFERENCE_IMAGE = "sfftdiffimage_masked.fits"
 DIFFERENCE_FILES = (
     DIFFERENCE_IMAGE,
@@ -160,13 +158,13 @@ DIFFERENCE_FILES = (
 )
 DIFFERENCE_CATALOG = "sfftdiffimage_masked_psfcat.parquet"
 DIFFERENCE_CATALOG_NEGATIVE = "sfftdiffimage_masked_psfcat_negative.parquet"
-#: SFFT's SExtractor catalogs by sign, `dev`'s names with crossconv_flag false, as the
-#: images above are named; `dev`'s pipeline wrote the extra columns into them.
+#: SFFT's SExtractor catalogs by sign, named as with crossconv_flag false, as the
+#: images above are; the source system wrote the extra columns into them.
 XSOURCES_CATALOGS = {"positive": "sfftdiffimage_masked.txt",
                      "negative": "sfftdiffimage_masked_negative.txt"}
 
 #: The reference job's image, its coverage and uncertainty maps, and its
-#: mosaic SExtractor catalog (`refimcatalogs` cattype 1, as dev registers it).
+#: mosaic SExtractor catalog (`refimcatalogs` cattype 1).
 REFERENCE_IMAGE = "awaicgen_output_mosaic_image.fits"
 REFERENCE_FILES = (
     REFERENCE_IMAGE,
@@ -284,7 +282,7 @@ def _mirror(kind: str, prefix: str, partial: bool = False) -> tuple[str, dict]:
 
 
 def _copy(job: JobContext, path: Path) -> tuple[str, str]:
-    """Copy ``path`` under the prefix; return its URL and its MD5 (dev's checksum column)."""
+    """Copy ``path`` under the prefix; return its URL and its MD5 (the checksum column)."""
     target = job.path / path.name
     shutil.copyfile(path, target)
     digest = hashlib.md5()
@@ -356,9 +354,9 @@ def _epoch(job: JobContext, settings: dict, source: Path, epoch: dict) -> tuple[
         "overlapfields": overlapping_fields(
             *wcs_columns.values(), header["NAXIS1"], header["NAXIS2"], field=field),
         **footprint,
-        "pixel_area_map": None,  # dev's converted files name no pixel area map
+        "pixel_area_map": None,  # the source system's converted files name no pixel area map
         "gain_eff": None, "read_noise_eff": None,  # nor carry intake's effective gain and readout noise
-        # dev's converted files carry no MJD-AVG: the start plus half the exposure time
+        # Those files carry no MJD-AVG: the start plus half the exposure time
         "mjdmid": float(header["MJD-AVG"]) if "MJD-AVG" in header else mjdobs + exptime / 2.0 / 86400.0,
     }
 
@@ -396,7 +394,7 @@ def _fid(filter_name: str) -> int:
 
 def _sources(settings: dict, prefilter: dict, difference: Path, key: dict, pid: int,
              mjdobs: float, naxis1: int, naxis2: int) -> tuple[pa.Table, dict]:
-    """Both PSF-fit catalogs' source sets: dev's position bounds and prefilter, then, unless ``max_sources`` is -1, the brightest per sign by flux_fit / flux_err.
+    """Both PSF-fit catalogs' source sets: the position bounds and the prefilter, then, unless ``max_sources`` is -1, the brightest per sign by flux_fit / flux_err.
 
     Parameters
     ----------
@@ -407,7 +405,7 @@ def _sources(settings: dict, prefilter: dict, difference: Path, key: dict, pid: 
         (:func:`rapidpipe.science.load.catalogs.sources_prefilter`).
     difference : pathlib.Path
         The difference job's directory, holding :data:`DIFFERENCE_CATALOG`
-        and, when `dev` made one, :data:`DIFFERENCE_CATALOG_NEGATIVE`.
+        and, when the source system made one, :data:`DIFFERENCE_CATALOG_NEGATIVE`.
     key : dict
         The set's ``dataset``, ``expid``, ``sca`` and ``fid``.
     pid : int
@@ -444,7 +442,7 @@ def _sources(settings: dict, prefilter: dict, difference: Path, key: dict, pid: 
 
 def _xsources(prefilter: dict, difference: Path, key: dict, pid: int, mjdobs: float,
               naxis1: int, naxis2: int) -> tuple[pa.Table | None, dict | None]:
-    """dev's XSources loader on SFFT's two SExtractor catalogs, their extra columns as dev wrote them.
+    """SFFT's two SExtractor catalogs' ``xsources`` rows, their extra columns as the source system wrote them.
 
     Parameters
     ----------
@@ -511,8 +509,8 @@ def _reference(job: JobContext, source: Path, reference: dict) -> dict:
 
 
 def _sca(header: fits.Header) -> int:
-    """The file's ``SCA`` card, else its ``DETECTOR`` (``WFI08`` is 8), the one commissioning's
-    ``phavg`` science PSF files carry (Ben, 2026-11-14)."""
+    """The file's ``SCA`` card, else its ``DETECTOR`` (``WFI08`` is 8), the one the
+    ``phavg`` science PSF files carry."""
     if "SCA" in header:
         return int(header["SCA"])
     return int(header["DETECTOR"].removeprefix("WFI"))

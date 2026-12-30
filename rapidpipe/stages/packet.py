@@ -1,7 +1,6 @@
 """``packet``: one difference image's alert packets, schema 00.12, from named inputs.
 
-Foundation plan v5, Part 2: a new port of `dev`'s ``alerts/`` package. It
-runs as ``rapidpipe job local --stage packet`` under
+It runs as ``rapidpipe job local --stage packet`` under
 :class:`rapidpipe.foundation.local.JobContext`: it reads what its job's
 recorded inputs name in one short transaction, never the official views,
 builds every packet in memory, writes the Avro container, its index and
@@ -15,13 +14,12 @@ dataset (the run's). Recorded inputs at launch, every one an ``input`` row:
   official (rapid_docs ``decision-skip-sources``). Its xsources whose
   SExtractor ``flags`` equal ``[associate] xsource_flags`` and that the
   difference job made an xmember of an xobject are the triggers, cut to
-  the ``[packet] max_alerts`` of highest |S/N| (shipped 2,000, `dev`'s
-  per-chip cap; -1 keeps all). A trigger in several xobjects takes the
-  lowest ``xaid`` (`dev`'s rule).
+  the ``[packet] max_alerts`` of highest |S/N| (shipped 2,000; -1 keeps
+  all). A trigger in several xobjects takes the lowest ``xaid``.
 - ``psfs``: exactly one, the science-image PSF (key ``kind`` ``science``).
 - ``catalogs``: the dataset's catalog copies, at most one per name among
   ``gaia``, ``ned`` and ``lvs``, each by its whole key (``dataset``, ``name``,
-  ``version``; a key without ``dataset``, as runs before it named, reads too),
+  ``version``; a key without ``dataset``, as older runs' jobs name it, reads too),
   its location the copy's prefix (rapid_docs ``decision-gaia-mirror``), opened
   by :func:`rapidpipe.science.catalogs.readers.catalog_reader`. Every catalog
   whose ``[packet] <name>_match`` is on must be named (the loop names them;
@@ -30,8 +28,8 @@ dataset (the run's). Recorded inputs at launch, every one an ``input`` row:
 - ``refimages``: exactly one, the reference whose mosaic catalog
   (``refimcatalogs`` cattype 1) gives the star and galaxy matches.
 
-Read at execution, as the object catalog stands (the plan's amendment of
-2026-10-24: best information at the time), and recorded exactly in the
+Read at execution, as the object catalog stands (the best
+information at the time), and recorded exactly in the
 manifest's ``reads``, of which the publisher writes to ``job_inputs`` the ones
 no other row gives (:func:`rapidpipe.foundation.publish.recorded_reads`):
 
@@ -44,14 +42,15 @@ no other row gives (:func:`rapidpipe.foundation.publish.recorded_reads`):
   Roman observation identifiers (``program``, ``plan``, ``pass``,
   ``segment``, ``observation``, ``visit``, ``exposure``,
   ``observationId``) and, through ``surveys``, ``survey`` and
-  ``programCategory`` (null when the program has no row, as `dev`'s
-  ``survey``); ``exposures`` reads, one per exposure;
+  ``programCategory`` (null when the program has no row); ``exposures``
+  reads, one per exposure;
 - the forced-photometry window: every difference image of the dataset
   whose difference is official, or the trigger's own, whose L2 ``mjdobs``
   is in ``[trigger - forced_window_days, trigger]`` and whose footprint
   holds one of the triggers' objects, whichever field the image is centred
-  on (the field rule puts objects wherever a source falls, runbook part 12
-  step 1), with its L2 row; ``diffimages`` and ``l2files`` reads;
+  on (the field rule puts objects wherever a source falls, rapid_docs
+  decision-association-by-source-field), with its L2 row; ``diffimages``
+  and ``l2files`` reads;
 - the official packet sets' ``forced`` rows measured on those images,
   reused, never re-measured; ``packets`` reads.
 
@@ -71,54 +70,49 @@ xsource's set job and ``xsid`` packed into one ``long``
 The job's ``expects`` row names the previous packet binding for its key,
 or none.
 
-Per trigger, the packet (`dev`'s ``assemble_alert_for_source``):
+Per trigger, the packet
+(:func:`~rapidpipe.science.alerts.assemble.assemble_alert`):
 
-- ``prvDiaSources``: the object's other members read, with ``trigger - prv_window_days <= mjdobs < trigger``: the
-  trigger bound the plan adds (`dev` has no upper bound).
+- ``prvDiaSources``: the object's other members read, with
+  ``trigger - prv_window_days <= mjdobs < trigger``.
 - ``diaObject``: ``ra0, dec0`` and ``raSigma, decSigma`` from the sums of
   the members read (:mod:`rapidpipe.science.statistics.sums`);
   ``nDiaSources`` is the count as of the trigger, the members with
-  ``mjdobs <= trigger``, the trigger counted. The schema's doc string is
-  `dev`'s ("Total number"), kept verbatim with the 00.07 files.
-  ``nCoverage`` (``nDiaCoverage`` in 00.08 and 00.09, for 00.07's
-  ``ncovhist`` stub; ZTF's ``ncovhist``) is the read's count of the
+  ``mjdobs <= trigger``, the trigger counted.
+  ``nCoverage`` (ZTF's ``ncovhist``) is the read's count of the
   dataset's official L2 files whose footprint holds the object's founding
   position, up to and including the trigger's image, the span
-  ``nDiaSources`` counts (00.10; :data:`COVERAGE_SQL`,
+  ``nDiaSources`` counts (:data:`COVERAGE_SQL`,
   :func:`coverage_counts`): how often the position was observed against
   how often it was detected. The forced list stays the 30-day window.
-- ``firstRefMjd``, ``lastRefMjd`` (not `dev`'s; rapid_docs
+- ``firstRefMjd``, ``lastRefMjd`` (rapid_docs
   decision-reference-dates): on every detection, the trigger and the
-  previous ones, the earliest and latest ``mjdobs`` of the frames of the
+  previous ones, the earliest and latest midpoint of the frames of the
   reference its own difference job named whose footprint holds the
   detection's position (:data:`REFERENCE_FRAMES_SQL`,
   :func:`reference_dates`); null where no frame does.
-- ``prvDiaForcedSources``: `dev`'s forced photometry
+- ``prvDiaForcedSources``: forced photometry
   (:mod:`rapidpipe.science.alerts.forced`) at the object's founding
   position on every window image whose footprint holds it, both the
   difference image (with its PSF and uncertainty) and the background-
-  subtracted science image (with that image's own science PSF, below; no
-  uncertainty image is imported, so `dev`'s
-  :func:`~rapidpipe.science.alerts.forced.error_array`
-  fallback applies), merged one row per (object, image) as `dev`'s
-  ``_run_forced`` merges them. An (object, image) pair whose
+  subtracted science image (with that image's own science PSF, below; it is
+  given no uncertainty image, so its error is
+  :func:`~rapidpipe.science.alerts.forced.error_array`'s), merged one row
+  per (object, image). An (object, image) pair whose
   ``forced_id`` an official packet set holds is copied from it. The difference
-  image measured is the window's published one (SFFT since the
-  differencer switch, with ``sfftdiffpsf.fits``, as `dev`'s ``diff_flavor =
-  sfft``; ZOGY's ``diffpsf.fits`` for a window image published before it).
+  image measured is the window's published one, with the PSF of its
+  differencer (SFFT's ``sfftdiffpsf.fits``; ``diffpsf.fits`` where an older
+  job published ZOGY's image).
   Each window image's science PSF is the ``psfs`` row of its filter and
   SCA that its difference job named as an input, read from ``job_inputs``
   and recorded (:func:`science_psfs`); an image whose job named none (an
   import) takes the packet job's own named ``psfs`` input when the key
   matches, else the key's official row; an image with no row at all is
   measured on its difference image only, logged and counted in the
-  summary's ``window_without_science_psf`` (`dev` 01f89299 skips the
-  science product the same way; it takes the best ``psfs`` row per
-  filter and SCA at the read, where this takes the row the image was
-  differenced with).
+  summary's ``window_without_science_psf``.
 - ``gaiaMatches``, ``nedMatches`` and ``lvsMatches``: each from the chip's
   cone of its copy, the footprint's centre and half-diagonal widened by the
-  match radius and `dev`'s slack, and for Gaia by the largest proper motion
+  match radius and a 1 arcsec slack, and for Gaia by the largest proper motion
   over the epoch offset, with every Gaia row propagated from the mirror's
   ``ref_epoch`` to the trigger; within ``<name>_radius_arcsec``, at most
   ``<name>_max_matches``, NED's host selection under ``ned_host_selection``.
@@ -127,10 +121,10 @@ Per trigger, the packet (`dev`'s ``assemble_alert_for_source``):
   "did not run", with the reason in the manifest's ``packet.catalogs.<name>``
   beside the release, the cone, the rows held and (Gaia) the leaves and row
   groups read; the set still issues. ``refStarMatches``/``refGalaxyMatches``
-  from the reference mosaic catalog, likewise. ``ssMatches`` from `dev`'s
+  from the reference mosaic catalog, likewise. ``ssMatches`` from
   KONA (:func:`_ss_matches`), under ``ss_match``, and null the same way when
   it cannot run.
-- ``reliability`` from ``sources.rb`` or ``xsources.rb`` (the difference job's real/bogus
+- ``reliability`` from ``xsources.rb`` (the difference job's real/bogus
   score, SFFT only), and on a scored trigger ``reliabilityThreshold`` and
   ``reliabilityVersion`` from ``[packet] rb_threshold`` and ``rb_version``
   (:func:`reliability`); all three null on an unscored source.
@@ -138,7 +132,7 @@ Per trigger, the packet (`dev`'s ``assemble_alert_for_source``):
   difference image, the background-subtracted science image and the
   resampled gain-matched reference beside it, off-chip pixels zero.
 - the trigger's forced photometry on those three images at its ``x``,
-  ``y`` (new, not `dev`'s; rapid_docs decision-trigger-forced-photometry,
+  ``y`` (rapid_docs decision-trigger-forced-photometry,
   :func:`measure_triggers`): ``apFlux`` on the difference, ``scienceFlux``
   and ``scienceApFlux`` on the science image, ``refFlux`` and
   ``refApFlux`` on the reference (none when the run subtracts no
@@ -150,11 +144,11 @@ Per trigger, the packet (`dev`'s ``assemble_alert_for_source``):
 A difference image's neighbours (its PSF, uncertainty, science image and
 template) are read under the names its difference job published
 (:func:`neighbour`, the job's manifest's ``difference.published.files``):
-since round 4 the forced step's three inputs (the difference, its
+the forced step's three inputs (the difference, its
 uncertainty and the science image) plain and every other image gzipped,
-before it every image gzipped; an imported difference, whose job records
-no such list, has every neighbour under the difference's own suffix
-(``.fits``, run 12's). The science image's error meshes
+or, from an older job, every image gzipped; an imported difference, whose
+job records no such list, has every neighbour under the difference's own
+suffix (``.fits``). The science image's error meshes
 (:data:`~rapidpipe.science.alerts.forced.SCI_ERROR_BASENAME`) are read where
 that list names them, so its error is computed at the positions alone,
 and computed from the whole image (``Background2D``) where it does not: a
@@ -167,7 +161,7 @@ image writes nothing to the node's disk. A plain three-input file on S3 is
 read in part (:func:`_stage_part`): its header, then only the rows within
 :data:`PART_HALF_ROWS` of a position's row, the rest of the whole image's
 grid NaN and so masked, which leaves every value the fit and the error
-read the file's own (round 4 task 1: 1.452 s an image against 2.838 read
+read the file's own (1.452 s an image against 2.838 read
 whole and gzipped, every ``forced.parquet`` equal byte for byte). The
 trigger's three cutout images, their uncertainty images and PSFs
 (:func:`trigger_files`) are fetched whole to disk by the read and kept. A
@@ -192,8 +186,7 @@ set is self-contained), which is a table too under ``[packet]
 forced_in_database``.
 The manifest's ``metrics``: ``n_packets``, the set's packets, and
 ``n_packets_snr_gt20``, those whose source's fit flux over its error is
-above 20 (``n_packets_bright_footprint`` was retired with the sources
-path: an xsource's flags are the fit's, never that bit); and the job's seconds by
+above 20; and the job's seconds by
 step, wall clock: ``packet_read_s``, the reads (:func:`_read`: the one
 transaction and the trigger's files fetched);
 ``packet_forced_s``, the window's files fetched and the forced photometry
@@ -208,7 +201,7 @@ excluded. The last six are the ``packet`` summary's ``timing_s``, and its
 ``trigger_photometry`` records what was measured, the aperture's
 diameter and each image's aperture correction.
 
-The packets' fluxes are in nJy (new, not `dev`'s; rapid_docs
+The packets' fluxes are in nJy (rapid_docs
 ``decision-fluxes-in-njy``): each source and forced row, and the trigger
 photometry (all three of its images on the science image's scale), is calibrated by
 the zero point and the pixel area map of its own image's ``l2files`` row
@@ -284,7 +277,7 @@ logger = logging.getLogger(__name__)
 #: `refimcatalogs.cattype` of the reference's mosaic SExtractor catalog.
 REFCAT_CATTYPE = 1
 
-#: `dev`'s upper edge of the forced window, so the trigger epoch is in it.
+#: Added to the forced window's upper edge, so the trigger epoch is in it.
 TRIGGER_EPSILON_DAYS = 1e-6
 
 #: Slack on the window's reach for images a little larger than the trigger's (distortion).
@@ -322,17 +315,16 @@ EXTERNAL_SCHEMA = pa.schema([
 ])
 
 #: A row's band, and from its exposure the exposure time, the Roman observation identifiers and
-#: the program's survey title and category, as `dev`'s provider selects them (``SOURCE_SELECT``;
-#: the category is not `dev`'s).
+#: the program's survey title and category.
 EXPOSURE_COLUMNS = (
     ", f.filter AS band, e.job AS exposure_job, e.exptime,"
     " e.program_id, e.execution_plan, e.pass AS obs_pass, e.segment, e.observation, e.visit,"
     " e.exposure, e.observation_id, sv.program_title AS survey, sv.category AS program_category,"
     " lf.zptmag, lf.pixel_area_map, lf.mjdmid")
 #: The exposure is the official ``exposures`` row of the source's (dataset, expid), the one intake
-#: wrote; the survey is a LEFT JOIN, as `dev`'s, so a program not in ``surveys`` drops nothing.
+#: wrote; the survey is a LEFT JOIN, so a program not in ``surveys`` drops nothing.
 #: The zero point and the pixel area map's name are those of the L2 row the source's difference
-#: image was made from (rapid_docs ``decision-fluxes-in-njy``; not `dev`'s).
+#: image was made from (rapid_docs ``decision-fluxes-in-njy``).
 SOURCE_JOINS = (
     " JOIN filters f ON f.fid = s.fid"
     " LEFT JOIN official oe ON oe.closed_at IS NULL AND oe.product = 'exposures'"
@@ -462,27 +454,26 @@ def sky_errors(a, b, theta) -> tuple[float | None, float | None]:
 
 
 def xsource_fields(row: dict) -> dict:
-    """An xsource row (:data:`XSOURCE_COLUMNS`) as :class:`Source` fields, the ruling's mapping.
+    """An xsource row (:data:`XSOURCE_COLUMNS`) as :class:`Source` fields.
 
-    The PSF fit of `dev`'s extra columns gives ``fluxfit``, ``fluxerr``
+    The PSF fit of the xsource's extra columns gives ``fluxfit``, ``fluxerr``
     (``fluxfit / snrfit``) and ``flags`` (``flagsfit``); an xsource not
     fitted (``fluxfit`` or ``snrfit`` null or not finite, or ``snrfit``
-    0) has all three null: psfFlux is never the aperture's (00.10; 00.09
-    sent ``FLUX_APER_1`` and ``FLUXERR_APER_1`` with flags 0, Emily,
-    2026-12-08). ``xapflux``, ``xapfluxerr`` are always the 3 px
+    0) has all three null: psfFlux is never the aperture's.
+    ``xapflux``, ``xapfluxerr`` are always the 3 px
     aperture, kept to rank a trigger with no fit and not sent (``apflux``
     is the trigger's forced aperture, :func:`measure_triggers`);
     ``x``, ``y`` are ``XWIN_IMAGE``, ``YWIN_IMAGE`` made zero-based, the
     position ``ra``, ``dec`` give. The PSF fit's centroid is not read: the
     database's ``xsources`` has none, only the set's ``xsources.parquet``
-    (todo item 7: the alert's position once the fits are bounded).
-    ``elongation`` is ``AWIN_IMAGE / BWIN_IMAGE`` (new, not `dev`'s), null
+    (TODO: the alert's position once the fits are bounded).
+    ``elongation`` is ``AWIN_IMAGE / BWIN_IMAGE``, null
     without both widths. ``xerr``, ``yerr`` are the square roots of
     ``ERRX2WIN_IMAGE``, ``ERRY2WIN_IMAGE`` and ``raerr``, ``decerr`` are
-    :func:`sky_errors` of the position's error ellipse (new, not `dev`'s),
-    null for a row stored before the columns were. ``ixx``, ``iyy``,
+    :func:`sky_errors` of the position's error ellipse,
+    null for an older row without the columns. ``ixx``, ``iyy``,
     ``ixy`` are ``X2WIN_IMAGE``, ``Y2WIN_IMAGE``, ``XYWIN_IMAGE`` as stored,
-    in pixel^2 (new, not `dev`'s), null likewise.
+    in pixel^2, null likewise.
 
     Parameters
     ----------
@@ -536,8 +527,8 @@ WINDOW_SQL = (
 
 #: The dataset's official L2 files that may hold the triggers' objects, up to and including the
 #: trigger's image (ZTF's ``ncovhist``, the alert's ``nCoverage``, over the span ``nDiaSources``
-#: counts: Emily, 2026-12-08): those listing an object's field among the fields they overlap, by
-#: the GIN index; :func:`coverage` counts those whose footprint holds each object. The L2 record,
+#: counts): those listing an object's field among the fields they overlap, by
+#: the GIN index; :func:`coverage_counts` counts those whose footprint holds each object. The L2 record,
 #: not the difference images: whether the sky was observed there, not whether the pipeline
 #: differenced it.
 COVERAGE_SQL = (
@@ -569,17 +560,18 @@ REUSE_COLUMNS = ("job", *FORCED_SCHEMA.names)
 #: Official packet sets' forced rows of the triggers' objects on the window's images, in the
 #: objects' cells (a forced row is filed under its object's field), each with its set's
 #: job, in no order (:func:`reuse_rows` chooses among copies). Only these rows can be reused: a
-#: pair's ``forced_id`` hashes its object. Run 277's job 160585 read every object's rows on its
-#: images, 3.8 M of which 19,650 were reused, and died at 5,120 MiB (packet-window-lean).
+#: pair's ``forced_id`` hashes its object. Reading every object's rows on the images costs memory
+#: for nothing: in one packet job of the Kepler flight fields that was 3.8 M rows, of which 19,650
+#: were reused, more than 5,120 MiB held.
 #: The ``(aid, pid)`` index is probed once per distinct object (``LATERAL`` with
 #: ``OFFSET 0``, so the probe cannot be flattened into a join), because ``aid`` is a position hash and
 #: every earlier run and dataset of the same stars has rows of the same objects there: as
-#: ``aid = ANY(...)`` the planner overestimated the matches about 6.4-fold and chose a parallel scan
-#: (run 306, reuse-read-plan). With ``pid`` in the index the probe passes over the index entries of
-#: the object's other rows and visits the heap only for the window's.
+#: ``aid = ANY(...)`` the planner overestimates the matches (about 6.4-fold on the Kepler flight
+#: fields) and chooses a parallel scan. With ``pid`` in the index the probe passes over the index
+#: entries of the object's other rows and visits the heap only for the window's.
 #: The columns are named, not the whole row, and there is no ``ORDER BY``: a sort of whole-row
-#: values by ``ctid`` spilled about 166 MB to temporary files a call in run 313, where the read
-#: was 24 % of the database's time (db-load).
+#: values by ``ctid`` spills about 166 MB to temporary files a call, and made the read 24 % of the
+#: database's time (a run of 7,101 differences on the Kepler flight fields, 2026-12-05).
 REUSE_SQL = ("SELECT " + ", ".join(f"r.{c}" for c in REUSE_COLUMNS)
              + " FROM (SELECT DISTINCT unnest(%(aids)s::bigint[]) AS aid) a CROSS JOIN LATERAL"
              " (SELECT " + ", ".join(f"f.{c}" for c in REUSE_COLUMNS) + " FROM forced f"
@@ -593,9 +585,9 @@ REUSE_SQL = ("SELECT " + ", ".join(f"r.{c}" for c in REUSE_COLUMNS)
 #: records a ``diffimages`` read of every image of its window, so the sets that can hold one are
 #: those with such a read of one of these images' jobs (``job_inputs``, by ``source_job``); each
 #: of those that is official is then asked for one row on these images through the
-#: ``(job, forced_id)`` index, the search ending at the first. The read this replaces joined every
-#: forced row on those images to its set, with no index on ``pid`` (run 289: 129 GB read, 62
-#: sessions in it at once, the read step 5 s to 2,000 s; publish-throughput).
+#: ``(job, forced_id)`` index, the search ending at the first. Joining every forced row on those
+#: images to its set instead reads a piece of the table whole, with no index led by ``pid`` (on the
+#: Kepler flight fields 129 GB, 62 sessions in it at once, the read step 5 s to 2,000 s).
 REUSE_SETS_SQL = ("WITH sharing AS MATERIALIZED (SELECT DISTINCT i.job FROM job_inputs i"
                   " WHERE i.source_job = ANY(%(image_jobs)s::bigint[])"
                   " AND i.kind = 'input' AND i.product = 'diffimages'),"
@@ -609,12 +601,10 @@ REUSE_SETS_SQL = ("WITH sharing AS MATERIALIZED (SELECT DISTINCT i.job FROM job_
                   " AND f.field = ANY(%(fields)s::integer[]) AND f.pid = ANY(%(pids)s::integer[]) LIMIT 1) held")
 
 #: Window images whose files are fetched ahead of the one being measured (``measure_forced``), each
-#: by its own fetch thread. 1 was the smallest within 5 % of the fastest at 0, 1, 2 and 4 on run 277's
-#: job 160585 (83 window images; packet-window-lean), while the science image's error array made the
-#: measuring the slower side. Once that error was computed only about the positions (rapid 689) the
-#: fetch was the slower side: on run 298's job 234033 replayed on one CPU, its first 150 window images'
-#: forced step took 635 s at 1 and 479 s at 2, the rows byte-equal (forced-step-profile). Each image
-#: staged is about 200 MiB decompressed.
+#: by its own fetch thread. With the science image's error computed only about the positions, the
+#: fetch is the slower side: a packet job of the Kepler flight fields replayed on one CPU took 635 s
+#: at 1 and 479 s at 2 for its first 150 window images' forced step, every image read whole and
+#: gzipped, the rows byte-equal. Each image staged whole is about 200 MiB decompressed.
 LOOKAHEAD = 2
 
 
@@ -640,7 +630,7 @@ class WindowImage:
     sci_psf: str | None                           # None: no psfs row for the image; science not measured
     l2: str | None = None                         # the L2 file's URL: the trigger's header holds the ephemeris
     exptime: float | None = None                  # the L2 row's EXPTIME
-    mjdmid: float | None = None                   # the L2 row's mid-time; None: stored before the column
+    mjdmid: float | None = None                   # the L2 row's mid-time; None: an older row without it
 
     @property
     def midpoint(self) -> float:
@@ -700,7 +690,7 @@ class Read:
 
 
 def forced_in_database(packet: dict) -> bool:
-    """``[packet] forced_in_database``; true when absent, as in a body stored before the key."""
+    """``[packet] forced_in_database``; true when absent, as in an older run's body."""
     return bool(packet.get("forced_in_database", True))
 
 
@@ -721,14 +711,12 @@ def packet_outputs(packet: dict) -> list[tuple]:
 
 
 def cap_triggers(triggers: list[Source], max_alerts: int) -> tuple[list[Source], int]:
-    """`dev`'s ``_cut_to_max_sources``: the ``max_alerts`` triggers of highest |S/N|, in their
-    order, and how many were dropped; -1 keeps every trigger (`dev`'s 0), 0 keeps none.
+    """The ``max_alerts`` triggers of highest |S/N|, in their order, and how many were dropped; -1 keeps every trigger, 0 keeps none.
 
-    `dev` ranks by signed S/N with a missing one last; here the absolute
-    value, so a negative source (``isdiffpos`` false, once the source set
-    carries them) ranks by its strength. A trigger without a PSF fit ranks
-    by its stored SExtractor aperture S/N (``xapflux``), as it did when
-    00.09 sent the aperture as its psfFlux; a missing S/N still ranks last.
+    The rank is by the absolute value, so a negative source (``isdiffpos``
+    false) ranks by its strength. A trigger without a PSF fit ranks
+    by its stored SExtractor aperture S/N (``xapflux``); a missing S/N
+    ranks last.
     The cap comes before the trigger photometry, so only kept triggers are
     measured.
     """
@@ -810,7 +798,7 @@ def _read(job: JobContext) -> Read:
     names = [i["key"].get("name") for i in catalog_ins]
     if len(set(names)) != len(names) or not set(names) <= set(CATALOG_KINDS):
         raise ValueError(f"job {job.job}: catalogs inputs named {names}; at most one of each of {CATALOG_KINDS}")
-    # A switch the run's body lacks is off (the body predates that catalog), as the loop reads it.
+    # A switch an older run's body lacks is off, as the loop reads it.
     switched_on = [n for n in CATALOG_KINDS if job.settings["packet"].get(f"{n}_match", False)]
     if not set(switched_on) <= set(names):
         raise ValueError(f"job {job.job}: [packet] switches on {switched_on} but the job names {names}")
@@ -846,7 +834,7 @@ def _read(job: JobContext) -> Read:
         triggers, capped = cap_triggers(triggers, max_alerts)
         if capped:
             logger.info("job %s: keeping the %d highest-|S/N| of %d triggers; %d dropped"
-                        " ([packet] max_alerts, dev's temporary stand-in for a real/bogus cut)",
+                        " ([packet] max_alerts, a stand-in for a real/bogus cut)",
                         job.job, len(triggers), len(triggers) + capped, capped)
         aids = sorted({aid_of[s.sid] for s in triggers})
         fields = sorted({field_of[a] for a in aids})
@@ -1001,10 +989,10 @@ def reuse_rows(cur, fields: list[int], aids: list[int], pids: list[int],
     The rows are the official packet sets' rows of the objects ``aids`` on the images ``pids``
     (:data:`REUSE_SQL`), each held once, as a plain dict without its set's job. The sets, by job
     with their keys, are every official set holding a row on those images in the objects'
-    fields (:data:`REUSE_SETS_SQL`), the ``packets`` reads the stage has always recorded.
+    fields (:data:`REUSE_SETS_SQL`), the ``packets`` reads to record.
     A ``forced_id`` several sets hold (every set that carried the pair holds a copy) takes the
     copy of the latest ``time_proc``, then of the highest set job: the copies differ only in
-    their own ``time_proc`` (run 313, db-load), so the choice decides only a reused row's
+    their own ``time_proc``, so the choice decides only a reused row's
     ``time_proc``, its ``prvDiaForcedSources`` entry's ``timeProcessedMjd``, and it does not
     depend on where the rows lie in the table.
 
@@ -1149,7 +1137,7 @@ def reference_dates(frames: list[dict],
 
     ``frames`` are one reference's coadded L2 rows (``mjdobs``, ``mjdmid``,
     ``exptime`` and the eight corner columns); each frame's time is its
-    :func:`midpoint_mjd`, as every alert time is (00.10; the start before).
+    :func:`midpoint_mjd`, as every alert time is.
     The footprint test is :func:`covering`'s. A position no frame holds
     gives ``(None, None)``.
     """
@@ -1253,8 +1241,8 @@ def _stage(url: str, client) -> tuple[Path | bytes, int]:
     ``file://`` product, or one the read fetched and keeps, the cutouts' images) as its plain
     file (:func:`_plain`), any other fetched into memory and decompressed there, as bytes.
 
-    In memory, because a full packet node's staged files held its root disk at its write limit
-    and their removal cost 0.5 s an image (round 3's division, rapid PR 765); the bytes are the
+    In memory, because on a full packet node staged files hold its root disk at its write limit
+    and their removal costs 0.5 s an image; the bytes are the
     file's, so what is read from them is the same.
 
     ``get`` without its step: this runs in a fetch thread, which must not enter a step
@@ -1312,7 +1300,7 @@ def _stage_part(url: str, todo: list[fp.Position], client) -> tuple[tuple | Path
     then only the rows within :data:`PART_HALF_ROWS` of a position of ``todo`` on the chip (by the
     file's own WCS), as ``(data, header)``; every other pixel NaN, so masked. ``data`` is float64 on
     the whole image's grid and its read pixels are the file's exactly, so the fit and the error are
-    the whole image's, bit for bit (round 4 task 1). A file whose primary HDU is not an unscaled
+    the whole image's, bit for bit. A file whose primary HDU is not an unscaled
     float32 image is read whole (:func:`_stage`).
 
     Runs in a fetch thread, as :func:`_stage`; the thread's seconds are counted as
@@ -1472,10 +1460,9 @@ def measure_forced(images: list[WindowImage], positions: list[fp.Position],
     """One forced row per (object, image) whose footprint holds the object.
 
     A pair whose ``forced_id`` is in ``reuse`` is that row, unchanged; the
-    rest are measured on both images of the epoch and merged as `dev`'s
-    ``_run_forced`` merges them (``x``, ``y`` from the difference image,
+    rest are measured on both images of the epoch and merged (``x``, ``y`` from the difference image,
     ``flags`` the OR of both fits'). A position the footprint test admits
-    but the pixel margin rejects gets no row, as in `dev`. Returns the rows
+    but the pixel margin rejects gets no row. Returns the rows
     and how many were measured.
 
     An image with a pair to measure has its files fetched while the
@@ -1484,7 +1471,8 @@ def measure_forced(images: list[WindowImage], positions: list[fp.Position],
     its science error from its meshes file where it has one), and each is dropped once the last
     image measured on it is
     done, so the job holds about ``lookahead + 1`` images' files whatever its
-    window (run 277: 813 jobs filled the node's disk holding the whole window). A
+    window (held whole, the windows of a run on the Kepler flight fields filled the
+    nodes' disks in 813 jobs). A
     file shared by several images (a science PSF) is fetched once and
     dropped after the last of them; a file already on disk is read there, and
     the files in ``keep`` (the trigger's cutout images) and a ``file://``
@@ -1521,7 +1509,7 @@ def _measure_window(images: list[WindowImage], positions: list[fp.Position],
             forced_id = fp.forced_measurement_id(image.rid, p.pos_id, p.ra, p.dec)
             if forced_id in reuse:
                 row = dict(reuse[forced_id])
-                if row.get("mjdmid") is None:    # measured before the column: its image's
+                if row.get("mjdmid") is None:    # an older row without it: its image's
                     row["mjdmid"] = image.midpoint
                 reused.append(row)
             else:
@@ -1592,7 +1580,7 @@ def _measure_image(image: WindowImage, todo: list[fp.Position], local: dict[str,
     merged: dict[int, dict] = {}
     for product, path, psf, uncert in (("diff", image.diff, image.diff_psf, image.diff_uncert),
                                        ("science", image.sci, image.sci_psf, None)):
-        if psf is None:                          # no science PSF: the difference alone, as dev
+        if psf is None:                          # no science PSF: the difference alone
             continue
         meshes = image.sci_error if product == "science" else None
         for m in fp.forced_photometry(_readable(local[path]), _readable(local[psf]), todo, rid=image.rid,
@@ -1633,7 +1621,7 @@ def measure_triggers(triggers: list[Source], files: TriggerFiles, diameter: floa
                      reference_background: bool = True, min_light: float = 0.0) -> dict:
     """The triggers' forced photometry at their ``x``, ``y``, set on each in place, instrumental.
 
-    New, not `dev`'s (rapid_docs decision-trigger-forced-photometry). One
+    See rapid_docs decision-trigger-forced-photometry. One
     image at a time, each with its published uncertainty image, every
     trigger at once:
 
@@ -1649,7 +1637,7 @@ def measure_triggers(triggers: list[Source], files: TriggerFiles, diameter: floa
       none when ``reference_background`` is False (the run subtracted no
       background from the reference).
 
-    Positions are SExtractor's (TODO, alerts-v01.00 to-do item 7: the PSF
+    Positions are SExtractor's (TODO: the PSF
     fit's ``xfit``, ``yfit`` once the difference fits are bounded). The
     fluxes stay DN/s, :func:`calibrate_fluxes` takes them to nJy; a
     non-finite one is None, its flag set. Each aperture flux is multiplied
@@ -1902,7 +1890,7 @@ def detections_of(trigger: tuple[int, Source], members: list[tuple[int, Source]]
 
 def _ss_matches(reader: Any, ra0: float, dec0: float, mjd: float,
                 trigger: "tuple[WindowImage, list[Source]] | None", settings: dict) -> tuple[list, dict]:
-    """The solar-system matches of every trigger (`dev`'s KONA in the packet job) and the read's record.
+    """The solar-system matches of every trigger (:mod:`~rapidpipe.science.alerts.kona`) and the read's record.
 
     The ``ss`` day at or before the trigger's observation is loaded (the
     oldest day when every day is later), its states moved to the trigger
@@ -1931,7 +1919,7 @@ def _ss_matches(reader: Any, ra0: float, dec0: float, mjd: float,
     eph = ephemeris_from_header(l2_primary_header(image.l2), image.midpoint)   # predicted at midpointMjd
     predictions = predict(states, hg, eph, ra0, dec0, float(settings["ss_cone_radius_deg"]))
     radius, n_max = float(settings["ss_radius_arcsec"]), int(settings["ss_max_matches"])
-    # A body without the ellipse's keys predates it (2026-12-16): the 0.5 arcsec circle, as it ran.
+    # An older run's body lacks the ellipse's keys: the 0.5 arcsec circle.
     floor = float(settings.get("ss_floor_arcsec", SS_CANDIDATE_SEP_ARCSEC))
     nsigma = float(settings.get("ss_along_nsigma", 0.0))
     cap = float(settings.get("ss_along_cap_arcsec", floor))
@@ -1954,9 +1942,9 @@ def _catalog_matches(catalog: CatalogInput, corners: tuple[float, ...], mjd: flo
     """One catalog's matches for every trigger, from the chip's cone of its copy, and the read's record.
 
     The cone is the footprint's centre and half-diagonal
-    (:func:`cone_of_corners`) widened by the match radius and `dev`'s
-    slack, and for Gaia by the largest proper motion over the epoch offset
-    (`dev`'s rule), so a star that drifts into the chip is fetched. Raises
+    (:func:`cone_of_corners`) widened by the match radius and a
+    slack, and for Gaia by the largest proper motion over the epoch
+    offset, so a star that drifts into the chip is fetched. Raises
     when the copy cannot serve the cone (a partition or pixel missing from
     a copy not marked complete), the reader fails, or the slice lacks a
     column the match requires; :func:`_best_effort` turns that into "the
@@ -2005,11 +1993,10 @@ def _best_effort(catalog: CatalogInput, corners: tuple[float, ...], mjd: float,
                  trigger: "tuple[WindowImage, list[Source]] | None" = None) -> tuple[list, dict]:
     """A catalog's matches, or ``None`` per trigger with the failure recorded, never a raise.
 
-    `dev`'s provider semantics (rapid_docs ``decision-catalog-matches``):
-    a catalog match that cannot run ships its field null, the schema's
-    "did not run", and the set still issues. The departure from `dev` is
-    that the reason is recorded in the manifest beside the catalog's
-    name, not only logged.
+    A catalog match that cannot run ships its field null, the schema's
+    "did not run", and the set still issues (rapid_docs
+    ``decision-catalog-matches``). The reason is logged and recorded in
+    the manifest beside the catalog's name.
     """
     if catalog.reader is None:
         return [None] * len(ra), {"error": catalog.error}
@@ -2049,9 +2036,9 @@ def pipeline_version(run_revision: str) -> str:
 
     The image sets ``RAPID_SOURCE_REVISION`` to the commit it was built
     from; a process without it (``job local`` from a checkout) falls back
-    to ``runs.revision``, which ``run create`` never leaves empty. Never
-    null in 00.10. ``rapidpipe``'s own version is not used, as it has
-    stayed 0.1.0 (rapid_docs decision-alert-provenance-fields).
+    to ``runs.revision``, which ``run create`` never leaves empty, so it is
+    never null. ``rapidpipe``'s own version is not used, as it stays
+    0.1.0 (rapid_docs decision-alert-provenance-fields).
     """
     revision = os.environ.get("RAPID_SOURCE_REVISION", "").strip() or run_revision.strip()
     if not revision:
@@ -2060,7 +2047,7 @@ def pipeline_version(run_revision: str) -> str:
 
 
 def reliability(settings: dict) -> tuple[float, str]:
-    """A scored trigger's ``(reliabilityThreshold, reliabilityVersion)``, `dev`'s ``[ALERTS]`` rule.
+    """A scored trigger's ``(reliabilityThreshold, reliabilityVersion)``.
 
     ``[packet] rb_threshold``, and ``rb_version`` or, when empty, the
     version of the ``[difference.rubrat]`` model (the last path component of
@@ -2090,7 +2077,7 @@ def write_set(read: Read, settings: dict, path: Path, prefix: str, dataset: str,
     trigger_mjd = read.trigger_image.mjdobs
     files = trigger_files(read.trigger_image)
     time_proc = float(Time.now().mjd)  # one timeProcessedMjd for the set
-    min_light = float(settings.get("forced_min_psf_light", 0.0))  # a run's body from before the key: no cut
+    min_light = float(settings.get("forced_min_psf_light", 0.0))  # an older run's body lacks the key: no cut
     timing = {}
 
     t0 = time.perf_counter()
@@ -2140,7 +2127,7 @@ def write_set(read: Read, settings: dict, path: Path, prefix: str, dataset: str,
 
     t0 = time.perf_counter()
     with step("trigger_photometry"):  # before the calibration, which takes these to nJy
-        # a run's body from before the key has none: the shipped diameter
+        # an older run's body lacks the key: the shipped diameter
         trigger_photometry = measure_triggers(read.triggers, files,
                                               float(settings.get("aperture_diameter_px", 6.0)),
                                               reference_background=reference_background,
@@ -2202,9 +2189,9 @@ def write_set(read: Read, settings: dict, path: Path, prefix: str, dataset: str,
                 order.append((source, aid))
                 # One row per catalogue entry of this source: an LVS galaxy is a NED object under
                 # the same name, and one import job registers both copies, so a source matched in
-                # both would otherwise be in `external` twice (run 241). The NED-LVS row wins:
+                # both would otherwise be in `external` twice. The NED-LVS row wins:
                 # LVS is a subset of NED, so anything matched there can be looked up in NED, and
-                # LVS carries the more (Emily, 2026-11-14). The kinds are visited in that order of
+                # LVS carries the more. The kinds are visited in that order of
                 # preference, a later kind replacing an earlier one under the same key.
                 rows: dict[tuple[int, str], dict] = {}
                 for kind, found in (("gaia", gaia_matches), ("ned", ned_matches), ("lvs", lvs_matches),

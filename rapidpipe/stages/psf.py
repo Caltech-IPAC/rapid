@@ -1,8 +1,6 @@
 """``psf``: a filter and SCA's science PSF from the CRDS ePSF reference its L2 file names.
 
-New science, not `dev`'s (dev has no code that writes a PSF file from an
-ePSF; its F146 files were compiled offline). Its contract is
-:class:`rapidpipe.foundation.local.JobContext`. The job's scope names one
+Its contract is :class:`rapidpipe.foundation.local.JobContext`. The job's scope names one
 SOC L2 file of the (filter, SCA) it serves, any one, by its stem under
 the run's ``[intake] source_root``::
 
@@ -35,31 +33,30 @@ One FITS file and one ``psfs`` row: the science-image PSF
 (``sciimage_psf_<filter>_sca<NN>.fits``, ``PSFKIND = sciimage_psf``, kind
 ``science``). The reference-image PSF is not this stage's: the difference
 job measures it from the resampled reference it makes, because the PSF
-ZOGY needs is the one after the per-epoch resample (run 17: 15% wider than
-this stamp, which until 2026-10-24 was also written as the ``reference``
-kind; ``rapidpipe.science.difference.refpsf``). The header and the manifest
-carry the reference name (``EPSFREF``, the keyword the copied F146 files carry), the file's
+ZOGY needs is the one after the per-epoch resample (its stars 15% wider
+than this stamp on SOC simulation r00342, F146, SCA 8;
+``rapidpipe.science.difference.refpsf``). The header and the manifest
+carry the reference name (``EPSFREF``), the file's
 CRDS context, the position, the oversampling and the block, so the intake
 can compare a file's own ePSF with its bound PSF's.
 
 With ``[intake] reader = "openuniverse"`` the job's stem is an OpenUniverse
 file's (``roman_tds_H158_1012_wfi04``), which names no CRDS reference: the
 simulation drew its stars with galsim.roman's PSF, so the stage draws that
-(:func:`galsim_stamp`, as the stamp run 64's intake imported was made,
-runbook part 11 step 2): ``galsim.roman.getPSF`` for the stem's filter and
+(:func:`galsim_stamp`): ``galsim.roman.getPSF`` for the stem's filter and
 SCA at :data:`GALSIM_POSITION`, achromatic at the bandpass's effective
 wavelength, drawn ``size x size`` at the detector's pixel scale with the
 pixel response (method ``auto``), unit sum. The file is not read. The
 header carries ``PSFSRC`` (the galsim version) and ``PSFWAVE``; the manifest
-the same under ``psf``. The SOC path is unchanged.
+the same under ``psf``.
 
-With ``[intake] reader = "rimtimsim"`` the file (`dev`'s converted lite
+With ``[intake] reader = "rimtimsim"`` the file (a converted lite
 FITS) names no reference either; ``[psf.epsf]`` names one per filter (or a
 list, one per SCA from SCA 1, for a dataset of every detector), the
 CRDS reference for its detector and filter (the overlay's, with the
 context that chose it), and the stage reduces it as for a SOC file, the
-file unread and ``CRDSCTX`` empty; ``socsims-lite`` (`dev`'s converted
-socsims files, which name none) the same.
+file unread and ``CRDSCTX`` empty; ``socsims-lite`` (the SOC simulation's
+files from the same converter, which name none) the same.
 """
 
 from __future__ import annotations
@@ -90,13 +87,12 @@ FIDS = {"F184": 1, "H158": 2, "J129": 3, "K213": 4, "R062": 5, "Y106": 6, "Z087"
 
 #: Where on the detector the stamp is evaluated: the SCA's centre, (x, y), 0-based pixels.
 POSITION = (2048.0, 2048.0)
-#: Where galsim.roman evaluates an OpenUniverse SCA's PSF: its centre in GalSim's one-based pixels, as
-#: the stamp run 64's intake imported was drawn.
+#: Where galsim.roman evaluates an OpenUniverse SCA's PSF: its centre in GalSim's one-based pixels.
 GALSIM_POSITION = (2044.0, 2044.0)
 #: The reference's in-focus plane and the spectral type taken, as ``romanisim.psf`` takes them.
 FOCUS, SPECTRAL_TYPE = 0, "G2V"
 
-#: `dev`'s ``PSFKIND`` keyword value, also the file name's stem, for each ``psfs.kind``.
+#: The ``PSFKIND`` keyword value, also the file name's stem, for each ``psfs.kind``.
 KINDS = {"science": "sciimage_psf"}
 
 #: Rows of a derived PSF are good: the reduction finished.
@@ -183,7 +179,7 @@ def write(job: JobContext, stamp: np.ndarray, filter_name: str, sca: int, cards:
         for card, value in cards.items():
             header[card] = value
         fits.PrimaryHDU(stamp.astype(np.float32), header).writeto(job.path / filename)
-        digest = hashlib.md5((job.path / filename).read_bytes()).hexdigest()  # dev's checksum column
+        digest = hashlib.md5((job.path / filename).read_bytes()).hexdigest()  # the checksum column
         rows.append({"dataset": job.dataset, "fid": fid, "sca": sca, "kind": kind, "psf_set": None,
                      "filename": job.prefix + filename, "checksum": digest, "status": STATUS_GOOD})
     pq.write_table(pa.Table.from_pylist(rows), job.path / "psfs.parquet")
