@@ -100,3 +100,40 @@ def test_an_ended_entry_is_read_as_it_was_and_the_stored_entries_mark_as_rules(c
     assert [e["name"] for e in json.loads(out)["entries"]] == ["cut", "field"]
     code, out, err = _run(capsys, "end", "field", "--why", "again")
     assert (code, out) == (ExitCode.INPUT_REJECTED, "") and "no entry field is in force" in err
+
+
+def _duty(capsys, *argv) -> dict:
+    """One pass of a duty by its command: its line."""
+    assert main(["vpo", "run", *argv]) == ExitCode.SUCCESS
+    return json.loads(capsys.readouterr().out)
+
+
+def test_a_seed_writes_the_settings_file_into_the_record_and_the_duties_then_work_from_it(capsys, delivered, monkeypatch):
+    conn, store = delivered
+    monkeypatch.setenv("RAPIDPIPE_VPO_SETTINGS", "rapid")      # production's file: both images are its science set's
+    monkeypatch.setenv("RAPIDPIPE_VPO_ROOT", store.root)
+    code, out, err = _run(capsys, "add", "field", *FIELD, "--dry")
+    assert (code, out) == (ExitCode.INPUT_REJECTED, "") and "scope seed" in err      # a first entry would replace the file whole
+    assert _duty(capsys, "arrivals", "--dry")["did"]["scope"] == "file"
+
+    code, out, _ = _run(capsys, "seed", "--why", "the file as it stands", "--dry")
+    dry = json.loads(out)
+    assert code == ExitCode.SUCCESS and dry["dry"] and "refused" not in dry and _entries(conn, ended=True) == []
+    assert dry["fetch"] == {"file": 2, "record": 2, "would_take": [], "would_leave": []}
+    assert dry["marks"]["other"] == [] and dry["marks"]["take_their_entrys_name"]["science"]["count"] == 1
+    assert _run(capsys, "seed", "--why", "the file as it stands")[0] == ExitCode.SUCCESS
+    assert [e["name"] for e in _entries(conn)] == ["november-cut", "live-set", "cosmos", "science"]
+    assert {e["added_why"] for e in _entries(conn)} == {"the file as it stands"}
+
+    did = _duty(capsys, "fetch", "--dry")["did"]
+    assert did["scope"] == "record" and did["selected"] == 2
+    did = _duty(capsys, "arrivals")["did"]
+    assert did["scope"] == "record" and did["marked_again"] == {"science": 1} and did["added"] == 0
+    with conn.cursor() as cur:
+        cur.execute("SELECT file_set, mark, rule FROM arrivals WHERE file_set IN ('scope-a', 'scope-b') ORDER BY file_set")
+        assert cur.fetchall() == [("scope-a", "process", "science"), ("scope-b", "hold", "kept")]
+    conn.commit()
+    code, out, _ = _run(capsys, "show")
+    assert json.loads(out)["scope"] == "record"
+    code, out, err = _run(capsys, "seed", "--why", "again")
+    assert (code, out) == (ExitCode.INPUT_REJECTED, "") and "once" in err and len(_entries(conn, ended=True)) == 4

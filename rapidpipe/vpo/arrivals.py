@@ -35,8 +35,10 @@ labels a person approved this delivery for (``rapidpipe vpo approve``); ``record
 The mark
 --------
 The rules are ordered, named and dated entries: the mechanical ones every environment runs, in
-``vpo-arrivals.toml``, and the environment's own choices of data (:mod:`rapidpipe.vpo.settings`), read
-between ``not-sky-imaging`` and ``first-version``. An own rule that marks ``process`` must say
+``vpo-arrivals.toml``, and the environment's own choices of data, read
+between ``not-sky-imaging`` and ``first-version``: the entries of its scope record where that record has
+ever had an entry, and else its settings file's rules (:func:`rapidpipe.vpo.scope.chosen`, read once at a
+pass's start; ``did``'s ``scope`` says which, ``record`` or ``file``). An own rule that marks ``process`` must say
 ``later_version = false`` and ``not_kept = false``, since it comes before the rules that hold those.
 The first rule whose
 conditions all hold sets the mark, ``process`` or ``hold``, with the rule's name and its date, and
@@ -84,7 +86,8 @@ One pass
    ``catalogue_rows``, ``kept_url`` or mark changed. Nothing else is written, so a second pass with
    nothing changed writes nothing. ``--dry`` writes nothing at all.
 
-``did``: ``added``, ``marked_again`` (by the rule that now governs), ``kept_since`` (rows whose kept
+``did``: ``scope`` (``record`` or ``file``: where the pass read the environment's own rules), ``added``,
+``marked_again`` (by the rule that now governs), ``kept_since`` (rows whose kept
 copy appeared), ``joined`` (rows another catalogue row joined), ``rows`` (the record's size after
 the pass), ``failing`` (always empty: a row is written or the pass fails), ``backlog`` and ``oldest_hours``.
 
@@ -390,11 +393,13 @@ def run(store: Store, record: Any, rules: tuple[float, list[dict]], dry: bool, n
 def work(store: Store, dry: bool) -> dict:
     """One pass of the duty (the VPO's ``work``): see the module's text."""
     from rapidpipe.db.connection import connect
+    from rapidpipe.vpo import scope
 
     with connect(application_name="rapidpipe-vpo-arrivals") as conn:
-        did = run(store, Record(conn), load_rules(), dry)
+        source, _, own = scope.chosen(scope.Record(conn))
+        did = run(store, Record(conn), load_rules(own=own), dry)
         if dry:
             conn.rollback()
         else:
             conn.commit()
-        return did
+        return {**did, "scope": source}

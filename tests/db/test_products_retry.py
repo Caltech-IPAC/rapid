@@ -66,6 +66,19 @@ def test_a_passing_failure_is_submitted_once_more_and_never_again_whoever_asked(
     assert retried(by_hand(duty, job)) == [job]        # past the bound only by naming the job
 
 
+def test_a_hold_over_an_admitted_arrival_leaves_its_admission_and_its_retry(duty):  # noqa: F811
+    job = fail(duty)
+    duty.sql("UPDATE arrivals SET mark = 'hold' WHERE file_set = %s", (stem(1),))     # as a hold entry's next marking does
+    did = duty.one_pass()
+    assert retried(did) == [job] and len(duty.batch.of(job)) == 2
+    assert duty.states()[stem(1)][0] == "working" and did["admitted"] == 0
+    duty.take_in(job)
+    assert duty.one_pass()["submitted"]["reference"] == 1          # and it goes on to its products at the label
+    duty.arrive(2)
+    duty.sql("UPDATE arrivals SET mark = 'hold' WHERE file_set = %s", (stem(2),))
+    assert duty.one_pass()["admitted"] == 0 and stem(2) not in duty.states()   # a hold still stops an admission
+
+
 def test_a_retried_job_that_works_carries_its_image_on(duty):  # noqa: F811
     job = fail(duty)
     duty.one_pass()

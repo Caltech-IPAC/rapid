@@ -24,6 +24,9 @@ Which delivered L2 the environment fetches and processes is its scope record (``
 entry and says what it would govern and fetch, ``vpo scope end NAME --why TEXT [--dry]`` ends one, each
 one line of JSON and exit 65 when refused, and ``vpo scope show [--all]`` prints the entries in force,
 in the order the marks are decided, each with the arrivals it governs now, or every entry ever added. A change takes effect at each duty's next pass.
+The fetch and arrivals duties work from the record once it has had an entry and from the settings file until then; their lines, and so
+``vpo status``, say which (``scope=record`` or ``scope=file``). ``vpo scope seed --why TEXT [--dry] [--root ROOT]`` writes the settings
+file into the record, once, and says every difference between the two readers on what the environment holds; it is refused where they differ.
 """
 
 from __future__ import annotations
@@ -123,7 +126,7 @@ def add_parser(subparsers: Any) -> None:
         description="Submit again the failed jobs of RUN, one the products duty works, that failed for a passing "
                     "cause (a broken read from S3, a container that died without recording why) and have had no "
                     "other try: what the duty's next pass would do. --job names jobs instead, whatever their cause "
-                    "and tries. Either way a job is left alone when no unfinished image marked process waits on it, "
+                    "and tries. Either way a job is left alone when no admitted, unfinished image waits on it, "
                     "its run is stopped, Batch has not ended it, or the ceiling on outstanding jobs is reached.")
     again.add_argument("run", type=int, metavar="RUN", help="The run's id.")
     again.add_argument("--job", type=int, action="append", dest="jobs", metavar="N", help="A job by id; repeat for more.")
@@ -164,8 +167,20 @@ def add_parser(subparsers: Any) -> None:
         sub.add_argument("--dry", action="store_true", help="Say what would be done and change nothing.")
     show = acts.add_parser("show", help="Print the entries in force, in the order the marks are decided.",
                            description="Print the entries in force, in the order the marks are decided, as JSON, each with "
-                                       "governs_now: the arrivals that carry its name now, by mark.")
+                                       "governs_now: the arrivals that carry its name now, by mark; and scope, what the "
+                                       "duties' next pass works from: record, or file while the record has never had an entry.")
     show.add_argument("--all", action="store_true", dest="ended", help="Every entry ever added, the ended ones too.")
+    seed = acts.add_parser(
+        "seed", help="Write the environment's settings file into the record, once, and say what would differ.",
+        description="Write the selections and rules of the environment's settings file into the record as entries, once, "
+                    "on a record that has never had an entry; from then the fetch and arrivals duties work from the "
+                    "record. It compares the two readers on the catalogue, the kept copies and the stored marks, and "
+                    "prints one line of JSON: the versions the record alone would take or would leave, and each arrival "
+                    "it would mark otherwise. The arrivals of a selection that had no rule take their entry's name, its "
+                    "date and a new marking time, their mark unchanged; any other difference refuses the seed.")
+    seed.add_argument("--why", required=True, help="The reason, recorded on each entry with who and when.")
+    seed.add_argument("--dry", action="store_true", help="Say what would be written and what would differ, and change nothing.")
+    seed.add_argument("--root", help="The duties' store (default RAPIDPIPE_VPO_ROOT).")
 
 
 def _store(args: argparse.Namespace) -> Store:
@@ -272,9 +287,13 @@ def on_scope(args: argparse.Namespace) -> int:
         record = scope.Record(conn)
         try:
             if args.act == "show":
-                print(json.dumps({"entries": scope.in_force(record, args.ended)}, indent=1, default=str), flush=True)
+                print(json.dumps({"scope": scope.chosen(record)[0], "entries": scope.in_force(record, args.ended)},
+                                 indent=1, default=str), flush=True)
                 return int(ExitCode.SUCCESS)
-            if args.act == "add":
+            if args.act == "seed":
+                from rapidpipe.vpo import arrivals
+                said = scope.seed(record, arrivals.Record(conn), _store(args), args.why, getpass.getuser(), args.dry)
+            elif args.act == "add":
                 conditions = {key: value for key in (*scope.LISTED, *scope.TIMES) if (value := getattr(args, key)) is not None}
                 said = scope.add_entry(record, args.name, args.mark, conditions, args.why, getpass.getuser(), args.dry, args.before)
             else:

@@ -1,6 +1,6 @@
 """The scope record (``rapidpipe.vpo.scope``) on an in-memory record: an entry's conditions read as
-today's fetch and today's mark read the same conditions, an ended entry stays as it was, and a dry
-run changes nothing."""
+today's fetch and today's mark read the same conditions, an ended entry stays as it was, a dry
+run changes nothing, and the record seeded from production's file is read as that file is."""
 
 from __future__ import annotations
 
@@ -11,7 +11,10 @@ import itertools
 import pandas as pd
 import pytest
 
-from rapidpipe.vpo import arrivals, catalogue, fetch, scope
+from rapidpipe.vpo import arrivals, catalogue, fetch, scope, settings
+from rapidpipe.vpo.store import Store
+from tests.support.vpo import Fetched, lists
+from tests.unit.test_vpo_arrivals import Memory as Marks
 
 #: Exposure starts either side of, and on, the bounds the conditions below name.
 STARTS = ["2026-11-28T18:54:59.999999", "2026-11-28T18:55:00", "2026-11-28T18:55:00.000001",
@@ -196,3 +199,96 @@ def test_a_new_entry_is_last_unless_it_names_the_entry_it_goes_before():
                            ("e", {"before": "z"}, "no entry z")):
         with pytest.raises(ValueError, match=said):
             scope.add_entry(record, bad, "hold", {"program": [7]}, "t", "ann", dry=False, **how)
+
+
+# --- the record read by the duties, and seeded from production's file ------------------------------
+
+NOW = datetime.datetime(2026, 12, 30, 12)
+SHIPPED = {"not-sky-imaging", "first-version", "kept", "process"}
+#: Exposures of the programs production's file names and of one it does not, either side of every time it names.
+FLIGHT = list(itertools.product(
+    [1043, 1400, 1049, 1091, 7], ["F158", "F087"], ["WFI_IMAGE", "WFI_SPECTRAL"],
+    ["2026-11-28T18:55:00", "2026-11-28T18:55:00.000001", "2026-12-10T00:00:00", "2026-12-22T23:59:59.999999",
+     "2026-12-23T00:00:00", "2026-12-25T07:00:00", "2026-12-25T07:00:00.000001", "2026-12-26T00:00:00"]))
+
+
+def versions(S: pd.DataFrame) -> set[tuple]:
+    return {fetch._key(*v) for v in S[fetch.VERSION].itertuples(index=False)}
+
+
+@pytest.fixture
+def production(tmp_path, monkeypatch):
+    """Production in small, as its settings file's two readers left it: ``(store, marks)``, the duties'
+    store and the arrivals record. Every seventh file set has a later version, and every fifth
+    version the file selects has no kept copy."""
+    monkeypatch.setenv("RAPIDPIPE_VPO_SETTINGS", "rapid")
+    store = Store(str(tmp_path / "soc"))
+    store.put("poll/20261220T040337Z.json", b"{}")
+    first = [{"fileSetName": f"f{i:03d}", "filedate": pd.Timestamp("2026-12-26T00:00:00"), "productLevel": "1, 2, 4",
+              "program": program, "optical_element": band, "detector": "WFI08", "exposure_type": kind,
+              "exposure_start_time": pd.Timestamp(start), "first_seen": pd.Timestamp("2026-12-26T01:00:00"), "l2": True}
+             for i, (program, band, kind, start) in enumerate(FLIGHT)]
+    lists(store, first + [{**r, "filedate": pd.Timestamp("2026-12-27T00:00:00"), "first_seen": pd.Timestamp("2026-12-27T01:00:00")}
+                          for r in first[::7]])
+    marks = Marks(store)
+    selected = fetch.select(marks.listed(), settings.load()["selections"])
+    store.saved = Fetched()
+    store.saved.write([{"fileSetName": v.fileSetName, "filedate": v.filedate, "productLevel": v.productLevel, "state": "kept",
+                        "key": f"l2/{v.fileSetName}/{v.filedate:%Y%m%dT%H%M%S}.asdf"}
+                       for at, v in enumerate(selected.itertuples(index=False)) if at % 5])
+    arrivals.run(store, marks, arrivals.load_rules(), False, NOW)
+    return store, marks
+
+
+def test_seeded_from_productions_file_the_two_readers_select_the_same_versions_and_give_every_arrival_the_same_mark(production):
+    store, marks = production
+    record, before, today = Memory(), marks.read(), datetime.date(2026, 12, 31)
+    assert set(before["rule"]) == SHIPPED | {"november-cut", "live-set", "cosmos"}   # a later version and one with no copy among them
+    science = before[before["rule"] == "process"]            # the selection with no rule of its own: the shipped last rule's
+
+    dry = scope.seed(record, marks, store, "the file as it stands", "ann", dry=True, today=today)
+    assert record.writes == 0 and "refused" not in dry
+    assert dry["fetch"]["file"] == dry["fetch"]["record"] > 0 and dry["fetch"]["would_take"] == dry["fetch"]["would_leave"] == []
+    assert dry["marks"]["other"] == [] and list(dry["marks"]["take_their_entrys_name"]) == ["science"]
+    assert {a[0] for a in dry["marks"]["take_their_entrys_name"]["science"]["arrivals"]} == set(science["file_set"]) and len(science)
+    done = scope.seed(record, marks, store, "the file as it stands", "ann", dry=False, today=today)
+    assert {**done, "seeded": False, "dry": True} == dry
+    assert [(e["name"], e["mark"]) for e in record.entries()] == [
+        ("november-cut", "hold"), ("live-set", "process"), ("cosmos", "process"), ("science", "process")]
+
+    source, selections, own = scope.chosen(record)
+    E, file = marks.listed(), settings.load()
+    assert source == "record" and versions(fetch.select(E, selections)) == versions(fetch.select(E, file["selections"]))
+    arrivals.run(store, marks, arrivals.load_rules(own=own), False, NOW + datetime.timedelta(hours=1))
+    both = before.merge(marks.read(), on=["file_set", "delivered"], suffixes=("", "_after"))
+    assert len(both) == len(before) and (both["mark"] == both["mark_after"]).all()
+    moved = both["rule"] != both["rule_after"]
+    assert set(both.loc[moved, "rule"]) == {"process"} and set(both.loc[moved, "rule_after"]) == {"science"}
+    assert moved.sum() == len(science) and set(both.loc[moved, "rule_date_after"]) == {today}
+    assert (both.loc[~moved, "rule_date"] == both.loc[~moved, "rule_date_after"]).all()
+    assert (both.loc[~moved, "marked_at"] == both.loc[~moved, "marked_at_after"]).all()
+
+
+def test_an_environment_whose_last_entry_was_ended_fetches_and_marks_nothing_by_scope_and_does_not_read_its_file(production, monkeypatch):
+    store, marks = production
+    record = Memory()
+    assert scope.chosen(record) == ("file", settings.load()["selections"], settings.load()["rules"])   # never an entry: the file
+    scope.seed(record, marks, store, "the file as it stands", "ann", dry=False)
+    for held in record.entries():
+        scope.end_entry(record, held["name"], "nothing more is wanted", "ann", dry=False)
+    monkeypatch.setattr(settings, "load", lambda name=None: pytest.fail("the settings file was read"))
+    source, selections, own = scope.chosen(record)
+    assert (source, selections, own) == ("record", {}, [])
+    assert fetch.select(marks.listed(), selections).empty
+    arrivals.run(store, marks, arrivals.load_rules(own=own), False, NOW + datetime.timedelta(hours=1))
+    assert set(marks.read()["rule"]) == SHIPPED                # every mark a shipped rule's, none an entry's or the file's
+
+
+def test_a_file_one_set_of_conditions_cannot_say_is_not_seeded_and_no_first_entry_replaces_a_file(monkeypatch):
+    with pytest.raises(ValueError, match="rule live-set marks process.*cannot say"):
+        scope.from_file(settings.load("dev"), datetime.date(2026, 12, 31))   # its live selection ends where its rule does not
+    monkeypatch.setenv("RAPIDPIPE_VPO_SETTINGS", "dev")
+    record = Memory()
+    with pytest.raises(ValueError, match="scope seed"):
+        scope.add_entry(record, "field", "process", WFI, "the field", "ann", dry=True)
+    assert record.entries(ended=True) == [] and scope.chosen(record)[0] == "file"
