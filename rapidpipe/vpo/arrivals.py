@@ -115,19 +115,19 @@ MADE_BY = ("calibration_software_version", "crds_context")
 #: What a rule may name with a list of accepted (or, with ``_not``, refused) values.
 LISTED = ("program", "filter", "detector", "exposure_type", *MADE_BY)
 FLAGS = ("later_version", "not_kept")
-TIMES = ("exposure_start_at_or_before", "exposure_start_after")
+TIMES = ("exposure_start_at_or_before", "exposure_start_before", "exposure_start_after")
 COLUMNS = ["file_set", "delivered", "catalogue_rows", "program", "filter", "detector", "exposure_type",
            "exposure_start", "first_seen", "baseline", "kept_url", "mark", "rule", "rule_date", "marked_at"]
 #: The columns a pass may change on a recorded row.
 CHANGES = ["file_set", "delivered", "catalogue_rows", "kept_url", "mark", "rule", "rule_date", "marked_at"]
 
 
-def load_rules(path: Path = SETTINGS, name: str | None = None) -> tuple[float, list[dict]]:
-    """``(tie_seconds, rules)`` from the rules file, with the rules of the environment's settings file (or
-    of the one named) before :data:`BEFORE`; refused unless every rule is well formed, an own rule takes
-    only kept first versions where it marks ``process``, and the last holds for every row."""
+def load_rules(path: Path = SETTINGS, name: str | None = None, own: list[dict] | None = None) -> tuple[float, list[dict]]:
+    """``(tie_seconds, rules)`` from the rules file, with ``own``, or without it the rules of the environment's
+    settings file (or of the one named), before :data:`BEFORE`; refused unless every rule is well formed, an
+    own rule takes only kept first versions where it marks ``process``, and the last holds for every row."""
     body = tomllib.loads(Path(path).read_text())
-    rules, own = body.get("rules") or [], settings.load(name)["rules"]
+    rules, own = body.get("rules") or [], settings.load(name)["rules"] if own is None else own
     for rule in own:
         if rule.get("mark") == "process" and (rule.get("later_version"), rule.get("not_kept")) != (False, False):
             raise ValueError(f"rule {rule.get('name')} marks process: it must say later_version = false and not_kept = false")
@@ -169,6 +169,8 @@ def mark(D: Any, rules: list[dict]) -> Any:
                 match &= ~D[key[:-4]].isin(value)
             elif key == "exposure_start_at_or_before":
                 match &= D["exposure_start"] <= pd.Timestamp(value)
+            elif key == "exposure_start_before":
+                match &= D["exposure_start"] < pd.Timestamp(value)
             elif key == "exposure_start_after":
                 match &= D["exposure_start"] > pd.Timestamp(value)
             elif key == "later_version":

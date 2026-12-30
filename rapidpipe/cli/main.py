@@ -178,6 +178,10 @@ The foundation verbs wrap ``rapidpipe.foundation``:
   same-shaped passes, each of which keeps one thing up to date and can be paused alone;
   ``vpo due [--groups LIST]`` is what the deployment asks every minute, the duties to start
   now and those needing attention as one line of JSON;
+- ``vpo scope add NAME --mark process|hold [conditions] --why TEXT [--before ENTRY] [--dry]``,
+  ``vpo scope end NAME --why TEXT [--dry]`` and ``vpo scope show [--all]`` are the scope record
+  (``rapidpipe.vpo.scope``): which delivered L2 the environment fetches and processes, as named
+  entries added and ended by command;
 
 A refused change group, or a job published but refused its automatic
 binding, exits 1 (``ExitCode.FAILURE``) with the binding named on stderr;
