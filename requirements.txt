@@ -62,6 +62,10 @@ sympy>=1.12
 # The difference stage converts SIP to PV with sip_tpv
 # (science/difference/resample.py).
 sip_tpv>=1.1
+# rapidpipe inject (rapidpipe.science.injection.render) adds synthetic sources to an L2 file with romanisim,
+# imported when a file is rendered. The floor is the version exercised, 0.16.0: its ePSF functions differ from
+# earlier ones. The pipeline image's conda environment carries it.
+romanisim>=0.16
 # The difference stage's real/bogus classifier (rapidpipe.science.difference.realbogus)
 # runs the RuBR-AT model, an ONNX file exported from the training checkpoint,
 # on onnxruntime in the stage's own process: ONNX is the model contract and

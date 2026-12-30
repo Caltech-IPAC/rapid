@@ -25,7 +25,7 @@ PX = 0.11 / 3600.0       # degrees per pixel
 
 def truth_frame(n_epochs=1, key="expid"):
     """Three sources per epoch; the epoch keyed by ``expid`` (the run's id 4001 + e, a truth already mapped)
-    or by ``exposure`` (the name of pass 4 + e, a truth as inject_dataset.py writes it)."""
+    or by ``exposure`` (the name of pass 4 + e, a truth as written with names)."""
     rows = []
     for e in range(n_epochs):
         for i, (x, y, mag) in enumerate([(100.0, 100.0, 21.2), (300.0, 200.0, 24.1), (500.0, 900.0, 26.6)]):
