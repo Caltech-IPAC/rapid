@@ -1,23 +1,21 @@
-"""The packet stage's science: `dev`'s alert assembly as pure functions.
+"""The packet stage's science: the alert's contents and its Avro form, as pure functions.
 
-Source: `origin/dev`'s ``alerts/`` package (``param_registry.py``,
-``produce.py``, ``providers.py``, ``forced_phot.py``) and
-``alerts/schema/00/07/``. The port
-principle (2026-09-22): minimise differences to `dev`; improvements
-come later. What changed is where the data comes from: `dev`'s
-``AlertDataProvider`` queries RAPIDDB and stages S3 files itself; here the
-stage reads the rows and files and passes plain records in.
+The stage reads the rows and files and passes plain records in; nothing
+here queries a database.
 
-- ``param_registry``: the schema's parameter registry, verbatim.
+- ``param_registry``: the schema's parameter registry.
+- ``gen_schema``: the ``.avsc`` files written from the registry.
 - ``records``: the normalized records (Source, ObjectRecord, ...).
-- ``cutouts``: `dev`'s stamp extraction, on ``astropy.io.fits``.
-- ``crossmatch``: KONA, reference-catalog, NED and Gaia matching.
-- ``forced``: `dev`'s forced PSF photometry at fixed positions.
+- ``cutouts``: stamp extraction, on ``astropy.io.fits``.
+- ``crossmatch``: solar-system, reference-catalog, NED, NED-LVS and Gaia matching.
+- ``kona``: the known solar-system objects predicted on a chip.
+- ``forced``: forced PSF and aperture photometry at fixed positions.
+- ``calibration``: fluxes to nJy.
 - ``assemble``: builders, alert assembly, the Avro container.
-- ``schema/00/07/*.avsc``: `dev`'s schema files, verbatim, package data (00.06 kept beside).
 
-``fastavro`` is imported at module scope here (the pipeline image's conda
-environment carries it); nothing outside this subpackage and the packet
+The schema files are package data of ``rapid_alert_packet``, the reader
+package. ``fastavro`` is imported at module scope here (the pipeline image's
+conda environment carries it); nothing outside this subpackage and the packet
 stage imports it. This subpackage imports nothing from ``rapidpipe.stages``,
 ``launch`` or ``cli``, and does no database I/O.
 """

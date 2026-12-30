@@ -1,34 +1,21 @@
-"""The alert's cross-matches, ported from `dev`'s ``alerts/providers.py``.
+"""The alert's cross-matches: each detection against the known objects near it.
 
-Copied from `origin/dev` unchanged: the solar-system association against
-KONA predictions (``match_ss_predictions``), the reference-catalog match
-(``load_refcat``/``match_refcat``), the nearest-N geometry the matchers
-use (``_nearest_within``, `dev`'s 2026-09-23 replacement of the
-``nthneighbor`` loop, which returned one row per rank at tied positions),
-the NED host match (``select_host_candidates`` to ``match_nedcat``), the
-NED-LVS match (``build_lvscat``, ``match_lvscat``) and the Gaia DR3
-matcher (``propagate_positions`` to ``match_gaiacat``, schema 00.07).
+- solar-system objects predicted for the exposure (:func:`match_ss_predictions`,
+  :func:`ss_candidate`; the predictions are :mod:`rapidpipe.science.alerts.kona`'s);
+- the reference image's catalog (:func:`load_refcat`, :func:`match_refcat`);
+- NED (:func:`select_host_candidates` to :func:`match_nedcat`), NED-LVS
+  (:func:`build_lvscat`, :func:`match_lvscat`) and Gaia DR3
+  (:func:`propagate_positions` to :func:`match_gaiacat`).
+
+The catalog matches share the nearest-N geometry of ``_nearest_within``.
 Pure functions over positions and column arrays; nothing here reaches a
 database. The NED, LVS and Gaia column contracts live here, and
 :mod:`rapidpipe.science.catalogs.readers` delivers them.
 
-The one departure from `dev` in the NED match (2026-10-30): the host
-selection is an argument of :func:`build_nedcat`, ``select_hosts``, which
-the packet stage takes from ``[packet] ned_host_selection``, where `dev`
-reads the module constant ``NED_SELECTION_ENABLED``; its default is
-`dev`'s, off.
-
-The departure in the solar-system association (2026-12-16, rapid_docs
-decision-ss-match-uncertainty): a match is judged against an ellipse
-aligned with the object's motion and widened along it by its orbit
-uncertainty, the list is ordered by ``norm_sep`` and reaches 12 arcsec,
-and a source of either sign inside the ellipse is a candidate (:func:`ss_candidate`);
-`dev` uses a fixed 0.5 arcsec circle and the nearest within 7.04 arcsec.
-
-KONA: the stage loads `dev`'s nightly predictions JSON
-(``{expid: {designation: [ra, dec, vmag]}}``, `dev`'s
-``alerts/cli.py:load_kona_predictions``) only when ``[alerts] kona_file`` is
-set; ``modules/solarsystem/rapid_kona.py`` is never imported.
+A solar-system match is judged against an ellipse aligned with the object's
+motion and widened along it by its orbit uncertainty; the list is ordered by
+``norm_sep``, and a source of either sign inside the ellipse is a candidate
+(rapid_docs decision-ss-match-uncertainty).
 """
 
 import logging
@@ -49,9 +36,8 @@ logger = logging.getLogger(__name__)
 ROMAN_PIXEL_SCALE_ARCSEC = 0.11  # WFI plate scale [arcsec/pixel]
 
 # Report known objects within 12 arcsec, beyond the 129 pixel cutout's corners (10 arcsec),
-# so an object whose orbit uncertainty can put it in the frame is listed; `dev` used the
-# stamp's inscribed circle, STAMP_HALF_WIDTH * ROMAN_PIXEL_SCALE_ARCSEC (7.04). As shipped
-# from [packet] ss_radius_arcsec (rapid_docs decision-ss-match-uncertainty).
+# so an object whose orbit uncertainty can put it in the frame is listed. The packet stage
+# passes [packet] ss_radius_arcsec (rapid_docs decision-ss-match-uncertainty).
 SS_MATCH_RADIUS_ARCSEC = 12.0
 
 # Keep at most this many matches per alert, smallest normSep first.
@@ -62,9 +48,9 @@ SS_MATCH_NMAX = 3
 # min(hypot(SS_FLOOR_ARCSEC, SS_ALONG_NSIGMA * sigmaAlong), SS_ALONG_CAP_ARCSEC), never
 # less than SS_FLOOR_ARCSEC. A source inside it (normSep <= 1), of either sign, is a
 # solar-system candidate (diaSource.isSSCandidate). The floor, the multiplier and the cap
-# are [packet] ss_floor_arcsec, ss_along_nsigma and ss_along_cap_arcsec as shipped
-# (2026-12-17: floor 1, cap 4, starting values to tune). SS_CANDIDATE_SEP_ARCSEC is `dev`'s
-# fixed circle, which a run body predating the ellipse keeps.
+# are [packet] ss_floor_arcsec, ss_along_nsigma and ss_along_cap_arcsec as shipped (floor 1
+# and cap 4 are starting values to tune). SS_CANDIDATE_SEP_ARCSEC is the fixed circle the
+# packet stage uses for a run whose stored settings lack the ellipse's keys.
 SS_CANDIDATE_SEP_ARCSEC = .5
 SS_FLOOR_ARCSEC = 1.0
 SS_ALONG_NSIGMA = 3.0
@@ -88,8 +74,8 @@ def match_ss_predictions(ra: float, dec: float,
         ``{designation: (ra_deg, dec_deg, vmag_or_None, motion_pa_or_None,
         sigma_along_or_None)}`` for the detection's exposure
         (:func:`rapidpipe.science.alerts.kona.predict`); shorter tuples
-        (``dev``'s ``(ra, dec[, vmag])``) are read as having no motion and
-        no uncertainty.
+        (``(ra, dec[, vmag])``) are read as having no motion and no
+        uncertainty.
     radius_arcsec : float, optional
         Maximum angular separation to report.
     n_max : int, optional
@@ -109,8 +95,6 @@ def match_ss_predictions(ra: float, dec: float,
         separation in units of the match ellipse, ties by separation);
         empty when none are close enough. A prediction with no motion
         angle or no ``sigma_along`` has the ``floor_arcsec`` circle.
-        Not in `dev`, which sorts by separation (rapid_docs
-        decision-ss-match-uncertainty).
     """
     if not predictions:
         return []
@@ -149,8 +133,7 @@ def match_ss_predictions(ra: float, dec: float,
 
     keep = np.flatnonzero(sep_arcsec <= radius_arcsec)
     keep = keep[np.lexsort((sep_arcsec[keep], norm_sep[keep]))][:n_max]
-    # entry[2] is the predicted V mag; tolerate pre-vmag KONA output, which
-    # wrote (ra, dec) 2-tuples
+    # entry[2] is the predicted V mag; an (ra, dec) 2-tuple has none
     return [SSMatch(designation=desigs[i],
                     ra=float(pred[i, 0]), dec=float(pred[i, 1]),
                     sep=float(sep_arcsec[i]), pa=float(pa_deg[i]),
@@ -164,13 +147,11 @@ def match_ss_predictions(ra: float, dec: float,
 # Reference-catalog cross-match
 #
 # The reference-image pipeline runs SExtractor on each field's coadd mosaic
-# and registers the catalog in the refimcatalogs table (cattype=1), so a
-# chip's counterpart catalog is located from its diffimages row:
-#     pid -> diffimages.rfid -> refimcatalogs.filename (s3://...)
-# The catalog is staged and parsed once per rfid (many chips share one
-# reference image), partitioned into star/galaxy KD-trees by CLASS_STAR,
-# and all detections on a chip are matched in one vectorized pass (see
-# AlertDataProvider.iter_sources / get_ref_matches).
+# and registers the catalog in the refimcatalogs table (cattype=1); the
+# packet stage reads the file of the reference its job names. The catalog
+# is parsed once per job, partitioned into star/galaxy KD-trees by
+# CLASS_STAR, and all detections on a chip are matched in one vectorized
+# pass.
 #
 # Matching is in sky coordinates: the mosaic does not share the chip's
 # pixel grid, and every alertable source has reference coverage by
@@ -195,8 +176,7 @@ REF_MATCH_NMAX = 3
 REFCAT_STAR_MIN_CLASS = 0.5
 REFCAT_GALAXY_MAX_CLASS = 0.5
 
-# Mosaic pixel scale, to convert SExtractor pixel sizes to arcsec
-# (awaicgen_pixelscale_absolute in cdf/awsBatchSubmitJobs_launch*.ini).
+# Mosaic pixel scale, to convert SExtractor pixel sizes to arcsec.
 REFCAT_PIXEL_SCALE_ARCSEC = 0.11
 
 # SExtractor writes 99.0 in MAG_*/MAGERR_* for failed measurements.
@@ -218,9 +198,7 @@ class RefCatalog:
     """One reference image's catalog, partitioned for nearest-N matching.
 
     Built by load_refcat(). `coords` holds one astropy SkyCoord per class
-    ("star" / "galaxy"; None when the class has no rows) -- astropy caches
-    the KD-tree on the SkyCoord instance, so matching many detections
-    against the same RefCatalog reuses one tree per class. `rows` maps a
+    ("star" / "galaxy"; None when the class has no rows). `rows` maps a
     class-subset position back to its original catalog row, and `columns`
     holds the kept columns over the full catalog, in row order.
     """
@@ -246,8 +224,8 @@ def load_refcat(path: str) -> RefCatalog:
     ------
     ValueError
         When the file is unreadable, empty, or missing expected columns: a
-        recorded reference catalog is a required input, and `dev`'s
-        degradation to "not run" shipped every alert with null matches.
+        recorded reference catalog is a required input, and treating it as
+        "not run" would send every alert with null matches.
     """
     from astropy import units as u
     from astropy.coordinates import SkyCoord
@@ -311,19 +289,19 @@ def _nearest_within(src: Any, coords: Any, radius_arcsec: float,
                     n_max: int) -> list[tuple[int, int, float, float]]:
     """The nearest `n_max` catalog rows within `radius_arcsec` of each source.
 
-    Shared by match_refcat() and match_gaiacat(). One KD-tree query on
-    unit vectors for the ``n_max`` nearest rows per source with a chord
-    distance bound, then separation and position angle (astropy, on the
-    hits only) and the same ``sep <= radius`` mask as before.
+    Shared by the reference, NED, NED-LVS and Gaia matches. One KD-tree
+    query on unit vectors for the ``n_max`` nearest rows per source with a
+    chord distance bound, then separation and position angle on the hits
+    only, and an exact ``sep <= radius`` mask.
 
-    This replaced a loop over ``match_to_catalog_sky(nthneighbor=n)`` on
-    2026-09-23. That call is the same KD-tree query keeping only rank n,
-    and when catalog rows share a position the ranks tie, so it returned
-    the SAME row for every rank (3C 273's 16 absorption-line rows came
-    back as one row three times; ~0.1% of rows in that pixel, none in
-    others). One query for k rows returns k distinct rows. Measured on a
-    chip's 20k detections vs 300-200k catalog rows: 1.3-3.7x faster than
-    the loop, identical indices wherever positions are not tied.
+    One query for k rows, not astropy's
+    ``match_to_catalog_sky(nthneighbor=n)`` for each rank n: that call
+    keeps only rank n, and when catalog rows share a position the ranks
+    tie, so it can return the SAME row for every rank (3C 273's 16
+    absorption-line rows in NED came back as one row three times). One
+    query returns k distinct rows, and on a chip's 20k detections vs
+    300-200k catalog rows it was 1.3-3.7x faster, with identical indices
+    wherever positions are not tied.
 
     Parameters
     ----------
@@ -347,8 +325,7 @@ def _nearest_within(src: Any, coords: Any, radius_arcsec: float,
     if n_src == 0 or n_cat == 0 or n_max <= 0:
         return []
     k = min(n_max, n_cat)
-    # plain arrays from here on: indexing SkyCoord objects per hit pair
-    # cost more than the whole old loop (measured 2026-09-23)
+    # plain arrays from here on: indexing SkyCoord objects per hit pair is slow
     src_ra, src_dec = np.radians(src.ra.deg), np.radians(src.dec.deg)
     cat_ra, cat_dec = np.radians(coords.ra.deg), np.radians(coords.dec.deg)
     cat_xyz = _unit_vectors(cat_ra, cat_dec)
@@ -400,14 +377,11 @@ def match_refcat(ra: Any, dec: Any, catalog: RefCatalog,
                  ) -> list[tuple[list[RefMatch], list[RefMatch]]]:
     """Match detection positions against a reference catalog.
 
-    One vectorized pass for any number of detections: per class the
-    nth-nearest catalog neighbor of every detection is queried for
-    n = 1..n_max (astropy reuses the KD-tree cached on the class
-    SkyCoord), then matches beyond `radius_arcsec` are dropped --
-    nthneighbor always returns something, so the radius is a mask on the
-    result, not a query parameter. This is also why the per-class match
-    count doubles as a crowding diagnostic: len == n_max means the
-    neighborhood may extend beyond what is reported.
+    One vectorized pass for any number of detections: per class, the
+    n_max nearest catalog rows of every detection within `radius_arcsec`
+    (see _nearest_within). The per-class match count doubles as a crowding
+    diagnostic: len == n_max means the neighborhood may extend beyond what
+    is reported.
 
     Parameters
     ----------
@@ -454,9 +428,8 @@ class NedCatalog:
 
     Built by build_nedcat(), build_lvscat() and build_gaiacat(). `columns`
     holds the catalog's columns over the kept rows. `coords` is one astropy
-    SkyCoord over those rows (astropy caches the KD-tree on it, so every
-    detection on a chip reuses one tree), or None when no rows survived,
-    which matches to [] rather than to "not run".
+    SkyCoord over those rows, or None when no rows survived, which matches
+    to [] rather than to "not run".
     """
     columns: dict[str, np.ndarray]
     coords: Any                   # SkyCoord over the kept rows, or None
@@ -481,7 +454,7 @@ class NedCatalog:
 # name) and a transient sits at a physical offset from its host's
 # catalogued center. TODO: tune with the shifted-position null test (offset
 # every detection by +60" in Dec and count matches = the empirical
-# false-association rate); see dev's alerts/scratch/ned-crossmatch-design-notes.md
+# false-association rate).
 NED_MATCH_RADIUS_ARCSEC = 10.0
 
 # Keep at most this many matches, nearest first.
@@ -504,31 +477,28 @@ NED_CONE_SLACK_ARCSEC = 1.0
 # the stage route through that one function.
 #
 # Why: NED's object directory is not a galaxy catalog, it is every source
-# every ingested survey reported. Measured on the HLTDS-like field
-# 2026-09-14 (3.88' cone, 566 objects): IrS 482 (85%), UvS 67 (12%),
-# G 12 (2%), RadioS 3, SN 2. Chance-coincidence rho*pi*r^2 per detection
-# at 10": 1.04 unselected (a spurious "host" on essentially every alert)
-# vs 0.022 selected, ~47x purity. Matching that by radius instead would
-# need ~1.5", far too tight for host association. The two are not
-# interchangeable levers. The excluded rows are not worthless, but "a
-# survey detected something here" is already answered, from our own deeper
-# mosaic, by refGalaxyMatches.
+# every ingested survey reported. Measured through NED's web service on an
+# HLTDS-like field (3.88' cone, 566 objects, 2026-09-14): IrS 482 (85%),
+# UvS 67 (12%), G 12 (2%), RadioS 3, SN 2. Chance-coincidence rho*pi*r^2
+# per detection at 10": 1.04 unselected (a spurious "host" on essentially
+# every alert) vs 0.022 selected, ~47x purity. Matching that by radius
+# instead would need ~1.5", far too tight for host association. The two
+# are not interchangeable levers. The excluded rows are not worthless, but
+# "a survey detected something here" is already answered, from our own
+# deeper mosaic, by refGalaxyMatches.
 #
-# SETTLED 2026-09-22: the local copy and NED's TAP table agree, ptype /
-# prefphytype is empty for 96-99% of rows; the web service's populated
-# "Type" (IrS/UvS...) was the outlier. The measurements above were taken
-# through the web service, so the type mix they quote is not what this
-# code now sees; the row counts and chance-coincidence rates still hold.
+# The type mix above is the web service's, whose "Type" is populated. The
+# copy this code reads agrees with NED's TAP table instead: ptype is empty
+# for 96-99% of rows (the two leaf files inspected of release
+# 36.1_20260527_v2). The row counts and chance-coincidence rates hold for
+# both.
 #
-# DISABLED by default (Emily, 2026-09-18), pending a re-evaluation against
-# the local HATS copy of NED (release 36.1_20260527_v2): in the two leaf
-# files inspected, 96-99% of rows carry an empty ptype, so the allowlist-
-# or-redshift rule keeps only 0.2-2.5% of NED. Cost while off, measured
-# 2026-09-14: ~1 chance-coincidence match per detection at 10", so
-# nedMatches is populated on essentially every alert and the emitted
+# Off by default for that reason, awaiting a re-evaluation against the
+# copy: on it the allowlist-or-redshift rule keeps only 0.2-2.5% of NED.
+# The cost while off is ~1 chance-coincidence match per detection at 10",
+# so nedMatches is populated on essentially every alert and the emitted
 # `type` is what tells a host from a catalogue detection. NED_MATCH_NMAX
-# (3) caps the volume. The switch is [packet] ned_host_selection; the
-# rule's own pieces below stay here until the rule is rewritten.
+# (3) caps the volume. The switch is [packet] ned_host_selection.
 # ===========================================================================
 
 # NED preferred types accepted as candidate hosts. Excludes GGroup/GClstr
@@ -593,7 +563,7 @@ def build_nedcat(table: dict[str, Any], select_hosts: bool = False) -> NedCatalo
         Column arrays keyed by NED_COLUMNS. prefname/ra/dec required;
         ptype/z/zunc/zflag filled with nulls when the backend lacks them.
     select_hosts : bool, optional
-        Apply select_host_candidates(); off by default, `dev`'s setting.
+        Apply select_host_candidates(); off by default (see above).
 
     Returns
     -------
@@ -721,9 +691,9 @@ def match_nedcat(ra: Any, dec: Any, catalog: NedCatalog,
 # only the columns and the match record differ. Every LVS row is a galaxy,
 # so there is no selection step.
 #
-# Nearest LVS_MATCH_NMAX within LVS_MATCH_RADIUS_ARCSEC for now. The planned
-# follow-up is a directional-light-radius criterion built from Diam,
-# Diam_ba and Diam_pa, which is why those columns are carried.
+# The match is the nearest LVS_MATCH_NMAX within LVS_MATCH_RADIUS_ARCSEC.
+# TODO: a directional-light-radius criterion built from Diam, Diam_ba and
+# Diam_pa, which is why those columns are carried.
 # ---------------------------------------------------------------------------
 
 # Maximum separation for a reported match. Wider than NED's 10": LVS
@@ -755,8 +725,8 @@ LVS_REQUIRED_COLUMNS = ("objname", "ra", "dec")
 def _known(value: Any, cast: Callable[[Any], Any]) -> Any:
     """``cast(value)``, or None when the catalog does not know it (None or NaN).
 
-    A catalog's int or logical null stays null on the wire (00.10): read as
-    0 or False it would look like a real value (Emily, 2026-12-08).
+    A catalog's int or logical null stays null on the wire: read as 0 or
+    False it would look like a real value.
     """
     if value is None or (isinstance(value, (float, np.floating)) and np.isnan(value)):
         return None
@@ -874,9 +844,10 @@ def match_lvscat(ra: Any, dec: Any, catalog: NedCatalog,
 #
 # The nearest Gaia DR3 sources to each detection: a star veto / variable-
 # star tag for the bulge, where NED has nothing. The local copy is the
-# 28-column projection of LINCC's HATS catalog that alerts/catalog_store.py
-# (ingest-gaia) writes, read per chip by alerts/catalog_readers.py
-# GaiaReader, one cone per chip. The geometry (_nearest_within) and the
+# projection of LINCC's HATS catalog that ingest-gaia writes
+# (rapidpipe.science.catalogs.store.GAIA_COLUMNS), read by
+# rapidpipe.science.catalogs.readers.GaiaReader, one cone per chip. The
+# geometry (_nearest_within) and the
 # three-state null/[]/populated contract are the reference-catalog match's.
 #
 # What differs is the epoch. Gaia positions are given at the catalog's
@@ -912,10 +883,10 @@ GAIA_DEFAULT_REF_EPOCH = 2016.0
 
 # Columns the matcher works in -- the Gaia DR3 gaia_source names, as the
 # local copy keeps them and the GaiaMatch attributes are spelled. The
-# reader delivers exactly these: missing numerics as NaN, ints as 0,
-# bools as False, the variability flag as its string. The copy also holds
-# the position/proper-motion errors and astrometric_excess_noise, which
-# nothing reads yet.
+# reader delivers exactly these: missing numerics as NaN, missing ints,
+# bools and strings as None, the variability flag as its string. The copy
+# also holds the position/proper-motion errors and
+# astrometric_excess_noise, which nothing reads.
 GAIA_INT_COLUMNS = ("source_id", "non_single_star", "ipd_frac_multi_peak")
 GAIA_BOOL_COLUMNS = ("duplicated_source", "in_qso_candidates", "in_galaxy_candidates")
 GAIA_STRING_COLUMNS = ("phot_variable_flag",)
@@ -967,7 +938,7 @@ def build_gaiacat(table: dict[str, Any], dt_years: float = 0.0) -> NedCatalog | 
     ----------
     table : dict
         Column arrays keyed by GAIA_COLUMNS. source_id/ra/dec required; the
-        rest filled with nulls (NaN / 0 / False / None) when absent.
+        rest filled with nulls (NaN / None) when absent.
     dt_years : float, optional
         Years from the catalog's reference epoch to the exposure; the
         slice's `ra`/`dec` are replaced by the propagated positions.
@@ -1015,8 +986,8 @@ def _gaia_match_from_row(columns: dict[str, np.ndarray], row: int,
     """Build one GaiaMatch from slice row `row` at the given sep/PA.
 
     Absent values become None (the schema types them as nullable unions),
-    ints and bools included (00.10; they were 0 and False); the variability
-    flag string becomes the boolean "is VARIABLE", None without one.
+    ints and bools included; the variability flag string becomes the
+    boolean "is VARIABLE", None without one.
     """
     def number(name: str) -> float | None:
         value = float(columns[name][row])
@@ -1041,11 +1012,11 @@ def match_gaiacat(ra: Any, dec: Any, catalog: NedCatalog,
                   ) -> list[list[GaiaMatch]]:
     """Match detection positions against a (propagated) Gaia slice.
 
-    One KD-tree query for the
-    n_max nearest sources of every detection within `radius_arcsec` (see
-    _nearest_within). Per detection, in input order, nearest first and at
-    most `n_max` long; an empty list means "no Gaia source within the
-    radius"; "could not run" is signalled by the provider, not here.
+    One KD-tree query for the n_max nearest sources of every detection
+    within `radius_arcsec` (see _nearest_within). Per detection, in input
+    order, nearest first and at most `n_max` long; an empty list means "no
+    Gaia source within the radius"; "could not run" is signalled by the
+    caller, not here.
     """
     from astropy import units as u
     from astropy.coordinates import SkyCoord
@@ -1067,19 +1038,17 @@ def match_gaiacat(ra: Any, dec: Any, catalog: NedCatalog,
 
 
 # ---------------------------------------------------------------------------
-# Per-image passes: `dev`'s provider methods, over plain records
+# The solar-system candidate flag
 # ---------------------------------------------------------------------------
 
 def ss_candidate(matches: "list[SSMatch] | None") -> "bool | None":
     """``diaSource.isSSCandidate``: the source's first ssMatch is inside its ellipse.
 
-    None when the match did not run (``matches`` None), as `dev`'s
-    ``AlertDataProvider.get_ss_matches``; else True when the first match
-    (the smallest ``norm_sep``, :func:`match_ss_predictions`) has
-    ``norm_sep`` at most 1, for a source of either sign: a negative one
+    None when the match did not run (``matches`` None); else True when the
+    first match (the smallest ``norm_sep``, :func:`match_ss_predictions`)
+    has ``norm_sep`` at most 1, for a source of either sign: a negative one
     there is most likely the object's own hole in the reference (a slow
-    mover), no more a transient. `dev` flags a source whose nearest match is
-    within 0.5 arcsec (rapid_docs decision-ss-match-uncertainty).
+    mover), no more a transient (rapid_docs decision-ss-match-uncertainty).
     """
     if matches is None:
         return None

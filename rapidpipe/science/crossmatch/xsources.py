@@ -1,16 +1,13 @@
-"""The xsources' cross-match: `dev`'s crossMatchXSources, on the in-memory matcher.
+"""The xsources' cross-match, on the in-memory matcher.
 
-`dev`'s crossMatchXSources.py is crossMatchSources.py over the XSources
-child tables, writing XAstroObjects and XMerges; this is
 :func:`rapidpipe.science.crossmatch.memory.associate_epoch` over a
-difference job's ``xsources`` in the same way, writing ``xobjects`` and
-``xmemberships`` (``database/schema.sql``). As in `dev`: only xsources
-with SExtractor ``flags`` equal to the setting (`dev` matches ``flags =
-0``) are matched; positive and negative detections are matched together,
-not partitioned on ``isdiffpos``; a membership's flux, and a founded
-xobject's ``flux0``, is the xsource's ``fluxap``; an xobject's id is
-``radec_index`` of its founding position. The field rule and the
-reconcile at publish are the sources' (:mod:`rapidpipe.science.crossmatch.memory`,
+difference job's ``xsources``, writing ``xobjects`` and ``xmemberships``
+(``database/schema.sql``). Only xsources with SExtractor ``flags`` equal to
+the setting are matched; positive and negative detections are matched
+together, not partitioned on ``isdiffpos``; a membership's flux, and a
+founded xobject's ``flux0``, is the xsource's ``fluxap``; an xobject's id is
+``radec_index`` of its founding position. The field rule and the reconcile
+at publish are the sources' (:mod:`rapidpipe.science.crossmatch.memory`,
 :mod:`rapidpipe.foundation.catalog`).
 """
 
@@ -45,7 +42,7 @@ def accepted(xsources: Iterable[dict], flags: int) -> list[dict]:
         The job's xsources rows, each with at least ``xsid, expid, mjdobs,
         field, ra, dec, fluxap, flags``.
     flags : int
-        The ``flags`` value matched (`dev`: 0).
+        The ``flags`` value matched (``[associate] xsource_flags``).
 
     Returns
     -------

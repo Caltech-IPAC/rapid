@@ -1,36 +1,19 @@
-"""Forced PSF photometry at fixed sky positions, ported from `dev`'s ``alerts/forced_phot.py``.
+"""Forced photometry at fixed sky positions: PSF fits and circular apertures.
 
-`dev` 01f89299 (the science PSF from the psfs table per window image, a
-``_normalized`` copy in the job directory, the science product skipped
-on an image with no row) is carried by the packet stage, not here: each
-window image's PSF is the row its difference job named
-(``rapidpipe.stages.packet.science_psfs``), :func:`load_psf` normalizes
-in memory, and ``measure_forced`` skips the science product. `dev`
-0496532d (a per-object parquet store in S3 by field, object and month,
-ETag-guarded, a pooled S3 client) and 82bbca68 (the psfs file itself as
-the science PSF, staged once per distinct file) are covered the same
-way: the ``forced`` table, by field and object, is the store, a packet
-job copies the rows an official set holds, and each distinct PSF is
-fetched once. Nothing of either is ported here.
+- the records (``Position``, ``Measurement``);
+- the footprint test (:func:`contains_positions`), with which the packet
+  stage picks the window images covering an object;
+- the names of the difference job's files the photometry reads: the science
+  image, its error meshes, the difference PSF and uncertainty;
+- the PSF photometry (:func:`open_image` to :func:`forced_photometry`);
+- the aperture photometry (:func:`apphot`, :func:`aperture_correction`);
+- the table's layout (:data:`FORCED_TABLE_DTYPE`) and the id of its rows
+  (:func:`forced_measurement_id`).
 
-`origin/dev`'s ``alerts/forced_phot.py`` (Emily Everetts, 09/2026), the
-sections the packet stage needs, copied unchanged: the records
-(``Position``, ``Measurement``), the footprint test
-(:func:`contains_positions`), the job-directory names of the science
-image, difference PSF and uncertainty, the photometry (:func:`open_image` to
-:func:`forced_photometry`), and the table layout
-(:data:`FORCED_TABLE_DTYPE`, :func:`forced_measurement_id`).
-
-Not ported, because the packet stage replaces them (foundation plan v5,
-"Forced photometry is a packet-set output with named inputs"): the Q3C
-image search (``q3c_search``, ``find_prev_images``; the stage's window
-images are its job's recorded inputs, tested here with
-:func:`contains_positions`), the staging driver (``run_prev_images``; the
-files are on this host), and the per-object month store
-(``read_object_history`` to ``write_object_history``; a packet set's
-``forced.parquet`` with its predecessors' as inputs replaces it).
-
-Constants and their reasons are `dev`'s, below.
+Which images are measured, their files and each image's science PSF are the
+packet stage's (:mod:`rapidpipe.stages.packet`); :func:`load_psf` normalizes
+a PSF in memory. No database access; files only through the paths callers
+give.
 """
 
 import logging
@@ -67,9 +50,6 @@ SCI_BASENAME = "bkg_subbed_science_image.fits"
 SCI_ERROR_BASENAME = "bkg_subbed_science_image_errmesh.fits"
 
 #: Difference-image basename -> PSF basename in the same job directory.
-#: (awsBatchSubmitJobs_runSingleSciencePipeline.py: sfft writes
-#: sfftdiffpsf[_dconv].fits beside sfftdiffimage[_dconv]_masked.fits;
-#: zogy writes diffpsf.fits.)
 DIFF_PSF_BASENAMES = {
     "sfftdiffimage_masked.fits": "sfftdiffpsf.fits",
     "sfftdiffimage_dconv_masked.fits": "sfftdiffpsf_dconv.fits",
@@ -247,9 +227,7 @@ def open_image(path, uncert_path=None, label="image", timer=untimed):
     uncert_path : str, optional
         Local FITS file holding the matching per-pixel uncertainty, same
         shape. When omitted ``error`` is None and the caller falls back on
-        :func:`error_array`. This is the seam for the pipeline's own
-        uncertainty products once they exist: pass the file, nothing else
-        changes.
+        :func:`error_array`.
     label, timer
         ``timer`` counts the image's read and conversion under ``label``
         (:func:`_first_image_hdu`), the uncertainty's under ``uncert``, the
@@ -319,12 +297,12 @@ def _mesh_at(mesh, box_size, windows, dtype):
 
 
 def error_array(data, product, gain=None, mask=None, box_size=ERROR_BOX_PX, at=None):
-    """Fallback per-pixel uncertainty for an image whose pipeline
-    uncertainty product (PrevImage.diff_uncert / sci_uncert) is missing.
+    """Estimated per-pixel uncertainty, for an image measured without an
+    uncertainty file.
 
-    The normal path is ``open_image(..., uncert_path=...)`` with that
-    product, as the pipeline's own PSF photometry does; nothing else
-    depends on how the error was obtained.
+    With a file, ``open_image(..., uncert_path=...)`` reads it instead, as
+    the pipeline's own PSF photometry does; nothing else depends on how the
+    error was obtained.
 
     Parameters
     ----------
@@ -409,7 +387,7 @@ def _background(data, bad, box_size):
     try:
         # No sigma clipping: photutils counts clipped pixels towards a box's
         # exclusion, and a difference image's heavy tails clip >10% of every
-        # box (16% measured on a real sfft image, 2026-10-05), which at the
+        # box (16% measured on one SFFT difference image), which at the
         # default exclude_percentile rejects every box. The median/MAD
         # estimators are robust without the clip, and keeping the default
         # exclusion means a box is still dropped when it is mostly masked.
@@ -421,7 +399,7 @@ def _background(data, bad, box_size):
         # e.g. an image too small or too masked for any box: one global
         # robust level and rms, which still gives sane fit weights. With no
         # good pixel there is no level, and an all-NaN error would leave
-        # every forced row without a value: it raises (err-edges-sci).
+        # every forced row without a value: it raises.
         from astropy.stats import mad_std
         good = data[~bad]
         if good.size == 0:
@@ -506,8 +484,8 @@ def read_error_meshes(path):
 
 
 #: Measurement.flags bit set by this module: the fit returned a non-finite
-#: flux or uncertainty. photutils 3.0 uses bits up to 1 << 11 (see the
-#: bit list in param_registry.py), so ours start at 1 << 16.
+#: flux or uncertainty. photutils' bits reach 1 << 12 (see the bit list in
+#: param_registry.py), so ours start at 1 << 16.
 FLAG_NONFINITE = 1 << 16
 
 #: Measurement.flags bit set by this module: the unmasked pixels of the fit box hold too little of
@@ -752,7 +730,7 @@ def forced_photometry(image_path, psf_path, positions, rid, product, uncert_path
 
 
 # ---------------------------------------------------------------------------
-# Forced aperture photometry (new, not dev's: rapid_docs decision-trigger-forced-photometry)
+# Forced aperture photometry (rapid_docs decision-trigger-forced-photometry)
 # ---------------------------------------------------------------------------
 
 #: Aperture flag: the aperture reaches beyond the image's outer pixel edges; the flux is
@@ -839,7 +817,7 @@ def aperture_correction(psf_data, oversampling, diameter):
     This is the PSF fit's convention: both estimate the light within the
     stamp, not beyond it.
 
-    TODO (alerts-v01.00 to-do item 6): an encircled-energy correction for the
+    TODO: an encircled-energy correction for the
     light beyond the stamp; change this and the PSF fit's normalization
     together, so the aperture and PSF fluxes keep estimating the same total.
 
