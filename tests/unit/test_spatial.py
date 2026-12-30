@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 
 from database.modules.utils.roman_tessellation_db import RomanTessellationClosedForm
+from rapidpipe.products.spatial import unit_vector
 from rapidpipe.science import spatial
 
 _POSITIONS = [
@@ -40,14 +41,14 @@ def test_unit_vector_matches_legacy_formula(ra, dec):
         math.cos(delta) * math.sin(alpha),
         math.sin(delta),
     )
-    actual = spatial.unit_vector(ra, dec)
+    actual = unit_vector(ra, dec)
     for e, a in zip(expected, actual):
         assert a == pytest.approx(e, abs=1e-12)
 
 
 @pytest.mark.parametrize("ra,dec", _POSITIONS)
 def test_unit_vector_is_unit_length(ra, dec):
-    x, y, z = spatial.unit_vector(ra, dec)
+    x, y, z = unit_vector(ra, dec)
     assert x * x + y * y + z * z == pytest.approx(1.0, abs=1e-9)
 
 

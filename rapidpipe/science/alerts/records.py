@@ -3,32 +3,12 @@
 The packet stage makes these dataclasses from its rows, the matchers
 (:mod:`rapidpipe.science.alerts.crossmatch`) make the match records, and
 :mod:`rapidpipe.science.alerts.assemble` builds the alert from them. No
-database, no files: plain records. Beside them:
-
-- :data:`PRV_WINDOW_DAYS`: the default look-back window for previous
-  detections; the stage reads ``[packet] prv_window_days``.
-- :data:`ALERTABLE_FLAGS`: the ``flags`` value a source must have to be
-  associated.
-- :class:`AssociationError`: a source with no associated object.
+database, no files: plain records.
 """
 
 import dataclasses
 from dataclasses import dataclass
 from typing import Any
-
-PRV_WINDOW_DAYS = 365.25  # default look-back window for previous detections
-
-ALERTABLE_FLAGS = 0   # the flags value the cross-match associates
-
-class AssociationError(RuntimeError):
-    """A detection reached alert assembly without an associated object.
-
-    The cross-match gives every source it processes an object, and it
-    processes exactly the flags = 0 sources (ALERTABLE_FLAGS). The alert
-    path selects that same population, so a missing association means the
-    cross-match did not run or failed, or that the two flags rules
-    disagree.
-    """
 
 
 # ---------------------------------------------------------------------------

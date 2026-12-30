@@ -1,8 +1,7 @@
 """Spatial helpers over the Roman tessellation, for the stages and the crossmatch.
 
 The pure derivations ``rapidpipe.db`` needs too (``healpix_indexes``,
-``unit_vector``, ``tessellation_field``, ``overlapping_fields`` and its
-``tan_proj2``, ``sky_cell``) live in ``rapidpipe.products.spatial``, so
+``tessellation_field``, ``overlapping_fields``, ``sky_cell``) live in ``rapidpipe.products.spatial``, so
 ``rapidpipe.db`` can use them without importing this package
 (stage-contract.md §The package); they are re-exported here.
 
@@ -26,9 +25,7 @@ from rapidpipe.products.spatial import (  # noqa: F401 -- re-exported
     overlapping_fields,
     sky_cell,
     sky_cells,
-    tan_proj2,
     tessellation_field,
-    unit_vector,
 )
 
 

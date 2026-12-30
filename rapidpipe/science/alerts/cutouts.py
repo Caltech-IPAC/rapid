@@ -57,10 +57,6 @@ STAMP_DEFAULT_BUNIT = "DN/s"
 # directory and share one pixel grid (the template is the mosaic already
 # resampled and gain-matched onto the science grid), so a source's fitted
 # pixel position is valid in all of them.
-DIFF_FLAVORS = {
-    "sfft": "sfftdiffimage_masked.fits",
-    "zogy": "zogy_diffimage_masked.fits",
-}
 CUTOUT_FILES = {
     "sci": "bkg_subbed_science_image.fits",
     "ref": "awaicgen_output_mosaic_image_resampled_gainmatched.fits",
