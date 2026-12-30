@@ -50,7 +50,7 @@ def truth_frame(n_epochs=1, key="expid"):
 #: The names of pass 4 and pass 5, observation 4, visit 1, exposure 1 of r00342, and the run's ids for them.
 NAMES = ["r0034201004001004001_0001", "r0034201005001004001_0001"]
 IDS = {NAMES[0]: 4001, NAMES[1]: 4002}
-#: The ids the packing of the time before the serial gave those two exposures.
+#: The packed ids of those two exposures, as a truth written with packed ids names them.
 PACKED = {NAMES[0]: 4040101, NAMES[1]: 5040101}
 
 

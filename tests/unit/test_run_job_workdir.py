@@ -5,7 +5,7 @@ that raises leaves it where it was, for a person; the uploaded manifest's
 ``metrics`` carry ``peak_rss_kib`` and the container cgroup's memory
 peaks, beside the stage's own; the anon and file peaks are the largest
 ``memory.stat`` values sampled while the stage ran, and a peak whose file
-is absent is absent; the throughput fields (throughput-metrics): the
+is absent is absent; the throughput fields: the
 stage's steps, the upload's seconds and bytes (the manifest's own not
 counted), the container's CPU seconds beside the same interval's wall from
 ``cpu.stat``, absent where ``cpu.stat`` is, the host's CPUs and the

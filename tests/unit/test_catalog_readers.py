@@ -1,7 +1,4 @@
-"""The cone readers over synthetic catalog copies in tmp_path (`dev`'s
-reader tests from ``alerts/test/test_ned_match.py``, ``test_lvs_match.py``
-and ``test_gaia_match.py``, ported 2026-10-29; the matcher and alert
-end-to-end tests of those files are not repeated here).
+"""The cone readers over synthetic catalog copies in tmp_path.
 
 - Hp6NedReader: the reader contract, pixel-edge cones, the cache, the
   missing-pixel rule.

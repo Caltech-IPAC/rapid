@@ -17,7 +17,7 @@ unreadable stamp image of the trigger's epoch fails the
 set, naming the file; the stamps are the trigger's alone, so a window
 epoch's unreadable reference image does not. The forced window is the images covering the triggers'
 objects, whichever field each image is centred on (the field rule,
-runbook part 12 step 1): an image centred elsewhere that holds an object
+rapid_docs decision-association-by-source-field): an image centred elsewhere that holds an object
 is in it, one that holds none is not, the trigger's own always; the
 query's reach admits every image of the detector that overlaps the
 trigger's.
@@ -133,7 +133,7 @@ def write_epoch(directory, stars: list[tuple[float, float, float]], gzipped: boo
     psf = gaussian(21, 10, 10)
     for name in ("diffpsf.fits", "refimage_psf.fits"):
         fits.PrimaryHDU(psf / psf.sum()).writeto(directory / name)
-    if gzipped:   # as a difference job publishes them since the trim
+    if gzipped:   # as a difference job publishes all but the forced step's inputs
         for path in list(directory.iterdir()):
             path.with_name(path.name + ".gz").write_bytes(gzip.compress(path.read_bytes()))
             path.unlink()
@@ -429,7 +429,7 @@ def test_a_stored_mid_time_is_the_midpoint_and_the_sum_stands_in_without_one(tmp
 
 
 def test_the_cap_keeps_the_highest_absolute_snr_triggers_in_sid_order():
-    """dev's _cut_to_max_sources by |S/N|: a strong negative source outranks a weak positive one,
+    """The cap is by |S/N|: a strong negative source outranks a weak positive one,
     a missing S/N ranks last, order by sid is kept, -1 keeps everything and 0 keeps none."""
     def trigger(sid, fluxfit, fluxerr):
         return Source(sid=sid, aid=sid, expid=2, sca=8, mjdobs=MJD[2], ra=RA0, dec=DEC0, x=1.0,
@@ -449,7 +449,7 @@ def test_the_cap_keeps_the_highest_absolute_snr_triggers_in_sid_order():
 
 
 def test_an_image_without_a_science_psf_is_measured_on_its_difference_only(tmp_path):
-    """dev 01f89299: no psfs row for the image's filter and SCA skips the science product; the
+    """No psfs row for the image's filter and SCA skips the science product; the
     difference is still measured and the row is kept, its science fluxes null."""
     write_epoch(tmp_path / "e1", [(50, 50, 400.0)])
     ra, dec = (float(v[0]) for v in wcs().all_pix2world([50.0], [50.0], 1))
@@ -462,7 +462,7 @@ def test_an_image_without_a_science_psf_is_measured_on_its_difference_only(tmp_p
     (row,) = rows
     assert measured == 1 and row["rid"] == 201 and abs(row["psf_flux"] - 400.0) < 50.0
     assert row["science_flux"] is None and row["science_fluxerr"] is None
-    assert row["x"] == pytest.approx(50.0, abs=1e-6) and row["flags"] == 0   # dev's one-based x
+    assert row["x"] == pytest.approx(50.0, abs=1e-6) and row["flags"] == 0   # one-based x
 
 
 def test_the_trigger_is_measured_on_its_three_images_at_its_position(tmp_path):
@@ -526,7 +526,7 @@ def test_forced_min_psf_light_nulls_the_history_and_the_trigger_fits_of_a_masked
 
 
 def test_the_trigger_photometrys_files_are_named_as_the_difference_job_published_them():
-    """Since round 4 the forced step's inputs are plain and every other image gzipped: each file is
+    """The forced step's inputs are published plain and every other image gzipped: each file is
     the published one, whichever form the job gave it; an import, with no list, is all plain."""
     plain = {"sfftdiffimage_masked.fits", "sfftdiffimage_uncert_masked.fits", "bkg_subbed_science_image.fits"}
     names = plain | {"l2_reformatted_unc.fits.gz", "refimage_psf.fits.gz", "diffpsf.fits.gz", REFERENCE_STAMP + ".gz",
@@ -865,7 +865,7 @@ def test_an_unfitted_xsource_has_no_psf_flux_or_flags_and_keeps_its_aperture(unf
 
 
 def test_an_unfitted_trigger_ranks_by_its_aperture_snr_under_the_cap():
-    """As it did when 00.09 sent the aperture as its psfFlux; a trigger with no S/N at all ranks last."""
+    """A trigger with no fit ranks by its aperture's S/N; one with no S/N at all ranks last."""
     def trigger(sid, **flux):
         return Source(sid=sid, aid=sid, expid=2, sca=8, mjdobs=MJD[2], ra=RA0, dec=DEC0, x=1.0,
                       y=1.0, band="W146", xerr=0.1, yerr=0.1, flags=None, field=1, pid=102,
@@ -1209,7 +1209,7 @@ def test_the_forced_file_and_the_packets_history_do_not_depend_on_where_its_rows
 
 
 def test_a_neighbour_is_read_under_the_name_its_difference_job_published():
-    """A difference job's manifest lists what it published: since round 4 the forced step's three
+    """A difference job's manifest lists what it published: the forced step's three
     inputs and the science error meshes plain, every other image gzipped. Without that list (an
     import) every neighbour follows the difference's own suffix."""
     published = frozenset({"sfftdiffimage_masked.fits", "sfftdiffimage_uncert_masked.fits",
@@ -1221,13 +1221,13 @@ def test_a_neighbour_is_read_under_the_name_its_difference_job_published():
     assert neighbour("sfftdiffpsf.fits", diff, published) == "sfftdiffpsf.fits.gz"
     assert neighbour("awaicgen_output_mosaic_image_resampled_gainmatched.fits", diff, published).endswith(".gz")
     assert neighbour("sfftdiffpsf.fits", diff) == "sfftdiffpsf.fits"              # an import's
-    assert neighbour("sfftdiffpsf.fits", diff + ".gz") == "sfftdiffpsf.fits.gz"   # before round 4, no list
+    assert neighbour("sfftdiffpsf.fits", diff + ".gz") == "sfftdiffpsf.fits.gz"   # a gzipped set with no list
 
 
 def _window_rows(tmp_path, monkeypatch, forms):
     """``measure_forced`` on one image per form of the same pixels, two stars ten rows from its
-    edges: ``"gzipped"`` as published before round 4 (read whole, error from Background2D),
-    ``"plain"`` as since (read in part, error from its meshes file). Returns each form's measured
+    edges: ``"gzipped"`` (read whole, error from Background2D) and
+    ``"plain"`` (read in part, error from its meshes file). Returns each form's measured
     rows by form and the step's counts."""
     from tests.unit.fakes3 import FakeS3
     from rapidpipe.foundation import steps
@@ -1272,7 +1272,7 @@ MEASURED = ("aid", "x", "y", "psf_flux", "psf_fluxerr", "science_flux", "science
 
 
 def test_a_plain_window_image_is_read_in_part_and_measures_what_the_gzipped_one_does(tmp_path, monkeypatch):
-    """Round 4: a window image published plain with its science error meshes is read in part (each
+    """A window image published plain with its science error meshes is read in part (each
     of its three inputs' header, then one request a band of rows about the positions) and its
     science error comes from the meshes file, no whole-image Background2D; its measurements are the
     gzipped image's, read whole, bit for bit; one window may mix both forms."""
@@ -1290,7 +1290,7 @@ def test_a_plain_window_image_is_read_in_part_and_measures_what_the_gzipped_one_
 
 def test_a_file_that_is_not_a_plain_float32_image_is_read_whole(tmp_path, monkeypatch):
     """A read in part takes the bytes of an unscaled float32 primary image; any other plain file
-    (here float64) is fetched whole, as before round 4."""
+    (here float64) is fetched whole."""
     from tests.unit.fakes3 import FakeS3
     from rapidpipe.stages.packet import _stage_part
 

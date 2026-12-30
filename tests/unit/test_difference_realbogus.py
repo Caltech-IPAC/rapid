@@ -1,6 +1,6 @@
 """Tests for rapidpipe.science.difference.realbogus: the model's location and checksums, the columns.
 
-A faked classifier stands in for `dev`'s ``RealBogusClassifier``; the ONNX
+A faked classifier stands in for the TensorFlow ``RealBogusClassifier``; the ONNX
 classifier is tested on a tiny graph encoded here by hand (the ``onnx``
 package is the export side's, not the pipeline's), and the proof run scores
 with the real model.
@@ -33,7 +33,7 @@ class FakeSsm:
 
 
 class FakeClassifier:
-    """`dev`'s ``score_arrays`` contract: one row per source, in order; NaN score off the image."""
+    """The ``score_arrays`` contract: one row per source, in order; NaN score off the image."""
 
     threshold = 0.5
 
@@ -112,8 +112,8 @@ def test_score_maps_the_catalog_columns_and_leaves_an_unscored_source_nan_and_mi
     values = realbogus.score(classifier, image, image, image, catalog([10.0, 60.0, 80.0, np.nan]), "W146")
     np.testing.assert_allclose(values["rb_score"], [0.1, 0.6, np.nan, np.nan])
     assert values["rb_label"].tolist() == [0, 1, -1, -1]
-    assert classifier.seen["filter"] == "F146"                 # dev's W146 alias
-    assert classifier.seen["dtype"] == np.float32              # dev loads the images as float32
+    assert classifier.seen["filter"] == "F146"                 # W146 in Roman's spelling
+    assert classifier.seen["dtype"] == np.float32              # the images are given as float32
     assert set(classifier.seen["frame"].columns) == set(realbogus.CATALOG_COLUMNS)
 
 

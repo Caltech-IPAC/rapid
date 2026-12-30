@@ -3,8 +3,8 @@
 Contract: ``decide`` judges a packet set on the ``diffimages.infobitssci`` of
 the difference of its own exposure and SCA, the ``sources`` input keyed by
 its scope, however many other source sets it names (a packet job records the
-source sets of the objects it associated with as ``sources`` inputs too: run
-247's 132913 was held on another exposure's coverage); a set naming one
+source sets of the objects it associated with as ``sources`` inputs too, so the
+first named may be another exposure's); a set naming one
 source set is judged on it; a run's first difference is judged, with no
 other published, and another difference's bits never move the answer
 (decision-gate-xsources-fraction, decision-infobitssci-gate).

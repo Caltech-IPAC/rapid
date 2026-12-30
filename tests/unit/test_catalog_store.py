@@ -1,9 +1,7 @@
 """The catalog store: re-cutting the NED HATS collection into order-6 files
-straight from its URL without storing a leaf, describing the result, and
-projecting a LINCC-shaped Gaia catalog (`dev`'s
-``alerts/test/test_catalog_store.py``, ported 2026-10-29, plus the rebuild's
-``gaia-from-table``, the write-once recovery and ``ingest-ned``, which
-replaced `dev`'s mirror and repartition on 2026-11-03).
+straight from its URL without storing a leaf (``ingest-ned``), describing
+the result, recovering a write-once store, and projecting a LINCC-shaped
+Gaia catalog (``ingest-gaia``) or one table (``gaia-from-table``).
 
 Everything runs against a local-directory Store and a throwaway HTTP
 server over a synthetic two-leaf collection; no S3, no network. The one
@@ -123,8 +121,8 @@ def test_parsers():
     md5s = nc.parse_md5sums("abc  dataset/x.parquet\n\ndef  *dataset/y.parquet\n")
     assert md5s == {"dataset/x.parquet": "abc", "dataset/y.parquet": "def"}
     assert nc.parse_partition_info("Norder,Npix\n2,0\n3,200\n\n") == [(2, 0), (3, 200)]
-    # the published layout (release 36.1): positional parsing read Dir as
-    # the pixel and sent every leaf to pixel 0 (live, 2026-09-22)
+    # the published layout (release 36.1): parsed by position, Dir would be read as
+    # the pixel and every leaf sent to pixel 0
     published = "Norder,Dir,Npix,num_rows\n2,0,0,3251099\n2,0,1,3193928\n3,0,200,1833268\n"
     assert nc.parse_partition_info(published) == [(2, 0), (2, 1), (3, 200)]
     with pytest.raises(ValueError, match="more than once"):
@@ -163,7 +161,7 @@ def test_normalise_ptype_and_split_by_hp6():
 
 def test_s3_store_requires_the_buckets_region(monkeypatch):
     # no default and no silent lookup: an unset or wrong region refuses,
-    # naming the bucket's real region (Emily, 2026-09-22: a mis-set region
+    # naming the bucket's real region (a mis-set region
     # is how a 70 GB ingest would run cross-region)
     monkeypatch.setattr(nc.Store, "_bucket_region", lambda self: "us-west-2")
     monkeypatch.delenv("AWS_DEFAULT_REGION", raising=False)
@@ -179,7 +177,7 @@ def test_s3_store_requires_the_buckets_region(monkeypatch):
 
 def test_s3_store_trusts_the_region_when_the_lookup_is_denied(monkeypatch):
     # a job role without GetBucketLocation: the stated region is trusted
-    # with a warning (the rebuild's departure); unset still refuses
+    # with a warning; unset still refuses
     monkeypatch.setattr(nc.Store, "_bucket_region", lambda self: None)
     monkeypatch.delenv("AWS_DEFAULT_REGION", raising=False)
     with pytest.raises(RuntimeError, match="not set"):

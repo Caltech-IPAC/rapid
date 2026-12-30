@@ -2,8 +2,8 @@
 
 Contracts (rapid_docs exposure-id): two connections resolving one
 ``(dataset, name)`` at once get one id, the second waiting on the first's
-uncommitted insert and reading the row it committed; two names that pack to
-one old ``expid`` (program 1043's two execution plans) get two ids; a name
+uncommitted insert and reading the row it committed; two names whose digits
+pack to one integer (program 1043's two execution plans) get two ids; a name
 keeps its id on a later pass and under another connection, and a second
 row for one ``(dataset, name)`` is refused by the table; one identity
 serves every dataset, so the same name in two datasets gets two ids; an id
@@ -24,7 +24,7 @@ from rapidpipe.foundation import loop
 from tests.db.foundation_helpers import wait_until_blocked
 
 DATASET = "flight"
-#: Program 1043's plan 01 and plan 02 of one pass, observation, visit and exposure: one packed expid.
+#: Program 1043's plan 01 and plan 02 of one pass, observation, visit and exposure: the digits pack alike.
 PLAN_1 = "r0104301001001001001_0001"
 PLAN_2 = "r0104302001001001001_0001"
 

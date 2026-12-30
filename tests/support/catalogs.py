@@ -1,9 +1,8 @@
 """Synthetic catalog copies and in-memory slices for the catalog tests.
 
-`dev`'s ``alerts/test/conftest.py`` helpers (``make_ned_table``,
-``make_lvs_table``, ``make_gaia_table``) and the store writers of its
-reader tests (``write_hp6_store``, ``write_lvs_store``, ``write_gaia_store``),
-ported with the catalogs subpackage (2026-10-29). Each writer lays out
+``make_ned_table``, ``make_lvs_table`` and ``make_gaia_table`` make the
+slices; ``write_hp6_store``, ``write_lvs_store`` and ``write_gaia_store``
+write the copies. Each writer lays out
 under a directory exactly what the corresponding builder of
 :mod:`rapidpipe.science.catalogs.store` would, so a reader test and a
 stage test share one fixture shape.

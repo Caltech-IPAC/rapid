@@ -1,6 +1,6 @@
 """``scripts/throughput_report.py``: a run's hours ranked from its records alone.
 
-Contracts: the historical view splits each job's ``container_seconds`` by
+Contracts: the stage-timer view splits each job's ``container_seconds`` by
 its stage timers, the rest untimed, weighted by its Batch vCPU; the step
 view uses the ``step_*_s`` metrics and is absent for jobs that wrote none;
 a host's time is split equally among the jobs running at each moment, the

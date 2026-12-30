@@ -1,7 +1,7 @@
 """A publisher's wait between tries of its fields' locks stays within the cap at any try count.
 
-Run 229's publishers retried for about 85 minutes behind held field locks; at try 1,024
-``0.5 * 2 ** tries`` overflowed a float and failed 945 finished differences.
+A publisher can retry for over an hour behind held field locks; uncapped, ``0.5 * 2 ** tries``
+overflows a float at try 1,024, about 85 minutes in, and would fail a finished difference.
 """
 
 from __future__ import annotations

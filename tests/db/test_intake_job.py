@@ -5,8 +5,8 @@ and surveys lookups faked, its exposure-id lookup real) with ``[intake]
 program_id`` unset, and its attempt is published for real: the official
 ``exposures`` row carries the file's ``PROGRAM`` and joins its
 commissioning ``surveys`` row. The seed holds one negative id per
-simulation and the twelve commissioning programs. Two stems that pack to
-one old ``expid`` (program 1043's two execution plans) are two exposures
+simulation and the twelve commissioning programs. Two stems whose digits
+pack to one integer (program 1043's two execution plans) are two exposures
 with two ids and two official rows. The intake exits 65 when its scope's
 ``expid`` is not the id ``exposure_ids`` holds for its stem's name in its
 dataset (rapid_docs exposure-id). Run by database-tests.yml against
@@ -25,7 +25,7 @@ from tests.unit.test_intake import source  # noqa: F401  (a fixture)
 
 DATASET = "r00342"
 FLIGHT = "r0104901001001002001_0001_wfi08_f146"
-#: Program 1043's execution plans 01 and 02 of one pass, observation, visit and exposure: one packed expid.
+#: Program 1043's execution plans 01 and 02 of one pass, observation, visit and exposure: the digits pack alike.
 PLAN_1 = "r0104301001001001001_0001_wfi08_f146"
 PLAN_2 = "r0104302001001001001_0001_wfi08_f146"
 #: The commissioning programs, category COM.

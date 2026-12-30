@@ -75,9 +75,8 @@ def cdf_dir() -> Path:
         f"(set {CDF_DIR_ENV} to override)")
 
 
-#: Back-compatible module-level constant: the repository checkout's own
-#: cdf/ directory. Still used by callers that only ever run from a
-#: checkout; :func:`cdf_dir` is the image-safe resolution used by
+#: The repository checkout's own cdf/ directory, for callers that only
+#: ever run from a checkout; :func:`cdf_dir` is the image-safe resolution used by
 #: ``write_epoch``.
 CDF_DIR = REPO_ROOT / "cdf"
 
@@ -180,7 +179,7 @@ def write_epoch(directory: Path, *, seed: int = 20260922, magzp: float | None = 
     for path in paths.values():
         path.parent.mkdir(parents=True, exist_ok=True)
 
-    # Science: DN in HDU 1, 64x64, dev's socsims layout, gzipped.
+    # Science: DN in HDU 1, 64x64, the primary HDU empty, gzipped.
     sci = _sky(NAXIS, STARS + (TRANSIENT,), rng, background=100.0 * EXPTIME / 10, noise=5.0)
     sci_header = wcs_header(NAXIS, sip=True)
     sci_header["EXPTIME"] = EXPTIME
@@ -224,7 +223,7 @@ def write_epoch(directory: Path, *, seed: int = 20260922, magzp: float | None = 
         + "".join(" ".join(_catalog_row(p, int(x), int(y), flux) for p in params) + "\n"
                   for x, y, flux in STARS))
 
-    # The science PSF: a 9x9 Gaussian, labelled as dev's PSF generator labels it.
+    # The science PSF: a 9x9 Gaussian under a science PSF's PSFKIND.
     fits.PrimaryHDU(data=(3.0 * _gaussian(9, 4, 4)).astype(np.float32),
                     header=fits.Header({"PSFKIND": "sciimage_psf"})).writeto(paths["science_psf"])
     return paths
@@ -326,7 +325,7 @@ class FakeToolRunner:
                 raise ToolFailed("sfft", self.sfft_exit_code, "")
             return self.sfft_exit_code
         # No activation: the whole command is the sfft call. With
-        # activation, dev's "source ... && <sfft cmd> && deactivate".
+        # activation, "source ... && <sfft cmd> && deactivate".
         parts = command.split(" && ")
         sfft_call = parts[1] if len(parts) > 1 else parts[0]
         tokens = shlex.split(sfft_call)
@@ -450,7 +449,8 @@ class FakeReferencePsf:
     Records each call's image shape, usable count and science PSF shape.
     """
 
-    #: Run 17's widening over the fixture's science PSF (sigma 1.184): ratio 1.157, as 1.100 / 0.952.
+    #: A real reference's widening over the fixture's science PSF (sigma 1.184): ratio 1.157, as the
+    #: 1.100 px of a resampled HLWAS F146 SCA 8 reference over its science image's 0.952.
     sigma: float = 1.37
     stars: int = 40
     centroid: tuple[float, float] = (0.0, 0.0)
@@ -494,7 +494,7 @@ def _write_psfcat_parquet(path: Path, peaks) -> None:
 
 
 class FakeRbClassifier:
-    """`dev`'s ``RealBogusClassifier.score_arrays`` contract without TensorFlow: every source
+    """The ``RealBogusClassifier.score_arrays`` contract (``modules/rubrat/inference/classifier.py``) without TensorFlow: every source
     scored ``1 - 1 / (1 + |flux_fit|)``, labelled at :attr:`threshold`; the calls recorded,
     each one session run in ``model.counts`` as ``OnnxSession`` counts them."""
 

@@ -1,8 +1,8 @@
-"""rapidpipe.science.difference.xsources: dev's xsources, its extra columns and its loader's cuts.
+"""rapidpipe.science.difference.xsources: the xsources, their extra columns and their cuts.
 
 The fixture ``tests/fixtures/difference/xsources_sextractor.txt`` is a real
 SExtractor ``ASCII_HEAD`` catalog, made with ``cdf/rapidSexParamsDiffImage.inp``
-and dev's apertures from :func:`image` (four Gaussian sources and the noise
+and the shipped apertures from :func:`image` (four Gaussian sources and the noise
 SExtractor found, its WCS straddling RA 0). Its five rows, one-based:
 1 noise (S/N 1.4), 2 at (101.3, 101.3), 3 at (61.1, 91.3) beside the pixel
 :func:`image` may blank, 4 at (31.3, 41.6), 5 at (81.8, 21.3).
@@ -241,7 +241,7 @@ def test_sources_either_side_of_ra_zero_share_their_field_and_healpix():
 
 @pytest.mark.parametrize("damage", ["nan_patch", "zero_uncertainty", "all_nan", "nothing_passes"])
 def test_a_value_that_cannot_be_computed_is_null_and_nothing_fails(damage):
-    """dev's -999 cases: the source's values are null, the other sources' are computed."""
+    """Where the text catalog holds -999: the source's values are null, the other sources' are computed."""
     data, error, body = image(), np.ones((120, 120)), settings()
     if damage == "nan_patch":
         data[85:97, 55:67] = np.nan                                  # over the third source
@@ -288,7 +288,7 @@ def test_devs_extra_columns_read_back_from_its_catalog_with_its_fill_value_null(
 
 @pytest.mark.parametrize("label, xfit", [("", 9.5), (" (zero-based)", 10.5)])
 def test_devs_one_based_fit_position_is_made_zero_based_unless_its_header_says_zero_based(tmp_path, label, xfit):
-    """decision-xsources-xfit: dev writes X_FIT and Y_FIT one-based; a catalog whose header line says
+    """decision-xsources-xfit: X_FIT and Y_FIT are read as one-based; a catalog whose header line says
     (zero-based), as the difference job's does, is read as it stands."""
     lines = ["#   1 NUMBER                 Running object number",
              f"#   2 X_FIT                  PhotUtils PSFPhotometry fitted x position{label} [pixel]",
@@ -326,7 +326,7 @@ def test_the_catalog_gains_devs_extra_columns_on_every_row_in_its_order_and_form
     assert rows[0][col["FLUX_FIT"]] == "-999.000000"              # the noise row: not fitted
     assert rows[0][col["N_PIXELS_FIT"]] == "-999" and rows[0][col["RB_LABEL"]] == "-1"
     assert rows[1][col["SUMRAT"]] == f"{extra['sumrat'][1]:.6f}" and "." not in rows[1][col["NNEG"]]
-    # The extra positions zero-based, as xsources' xfit, where dev's are one-based.
+    # The extra positions zero-based, as xsources' xfit.
     assert float(rows[1][col["X_FIT"]]) == pytest.approx(extra["x_fit"][1], abs=1e-6)
     assert float(rows[1][col["X_FIT"]]) == pytest.approx(float(catalog["XWIN_IMAGE"][1]) - 1.0, abs=0.3)
     assert float(rows[1][col["Y_DAO_PEAK"]]) == extra["y_dao_peak"][1]
@@ -338,12 +338,12 @@ def test_the_catalog_gains_devs_extra_columns_on_every_row_in_its_order_and_form
     new_header = [line for line in lines if line.startswith("#")][:len(old_header)]
     changed = [new for old, new in zip(old_header, new_header) if old != new]
     assert len(changed) == 6 and all(len(new) == len(old) for old, new in zip(old_header, new_header))
-    # It reads back as dev's catalogs do.
+    # It reads back.
     back = xsources.catalog_extra_columns(xsources.read_catalog(path))
     np.testing.assert_allclose(back["sumrat"], extra["sumrat"], atol=1e-6)
     np.testing.assert_allclose(back["rb_score"], extra["rb_score"], atol=1e-6)
     assert np.isnan(back["flux_fit"][0])
-    # Its (zero-based) X_FIT and Y_FIT read back as they stand, not as dev's one-based ones.
+    # Its (zero-based) X_FIT and Y_FIT read back as they stand, not less 1.
     np.testing.assert_allclose(back["x_fit"], extra["x_fit"], atol=1e-6)
     np.testing.assert_allclose(back["y_fit"], extra["y_fit"], atol=1e-6)
 
@@ -394,4 +394,4 @@ def test_the_xsources_prefilter_is_its_table_or_an_older_bodys_shared_one():
     table = {"sumrat_prefilter_threshold": 0.4}
     assert xsources.prefilter_table({"xsources_database_prefilter": table,
                                      "database_prefilter": {}}) is table
-    assert xsources.prefilter_table({"database_prefilter": table}) is table   # before the split
+    assert xsources.prefilter_table({"database_prefilter": table}) is table   # one table for both catalogs

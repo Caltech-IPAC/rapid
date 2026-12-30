@@ -219,8 +219,8 @@ def test_retry_stops_at_the_budget_and_raises_the_last_error(monkeypatch):
 
 
 def test_the_default_budget_outlasts_the_measured_database_reboot(monkeypatch):
-    # The reboot branch closed the database to logins for at most 178.1 s
-    # (fence marker to reopen, three windows): a connect refused from the
+    # A reboot closes the database to logins for at most 178.1 s
+    # (the longest of three maintenance windows): a connect refused from the
     # first second keeps retrying past it.
     _clear_pg_env(monkeypatch)
     clock = _Clock()

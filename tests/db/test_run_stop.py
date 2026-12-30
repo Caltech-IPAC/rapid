@@ -303,7 +303,7 @@ def test_cleanup_refuses_an_outputs_root_the_runs_published_jobs_did_not_write_t
 
 def test_cleanup_of_a_run_that_wrote_under_two_roots_takes_one_root_and_names_the_other(connect, factory,
                                                                                         tmp_path):
-    """Issue 654: a production run's intakes write under the products root and its imports under a
+    """A production run's intakes write under the products root and its imports under a
     scratch root; each root is listed by its own call, and neither call touches the other's files."""
     conn = connect()
     products, scratch = (tmp_path / "products").as_uri(), (tmp_path / "scratch").as_uri()

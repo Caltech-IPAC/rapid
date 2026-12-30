@@ -1,11 +1,11 @@
-"""What a publish locks, what it loads before its locks and what under them (publish-lock).
+"""What a publish locks, what it loads before its locks and what under them.
 
-Run 313 (2026-12-05) held its differences' field locks for 12,272 s and waited 4.15 million s
-on them. Three contracts shorten the hold without changing a row: a catalog the job founded no
+A run of 7,101 differences on overlapping sky (2026-12-05) held its field locks for 12,272 s and
+waited 4.15 million s on them. Three contracts keep the hold short without changing a row: a catalog the job founded no
 object in is neither locked nor read; a table no field lock protects loads before the locks,
 with ``sources`` and ``xsources``, at the job's first try, and under them once the job has lost
 a try, since a load before the locks is thrown away by a try that loses one (77,006 s of
-``xsources`` loads in run 313, publish-retry); and the job's read goes to ``job_inputs`` in one
+``xsources`` loads in that run); and the job's read goes to ``job_inputs`` in one
 statement, under the locks.
 """
 
@@ -192,7 +192,7 @@ def test_a_first_try_loads_what_no_lock_protects_before_its_locks(tmp_path, monk
 def test_a_job_that_has_lost_a_try_takes_its_locks_before_it_loads(tmp_path, monkeypatch):
     """The first try loads and loses a lock, so its loads roll back; the second loses again and
     has loaded nothing; the third takes the locks and only then makes those loads, once, under
-    them, as steps of the hold that still sum to it (publish-retry)."""
+    them, as steps of the hold that still sum to it."""
     events, metrics = _difference(tmp_path, monkeypatch, [], locks=[False, False, True])
 
     assert events == [*UNPROTECTED, LOCK, ("rollback", None), LOCK, ("rollback", None),

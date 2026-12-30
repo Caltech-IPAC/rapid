@@ -1,14 +1,12 @@
 """``datasets``: a run names a registered dataset, so a misspelt name records nothing.
 
-Contracts (rapid_docs decisions, datasets-table, Russ Laher 2026-11-24):
+Contracts (rapid_docs decisions, datasets-table):
 ``schema.sql`` registers ``flight``; ``create_dataset`` registers a name once
 and refuses it a second time, changing nothing; ``list_datasets`` prints them
 by name; ``create_run`` under a name not registered raises ``NotFound``,
 naming the registered datasets, and records no run, and the table's foreign
 key refuses such a run however it is written. Run by database-tests.yml against
-database/schema.sql. (``database/2026-11-24-datasets.sql``, which brought
-SMDC's database to this shape, was tested here until it was applied there on
-2026-11-30; a dated file is applied once.)
+database/schema.sql.
 """
 
 from __future__ import annotations

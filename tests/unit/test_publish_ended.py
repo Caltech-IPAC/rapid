@@ -1,9 +1,8 @@
 """A published job's row carries ``ended`` from the commit that publishes it.
 
 The job's own ``ended`` write comes after the publisher returns; a Spot host
-reclaimed in between left the row published with ``ended`` null and no
-``container_seconds`` (run 188: 30 differences and 88 packets, while the
-publisher's ``ANALYZE`` statements still followed its commit). Here what
+reclaimed in between would leave the row published with ``ended`` null and no
+``container_seconds``. Here what
 the publisher committed is read.
 """
 

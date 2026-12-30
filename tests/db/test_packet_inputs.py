@@ -1,6 +1,6 @@
 """The packet stage reads the object catalog as it stands at its read and records the read.
 
-Contract (the plan's amendment of 2026-10-24): a packet job naming only its
+Contract: a packet job naming only its
 source set, PSF, Gaia and reference builds each packet from the object its
 trigger's difference job made it a member of; the index names that object
 (founding job and id), the record carries the object and its position; the
@@ -14,9 +14,8 @@ the exposures and the forced window it read are recorded as the job's
 ``input`` rows. A
 reference with no ``refimcatalogs`` row fails the job: the reference stage
 always writes one. The packets are made from the set's xsources, xobjects
-and xmemberships (rapid_docs decision-packets-from-xsources); the sources
-path was retired with the sources table (2026-11-11), and a run body
-still naming it is refused.
+and xmemberships (rapid_docs decision-packets-from-xsources), never from
+its sources.
 """
 
 from __future__ import annotations
@@ -232,8 +231,8 @@ def test_a_packet_job_matches_the_registered_ss_days_predictions_from_the_l2_hea
 
 def test_a_source_matched_to_one_name_in_ned_and_ned_lvs_publishes_one_external_row(connect, tmp_path):
     """Every NED-LVS galaxy is a NED object under the same name, and one import registers both
-    copies, so a source within both radii of one galaxy matches it twice under one catalog job
-    (run 241, 2026-11-14: every packet job of the flight field failed on external's key). The set
+    copies, so a source within both radii of one galaxy matches it twice under one catalog job,
+    two rows on one key of ``external``. The set
     publishes, each field carries its match, and `external` holds the entry once, the NED-LVS match's."""
     conn = connect()
     job, founder, *_ = packet_job(conn, tmp_path, host="COSMOS 0518787")
@@ -248,7 +247,7 @@ def test_a_source_matched_to_one_name_in_ned_and_ned_lvs_publishes_one_external_
 
 
 def test_a_run_body_without_a_catalog_switch_has_that_match_off(connect, tmp_path):
-    """A body resolved before a catalog existed (ss, 2026-11-12) lacks its switch: the job runs,
+    """A body resolved before a catalog existed lacks its switch: the job runs,
     the match did not run, and no binding is demanded, as the loop reads the same body."""
     conn = connect()
     job, *_ = packet_job(conn, tmp_path, without=("ss_match", "ss_radius_arcsec", "ss_max_matches",
@@ -368,7 +367,7 @@ def earlier_epoch(conn, live, tmp_path, route: str) -> tuple[int, int | None]:
 
 @pytest.mark.parametrize("route", ["input", "official", "none"])
 def test_each_window_image_is_measured_with_its_own_science_psf(connect, tmp_path, route):
-    """dev 01f89299, by the rebuild's record: a window image of another SCA takes the psfs row its
+    """A window image of another SCA takes the psfs row its
     own job named, else the official one of its key, each read recorded; with no row its science
     fluxes are null and the set still publishes."""
     conn = connect()

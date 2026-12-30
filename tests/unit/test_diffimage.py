@@ -6,7 +6,7 @@ from rapidpipe.products.diffimage import CATALOG_OUTCOME_BITS, catalog_outcome_b
 
 
 def test_catalog_outcome_bits_match_dev_docstring():
-    # dev's awsBatchSubmitJobs_runSingleSciencePipeline.py module docstring.
+    # One bit per differencer and sign, ZOGY, SFFT then naive, positive before negative.
     assert catalog_outcome_bit("zogy", "positive") == 1
     assert catalog_outcome_bit("zogy", "negative") == 2
     assert catalog_outcome_bit("sfft", "positive") == 4

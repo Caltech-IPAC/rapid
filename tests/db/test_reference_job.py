@@ -4,7 +4,7 @@ Contract: under a live run, a reference job whose inputs are two published
 ``l2files`` rows coadds them (fake tools), and its ``refimages`` row binds
 to the job's expected key; the official views show the row, its two
 ``refimimages`` members (the named L2 rows), its mosaic catalog and its
-``refimmeta`` row (`dev`'s columns, ``npucatsources`` null), all under the
+``refimmeta`` row (``npucatsources`` null), all under the
 one ``rfid`` the database drew. Under ``selection_type =
 "coverage"`` a coadd that covers the minimum publishes and binds, its
 stored manifest recording the measured fraction, and one whose coverage

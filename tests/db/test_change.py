@@ -1,4 +1,4 @@
-"""The change operation and undo (foundation plan v5, Part 1 statement 5).
+"""The change operation and undo.
 
 Run by database-tests.yml against database/schema.sql; db-migrations.yml ignores it.
 """
