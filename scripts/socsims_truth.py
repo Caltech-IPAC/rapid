@@ -5,13 +5,12 @@ JSON catalog per Roman tessellation field, ``injection_catalog_rtid<N>.json``
 (100 sources each, 50 ``sinusoidal`` and 50 ``gaussian``, their light-curve
 parameters), evaluated the catalogs of the image's centre field and its
 neighbours at the exposure's start MJD and rendered the sources that fell
-within 50 px of the image (``scripts/rapid_l2_injections.py``,
-``_evaluate_catalogs_at_mjd``); it kept no record per exposure. This script
+within 50 px of the image; it kept no record per exposure. This script
 repeats the evaluation, never the rendering, for every lite file of the
-dataset and writes the truth table ``inject_dataset.py`` writes (``src_id,
+dataset and writes the truth table ``completeness.py`` reads (``src_id,
 ra, dec, x, y, mag_ab, dnps, zp, exposure, sca, fid, mjd, dataset``,
 ``exposure`` the exposure's name, the SOC stem without its detector and
-filter) so ``completeness.py`` reads it unchanged:
+filter):
 
 - the file's first 32 KB (one ranged read; both headers, nothing of the
   image) give ``MJD-OBS`` (the start, as the injection evaluated), ``ZPTMAG``,
@@ -25,7 +24,7 @@ filter) so ``completeness.py`` reads it unchanged:
   phase))``; a gaussian burst in flux over a static magnitude, ``f (1 + (10 ^
   (0.4 A) - 1) exp(-(t - t0)^2 / 2 sigma^2))``; ``mag_ab`` is the evaluated
   AB magnitude and ``dnps`` its DN/s through the file's zero point, the
-  convention ``inject_dataset.py`` writes (the rendering's own conversion
+  convention of every truth table (the rendering's own conversion
   is romanisim's, not read back).
 
 The table is written to ``--truth`` and uploaded once to
