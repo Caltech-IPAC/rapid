@@ -7,6 +7,10 @@ corner within 0.01 arcsec of the polygon MAST gives for a sky exposure begun on 
 exposures were placed with other detector positions and differ by up to 2.3 arcsec; for those, and for any
 observed exposure, the archive's own polygon is the record (:func:`parse_s_region`).
 
+The file is temporary. It stands in for pysiaf while the pipeline's Python environment pins pysiaf 0.29.0,
+which carries Roman's pre-flight detector positions (0.30.0 carries the flight ones). Once that pin is at
+0.30.0 or later, this module reads the geometry from pysiaf, and ``apertures.json`` and ``make_apertures`` go.
+
 A corner is an outer corner of the detector's 4088 by 4088 science pixels. Corners run in pixel order: (low x,
 low y), (high x, low y), (high x, high y), (low x, high y). MAST's polygons hold the same four points and do
 not all run in one direction, so two footprints are compared as sets of corners.
@@ -19,6 +23,7 @@ import pathlib
 
 import numpy as np
 
+# Temporary, until the pipeline environment's pysiaf pin moves from 0.29.0 to 0.30.0 or later (module docstring).
 _TABLE = json.loads(pathlib.Path(__file__).with_name("apertures.json").read_text())
 
 #: The detectors, in the order every array of this package holds them.

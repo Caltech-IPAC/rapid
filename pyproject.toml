@@ -46,7 +46,8 @@ rapidpipe = ["settings/*.toml", "settings/datasets/*.toml", "settings/recipes/*.
 # which rapidpipe.science.alerts writes and reads.
 rapid_alert_packet = ["schema/*/*/*.avsc"]
 # roman_footprint/ is the footprint package, installable on its own from its
-# own pyproject.toml; apertures.json is the detector geometry it reads.
+# own pyproject.toml; apertures.json is the detector geometry it reads, a
+# temporary copy of pysiaf's (roman_footprint/geometry.py says until when).
 roman_footprint = ["apertures.json"]
 
 [tool.pytest.ini_options]

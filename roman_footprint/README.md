@@ -28,7 +28,10 @@ by up to 2.3 arcsec.
 The detector positions are the file `apertures.json`, written from
 pysiaf 0.30.0 (the SOC's aperture-file release PRDOPSRSOC-016) by
 `python -m roman_footprint.make_apertures`. The package does not import
-pysiaf, so its footprints do not depend on the pysiaf installed.
+pysiaf, so its footprints do not depend on the pysiaf installed. The
+file is temporary: the pipeline's Python environment pins pysiaf 0.29.0,
+which carries the pre-flight detector positions, and once that pin is at
+0.30.0 or later the package reads pysiaf and the file goes.
 
 ## The archive's polygon
 
