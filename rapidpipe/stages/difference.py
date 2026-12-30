@@ -46,6 +46,10 @@ source, and no image published carries ``GAIN`` or ``RDNOISE``, which
 SExtractor would read as a gain and add the Poisson noise of its weight
 map a second time.
 
+When the L2 image or the reference carries the mark of injected sources,
+``INJECTED``, every FITS file published carries it
+(:mod:`rapidpipe.science.injection.mark`).
+
 The DQ flags (rapid_docs decision difference-dq-flags): the
 reformat step writes the L2 file's ``DQ``, every bit, padded to the
 science grid, as ``<sci>_dqflags.fits``
@@ -328,6 +332,7 @@ from rapidpipe.science.difference import (
     zogy,
 )
 from rapidpipe.science.difference.fitsops import scale_image_data
+from rapidpipe.science.injection import mark as injection_mark
 from rapidpipe.science.difference.tools import ToolFailed, ToolRunner
 from rapidpipe.science.intake import gzip_file
 from rapidpipe.science.load.catalogs import source_set, sources_prefilter
@@ -1319,13 +1324,14 @@ def run(job: JobContext) -> None:
         forced.write_error_meshes(w(forced.SCI_ERROR_BASENAME),
                                   forced.science_error_meshes(w(filename_bkg_subbed_science_image)))
         metrics["sci_error_meshes_s"] = round(time.perf_counter() - error_start, 3)
-        published = trim(work_dir, images=[
-            output_resampled_reference_cov_map, published_psf,
-            output_resampled_gainmatched_reference_image, REFERENCE_PSF_NAME,
-            *[f for f in dev_files if f.endswith(".fits")]],
-            others=diagnostics + [f for f in dev_files if not f.endswith(".fits")],
-            plain=[published_image, published_unc, filename_bkg_subbed_science_image,
-                   forced.SCI_ERROR_BASENAME])
+        images = [output_resampled_reference_cov_map, published_psf,
+                  output_resampled_gainmatched_reference_image, REFERENCE_PSF_NAME,
+                  *[f for f in dev_files if f.endswith(".fits")]]
+        plain = [published_image, published_unc, filename_bkg_subbed_science_image, forced.SCI_ERROR_BASENAME]
+        injection_mark.write([w(name) for name in dict.fromkeys(images + plain)],
+                             injection_mark.read([inputs.science_image, inputs.reference_image]))
+        published = trim(work_dir, images=images,
+                         others=diagnostics + [f for f in dev_files if not f.endswith(".fits")], plain=plain)
     metrics["gzip_s"] = published["gzip_s"]
     filename_diffimage_published = published_image
     diffimage = {
