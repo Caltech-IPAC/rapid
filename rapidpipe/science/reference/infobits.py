@@ -1,12 +1,8 @@
-"""The reference image's InfoBits and status, as `dev` grades a new reference.
+"""The reference image's InfoBits and status, the grade of a new reference.
 
-`dev`: ``evaluate_refimage_quality``, ``compute_refimage_infobits``,
-``get_refimage_infobit_cards`` and ``compute_robust_spread``
-(``pipeline/referenceImageSubs.py``, dev cb53d2c7 and fdc7fa79) and
-``format_infobits_comment`` (``modules/utils/rapid_pipeline_subs.py``,
-dev 2851627b). The bits are defined in ``cdf/infobitsref.txt``, their
-thresholds and the fatal bits in ``[reference.infobits]`` (`dev`'s
-``[REFIMAGE_INFOBITS]``). A bit is set when its condition holds; a metric
+The bits are defined in ``cdf/infobitsref.txt``, their thresholds and the
+fatal bits in ``[reference.infobits]``. A bit is set when its condition
+holds; a metric
 that could not be computed (NaN or absent) sets none. The status is 0
 (bad) when a fatal bit is set, else 1.
 
@@ -75,7 +71,7 @@ def set_bits(infobits: int) -> list[int]:
 
 
 def format_infobits_comment(infobits: int) -> str:
-    """`dev` ``format_infobits_comment``: ``infoBits string; bit(s) = 4, 9`` or ``= none``."""
+    """The ``INFOBITS`` card's comment: ``infoBits string; bit(s) = 4, 9`` or ``= none``."""
     bits = [str(bit) for bit in set_bits(infobits)]
     return "infoBits string; bit(s) = " + (", ".join(bits) if bits else "none")
 
@@ -92,7 +88,7 @@ def compute_robust_spread(values) -> float:
 
 def compute_refimage_infobits(metrics: Mapping[str, Any],
                               params: Mapping[str, Any]) -> tuple[int, int]:
-    """`dev` ``compute_refimage_infobits``: ``(infobits, status)``.
+    """The bits set by ``metrics`` against ``params``: ``(infobits, status)``.
 
     ``metrics``: ``gmedian``, ``datascale`` (DN/s), ``pctbad`` (per cent of
     covered pixels), ``fwhm_med_arcsec``, ``fwhm_pctl_arcsec``,
@@ -130,7 +126,7 @@ def compute_refimage_infobits(metrics: Mapping[str, Any],
 
 def infobit_cards(definitions_path: str | Path,
                   params: Mapping[str, Any]) -> list[tuple[str, int, str]]:
-    """`dev` ``get_refimage_infobit_cards``: ``(BITnn, 2**nn, definition)`` per bit not RESERVED."""
+    """The header's definition cards: ``(BITnn, 2**nn, definition)`` per bit not RESERVED."""
     cards = []
     with open(definitions_path) as f:
         for line in f:
@@ -151,7 +147,7 @@ def pixel_scale_arcsec(header: fits.Header) -> float:
 
 
 def bad_pixel_percent(image: np.ndarray, coverage: np.ndarray, satcount: int) -> float:
-    """`dev`: NaN pixels inside the covered area plus the saturated pixels, per cent of covered."""
+    """NaN pixels inside the covered area plus the saturated pixels, per cent of covered."""
     covered = coverage > 0
     ncovered = int(np.count_nonzero(covered))
     if ncovered == 0:
@@ -165,7 +161,7 @@ def grade(image_path: Path, coverage_path: Path, definitions_path: str | Path,
           fwhm_mode_pix: float, fwhm_pctl_pix: float, nsexcat: int,
           input_zptmags, psfcat_flag: bool | None = None, npsfcat: int = 0,
           maglimcat: float = np.nan, maglimit: float = np.nan) -> Grade:
-    """`dev` ``evaluate_refimage_quality``, with the PSF-fit catalog's metrics when it was attempted.
+    """Grade a reference, with the PSF-fit catalog's metrics when it was attempted.
 
     Parameters
     ----------

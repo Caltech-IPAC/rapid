@@ -1,13 +1,9 @@
-"""awaicgen: the mosaic geometry and the command line, as `dev` builds them.
+"""awaicgen: the mosaic geometry and the command line.
 
-`dev`: the launcher fills awaicgen's mosaic size, centre and rotation
-(``pipeline/awsBatchSubmitJobs_launchSingleReferenceImagePipeline.py``:
-``pixel_scale = math.fabs(cdelt1_refimage)``, size = ``pixel_scale *
-float(naxis)``, centre = the sky tile's centre, rotation = ``crota2``) and
-``build_awaicgen_command_line_args`` (``modules/utils/rapid_pipeline_subs.py``)
-builds the command in a fixed flag order from the resulting dictionary.
-The values pass through ``str()`` exactly as `dev` passes them, so the
-command line is the same string for string.
+The mosaic's size is the pixel scale ``|cdelt1|`` times the pixel counts,
+its centre the one given (the sky tile's, unless the settings name another)
+and its rotation ``crota2``. The command holds awaicgen's options in a fixed
+order, each number as Python's ``str()`` writes it.
 """
 
 from __future__ import annotations
@@ -22,12 +18,12 @@ logger = logging.getLogger(__name__)
 def awaicgen_dict_for_mosaic(awaicgen: Mapping[str, Any], *, naxis1: int, naxis2: int,
                              cdelt1: float, rotation: float, ra_center: float,
                              dec_center: float) -> dict[str, Any]:
-    """`dev`'s launcher: the ``[awaicgen]`` table with the mosaic fields filled.
+    """The ``[awaicgen]`` table with the mosaic fields filled.
 
     ``awaicgen_mosaic_size_x``/``_y`` are ``|cdelt1|`` times the pixel
     counts (degrees), ``awaicgen_mosaic_rotation`` is ``crota2``, and the
-    centre is the one given. Values are stored as `dev` stores them, the
-    ``str()`` of the float.
+    centre is the one given. Each value is stored as the ``str()`` of the
+    float.
     """
     d = dict(awaicgen)
     pixel_scale = math.fabs(cdelt1)
@@ -43,10 +39,10 @@ def awaicgen_dict_for_mosaic(awaicgen: Mapping[str, Any], *, naxis1: int, naxis2
 
 def build_awaicgen_command_line_args(awaicgen_dict: Mapping[str, Any],
                                      executable: str = "awaicgen") -> list[str]:
-    """`dev` ``build_awaicgen_command_line_args``: the flag order and conversions.
+    """awaicgen's command line, the options in a fixed order.
 
-    Keys are the lower-case forms `dev`'s configparser gives them
-    (``awaicgen_ra_center`` for ``awaicgen_RA_center``).
+    The keys of ``awaicgen_dict`` are lower case throughout
+    (``awaicgen_ra_center``).
     """
     awaicgen_input_images_list_file = awaicgen_dict["awaicgen_input_images_list_file"]
     awaicgen_input_uncert_list_file = awaicgen_dict["awaicgen_input_uncert_list_file"]

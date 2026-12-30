@@ -1,11 +1,9 @@
 """The reference mosaic's Photutils PSF-fit catalog and the two limiting magnitudes its grade reads.
 
-Written from ``generatePhotUtilsReferenceImageCatalog`` and
-``compute_refimage_maglimits`` (``pipeline/referenceImageSubs.py``). The
-catalog is the difference stage's Photutils catalog
+The catalog is the difference stage's Photutils catalog
 (:func:`rapidpipe.science.difference.psfcat.psf_catalog`) run on the
 mosaic with its uncertainty map and the reference PSF, under
-``[reference.psfcat]``, whose values are the ini's strings: a text
+``[reference.psfcat]``, whose values are strings: a text
 catalog, its finder catalog, the joined Parquet beside them and the fit's
 residual image. No source surviving the finder is a catalog not made,
 which sets InfoBit 16; any other failure raises.
@@ -36,7 +34,7 @@ logger = logging.getLogger(__name__)
 
 
 def settings_from_table(table: Mapping[str, Any]) -> PsfCatalogSettings:
-    """``[reference.psfcat]``'s catalog values, parsed from the ini's strings.
+    """``[reference.psfcat]``'s catalog values, parsed from their strings.
 
     Parameters
     ----------

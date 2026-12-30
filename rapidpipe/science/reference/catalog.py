@@ -1,23 +1,16 @@
 """SExtractor on the reference mosaic and the catalog's FWHM statistics.
 
-`dev`: ``generateSExtractorReferenceImageCatalog``
-(``pipeline/referenceImageSubs.py``) sets the detection/input/weight
-images, the params, filter and star/galaxy files and the catalog name on
-the ``[SEXTRACTOR_REFIMAGE]`` dictionary and runs ``sex``; the catalog is
-the mosaic's name with ``image.fits`` replaced by ``refimsexcat.txt``.
-The FWHM block is inline in
-``awsBatchSubmitJobs_runSingleReferenceImagePipeline.py``: the catalog
-parsed with ``parse_ascii_text_sextractor_catalog``, its ``FWHM_IMAGE``
-``nanmin`` and ``nanmax`` recorded with the mode over point sources as
-``fwhmmedpix`` (the difference side's ``catalog_fwhm_stats``, dev
-1822789e and fdc7fa79, reference half), ``fwhm_ref`` that mode in
-arcseconds (dev 095c45d8, 46fc651a), the source count the row count,
-and the percentile of the same sample the quality bits read (fdc7fa79;
-the bits themselves are ``infobits``).
-
-`dev` hard-codes ``/code/cdf/...`` for the three files; here they sit under
+The catalog is made from the mosaic with its uncertainty image as the
+weight, and is named after the mosaic, ``image.fits`` replaced by
+``refimsexcat.txt``. Its parameters, filter and star/galaxy files are under
 the ``[paths] cfg_path`` setting (default ``/code/cdf``), as the
-difference stage's catalogs do.
+difference stage's catalogs' are.
+
+The FWHM statistics are of the catalog's ``FWHM_IMAGE``: ``nanmin`` and
+``nanmax``, the mode over point sources as ``fwhmmedpix``
+(:mod:`rapidpipe.science.difference.fwhm`), ``fwhm_ref`` that mode in
+arcseconds, and the percentile of the same sample that the quality bits
+read (:mod:`.infobits`). The source count is the row count.
 """
 
 from __future__ import annotations
@@ -48,14 +41,14 @@ STARNNW_FILE = "rapidSexRefImageStarGalaxyClassifier.nnw"
 
 
 def catalog_name_for(filename_refimage_image: str) -> str:
-    """`dev`: ``filename_refimage_image.replace("image.fits", "refimsexcat.txt")``."""
+    """The catalog's name: the mosaic's, ``image.fits`` replaced by ``refimsexcat.txt``."""
     return filename_refimage_image.replace("image.fits", "refimsexcat.txt")
 
 
 def sextractor_refimage_command(sextractor_refimage_dict: Mapping[str, Any], cfg_path: str,
                                 filename_refimage_image: str, filename_refimage_uncert: str,
                                 executable: str = "sex") -> tuple[list[str], str]:
-    """The command `dev` runs and the catalog it names; ``(args, catalog)``."""
+    """SExtractor's command on the mosaic and the catalog it names; ``(args, catalog)``."""
     filename_refimage_catalog = catalog_name_for(filename_refimage_image)
     d = {k: str(v) for k, v in sextractor_refimage_dict.items()}
     d["sextractor_detection_image"] = "None"
@@ -72,7 +65,7 @@ def generate_reference_image_catalog(runner, work_dir: Path,
                                      sextractor_refimage_dict: Mapping[str, Any], cfg_path: str,
                                      filename_refimage_image: str, filename_refimage_uncert: str,
                                      executable: str = "sex") -> tuple[str, int]:
-    """`dev` ``generateSExtractorReferenceImageCatalog``; ``(catalog name, exit code)``."""
+    """Run SExtractor on the mosaic; ``(catalog name, exit code)``."""
     args, catalog = sextractor_refimage_command(
         sextractor_refimage_dict, cfg_path, filename_refimage_image, filename_refimage_uncert,
         executable)
@@ -84,20 +77,20 @@ def generate_reference_image_catalog(runner, work_dir: Path,
 class FwhmStatistics:
     """The catalog measurements refimmeta records."""
 
-    fwhmmedpix: float         # the mode over point sources, pixels (dev's name kept)
+    fwhmmedpix: float         # the mode over point sources, pixels, despite the name
     fwhmminpix: float
     fwhmmaxpix: float
     nsexcatsources: int
-    fwhm_ref: float           # fwhmmedpix in arcsec with `dev`'s 2 px fallback; logged, not recorded
+    fwhm_ref: float           # fwhmmedpix in arcsec, 2 px when it is NaN or negative; logged, not recorded
     fwhmpctlpix: float        # the percentile of fwhmmedpix's sample, pixels (the quality bits')
 
 
 def fwhm_statistics(catalog_path: Path, params_path: str | Path,
                     percentile: float = 90.0) -> FwhmStatistics:
-    """`dev`'s inline FWHM block over the reference catalog.
+    """The FWHM statistics and source count of the reference catalog.
 
-    An empty catalog raises :class:`ValueError`, as ``nanmin`` does in
-    `dev`; the stage reports that as its own error.
+    An empty catalog raises :class:`ValueError`; the stage reports that as
+    its own error.
     """
     vals_refimage = parse_ascii_text_sextractor_catalog(
         catalog_path, params_path, POINT_SOURCE_CATALOG_PARAMS)

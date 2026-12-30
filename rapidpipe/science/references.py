@@ -1,6 +1,6 @@
 """The reference store: the pipeline's own copies of the STScI reference files its jobs read.
 
-New, not `dev`'s. A job never asks STScI for a reference file. The three
+A job never asks STScI for a reference file. The three
 kinds a job reads (the ePSF, the pixel area map and the distortion
 reference) are kept by their CRDS names under one prefix per kind, each
 written once and never replaced, and one serial daily job supplies them
@@ -20,8 +20,8 @@ Where a kind's prefix is (:func:`location`), the first that is set:
    bucket_parameter`` names, under ``[crds_store] key``, as
    ``[difference.rubrat]`` finds its model.
 
-A run created before the ``[crds_store]`` table existed has none in its
-stored settings and reads the third, by :data:`DEFAULTS`.
+A run whose stored settings have no ``[crds_store]`` table reads the
+third, by :data:`DEFAULTS`.
 
 The deployment's bucket reaches a Batch job in its environment
 (:func:`bucket`): the job definition sets :data:`BUCKET_VARIABLE`, so no job
@@ -36,7 +36,8 @@ with the date it applies from. An index is never replaced either, so each
 has a name of its own, ``index-<UTC time written>-<hash>.json``, and a
 reader takes the one its run names (``[calibration] area_index``, a version
 label's; :mod:`rapidpipe.science.inputs`) or, when it names none, the newest
-(:func:`area_index`); a per-run store made by hand before this module may hold the one fixed ``index.json`` instead.
+(:func:`area_index`). A store made by hand for one run may hold the one
+fixed ``index.json`` instead.
 
 The same bucket holds the kernel sets kete is imported with, one prefix per
 set under ``kete/`` (:func:`kernel_set`; :mod:`rapidpipe.science.alerts.kona`
@@ -65,7 +66,7 @@ from rapidpipe.products import parameters, storage
 #: The reference kinds the store holds, each a prefix under its root.
 KINDS = ("epsf", "area", "distortion")
 
-#: ``[crds_store]`` of a run whose stored settings predate the table.
+#: ``[crds_store]`` of a run whose stored settings lack the table.
 DEFAULTS = {"root": "", "bucket_parameter": "pipeline/s3/catalogs-bucket", "key": "crds"}
 
 #: A run's own prefix for a kind, as ``(table, key)`` of its settings.
@@ -74,7 +75,7 @@ OVERRIDES = {"epsf": ("psf", "epsf_cache"), "area": ("pixel_area_map", "store")}
 #: An index's name starts with this and ends ``.json``; a hand-made store's one index is LEGACY_INDEX.
 INDEX_PREFIX, LEGACY_INDEX = "index-", "index.json"
 
-#: ``[packet] ss_kernels`` of a run whose stored settings predate the key; the shipped base names the same set.
+#: ``[packet] ss_kernels`` of a run whose stored settings lack the key; the shipped base names the same set.
 KERNEL_SET = "3.3.0-1"
 
 _buckets: dict[str, str] = {}
