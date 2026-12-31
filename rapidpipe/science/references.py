@@ -1,8 +1,10 @@
 """The reference store: the pipeline's own copies of the STScI reference files its jobs read.
 
-A job never asks STScI for a reference file. The three
-kinds a job reads (the ePSF, the pixel area map and the distortion
-reference) are kept by their CRDS names under one prefix per kind, each
+A job never asks STScI for a reference file. The four
+kinds the pipeline reads (the ePSF, the pixel area map and the distortion
+reference, which its stages read, and the photometric reference, ``photom``,
+which ``rapidpipe inject`` reads beside the ePSF) are kept by their CRDS
+names under one prefix per kind, each
 written once and never replaced, and one serial daily job supplies them
 (:func:`rapidpipe.science.crds.sync`, ``python -m
 rapidpipe.science.catalogs.store sync-crds``). A job that needs a file the
@@ -63,8 +65,8 @@ from urllib.parse import unquote, urlparse
 from rapidpipe.exitcodes import CommandExit, ExitCode
 from rapidpipe.products import parameters, storage
 
-#: The reference kinds the store holds, each a prefix under its root.
-KINDS = ("epsf", "area", "distortion")
+#: The reference kinds the store holds, each a prefix under its root. No stage reads ``photom``; ``rapidpipe inject`` does.
+KINDS = ("epsf", "area", "distortion", "photom")
 
 #: ``[crds_store]`` of a run whose stored settings lack the table.
 DEFAULTS = {"root": "", "bucket_parameter": "pipeline/s3/catalogs-bucket", "key": "crds"}

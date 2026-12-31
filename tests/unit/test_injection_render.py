@@ -218,3 +218,31 @@ def test_a_reference_the_calibration_root_lacks_is_named(tmp_path, places):
         inject.command(places(), GaussianPSF)
     assert stopped.value.code == ExitCode.INPUT_REJECTED
     assert not (tmp_path / "out").exists()
+
+
+def test_a_store_the_calibration_duty_fills_holds_both_references_a_render_reads(tmp_path, places, monkeypatch):
+    """The names are the file's own; the duty copies both, and the command is given its store and nothing else."""
+    from rapidpipe.science import crds, references
+
+    named = {**dict.fromkeys(references.KINDS, []), "epsf": [{"name": "an_epsf.asdf"}],
+             "photom": [{"name": "a_photom.asdf"}]}
+    monkeypatch.setattr(crds, "listing", lambda server, context: {
+        "context": "a.pmap", "kinds": {kind: {"rmap": f"{kind}.rmap", "entries": e} for kind, e in named.items()}})
+    monkeypatch.setattr(crds, "call", lambda server, method, params: {n: {"size": 1, "sha1sum": ""} for n in params[1]})
+
+    def download(server, name, directory, size, sha1sum):
+        (directory / name).write_bytes(name.encode())
+        return directory / name
+    monkeypatch.setattr(crds, "download", download)
+    crds.sync(str(tmp_path / "store"))
+
+    read = []
+    monkeypatch.setattr(render, "median_gain", lambda path: read.append(path.read_bytes()) or 1.8)
+
+    class PSF(GaussianPSF):
+        def __init__(self, path, wcs):
+            read.append(path.read_bytes())
+    arguments = places()
+    arguments.calibration = str(tmp_path / "store")
+    assert inject.command(arguments, PSF) == ExitCode.SUCCESS
+    assert read == [b"a_photom.asdf", b"an_epsf.asdf"]

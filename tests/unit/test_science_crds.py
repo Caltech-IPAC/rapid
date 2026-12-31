@@ -4,7 +4,7 @@ The server is replaced (``crds._open``) by one that serves mapping files
 in CRDS's own format, the files' sizes and checksums, and the files, and
 keeps every request. Contracts: a reference mapping's files are read with
 what each applies to and from when, a match with no file left out; a first
-run copies every ePSF, area and distortion reference the context names,
+run copies every ePSF, area, distortion and photometric reference the context names,
 each under its kind, and writes the area index last, every detector's maps
 with their dates; it asks the server for the context once, each mapping
 once and the files' descriptions once, and never per detector; a second
@@ -36,7 +36,8 @@ PMAP = "header = {\n    'mapping' : 'PIPELINE',\n    'name' : 'roman_0077.pmap',
        "selector = {\n    'WFI' : 'roman_wfi_0075.imap',\n}\n"
 IMAP = "header = {\n    'mapping' : 'INSTRUMENT',\n}\n\nselector = {\n" \
        "    'AREA' : 'roman_wfi_area_0006.rmap',\n    'DARK' : 'roman_wfi_dark_0012.rmap',\n" \
-       "    'DISTORTION' : 'roman_wfi_distortion_0006.rmap',\n    'EPSF' : 'roman_wfi_epsf_0004.rmap',\n}\n"
+       "    'DISTORTION' : 'roman_wfi_distortion_0006.rmap',\n    'EPSF' : 'roman_wfi_epsf_0004.rmap',\n" \
+       "    'PHOTOM' : 'roman_wfi_photom_0007.rmap',\n}\n"
 
 
 def rmap(kind: str, parkey: str, selector: str) -> str:
@@ -76,9 +77,16 @@ EPSF = rmap("epsf", DETECTOR_ELEMENT, """\
     }),
     'N/A' : 'N/A',
 """)
+PHOTOM = rmap("photom", DETECTOR, """\
+    'WFI01' : UseAfter({
+        '2020-01-01 00:00:00' : 'roman_wfi_photom_0041.asdf',
+        '2026-10-13 02:22:00' : 'roman_wfi_photom_0067.asdf',
+    }),
+""")
 NAMED = {"area": ["roman_wfi_area_0009.asdf", "roman_wfi_area_0017.asdf", "roman_wfi_area_0088.asdf"],
          "distortion": ["roman_wfi_distortion_0014.asdf"],
-         "epsf": ["roman_wfi_epsf_0044.asdf", "roman_wfi_epsf_0098.asdf"]}
+         "epsf": ["roman_wfi_epsf_0044.asdf", "roman_wfi_epsf_0098.asdf"],
+         "photom": ["roman_wfi_photom_0041.asdf", "roman_wfi_photom_0067.asdf"]}
 
 
 def content(name: str) -> bytes:
@@ -91,7 +99,7 @@ class Server:
     def __init__(self):
         self.mappings = {"roman_0077.pmap": PMAP, "roman_wfi_0075.imap": IMAP,
                          "roman_wfi_area_0006.rmap": AREA, "roman_wfi_distortion_0006.rmap": DISTORTION,
-                         "roman_wfi_epsf_0004.rmap": EPSF}
+                         "roman_wfi_epsf_0004.rmap": EPSF, "roman_wfi_photom_0007.rmap": PHOTOM}
         self.served: dict[str, bytes] = {}          # a name here is served with these bytes, not its own
         self.requests: list[str] = []
 
@@ -157,11 +165,12 @@ def test_a_first_run_copies_every_named_reference_under_its_kind_and_writes_the_
     record = crds.sync(str(tmp_path), server=SERVER)
     held = stored(tmp_path)
     index_name = record["index"]
-    assert held == {"epsf": NAMED["epsf"], "area": [index_name, *NAMED["area"]], "distortion": NAMED["distortion"]}
+    assert held == {"epsf": NAMED["epsf"], "area": [index_name, *NAMED["area"]], "distortion": NAMED["distortion"],
+                    "photom": NAMED["photom"]}
     assert all((tmp_path / kind / name).read_bytes() == content(name) for kind in NAMED for name in NAMED[kind])
     assert record["context"] == "roman_0077.pmap" and record["index_written"]
     assert {kind: (r["named"], r["present"], r["copied"]) for kind, r in record["kinds"].items()} == {
-        "epsf": (2, 0, 2), "area": (3, 0, 3), "distortion": (1, 0, 1)}
+        "epsf": (2, 0, 2), "area": (3, 0, 3), "distortion": (1, 0, 1), "photom": (2, 0, 2)}
     assert record["kinds"]["area"]["copied_bytes"] == sum(len(content(n)) for n in NAMED["area"])
     index, name = references.area_index((tmp_path / "area").as_uri(), get)
     assert name == index_name == "index-20270101T142000Z-" + index_name[23:] and len(index_name) == 40
@@ -173,7 +182,7 @@ def test_a_first_run_copies_every_named_reference_under_its_kind_and_writes_the_
     assert server.requests == [
         "get_default_context", "mappings/roman_0077.pmap", "mappings/roman_wfi_0075.imap",
         "mappings/roman_wfi_epsf_0004.rmap", "mappings/roman_wfi_area_0006.rmap",
-        "mappings/roman_wfi_distortion_0006.rmap", "get_file_info_map",
+        "mappings/roman_wfi_distortion_0006.rmap", "mappings/roman_wfi_photom_0007.rmap", "get_file_info_map",
         *(f"references/{name}" for kind in references.KINDS for name in NAMED[kind])]
 
 
@@ -184,9 +193,21 @@ def test_a_second_run_over_a_full_store_downloads_nothing_and_writes_no_index(tm
     second = crds.sync(str(tmp_path), server=SERVER)
     assert server.downloads() == []
     assert {kind: (r["named"], r["present"], r["copied"]) for kind, r in second["kinds"].items()} == {
-        "epsf": (2, 2, 0), "area": (3, 3, 0), "distortion": (1, 1, 0)}
+        "epsf": (2, 2, 0), "area": (3, 3, 0), "distortion": (1, 1, 0), "photom": (2, 2, 0)}
     assert (second["index"], second["index_written"]) == (first["index"], False)
     assert {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()} == before
+
+
+def test_a_store_kept_before_photom_gains_only_the_photom_files_and_keeps_its_index(tmp_path, server):
+    first = crds.sync(str(tmp_path), server=SERVER)
+    for path in (tmp_path / "photom").iterdir():
+        path.unlink()                               # the store as it was before photom was a kind
+    before = {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
+    server.requests.clear()
+    second = crds.sync(str(tmp_path), server=SERVER)
+    assert server.downloads() == NAMED["photom"] and stored(tmp_path)["photom"] == NAMED["photom"]
+    assert (second["index"], second["index_written"]) == (first["index"], False)
+    assert {path: path.read_bytes() for path in before} == before
 
 
 def test_a_changed_selection_downloads_only_the_new_file_and_writes_a_new_index_beside_the_old(tmp_path, server):
@@ -208,7 +229,7 @@ def test_a_file_that_is_not_the_one_crds_describes_is_not_stored(tmp_path, serve
     server.served["roman_wfi_epsf_0044.asdf"] = b"cut short"
     with pytest.raises(crds.CRDSError, match="roman_wfi_epsf_0044.asdf: fetched 9 bytes"):
         crds.sync(str(tmp_path), server=SERVER)
-    assert stored(tmp_path) == {"epsf": [], "area": [], "distortion": []}
+    assert stored(tmp_path) == {"epsf": [], "area": [], "distortion": [], "photom": []}
 
 
 def test_a_name_already_in_the_store_with_other_bytes_is_an_error_and_is_not_replaced(tmp_path):
@@ -223,7 +244,7 @@ def test_a_name_already_in_the_store_with_other_bytes_is_an_error_and_is_not_rep
 def test_a_run_that_would_download_more_than_its_limit_copies_nothing(tmp_path, server):
     with pytest.raises(crds.CRDSError, match="over the limit of 10; nothing copied"):
         crds.sync(str(tmp_path), server=SERVER, max_bytes=10)
-    assert server.downloads() == [] and stored(tmp_path) == {"epsf": [], "area": [], "distortion": []}
+    assert server.downloads() == [] and stored(tmp_path) == {"epsf": [], "area": [], "distortion": [], "photom": []}
 
 
 def test_the_command_line_runs_the_copy_and_prints_its_record(tmp_path, server, capsys):
