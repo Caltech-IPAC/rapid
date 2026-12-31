@@ -295,3 +295,7 @@ def test_a_label_in_a_kept_store_has_the_same_directory_of_its_expiring_twin_and
     monkeypatch.setattr(products.Pipeline, "_bucket", lambda self, parameter: "b-" + parameter.split("/")[-1].removesuffix("-bucket"))
     planner = products.Pipeline(None, Store("/nonexistent"), "test")
     assert planner.roots({"label": "v9", "store": store}) == (f"s3://b-{store}/v9", expiring)
+
+
+def test_the_shipped_settings_name_a_labels_own_topic_for_its_environment_and_the_label():
+    assert products.load_settings()["topic"]["name"].format(env="rapid", label="v2") == "rapid.internal.v2"

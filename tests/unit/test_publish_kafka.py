@@ -35,6 +35,8 @@ from rapidpipe.cli import main as cli
 from rapidpipe.exitcodes import ExitCode
 from rapidpipe.foundation import prefix, publish_kafka
 
+from tests.support.fakekafka import Admin
+
 from .fakes3 import FakeS3
 
 SCHEMA = fastavro.parse_schema({"type": "record", "name": "P", "fields": [
@@ -460,3 +462,24 @@ def test_an_environment_without_a_cluster_sends_nothing_and_makes_no_producer(mo
     with pytest.raises(cli.CommandExit) as stopped:
         cli._publish(types.SimpleNamespace(settings=cli._SHIPPED_SETTINGS, dataset=None, topic=None, run=1))
     assert stopped.value.code == int(ExitCode.USAGE)
+
+
+def test_a_topic_the_cluster_lacks_is_made_once_with_the_partitions_and_cap_it_is_told():
+    admin = Admin("rapid.internal.test")
+    assert publish_kafka.make_topic({}, "rapid.internal.v2", 36, 8 << 30, False, admin) is True
+    assert admin.asked == [("rapid.internal.v2", 36, -1, {"retention.bytes": str(8 << 30)}, False)]   # -1: the cluster's replication
+    assert publish_kafka.make_topic({}, "rapid.internal.v2", 36, 8 << 30, False, admin) is False and len(admin.asked) == 1
+    assert admin.closed == 2
+
+
+def test_a_dry_run_has_the_cluster_validate_the_topic_and_makes_none():
+    admin = Admin()
+    assert publish_kafka.make_topic({}, "rapid.internal.v2", 36, 8 << 30, True, admin) is True
+    assert admin.topics == set() and [asked[-1] for asked in admin.asked] == [True]
+
+
+def test_no_topic_is_made_in_an_environment_without_a_cluster(monkeypatch):
+    monkeypatch.setattr(publish_kafka, "client_config", lambda servers: pytest.fail("a client was made"))
+    for name, value in zip(publish_kafka.ENVIRONMENT.values(), ("none", "alerts", "4194304")):
+        monkeypatch.setenv(name, value)
+    assert publish_kafka.make_topic({}, "dev.internal.v2", 36, 8 << 30, False) is False

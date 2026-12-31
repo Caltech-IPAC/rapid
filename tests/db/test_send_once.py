@@ -10,8 +10,8 @@ messages are stand-ins, since what a message holds is the unit tests'. One test 
    a new topic everything once;
 3. a candidate's run and one whose ``[kafka] send`` is false send nothing by themselves, a copy of
    the latter is refused, and a candidate's sets go out by a person's copy;
-4. the marker's move gives the label its topic: the old label's, a named one or none; a first
-   label has none;
+4. the marker's move gives the label its topic: one of its own, a named one or none, made where
+   the cluster lacks it; a first label has none;
 5. a copy is recorded as any send;
 6. a held set is unsent and unrecorded, and is sent once when the gate's answer changes;
 7. a send cut off after its claim is finished once, when its container has ended and not before;
@@ -30,14 +30,16 @@ import threading
 import types
 
 import pytest
+from kafka.errors import TopicAuthorizationFailedError
 from psycopg2.extras import Json
 
 from rapidpipe.cli import main as cli
 from rapidpipe.foundation import publish_kafka
 from rapidpipe.vpo import products
 from tests.db.foundation_helpers import register_datasets
-from tests.db.test_products_route import BOUNDS, route  # noqa: F401 (route: a fixture)
+from tests.db.test_products_route import BOUNDS, TOPIC, route  # noqa: F401 (route: a fixture)
 from tests.db.test_products_stuck import duty, stem  # noqa: F401 (duty: a fixture)
+from tests.support.fakekafka import Admin
 
 SIDS = (1, 2)
 FATAL = 1 << 13          # the usable-fraction bit, which the gate holds a set on
@@ -225,9 +227,11 @@ def test_a_candidate_and_a_run_that_sends_nowhere_send_nothing_by_themselves_and
     assert producer.sets("T") == [c] and sets.record() == [("", "x", "T", c, "v2", "copy", True)]
 
 
-def test_the_markers_move_gives_the_label_the_old_labels_topic_or_the_one_named_or_none(route):  # noqa: F811
+def test_the_markers_move_gives_the_label_a_topic_of_its_own_or_the_one_named_or_none_and_makes_it(route):  # noqa: F811
+    admin = Admin("T")
+
     def move(label, dry=False, topic=None):
-        return products.move_current(route.record, route.planner, label, "a test", "ben", dry, topic)
+        return products.move_current(route.record, route.planner, {"topic": TOPIC}, label, "a test", "ben", dry, topic, admin)
 
     def topics():
         return dict(route.sql("SELECT label, topic FROM processing_versions"))
@@ -236,17 +240,31 @@ def test_the_markers_move_gives_the_label_the_old_labels_topic_or_the_one_named_
     with pytest.raises(ValueError, match="name --topic"):
         move("v1")
     assert move("v1", dry=True, topic="T")["topic"] == "T" and topics() == {"v1": None}
-    assert move("v1", topic="T")["topic_was"] is None and topics() == {"v1": "T"}
+    said = move("v1", topic="T")
+    assert said["topic_was"] is None and said["topic_made"] is False and topics() == {"v1": "T"}   # the cluster has T
 
     route.candidate("v2")
     assert topics()["v2"] is None                            # a candidate: none
-    assert move("v2", dry=True)["topic"] == "T" and topics()["v2"] is None
-    assert move("v2")["topic"] == "T" and topics() == {"v1": "T", "v2": "T"}
+    dry = move("v2", dry=True)                               # its own, which the cluster lacks: validated, not made
+    assert (dry["topic"], dry["topic_made"]) == ("test.internal.v2", True) and topics()["v2"] is None
+    assert "test.internal.v2" not in admin.topics
+    said = move("v2")
+    assert (said["topic"], said["topic_made"]) == ("test.internal.v2", True) and topics() == {"v1": "T", "v2": "test.internal.v2"}
+    assert "test.internal.v2" in admin.topics
     route.candidate("v3")
-    assert move("v3", topic="T2")["topic"] == "T2" and topics()["v3"] == "T2"
+    said = move("v3", topic="T")                             # another label's topic, named
+    assert (said["topic"], said["topic_made"]) == ("T", False) and topics()["v3"] == "T"
     route.candidate("v4")
-    assert move("v4", topic="none")["topic"] is None and topics()["v4"] is None and topics()["v3"] == "T2"
+    made = len(admin.asked)
+    assert move("v4", topic="none")["topic"] is None and topics()["v4"] is None and topics()["v3"] == "T"
+    assert len(admin.asked) == made                          # no topic: the cluster is asked for none
     assert "its alerts going to no topic" in route.sql("SELECT why FROM processing_versions WHERE label = 'v4'")[0][0]
+
+    route.candidate("v5")
+    admin.refusing = TopicAuthorizationFailedError()         # the caller's role may not make a topic
+    with pytest.raises(ValueError, match="test.internal.v5 and it could not be made"):
+        move("v5")
+    assert topics()["v5"] is None and route.labels()["v5"] == "candidate" and "test.internal.v5" not in admin.topics
 
 
 def test_a_copy_is_recorded_so_a_second_copy_sends_nothing(sets):

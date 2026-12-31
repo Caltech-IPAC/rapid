@@ -28,6 +28,16 @@ queue = "{env}-queue-prompt"
 admit_per_pass = 400
 max_outstanding = 500
 
+# A label's own topic (rapidpipe.vpo.products, "The topic"): where its alerts go unless `vpo current
+# --topic` names another, so each label's stream is whole. The marker's move makes it where the
+# cluster lacks it, with this many partitions (two per SCA) and this cap on a partition's bytes
+# (retention.bytes: the brokers' volumes do not grow, so every topic has one). Its replication and
+# how long it keeps a message are the cluster's defaults. No topic is deleted by the duty.
+[topic]
+name = "{env}.internal.{label}"
+partitions = 36
+partition_bytes = 8589934592
+
 # A candidate's own work (vpo candidate, vpo approve; rapidpipe.vpo.products, "The candidate") has bounds of
 # its own, counted apart from the current label's. admit_per_pass takes a whole approved batch in one pass:
 # the largest worked was 14,073 frames (2026-12-21). max_outstanding, 2,000 jobs, takes at most 8,000 vCPU at
