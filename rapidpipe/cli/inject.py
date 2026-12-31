@@ -35,7 +35,8 @@ def add_parser(subparsers: Any) -> None:
     inject = subparsers.add_parser("inject", help="Render synthetic sources into a copy of one L2 file.",
                                    description=text)
     inject.add_argument("--source", required=True, help="The L2 file, <root>/l2/<file set>/<date>.asdf.")
-    inject.add_argument("--catalogue", required=True, help="The catalogue, Parquet.")
+    inject.add_argument("--catalogue", required=True, action="append",
+                        help="The catalogue, Parquet; repeat for one in several files.")
     inject.add_argument("--version", required=True, help="The catalogue's version; another in the file is refused.")
     inject.add_argument("--calibration", required=True,
                         help="The root holding the references by CRDS name, under epsf/ and photom/.")
@@ -63,9 +64,12 @@ def command(args: argparse.Namespace, make_psf: Any = render.ReferenceEPSF) -> i
         print(json.dumps({**said, "written": False}))
         return int(ExitCode.SUCCESS)
 
-    rows, version = catalogue.read_catalogue(_get(args.catalogue))
-    if version != args.version:
-        raise CommandExit(ExitCode.INPUT_REJECTED, f"{args.catalogue} is version {version}, not {args.version}")
+    rows = []
+    for place in args.catalogue:
+        part, version = catalogue.read_catalogue(_get(place))
+        if version != args.version:
+            raise CommandExit(ExitCode.INPUT_REJECTED, f"{place} is version {version}, not {args.version}")
+        rows += part
 
     def reference(kind: str, named: str) -> Path:
         try:
@@ -76,8 +80,8 @@ def command(args: argparse.Namespace, make_psf: Any = render.ReferenceEPSF) -> i
     with tempfile.TemporaryDirectory(prefix="rapidpipe-inject-") as scratch:
         out, table = Path(scratch) / "copy.asdf", Path(scratch) / "truth.parquet"
         found = render.render(_get(args.source), out, file_set, ids["name"], FIDS[rapid_filter_name(ids["filter"])],
-                              rows, version, reference, make_psf)
-        render.write_truth(found, version, table)
+                              rows, args.version, reference, make_psf)
+        render.write_truth(found, args.version, table)
         store.put_new(truth, table.read_bytes())
         written = store.put_new(copy, out.read_bytes())
     print(json.dumps({**said, "written": written, "opportunities": len(found),

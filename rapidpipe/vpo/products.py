@@ -189,6 +189,10 @@ refused while a pass runs (:func:`only_pass`); who, when and why are added to th
    (:func:`_override`): the key is in the settings base that image ships, which is known only for
    the image the command itself runs in, so ``--set`` goes with that image (``--image production``
    where the duties run production's); a key the copied body alone has does not count.
+   ``--injected VERSION`` names the version of the synthetic catalogue the label's arrivals get injected
+   copies of (``processing_versions.injected``, which the ``injected-copies`` duty reads), one the package
+   draws, and ``none`` names none; without it the candidate takes the current label's. It changes
+   nothing this duty does.
 2. ``rapidpipe vpo approve LABEL`` gives it arrivals (:func:`approve_arrivals`, "The approval").
    Each pass, after the current label's work and never ahead of it, admits them at the candidate's
    own run, under bounds of its own (``[candidate]``'s ``admit_per_pass`` and ``max_outstanding``),
@@ -410,8 +414,8 @@ ASDF_KEPT = "its kept copy is the SOC's ASDF and the label's image reads only FI
 STORES = ("flight-kept", "flight-expiring", "other-kept", "other-expiring")
 #: The expiring store beside each kept one.
 TWINS = {"flight-kept": "flight-expiring", "other-kept": "other-expiring"}
-#: A label is one component of an S3 key, and not one that holds the SOC's copies or the duties' store.
-LABEL = re.compile(r"(?!(?:l2|soc)$)[A-Za-z0-9][A-Za-z0-9._-]*")
+#: A label is one component of an S3 key, and not one that holds the SOC's copies, the duties' store or the injected copies.
+LABEL = re.compile(r"(?!(?:l2|soc|injected)$)[A-Za-z0-9][A-Za-z0-9._-]*")
 
 #: The start of the ``refusal`` of an import that met an input other than the label named.
 CHANGED = f"{references.ChangedInput.__name__}: "
@@ -431,7 +435,7 @@ def check_place(label: str, store: str | None) -> None:
         raise ValueError(f"{store!r} is not a store: name one of {', '.join(STORES)}")
     if not LABEL.fullmatch(label):
         raise ValueError(f"{label!r} cannot be a label: it names a directory of its store, so letters, digits, '.', '_' and"
-                         " '-', and neither l2 nor soc")
+                         " '-', and none of l2, soc and injected")
 
 
 def load_settings(name: str | None = None) -> dict:
@@ -804,7 +808,7 @@ class Record:
         return found
 
     def _version(self, current: bool) -> dict | None:
-        found = self._rows("SELECT v.label, v.run, v.job_definition, v.image_digest, v.calibration, v.topic, v.store, r.dataset,"
+        found = self._rows("SELECT v.label, v.run, v.job_definition, v.image_digest, v.calibration, v.topic, v.store, v.injected, r.dataset,"
                            " r.survey, r.settings, r.stopped FROM processing_versions v JOIN runs r ON r.id = v.run"
                            f" WHERE v.current_since IS {'NOT ' if current else ''}NULL AND v.retired_at IS NULL")
         return found[0] if found else None
@@ -822,9 +826,10 @@ class Record:
         from psycopg2.extras import Json
         with self.conn.cursor() as cur:
             cur.execute("INSERT INTO processing_versions (label, run, made_by, why, current_since, job_definition,"
-                        f" image_digest, calibration, store) VALUES (%s, %s, %s, %s, {'now()' if current else 'NULL'}, %s, %s, %s, %s)",
+                        f" image_digest, calibration, store, injected) VALUES (%s, %s, %s, %s, {'now()' if current else 'NULL'},"
+                        " %s, %s, %s, %s, %s)",
                         (version["label"], version["run"], who, version["why"], version["job_definition"],
-                         version["image_digest"], Json(version["calibration"]), version["store"]))
+                         version["image_digest"], Json(version["calibration"]), version["store"], version.get("injected")))
         self.conn.commit()
 
     def make_current(self, version: dict) -> dict:
@@ -971,8 +976,8 @@ class Record:
 # --- the pipeline: the planner, Batch and the imports ---------------------------------------------
 
 @contextlib.contextmanager
-def only_pass(connect: Callable[[], Any]) -> Iterator[bool]:
-    """Whether this is the one products pass on the database, held until the block ends.
+def only_pass(connect: Callable[[], Any], name: str = WHO) -> Iterator[bool]:
+    """Whether this is the one pass of ``name``, the products duty or another, on the database, held until the block ends.
 
     A transaction's advisory lock on a connection of its own, its transaction left open: the
     pipeline's login reaches the server through a pooler that gives a connection to a client for one
@@ -980,7 +985,7 @@ def only_pass(connect: Callable[[], Any]) -> Iterator[bool]:
     server drops the lock when the pass ends or its process dies."""
     with connect() as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT pg_try_advisory_xact_lock(hashtext(%s))", (WHO,))
+            cur.execute("SELECT pg_try_advisory_xact_lock(hashtext(%s))", (name,))
             held = cur.fetchone()[0]
         try:
             yield held
@@ -1054,16 +1059,16 @@ class Pipeline:
         official.change(conn, [{"open": {"survey": name, "dataset": name, "run": made}}], who, f"run {made} live: {why}")
 
     def copy_version(self, version: dict, label: str, why: str, who: str, dry: bool, image: str | None = None,
-                     sets: tuple | list = ()) -> dict:
+                     sets: tuple | list = (), differs: tuple | list = ()) -> dict:
         """``version``'s image and run (:meth:`_copy`, the live run of dataset ``label``), the
         calibration inputs it names among its settings, under ``label``, but for ``image``
         (``production`` or a digest) and the settings ``sets`` names, as the fields of a
-        ``processing_versions`` row with what ``differs``; with ``dry`` the run is not made and ``run`` is None. A run of dataset ``label`` left by a command
+        ``processing_versions`` row with what ``differs``, after what the caller says does; with ``dry`` the run is not made and ``run`` is None. A run of dataset ``label`` left by a command
         that was cut off is used when it is the one asked for, and refused when it is not."""
         from rapidpipe.foundation import layers
         definition, digest = version["job_definition"], version["image_digest"]
         kept = {k: v for k, v in (version["calibration"] or {}).items() if k == "kept_copy"}
-        run, differs = None, []
+        run, differs = None, list(differs)
         with self.connect() as conn:
             revision, body, record = self._body(conn, version["run"])
             before = body
@@ -1678,10 +1683,20 @@ def _with_reader(body: dict, record: dict | None, kept: dict[str, str]) -> tuple
     return layers.override(body, record, [f'intake.reader="{reader}"'], _base())
 
 
+def _injected(version: str | None) -> str | None:
+    """The catalogue version a new label names, None for :data:`NONE`; refused unless the package draws it."""
+    from rapidpipe.science.injection.catalogue import DRAWS
+    if version in (None, NONE):
+        return None
+    if version not in DRAWS:
+        raise ValueError(f"catalogue version {version} is not drawn: --injected takes {', '.join(DRAWS)} or {NONE}")
+    return version
+
+
 def make_candidate(record: Any, planner: Any, label: str, store: str, why: str, who: str, dry: bool,
-                   image: str | None = None, sets: tuple | list = ()) -> dict:
+                   image: str | None = None, sets: tuple | list = (), injected: str | None = None) -> dict:
     """The candidate ``label`` made beside the current label, a copy of it under a new name but for
-    ``image`` and ``sets`` (see the module's text, "The candidate"), its products in ``store``; refused while there is no current
+    ``image``, ``sets`` and ``injected`` (see the module's text, "The candidate"), its products in ``store``; refused while there is no current
     label, a candidate exists, or ``label`` is taken."""
     current, existing = record.current(), record.candidate()
     if current is None:
@@ -1691,11 +1706,14 @@ def make_candidate(record: Any, planner: Any, label: str, store: str, why: str, 
     if label in record.labels():
         raise ValueError(f"{label} is a label already")
     check_place(label, store)
-    version = {**planner.copy_version(current, label, why, who, dry, image, sets), "store": store}
+    was = current.get("injected")
+    named = _injected(was if injected is None else injected)
+    differs = [f"injected {was or NONE} -> {named or NONE}"] if named != was else []
+    version = {**planner.copy_version(current, label, why, who, dry, image, sets, differs), "store": store, "injected": named}
     made = version if dry else record.make_candidate(version, who)
     return {"candidate": label, "copy_of": current["label"], "run": made["run"], "store": store, "dry": dry,
             "job_definition": made["job_definition"], "image_digest": made["image_digest"],
-            "differs": version.get("differs", []), **({"reads": version["reads"]} if version.get("reads") else {})}
+            "differs": version.get("differs", []), **({"injected": named} if named else {}), **({"reads": version["reads"]} if version.get("reads") else {})}
 
 
 def _candidate(record: Any, label: str) -> dict:
@@ -1771,8 +1789,8 @@ def _end(record: Any, planner: Any, version: dict, dry: bool) -> int:
     return jobs
 
 
-#: What ``--topic`` takes for no topic.
-NO_TOPIC = "none"
+#: What ``--topic`` takes for no topic, and ``--injected`` for no catalogue version.
+NO_TOPIC = NONE = "none"
 
 
 def move_current(record: Any, planner: Any, settings: dict, label: str, why: str, who: str, dry: bool,

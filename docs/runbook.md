@@ -266,6 +266,28 @@ vpo image v2 --image production --dry \
 - **Read `--dry` first**: the image, its commit and the image it would
   replace. Promoting an image changes the duties' code and no label.
 
+## Injected copies
+
+A label may name a version of the synthetic catalogue: `vpo candidate
+LABEL --store STORE --injected 2 --why "..."`. A candidate made without the
+option takes the current label's, and `--injected none` takes none. For
+every arrival admitted at such a label the duty `injected-copies` keeps the
+delivered file with that version's sources rendered in, and its truth, under
+`injected/<version>/` of the `other-kept` store
+(`rapidpipe/vpo/injected_copies.py`). They are supply: retiring the label
+ends the work and leaves the copies.
+
+- **What it is doing.** `vpo status`: `rendering`, `waiting` (the frame's
+  source catalogue is not at the archive; asked for again an hour later) and
+  what is failing. Each arrival's state and reason are its row of
+  `injected_copies`.
+- **A failed render** is submitted again an hour later by itself. Its row's
+  `batch_job_id` names the Batch job, whose log says what `rapidpipe inject`
+  refused.
+- **Another draw or another render** of the same sky is another catalogue
+  version. A copy, its truth and the sources drawn on a frame are written
+  once and never replaced.
+
 ## The check
 
 After every run, `rp run account --run $RUN` (the loop page, The run's

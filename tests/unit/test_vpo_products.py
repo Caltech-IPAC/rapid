@@ -86,7 +86,7 @@ class FakePlanner:
         self.made += not dry
         return {"label": settings["label"], "run": 7}
 
-    def copy_version(self, version, label, why, who, dry, image=None, sets=()):
+    def copy_version(self, version, label, why, who, dry, image=None, sets=(), differs=()):
         return {**version, "label": label, "run": None if dry else 17, "why": why}
 
     def recover(self, version, dry):

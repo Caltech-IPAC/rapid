@@ -11,7 +11,7 @@ S3 prefix. What an environment keeps, marks and labels is its settings file, or 
 ``RAPIDPIPE_VPO_SETTINGS`` names (``rapidpipe.vpo.settings``); ``show`` prints which. ``run`` exits 0 for a pass that is ok, paused or dry and 1 for one that failed.
 A new version of the processing goes one route (``rapidpipe.vpo.products``, "The candidate"), each
 step with ``--why TEXT`` and ``[--dry]``, one line of JSON, and exit 65 when refused:
-``vpo candidate LABEL --store STORE [--image production|DIGEST] [--set TABLE.key=value ...]`` makes the candidate
+``vpo candidate LABEL --store STORE [--image production|DIGEST] [--set TABLE.key=value ...] [--injected VERSION|none]`` makes the candidate
 beside the current version, a copy of it but for what is named; ``vpo approve LABEL [--rule NAME ...]
 [--program N ...] [--file-set NAME ...]`` gives it arrivals, which the ``products`` duty
 then works; ``vpo current LABEL`` makes it the current version and closes the old one; ``vpo retire
@@ -82,7 +82,7 @@ def add_parser(subparsers: Any) -> None:
         "candidate", help="Make the candidate version beside the current one: a copy of it but for the image and settings named.",
         description="Make the candidate processing version: the current label's image, calibration inputs and run "
                     "(revision, settings body and layers, copied to the live run of dataset LABEL) under LABEL, "
-                    "but for --image and --set, what differs recorded with it. Another calibration input is named "
+                    "but for --image, --set and --injected, what differs recorded with it. Another calibration input is named "
                     "by --set (calibration.area_index, calibration.psf_set.name and .prefix, calibration.gaia.version "
                     "and .prefix; an empty area_index takes the newest); one that is not there, or a copied one whose "
                     "contents changed, is refused. It is given no work: 'vpo approve' "
@@ -94,6 +94,9 @@ def add_parser(subparsers: Any) -> None:
     made.add_argument("--image", metavar="IMAGE", help="Another image: 'production', the production definition's, or a digest (sha256:...).")
     made.add_argument("--set", action="append", default=[], dest="sets", metavar="TABLE.key=value",
                       help="A setting that differs, its value as TOML writes it; repeat for more.")
+    made.add_argument("--injected", metavar="VERSION",
+                      help="The version of the synthetic catalogue its arrivals get injected copies of (the injected-copies "
+                           "duty), or 'none'. Default: the current label's. One the package does not draw is refused.")
     given = verbs.add_parser(
         "approve", help="Approve arrivals for the candidate.",
         description="Approve for the candidate LABEL the arrivals of any --rule, any --program and any --file-set given "
@@ -243,18 +246,18 @@ def duties(args: argparse.Namespace) -> int:
         return int(ExitCode.SUCCESS)
     if args.verb == "status":
         now = _now()
-        print(f"{'duty':<13} {'group':<7} {'state':<8} {'last pass':<20} {'next due':<20} {'backlog':<12} {'failing':<60} {'fresh':<7} did")
+        print(f"{'duty':<16} {'group':<7} {'state':<8} {'last pass':<20} {'next due':<20} {'backlog':<12} {'failing':<60} {'fresh':<7} did")
         for duty in DUTIES.values():
             recorded = state(store, duty.name)
             last = recorded["last"] or {}
             condition = health(store, duty, now)[0]
             did = last.get("did") or {}
-            print(f"{duty.name:<13} {duty.group:<7} {condition:<8} {last.get('at', '-'):<20} "
+            print(f"{duty.name:<16} {duty.group:<7} {condition:<8} {last.get('at', '-'):<20} "
                   f"{'-' if recorded['pause'] else next_due(store, duty, now):<20} {_backlog(did):<12} {_failing(did):<60} "
                   f"{_fresh(recorded.get('worked'), now):<7} "
                   + (" ".join(f"{k}={v}" for k, v in did.items() if k not in ('backlog', 'oldest_hours', 'failing')) or last.get("error", "")))
             if recorded["pause"]:
-                print(f"{'':<13} paused by {recorded['pause']['who']} at {recorded['pause']['at']}: {recorded['pause']['why']}")
+                print(f"{'':<16} paused by {recorded['pause']['who']} at {recorded['pause']['at']}: {recorded['pause']['why']}")
         return int(ExitCode.SUCCESS)
     if args.verb == "show":
         duty = DUTIES[args.duty]
@@ -277,7 +280,8 @@ def on_products(args: argparse.Namespace) -> int:
     from rapidpipe.vpo import products
     who = getpass.getuser()
     act = {
-        "candidate": lambda r, p, s: products.make_candidate(r, p, args.label, args.store, args.why, who, args.dry, args.image, args.sets),
+        "candidate": lambda r, p, s: products.make_candidate(r, p, args.label, args.store, args.why, who, args.dry, args.image, args.sets,
+                                                             args.injected),
         "approve": lambda r, p, s: products.approve_arrivals(r, args.label, args.why, who, args.dry, args.rules,
                                                              args.programs, args.file_sets),
         "current": lambda r, p, s: products.move_current(r, p, s, args.label, args.why, who, args.dry, args.topic),

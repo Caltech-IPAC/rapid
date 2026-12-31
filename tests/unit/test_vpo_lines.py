@@ -11,7 +11,7 @@ from rapidpipe import vpo
 from rapidpipe.cli import main as cli
 from rapidpipe.exitcodes import ExitCode
 from rapidpipe.science.difference.tools import ToolFailed
-from rapidpipe.vpo import catalogue, failing, products, schedule
+from rapidpipe.vpo import catalogue, failing, injected_copies, products, schedule
 from rapidpipe.vpo.store import Store
 from tests.support.vpo import Versions
 from tests.unit import test_vpo_arrivals as of_arrivals
@@ -102,10 +102,40 @@ def _passes(tmp_path, soc, fetching, arriving, jpl, crds):  # noqa: F811
     for rows in ([], [of_products.arrival("a")]):
         yield "products", products.run(of_products.FakeRecord(rows), of_products.FakePlanner(), of_products.SETTINGS,
                                        dry=False, now=of_products.NOW)
+    for labels in ([], ["2"]):
+        record = _Copies(labels)
+        yield "injected-copies", injected_copies.run(record, record, dry=False, now=of_products.NOW)
     jpl["clock"] = jpl["clock"].replace(hour=15)
     for name in ("solar-system", "calibration"):
         for dry in (True, False):
             yield name, vpo.run_pass(store, vpo.DUTIES[name], dry=dry)["did"]
+
+
+class _Copies:
+    """The injected copies' record and supply in one, with one arrival owed a copy and nothing of it to be read."""
+
+    def __init__(self, labels: list[str]):
+        self.labels, self.row = labels, {
+            "version": "2", "file_set": "a", "kept_url": "a/b.asdf", "admitted_at": of_products.NOW, "state": None,
+            "reason": None, "sources": None, "renders": 0}
+
+    def versions(self):
+        return self.labels
+
+    def owed(self):
+        return [self.row]
+
+    def uncounted(self):
+        return []
+
+    def write(self, row, **values):
+        row.update(values)
+
+    def root(self, version):
+        return "/nonexistent"
+
+    def frame(self, url):
+        raise ValueError("unread")
 
 
 def test_every_duty_whose_row_defines_a_backlog_gives_it_and_its_age_as_numbers_and_no_other_gives_either(

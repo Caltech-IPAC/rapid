@@ -17,55 +17,12 @@ the counts by kind and placement.
 from __future__ import annotations
 
 import argparse
-import io
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from rapidpipe.science.injection import catalogue
-
-#: The YAML tree's end-of-document marker; the binary blocks follow it.
-TREE_END = b"\n...\n"
-
-
-def stem_of(url: str) -> str:
-    path = Path(url)
-    return path.stem.removesuffix("_cal") if path.stem.endswith("_cal") else path.parent.name
-
-
-def tree_bytes(url: str, client) -> bytes:
-    """An ASDF file up to the end of its tree."""
-    data, chunk = b"", 1 << 19
-    while (end := data.find(TREE_END)) < 0:
-        if url.startswith("s3://"):
-            bucket, _, key = url.removeprefix("s3://").partition("/")
-            part = client.get_object(Bucket=bucket, Key=key,
-                                     Range=f"bytes={len(data)}-{len(data) + chunk - 1}")["Body"].read()
-        else:
-            with open(url, "rb") as f:
-                f.seek(len(data))
-                part = f.read(chunk)
-        if not part:
-            raise ValueError(f"{url}: no end of the ASDF tree in {len(data)} bytes")
-        data += part
-        chunk *= 2
-    return data[: end + len(TREE_END)]
-
-
-def frame_of(url: str, tree: bytes) -> dict:
-    """The frame ``catalogue`` draws on: its file set, start, shape and stored WCS."""
-    import asdf
-    import romanisim.wcs
-
-    with asdf.open(io.BytesIO(tree), lazy_load=True, memmap=False) as af:
-        meta = af.tree["roman"]["meta"]
-        wcs, mjd = meta["wcs"], float(meta["exposure"]["start_time"].mjd)
-        (x0, x1), (y0, y1) = wcs.bounding_box.bounding_box(order="F")
-    inverse = romanisim.wcs.GWCS(wcs)
-    return {"stem": stem_of(url), "mjd": mjd, "shape": (round(y1 - y0), round(x1 - x0)),
-            "to_sky": lambda x, y: wcs(x, y, with_bounding_box=False),
-            "to_pixel": lambda ra, dec: inverse.toImage(ra, dec, units="deg")}
-
+from rapidpipe.science.injection.frame import frame_of, tree_bytes
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
