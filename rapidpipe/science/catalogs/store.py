@@ -1341,8 +1341,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="the prefix of the kernel set kete is imported with (default: the shipped set "
                         "in the deployment's store, rapidpipe.science.references.kernel_set)")
 
-    p = sub.add_parser("sync-crds", help="copy into the reference store every ePSF, area and distortion "
-                                         "reference the operational CRDS context names and the store "
+    p = sub.add_parser("sync-crds", help="copy into the reference store every ePSF, area, distortion and "
+                                         "photometric reference the operational CRDS context names and the store "
                                          "lacks, one request at a time (rapidpipe.science.crds)")
     p.add_argument("--dest", required=True, help="the store's root: s3://bucket/crds or a local dir")
     p.add_argument("--server", default=None, help="the CRDS server (default: Roman's)")

@@ -110,7 +110,8 @@ created with `[difference.paths]` and the `sfft_code` of
 ## The stores a job reads
 
 A job contacts no outside host. It reads its ePSF, distortion file, pixel
-area maps and kete's kernels from the bucket the parameter
+area maps, photometric reference (the render of an injected copy) and
+kete's kernels from the bucket the parameter
 `/rapid/pipeline/s3/catalogs-bucket` names, and two daily duties supply it:
 `calibration` (the STScI files the operational CRDS context names, under
 `crds/`) and `solar-system` (JPL's orbits for the day, under `ss/`).
