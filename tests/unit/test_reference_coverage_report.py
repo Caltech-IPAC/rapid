@@ -76,9 +76,11 @@ def test_the_raster_counts_a_footprint_as_the_selections_mask_does_and_drops_one
     near, far = frame(1, 10.0, 5.0, 1.0), frame(2, 190.0, -5.0, 1.0)
     w = coverage.make_refimage_wcs(10.01, 5.01, 400, 300, -4 * PIX, 4 * PIX, 0.0)
     depth, dropped = rc.depth_raster(w, 400, 300, [near["corners"], far["corners"]])
-    gx, gy = np.meshgrid(np.arange(400), np.arange(300))
+    selections = np.zeros((300, 400), dtype=np.int32)
+    x, y = coverage.project_corners(w, [near["corners"]])
+    coverage.add_footprint(selections, np.arange(400), np.arange(300), x[0], y[0])
     assert dropped == 1
-    assert np.array_equal(depth > 0, coverage.compute_footprint_mask(w, gx, gy, *near["corners"]))
+    assert np.array_equal(depth, selections)
 
 
 def test_possible_depth_sums_the_filters_candidates_before_the_bound_less_the_skipped():
