@@ -292,6 +292,15 @@ the same frames. `vpo status` gives its figures under `injected`, with an
 dataset made by hand from injected copies must be given the same mark:
 `rapidpipe dataset create ... --injected VERSION`.
 
+- **The score.** The duty `injected-score` (group `watch`) scores each pair
+  of images, delivered and injected, once both have ended, and again when a
+  failed one tried again ends (`rapidpipe/vpo/injected_score.py`).
+  `rapidpipe vpo score LABEL` prints what a label's scores say: what share of
+  the synthetic sources was recovered, by kind, placement and brightness,
+  with no cut and at the real-bogus cuts that leave the delivered side 100
+  and 10 alerts an image. `vpo current` prints the same for the new label and
+  the old one. It is a reading, not a gate. A pair is `unpaired`, and in no
+  rate, when its delivered image failed.
 - **What it is doing.** `vpo status`: `rendering`, `waiting` (the frame's
   source catalogue is not at the archive; asked for again an hour later) and
   what is failing. Each arrival's state and reason are its row of

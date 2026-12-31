@@ -16,6 +16,8 @@ beside the current version, a copy of it but for what is named; ``vpo approve LA
 [--program N ...] [--file-set NAME ...]`` gives it arrivals, which the ``products`` duty
 then works; ``vpo current LABEL`` makes it the current version and closes the old one; ``vpo retire
 LABEL`` closes it instead.
+``vpo score LABEL [--json]`` prints what the scores of a label with an injected side say (``rapidpipe.vpo.injected_score``), and
+``vpo current LABEL`` prints the same after its line of JSON, for LABEL and for the label it replaces, each where it has such a side.
 ``vpo image LABEL --image production|DIGEST``, of the same form, replaces the image of the current label or the
 candidate in place, on the operator's declaration, its ``--why``, that the new image performs the same calculation.
 ``vpo retry RUN [--job N ...] [--dry]`` submits again the failed jobs of a run the ``products`` duty
@@ -115,7 +117,7 @@ def add_parser(subparsers: Any) -> None:
         description="Move the current marker to the candidate LABEL and close the old label, in one transaction; arrivals "
                     "then go to LABEL. Refused while a job of the old label is launched or running. --dry says how many "
                     "images LABEL has not finished, which the next passes work, the topic its alerts would go to and "
-                    "whether that topic would be made. For the label that is current already, --topic alone changes "
+                    "whether that topic would be made. After its line it prints the score of LABEL and of the old label, as 'vpo score' does, each where it has an injected side; nothing is decided by it. For the label that is current already, --topic alone changes "
                     "where its alerts go.")
     moved.add_argument("label", help="The candidate's label, or the current one with --topic.")
     moved.add_argument("--topic", metavar="TOPIC",
@@ -141,6 +143,15 @@ def add_parser(subparsers: Any) -> None:
                          if sub is replaced else "The reason, recorded on the label with who and when.")
         sub.add_argument("--dry", action="store_true", help="Say what would be done and change nothing.")
         sub.add_argument("--root", help="The duties' store (default RAPIDPIPE_VPO_ROOT).")
+    score = verbs.add_parser(
+        "score", help="Print the score of a label that has an injected side.",
+        description="Print what the scores the injected-score duty keeps say of LABEL, over the pairs of images scored on both "
+                    "sides: the synthetic sources recovered by kind, by placement and by half magnitude of expected change, with "
+                    "no cut and at the real-bogus cuts that leave the delivered side 100 and 10 alerts an image over the same "
+                    "images; the brightness at which half are recovered; measured over expected flux; the steady sources that "
+                    "alerted; the delivered side's alerts an image; and the pairs unscored or unpaired. It reads the database alone.")
+    score.add_argument("label", help="The label.")
+    score.add_argument("--json", action="store_true", help="Print the same figures as one line of JSON.")
     again = verbs.add_parser(
         "retry", help="Submit again the failed jobs of a run that failed for a passing cause, or those named.",
         description="Submit again the failed jobs of RUN, one the products duty works, that failed for a passing "
@@ -295,6 +306,39 @@ def on_products(args: argparse.Namespace) -> int:
     except ValueError as refused:
         raise CommandExit(int(ExitCode.INPUT_REJECTED), str(refused)) from refused
     print(json.dumps(made, sort_keys=True), flush=True)
+    if args.verb == "current":
+        _print_scores([made["current"], made.get("retired")])
+    return int(ExitCode.SUCCESS)
+
+
+def _print_scores(labels: list[str | None]) -> None:
+    """The score of each of ``labels`` that has an injected side. The marker's move is made or refused by now, so a
+    score that cannot be read is said and changes nothing."""
+    from rapidpipe.db.connection import connect
+    from rapidpipe.vpo import injected_score
+    for label in filter(None, labels):
+        try:
+            with connect(application_name="rapidpipe-vpo-score") as conn:
+                said = injected_score.report(conn, label)
+        except Exception as exc:  # noqa: BLE001
+            print(f"\nscore of {label}: not read ({type(exc).__name__}: {cut(str(exc), 200)})", flush=True)
+            continue
+        if said is not None:
+            print("\n" + injected_score.text(said), flush=True)
+
+
+def on_score(args: argparse.Namespace) -> int:
+    """``vpo score LABEL``."""
+    from rapidpipe.db.connection import connect
+    from rapidpipe.vpo import injected_score
+    try:
+        with connect(application_name="rapidpipe-vpo-score") as conn:
+            said = injected_score.report(conn, args.label)
+        if said is None:
+            raise ValueError(f"{args.label} has no injected side, so it has no score")
+    except ValueError as refused:
+        raise CommandExit(int(ExitCode.INPUT_REJECTED), str(refused)) from refused
+    print(json.dumps(said, sort_keys=True) if args.json else injected_score.text(said), flush=True)
     return int(ExitCode.SUCCESS)
 
 
@@ -332,6 +376,8 @@ def command(args: argparse.Namespace) -> int:
     verb = getattr(args, "verb", None)
     if verb == "scope":
         return on_scope(args)
+    if verb == "score":
+        return on_score(args)
     if verb in ("candidate", "approve", "current", "image", "retire", "retry"):
         return on_products(args)
     if verb == "run" and args.full and args.duty != "catalogue":
