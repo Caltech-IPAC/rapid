@@ -52,15 +52,18 @@ def marked_fits(path: Path) -> None:
         plain.unlink()
 
 
+def marked_source(source: Path, copy: Path) -> Path:  # noqa: F811
+    """``source`` again at ``copy``, its L2 file an injected copy of :data:`VERSION`."""
+    shutil.copytree(source, copy)
+    with asdf.open(source / f"{STEM}_cal.asdf", memmap=False, lazy_load=False) as af:
+        af.tree["rapid"] = {"injected": VERSION}
+        af.write_to(copy / f"{STEM}_cal.asdf")
+    return copy
+
+
 def test_intake_carries_the_asdf_tree_s_mark_into_every_hdu_and_changes_no_pixel(tmp_path, source):  # noqa: F811
     delivered = run_intake(tmp_path / "delivered", source)
-    copy = tmp_path / "copy"
-    shutil.copytree(source, copy)
-    with asdf.open(copy / f"{STEM}_cal.asdf", memmap=False, lazy_load=False) as af:
-        af.tree["rapid"] = {"injected": VERSION}
-        af.write_to(tmp_path / "marked.asdf")
-    shutil.move(tmp_path / "marked.asdf", copy / f"{STEM}_cal.asdf")
-    injected = run_intake(tmp_path / "injected", copy)
+    injected = run_intake(tmp_path / "injected", marked_source(source, tmp_path / "copy"), injected=VERSION)
     assert marks(delivered) == {f"{STEM}_cal.fits.gz": {None}}
     assert marks(injected) == {f"{STEM}_cal.fits.gz": {VERSION}}
     with fits.open(delivered / f"{STEM}_cal.fits.gz") as a, fits.open(injected / f"{STEM}_cal.fits.gz") as b:
