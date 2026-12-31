@@ -190,7 +190,7 @@ from typing import Any, Iterable
 from rapidpipe.vpo import failing, settings
 from rapidpipe.vpo.store import Store
 
-DOOR = "https://mast.stsci.edu/search/roman/api/v0.1/retrieve_product?product_name={}_cal.asdf"
+DOOR = "https://mast.stsci.edu/search/roman/api/v0.1/retrieve_product?product_name={}"
 AGENT = {"User-Agent": "rapid-vpo-fetch"}
 TIE_SECONDS = 60.0
 WORKERS = 12
@@ -213,6 +213,10 @@ RECORD = VERSION + [
 
 class Refused(Exception):
     """The archive refused or throttled a request: the pass stops taking versions."""
+
+
+class Absent(RuntimeError):
+    """The archive holds no file of the name asked for."""
 
 
 class _Conflict(Exception):
@@ -491,15 +495,18 @@ class _NoFollow(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def download(name: str, path: Path) -> dict:
-    """The L2 file of ``name`` from the archive's door to ``path``: the source object's identity and
-    whether the bytes' MD5 equals its ``content-md5``. A refusal or throttle raises :class:`Refused`."""
+def download(name: str, path: Path, product: str = "_cal.asdf") -> dict:
+    """The file set ``name``'s file ``product``, the L2 file by default, from the archive's door to ``path``:
+    the source object's identity and whether the bytes' MD5 equals its ``content-md5``. A refusal or
+    throttle raises :class:`Refused`, a file the archive does not hold :class:`Absent`."""
     try:
-        urllib.request.build_opener(_NoFollow).open(urllib.request.Request(DOOR.format(name), headers=AGENT), timeout=60)
+        urllib.request.build_opener(_NoFollow).open(urllib.request.Request(DOOR.format(name + product), headers=AGENT), timeout=60)
         raise RuntimeError("the archive's door answered without a redirect")
     except urllib.error.HTTPError as exc:
         if exc.code in REFUSED:
             raise Refused(f"the archive's door answered {exc.code} for {name}") from None
+        if exc.code == 404:
+            raise Absent(f"the archive's door answered 404 for {name}{product}") from None
         if exc.code not in (301, 302, 303, 307, 308):
             raise RuntimeError(f"the archive's door answered {exc.code} for {name}") from None
         url = exc.headers["Location"]

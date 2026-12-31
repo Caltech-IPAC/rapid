@@ -38,10 +38,12 @@ def tan_gwcs():
     transform = (models.Shift(-(N - 1) / 2) & models.Shift(-(N - 1) / 2)
                  | models.Scale(0.11 / 3600) & models.Scale(0.11 / 3600)
                  | models.Pix2Sky_TAN() | models.RotateNative2Celestial(9.67, -45.2, 180))
-    return wcs.WCS(forward_transform=transform,
+    made = wcs.WCS(forward_transform=transform,
                    input_frame=cf.Frame2D(name="detector", axes_order=(0, 1), unit=(u.pix, u.pix)),
                    output_frame=cf.CelestialFrame(reference_frame=coordinates.ICRS(), name="world",
                                                   unit=(u.deg, u.deg)))
+    made.bounding_box = ((-0.5, N - 0.5), (-0.5, N - 0.5))
+    return made
 
 
 def write_l2(path: Path, start: Time = START) -> Path:
@@ -176,7 +178,7 @@ def places(tmp_path):
     def arguments(version: str = "1") -> argparse.Namespace:
         return argparse.Namespace(
             source=str(tmp_path / "in" / "l2" / FILE_SET / "20261206T042331015.asdf"), version=version,
-            catalogue=str(tmp_path / f"catalogue-{version}.parquet"), calibration=str(tmp_path / "cal"),
+            catalogue=[str(tmp_path / f"catalogue-{version}.parquet")], calibration=str(tmp_path / "cal"),
             destination=str(tmp_path / "out"))
     return arguments
 
@@ -192,6 +194,33 @@ def test_a_second_render_writes_nothing(tmp_path, places):
                           f"catalog/truth/{FILE_SET}/20261206T042331015.parquet"}
     assert inject.command(places(), GaussianPSF) == ExitCode.SUCCESS
     assert files(tmp_path / "out") == first
+
+
+def test_a_catalogue_in_several_files_is_rendered_whole_and_one_of_another_version_is_refused(tmp_path, places):
+    more = tmp_path / "more.parquet"
+    given = places()
+    given.catalogue.append(str(more))
+    catalogue.write_catalogue([source(2, 50, 50)], "2", more)
+    with pytest.raises(CommandExit, match="more.parquet is version 2, not 1"):
+        inject.command(given, GaussianPSF)
+    catalogue.write_catalogue([source(2, 50, 50)], "1", more)
+    inject.command(given, GaussianPSF)
+    (path,) = (tmp_path / "out" / "catalog").rglob("*.parquet")
+    assert [(r["src_id"], r["rendered"]) for r in pq.read_table(path).to_pylist()] == [(1, True), (2, True)]
+
+
+def test_the_frame_to_draw_on_is_read_from_the_tree_alone_and_places_a_source_where_the_render_does(tmp_path):
+    from rapidpipe.science.injection import frame
+
+    path = write_l2(tmp_path / FILE_SET / "20261206T042331015.asdf")
+    tree = frame.tree_bytes(str(path))
+    assert len(tree) < path.stat().st_size
+    drawn_on = frame.frame_of(str(path), tree)
+    with asdf.open(path) as af:
+        rendered = render.frame_of(af.tree["roman"])
+    assert (drawn_on["stem"], drawn_on["shape"], drawn_on["mjd"]) == (FILE_SET, rendered["shape"], rendered["mjd"])
+    ra, dec = tan_gwcs()(60.3, 140.8, with_bounding_box=False)
+    assert np.allclose(drawn_on["to_pixel"](ra, dec), rendered["to_pixel"](ra, dec), atol=1e-6)
 
 
 def test_the_truth_file_has_its_columns_and_version(tmp_path, places):

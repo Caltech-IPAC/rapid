@@ -41,9 +41,10 @@ A pass that fails is tried again an interval later and tells nobody until then, 
 source that is briefly down. That list is all the deployment's alarm reads. A paused duty is
 neither due nor in need of attention.
 
-Seven duties are built. Five are in ``supply``: ``schedule``, the SOC's site; ``catalogue``, MAST's
+Eight duties are built. Six are in ``supply``: ``schedule``, the SOC's site; ``catalogue``, MAST's
 rows of what is delivered, apart from it so that a slow site never delays the check for new L2; ``fetch``, which works off what the
-catalogue records; and the two daily duties, ``solar-system`` and ``calibration``, which do the work
+catalogue records; ``injected-copies``, which works off what is admitted at a label that names a version of the
+synthetic catalogue; and the two daily duties, ``solar-system`` and ``calibration``, which do the work
 of the catalog store's commands ``ingest-ss`` and ``sync-crds``. Two are in ``plan``: ``arrivals``, the record
 of every delivered version with its mark, process or hold, which works off what ``catalogue`` and
 ``fetch`` record; and ``products``, which works off
@@ -60,7 +61,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from rapidpipe.vpo import arrivals, calibration, catalogue, fetch, products, schedule, solar_system
+from rapidpipe.vpo import arrivals, calibration, catalogue, fetch, injected_copies, products, schedule, solar_system
 from rapidpipe.vpo.store import Store
 
 GROUPS = ("supply", "plan", "deliver", "watch")
@@ -111,6 +112,12 @@ DUTIES = {d.name: d for d in (
          "(the command sync-crds, whose work it calls)", 86400, calibration.work,
          "the files the operational context names that the store lacks after the pass (for a dry pass, those it would "
          "copy); their age is not known, since CRDS records no time a file joined a context", calibration.AT, DAILY),
+    Duty("injected-copies", "supply", "an injected copy, with its truth, of every arrival admitted at a label that names a version of "
+         "the synthetic catalogue: the kept copy with that version's sources rendered in, each part of the sky drawn on the first "
+         "frame taken that covers it, one render a copy on Batch (the command inject), written once under the store "
+         "other-kept's injected/<version>/; a render that failed is submitted again an hour later", 300, injected_copies.work,
+         "the arrivals owed a copy and not yet recorded with one, those rendering, failing or waiting for a source "
+         "catalogue included; the oldest's age from its admission", attention=POLLED),
     # arrivals every 300 s, as products: a kept copy waits 40 minutes on average for an hourly pass
     # (measured 2026-12-22), and a pass takes 4 s. It may run while a fetch pass does: the
     # fetch record is written a row a version, so a pass reads the copies kept so far and the next the rest.
