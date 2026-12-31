@@ -1,8 +1,8 @@
-"""``job run``'s exit code after publishing: a refusal because the run is not live is not a failure.
+"""``job run``'s exit code after publishing: the one ``job wait`` gives the same job.
 
-Contracts: a job published unbound because its run is not live exits 0
-(Batch's status means "the job ran"; the refusal is on the job's row and
-on stderr); a job published but refused for any other reason exits 1.
+Contracts: a job published unbound only because its run is not live exits
+0 from both; one published but refused for any other reason exits 1 from
+both, its run live or not; ``job run`` names the refusal on stderr either way.
 A run or job the foundation does not find exits 64; any other lookup
 error from stage code (a ``KeyError``) is a bug and exits 70. A stage
 module whose import fails on a missing dependency is that failure (70),
@@ -26,7 +26,7 @@ def job_run(monkeypatch, capsys):
     """Run ``job run --job 5`` with ``run_job`` returning ``result``; give the exit code and stderr."""
     monkeypatch.setenv("RAPIDPIPE_OUTPUTS_ROOT", "s3://outputs/foundation")
     monkeypatch.setattr(cli, "connect", lambda **_: contextlib.nullcontext())
-    monkeypatch.setattr(foundation, "job_show", lambda conn, job: {"stage": "trivial"})
+    monkeypatch.setattr(foundation, "job_show", lambda conn, job: {"run": 3, "stage": "trivial"})
     monkeypatch.setattr(cli, "_stage_run", lambda stage: None)
 
     def invoke(result):
@@ -37,18 +37,48 @@ def job_run(monkeypatch, capsys):
     return invoke
 
 
-def test_a_job_published_under_a_run_that_is_not_live_exits_zero(job_run):
-    refusal = "run 3 is not live for its survey and dataset"
-    code, err = job_run({"published": True, "group": None, "refusal": refusal, "live": False})
-    assert code == ExitCode.SUCCESS
-    assert refusal in err
+class Rows:
+    """A connection whose cursor gives ``job wait`` job 5 of run 3 with ``refusal``, and whether the run is live."""
+
+    def __init__(self, refusal, live):
+        self.refusal, self.live, self.sql = refusal, live, ""
+
+    def cursor(self, **_):
+        return contextlib.nullcontext(self)
+
+    def commit(self):
+        pass
+
+    def execute(self, sql, params=None):
+        self.sql = sql
+
+    def _rows(self):
+        if "FROM official" in self.sql:
+            return [{"?column?": 1}] if self.live else []
+        return [{"id": 5, "run": 3, "refusal": self.refusal}]
+
+    def fetchall(self):
+        return self._rows()
+
+    def fetchone(self):
+        return next(iter(self._rows()), None)
 
 
-def test_a_job_published_but_refused_under_a_live_run_exits_one(job_run):
-    refusal = "binding 12 is no longer open"
-    code, err = job_run({"published": True, "group": None, "refusal": refusal, "live": True})
-    assert code == ExitCode.FAILURE
-    assert refusal in err
+NOT_LIVE = "run 3 is not live for its survey and dataset"
+
+
+@pytest.mark.parametrize("refusal, live, code", [
+    pytest.param(None, True, ExitCode.SUCCESS, id="bound"),
+    pytest.param("binding 12 is no longer open", True, ExitCode.FAILURE, id="refused, run live"),
+    pytest.param(NOT_LIVE, False, ExitCode.SUCCESS, id="unbound, run not live"),
+    pytest.param("the stage's own reason", False, ExitCode.FAILURE, id="refused by its stage, run not live")])
+def test_job_run_and_job_wait_exit_alike_for_the_same_published_job(job_run, monkeypatch, refusal, live, code):
+    ran, err = job_run({"published": True, "group": None, "refusal": refusal, "live": live})
+    assert refusal is None or refusal in err
+    monkeypatch.setattr(cli, "connect", lambda **_: contextlib.nullcontext(Rows(refusal, live)))
+    monkeypatch.setattr(cli.launch, "batch_client", lambda: None)
+    monkeypatch.setattr(cli.loop, "wait", lambda *args: {"states": {5: "published"}, "ended": True, "seconds": 0})
+    assert (ran, cli.main(["job", "wait", "--job", "5"])) == (code, code)
 
 
 def _raising(exc):
