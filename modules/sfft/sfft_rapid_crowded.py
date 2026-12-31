@@ -29,6 +29,8 @@ backend = 'Numpy'  #use Numpy or CUDA for SFFT
 cudadevice = '0'  #CUDA device to use for SFFT
 nCPUthreads = 8  #number of CPU threads to use for SFFT
 verbose = 0  #verbosity level for SFFT (0=quiet, 1=normal, 2=full)
+#exit code when the masks leave no pixel to fit; rapidpipe/science/difference/sfft.py names it to the job
+NO_FIT_PIXELS_EXIT = 4
 
 #sfft functions
 def bkg_mask(image, use_segm=True, run_sextractor=True, segm_image=None, bsmask=True, bsmask_cat=None, sat_value=1e6, satmask_radius1=30.0, satmask_radius2=45.0, npix_seg2=4000.0,  bsmask_value=1e6, bsmask_radius=100.0, bsmask_isoarea=None, bsmask_isofactor=2.0):
@@ -158,6 +160,19 @@ def zero_mask(scidata, refdata, zero_margin):
     if not zeros.any():
         return np.zeros(zeros.shape, dtype=bool)
     return distance_transform_edt(~zeros) <= zero_margin
+
+def require_fit_pixels(bkgmask):
+    """
+    Exit with NO_FIT_PIXELS_EXIT when the mask covers the whole frame: SFFT would be given two images of
+    zeros and fail in its solve with "Singular matrix".
+
+    Parameters
+    ----------
+    bkgmask (ndarray) : Combined mask, True for pixels left out of the kernel fit.
+    """
+    if bkgmask.all():
+        print('the masks cover the whole frame, so no pixel is left for the kernel fit', flush=True)
+        raise SystemExit(NO_FIT_PIXELS_EXIT)
 
 def run_sfft_rapid(sciim, refim, mask_image, crossconv=False, scipsf=None,  refpsf=None, scibkgsig=None, refbkgsig=None, \
                    ForceConv='REF', GKerHW=9, KerPolyOrder=0, BGPolyOrder=0, \
@@ -434,6 +449,7 @@ if __name__ == "__main__":
         _nanmask |= zero_mask(scidata, refdata, zero_margin)
     _bkgmask = np.logical_or(sci_bkgmask,ref_bkgmask) #only include sources in both images
     bkgmask = np.logical_or(_nanmask, _bkgmask) #nans should be zeros for sfft masks
+    require_fit_pixels(bkgmask)
     bkgmaskim = sciim.replace('.fits','_bkgmask.fits')
     with fits.open(sciim) as hdu:
         hdu[0].data = bkgmask.astype(np.int16)
