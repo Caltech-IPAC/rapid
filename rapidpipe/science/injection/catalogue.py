@@ -1,32 +1,42 @@
-"""The synthetic sky: a field's sources, drawn from one version file, and each source's flux at a time.
+"""The synthetic sky: a field's sources, drawn part by part, and each source's flux at a time.
 
-A version file (``rapidpipe/settings/injection/catalogue-<version>.toml``) holds every number of the draw.
-``draw_field`` draws the sources of one tile of the sky tessellation. They depend on the version, the field, and
-the frame it is drawn on with that frame's source catalogue, and on nothing else, so a second draw is the first
-and fields can be drawn in any order. The frame is the field's earliest (``earliest_frame``).
+A version file (``rapidpipe/settings/injection/catalogue-<version>.toml``) holds every number of the draw, and
+``DRAWS`` names the versions this package draws. The files of earlier versions stay as the record of what was
+rendered with them.
 
-A source is drawn only in its own tile, and only where the frame covers it, since a position the source
-catalogue does not reach cannot be judged blank or given a host. A tile the frame covers in part has sources on
-that part alone, at the same density.
+Frames are given one after another, in any order of exposure, and each part of the sky is drawn once, on the
+first frame given that covers it. That frame then closes the part: ``outline`` is the sky it closes, all that a
+source could light in its injected copy, and no later frame draws there, so a copy once rendered never lacks a
+source. A frame's sources sit ``margin`` pixels inside it, since a position its source catalogue does not reach
+cannot be judged blank or given a host. The strip outside the margin is closed with the rest and stays empty.
+Sources of two frames are therefore at least ``margin`` and ``EDGE`` pixels apart, far more than ``min_sep``.
+
+To draw on a frame, the caller gives the outlines of the frames before it that reach the same sky, and
+afterwards keeps this frame's own. ``draw_field`` draws the sources of one tile of the sky tessellation, on one
+frame. They depend on the version, the field, the frame with its source catalogue, and the earlier outlines, and
+on nothing else, so a second draw is the first and the fields of a frame can be drawn in any order.
 
 ``flux`` is the one light curve: whatever renders a source or scores it calls this.
 """
 
 from __future__ import annotations
 
+import hashlib
 import itertools
 import tomllib
 from collections.abc import Iterable
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import healpy as hp
 import numpy as np
 
 import database.modules.utils.roman_tessellation as tess
 from rapidpipe.science.alerts.calibration import NJY_ZERO_POINT
 
 SETTINGS = Path(__file__).resolve().parents[2] / "settings" / "injection"
+#: The versions this package draws. Any other is refused by ``load_version``.
+DRAWS = ("2",)
 KINDS = ("steady", "new", "burst", "periodic")
 PLACEMENTS = ("blank", "hosted")
 #: The light-curve columns each kind uses besides ``mag``; the others are null.
@@ -35,12 +45,16 @@ CURVE = ("t0", "width", "amplitude", "period", "phase")
 HOST = ("host_ra", "host_dec", "host_mag", "host_r50_arcsec", "host_offset_arcsec")
 #: A catalogue's columns, in order.
 COLUMNS = ("src_id", "field", "ra", "dec", "kind", "placement", "mag", *CURVE, *HOST)
-#: ``src_id`` is the field times this, plus the source's number in the field.
-IDS_PER_FIELD = 10_000
+#: ``src_id`` is the HEALPix cell (NESTED) of this level a source is in. A cell is 1.6 arcseconds across, less
+#: than the separation of any two sources, so an id is unique with no count kept of the sources already drawn.
+ID_LEVEL = 17
 #: Batches of trial positions drawn for a field's blank sources before it is left short.
 BATCHES = 20
 #: A position within this many pixels outside a frame is still on it: the source's light reaches the image.
 EDGE = 50.0
+#: A frame's outline runs this many pixels beyond ``EDGE``. Its sides are great circles and the detector's are
+#: not: over the science set's 432 frames they part by up to 4.7 pixels.
+SLACK = 10.0
 #: A position is on a frame only where the WCS's forward transform at its pixel returns it to within this many
 #: arcseconds: the inverse folds positions 0.6 to 1 degree off the image back onto it.
 ROUND_TRIP_ARCSEC = 0.1
@@ -69,7 +83,10 @@ def flux(row: Any, mjd: Any) -> Any:
 
 
 def load_version(version: str) -> dict:
-    """The version file of ``version``, refused when it names another version or an unknown kind or placement."""
+    """The version file of ``version``, refused when it is not one of ``DRAWS``, or names another version or an
+    unknown kind or placement."""
+    if version not in DRAWS:
+        raise ValueError(f"catalogue version {version} is not drawn; this package draws {', '.join(DRAWS)}")
     with open(SETTINGS / f"catalogue-{version}.toml", "rb") as f:
         numbers = tomllib.load(f)
     if numbers["version"] != version:
@@ -77,10 +94,6 @@ def load_version(version: str) -> dict:
     if not set(numbers["kinds"]) <= set(KINDS) or not set(numbers["placements"]) <= set(PLACEMENTS):
         raise ValueError(f"catalogue-{version}.toml: a kind or placement not of {KINDS}, {PLACEMENTS}")
     return numbers
-
-
-def mjd_of(when: datetime) -> float:
-    return when.timestamp() / 86400 + 40587
 
 
 def tangent(ra: Any, dec: Any, ra0: float, dec0: float) -> np.ndarray:
@@ -130,51 +143,92 @@ def _tile_area(field: int) -> float:
     return float((ra1 - ra0) * np.degrees(z1 - z0))
 
 
-def coverage(field: int, frame: dict, margin: float) -> float:
-    """The share of a field at least ``margin`` pixels inside ``frame``, on a grid of 64 by 64 equal areas."""
+def _vectors(ra: Any, dec: Any) -> np.ndarray:
+    """Unit vectors of positions in degrees, one a row."""
+    ra, dec = (np.radians(np.atleast_1d(np.asarray(v, float))) for v in (ra, dec))
+    return np.column_stack([np.cos(dec) * np.cos(ra), np.cos(dec) * np.sin(ra), np.sin(dec)])
+
+
+def outline(frame: dict) -> list[list[float]]:
+    """The sky ``frame`` closes to later draws, as the ``[ra, dec]`` of its four corners in degrees, in order.
+
+    It holds every position ``place`` finds on the frame. Refused if the detector's sides bend out of it.
+    """
+    ny, nx = frame["shape"]
+    corners = np.array([(0, 0), (1, 0), (1, 1), (0, 1)])
+
+    def sky(at: np.ndarray, beyond: float) -> tuple:
+        return frame["to_sky"](*(at * [nx - 1 + 2 * beyond, ny - 1 + 2 * beyond] - beyond).T)
+
+    out = [[float(ra) % 360, float(dec)] for ra, dec in zip(*sky(corners, EDGE + SLACK))]
+    along = np.linspace(0, 1, 33)[:, None]
+    sides = np.concatenate([a + along * (b - a) for a, b in zip(corners, np.roll(corners, -1, axis=0))])
+    if not closed([out], *sky(sides, EDGE)).all():
+        raise ValueError(f"{frame['stem']}: a side of the image bends more than {SLACK:g} pixels from its outline")
+    return out
+
+
+def closed(outlines: Iterable[list], ra: Any, dec: Any) -> np.ndarray:
+    """Which positions are inside any of ``outlines``."""
+    points = _vectors(ra, dec)
+    out = np.zeros(len(points), dtype=bool)
+    for corners in outlines:
+        if out.all():
+            break
+        v = _vectors(*np.transpose(corners))
+        sides = np.cross(v, np.roll(v, -1, axis=0))
+        sides *= np.sign(sides @ v.sum(axis=0))[:, None]        # inward, whichever way round the corners run
+        still = np.flatnonzero(~out)
+        out[still] = (points[still] @ sides.T >= 0).all(axis=1)
+    return out
+
+
+def coverage(field: int, frame: dict, margin: float, earlier: Iterable[list] = ()) -> float:
+    """The share of a field at least ``margin`` pixels inside ``frame`` and outside every outline of ``earlier``,
+    on a grid of 64 by 64 equal areas."""
     ra0, ra1, z0, z1 = _tile(field)
     step = (np.arange(64) + 0.5) / 64
     ra, z = (v.ravel() for v in np.meshgrid(ra0 + (ra1 - ra0) * step, z0 + (z1 - z0) * step))
-    return float(covers(frame, ra % 360, np.degrees(np.arcsin(z)), margin).mean())
+    ra, dec = ra % 360, np.degrees(np.arcsin(z))
+    on = covers(frame, ra, dec, margin)
+    on[on] = ~closed(earlier, ra[on], dec[on])
+    return float(on.mean())
 
 
 def fields_of(frame: dict, margin: float) -> list[int]:
-    """The fields ``frame`` covers any of, inside ``margin``, on a grid of 64 by 64 pixels."""
+    """The fields with sky at least ``margin`` pixels inside ``frame``, on a grid of 16 pixels.
+
+    With the version's margin these are the fields to draw on the frame; with ``-EDGE``, the fields whose sources
+    its copy needs.
+    """
     ny, nx = frame["shape"]
-    x, y = np.meshgrid(np.linspace(margin, nx - 1 - margin, 64), np.linspace(margin, ny - 1 - margin, 64))
+    x, y = np.meshgrid(*(np.linspace(margin, n - 1 - margin, int((n - 1 - 2 * margin) // 16) + 2) for n in (nx, ny)))
     ra, dec = frame["to_sky"](x.ravel(), y.ravel())
     return [int(f) for f in np.unique(tess.rtid_of_arrays(ra, dec))]
 
 
-def earliest_frame(field: int, frames: Iterable[dict], margin: float) -> dict | None:
-    """The frame a field is drawn on: of the earliest start (``mjd``) at which any frame covers part of it, the
-    detector that covers most, then the first by ``stem``. None when no frame covers it."""
-    for _, together in itertools.groupby(sorted(frames, key=lambda f: (f["mjd"], f["stem"])), lambda f: f["mjd"]):
-        share, best = max(((coverage(field, f, margin), f) for f in together), key=lambda pair: pair[0])
-        if share > 0:
-            return best
-    return None
+def draw_field(field: int, frame: dict, earlier: Iterable[list], sources: Any, numbers: dict) -> list[dict]:
+    """The synthetic sources of ``field`` that ``frame`` adds, one dictionary of ``COLUMNS`` each.
 
-
-def draw_field(field: int, frame: dict, sources: Any, numbers: dict) -> list[dict]:
-    """The synthetic sources of ``field``, one dictionary of ``COLUMNS`` each.
-
-    ``frame`` is the field's earliest frame and ``sources`` that frame's source catalogue: a table with the
-    columns of the SOC's (``ra``, ``dec``, ``is_extended``, ``kron_abmag`` and ``fluxfrac_radius_50`` in
-    arcseconds). ``numbers`` is the version (:func:`load_version`). A field without hosts or blank sky enough
-    has fewer sources than its density asks.
+    ``frame`` has what ``place`` reads, its start (``mjd``) and its name (``stem``, which seeds the draw).
+    ``earlier`` is the outlines (:func:`outline`) of the frames given before it; those that do not reach the
+    field change nothing. ``sources`` is the frame's source catalogue: a table with the columns of the SOC's
+    (``ra``, ``dec``, ``is_extended``, ``kron_abmag`` and ``fluxfrac_radius_50`` in arcseconds). ``numbers`` is
+    the version (:func:`load_version`). Sky without hosts or blank positions enough has fewer sources than its
+    density asks. Where :func:`coverage` with the same ``earlier`` is zero there is nothing to draw, and
+    ``sources`` need not be had.
     """
     from scipy.spatial import cKDTree
 
     at, curves = numbers["positions"], numbers["light_curves"]
+    earlier = list(earlier)
+    named = int.from_bytes(hashlib.sha256(frame["stem"].encode()).digest()[:8], "big")
     # A stream each, so that a source's light curve does not hang on how many positions were tried.
-    rng, for_blank, for_hosted = np.random.default_rng([numbers["seed"], field]).spawn(3)
+    rng, for_blank, for_hosted = np.random.default_rng([numbers["seed"], field, named]).spawn(3)
     ra0, dec0 = tess.center_of(field)
     ra_lo, ra_hi, z_lo, z_hi = _tile(field)
     wanted = numbers["per_detector"] * _tile_area(field) / numbers["detector_area_deg2"]
-    n = int(wanted * coverage(field, frame, at["margin"]) + rng.uniform())
-    if n >= IDS_PER_FIELD:
-        raise ValueError(f"field {field}: {n} sources, more than src_id holds")
+    n = int(wanted * coverage(field, frame, at["margin"], earlier) + rng.uniform())
 
     # Every pair of kind and placement comes once in each run of eight, in an order of the run's own.
     pairs = list(itertools.product(numbers["kinds"], numbers["placements"]))
@@ -186,13 +240,15 @@ def draw_field(field: int, frame: dict, sources: Any, numbers: dict) -> list[dic
     every, bright = cKDTree(offsets), cKDTree(offsets[mag < at["bright_mag"]])
 
     def usable(ra: np.ndarray, dec: np.ndarray) -> np.ndarray:
-        """In the field by half the separation, so that sources of two fields keep it too, and on the frame."""
+        """In the field by half the separation, so that sources of two fields keep it too, on the frame, and on
+        sky no earlier frame closed."""
         turn = np.arange(8) * np.pi / 4
-        reach = at["min_sep"] / 2 / 3600
+        reach = at["min_sep"] / 2 / 3600 / np.cos(np.pi / 8)     # the octagon's sides, not its corners, that far
         ring_dec = dec[:, None] + reach * np.sin(turn)
         ring_ra = ra[:, None] + reach * np.cos(turn) / np.cos(np.radians(dec))[:, None]
         ok = (tess.rtid_of_arrays(ring_ra % 360, ring_dec) == field).all(axis=1)
         ok[ok] = covers(frame, ra[ok], dec[ok], at["margin"])
+        ok[ok] = ~closed(earlier, ra[ok], dec[ok])
         return ok
 
     taken: list[np.ndarray] = []
@@ -229,10 +285,10 @@ def draw_field(field: int, frame: dict, sources: Any, numbers: dict) -> list[dic
                                                                 r50[hosts[i]], off[i]))))
 
     places = {"blank": blank(), "hosted": hosted()}
-    window = [mjd_of(t) for t in curves["window"]]
     rows = []
-    for i, (kind, placement) in enumerate(labels):
-        curve = {"t0": rng.uniform(*window), "width": np.exp(rng.uniform(*np.log(curves["width"]))),
+    for kind, placement in labels:
+        curve = {"t0": frame["mjd"] + rng.uniform(0, curves["event_days"]),
+                 "width": np.exp(rng.uniform(*np.log(curves["width"]))),
                  "amplitude": rng.uniform(*curves["amplitude"]),
                  "period": np.exp(rng.uniform(*np.log(curves["period"]))), "phase": rng.uniform()}
         brightness = float(rng.uniform(*curves["mag"]))
@@ -240,8 +296,8 @@ def draw_field(field: int, frame: dict, sources: Any, numbers: dict) -> list[dic
         if found is None:
             continue
         ra, dec, host = found
-        rows.append({"src_id": field * IDS_PER_FIELD + i, "field": field, "ra": float(ra), "dec": float(dec),
-                     "kind": kind, "placement": placement, "mag": brightness,
+        rows.append({"src_id": int(hp.ang2pix(2**ID_LEVEL, ra, dec, nest=True, lonlat=True)), "field": field,
+                     "ra": float(ra), "dec": float(dec), "kind": kind, "placement": placement, "mag": brightness,
                      **{c: float(curve[c]) if c in USES[kind] else None for c in CURVE},
                      **{c: host.get(c) for c in HOST}})
     return rows
