@@ -218,7 +218,25 @@ The injected side
 A label that names a catalogue version has a second run on its one row, ``processing_versions.injected_run``, the
 label's injected side: the label's images again, from their injected copies. It is made with the label
 (:meth:`Pipeline.make_side`) and :func:`injected_side` gives it as a version of its own, which the planner takes as it
-takes any. A label that names none has none. No pass works it yet: a pass names it, as ``injected_run``.
+takes any. A label that names none has none, and is worked as if there were no such thing.
+
+A pass works it as one more lane, after the current label's and the candidate's, the current label's injected side
+before the candidate's:
+
+- *In the room left.* The label's two sides share its one ``max_outstanding``: the jobs of both count against it, and in a
+  pass the injected side submits at most what the delivered side left after its own submissions and retries.
+- *What it takes in*: the arrivals admitted at the label whose injected copy, at the label's catalogue version, is
+  recorded (``injected_copies``, a row ``made``), each from that copy, which its intake's scope names as it names a kept
+  one. The others wait for theirs. It admits nothing itself, and has no bound of its own on what it takes in.
+- *Its references are given, never chosen* (:meth:`Pipeline.given`, ``loop.run_pass``'s ``given``): for each field and filter
+  the delivered side has an official reference of, the frames that one was built from. So each comes after its
+  delivered twin, from the same frames, once those are all taken in here; until then an image that needs it waits.
+- *Behind.* A failed job is tried again by the one rule ("A failed job"), in that room. An error in the lane ends the lane
+  alone, said under its ``error``, and is met again by the next pass; a run a person stopped is not worked (``stopped``).
+
+A pass gives its figures under ``injected``, beside the label's own (``did["injected"]`` and
+``did["candidate"]["injected"]``): the same ones, but over the arrivals admitted at the label, so ``not admitted`` among the
+``states`` and in the ``backlog`` are those whose copy is not recorded yet.
 
 - Its run is a copy of the label's: the revision, the settings body and so the calibration inputs.
   Its jobs run on the label's own job definition, read from the one row, so an image replaced is replaced for both.
@@ -356,7 +374,8 @@ reason (:func:`unreadable`), and a candidate with a newer image takes it in.
 ``did``: ``label``, ``run`` (or, with no label yet, ``awaits``, the calibration inputs the first one
 waits for), ``setup`` (what is awaited, empty when ready), ``admitted`` (this
 pass), ``submitted`` (by stage), ``outstanding`` (jobs launched or running after it) and
-``room``, ``recovered`` (when a cut-off pass left jobs), ``states`` (images by state),
+``room``, ``injected`` (the injected side's own figures, where the label has one), ``recovered``
+(when a cut-off pass left jobs), ``states`` (images by state),
 ``waiting_on`` (the waiting images by what they wait for: ``reference``, or a copy the label's image cannot
 read, ``kept asdf`` or ``several copies``, which only a label with a newer image ends), ``sends`` (the current
 label's alerts: "The topic"),
@@ -467,12 +486,13 @@ def check_place(label: str, store: str | None) -> None:
 
 def injected_side(version: dict) -> dict | None:
     """The injected side of the label ``version``, as a version the planner takes: the label's own fields but for
-    its run, that run's dataset, survey, settings and stop, its store, and no topic, with ``side`` ``injected``. None
-    for a label with none. See "The injected side"."""
+    its run, that run's dataset, survey, settings and stop, its store, and no topic, with ``side`` ``injected`` and the
+    label's own dataset as ``delivered_dataset``. None for a label with none. See "The injected side"."""
     if version.get("injected_run") is None:
         return None
     return {**version, **{k: version[f"injected_{k}"] for k in ("run", "dataset", "survey", "settings", "stopped")},
-            "store": INJECTED_STORES[version["store"]], "topic": None, "injected_run": None, "side": "injected"}
+            "store": INJECTED_STORES[version["store"]], "topic": None, "injected_run": None, "side": "injected",
+            "delivered_dataset": version["dataset"]}
 
 
 def sides(version: dict) -> list[dict]:
@@ -550,14 +570,16 @@ def one_delivery(rows: list[dict], label: str, carrying: str | None = None) -> l
     return [r for at, r in ranked if at is not None and at == best[r["file_set"]]]
 
 
-def states(admitted: list[str], jobs: list[dict], l2: dict, refs: dict, held: dict) -> dict[str, tuple]:
+def states(admitted: list[str], jobs: list[dict], l2: dict, refs: dict, held: dict,
+           unplanned: str = "planned once no intake of the run is pending") -> dict[str, tuple]:
     """Each admitted file set's ``(state, reason, finished_at, job)``, ``job`` the failed job a
     ``failed`` one waits on, else None.
 
     ``jobs`` are the run's (``id``, ``stage``, ``state``, ``scope``, ``refusal``, ``ended``);
     ``l2`` the dataset's official L2 rows by the stem their intake read, each ``(key, field)``
     with ``key`` ``(expid, sca, fid)``; ``refs`` the official references by ``(field, fid)``;
-    ``held`` the planner's reasons for references it holds, by ``(field, fid)``. A job never
+    ``held`` the planner's reasons for references it holds, by ``(field, fid)``; ``unplanned`` when one
+    neither held nor planned will be. A job never
     submitted (``loop.never_submitted``) is no job of its image's chain."""
     from rapidpipe.foundation.loop import coverage_refused, never_submitted
     latest: dict[tuple, dict] = {}
@@ -617,7 +639,7 @@ def states(admitted: list[str], jobs: list[dict], l2: dict, refs: dict, held: di
             elif reference is not None:
                 why = f"reference job {reference['id']} {reference['state']}"
             else:
-                why = "no reference yet: planned once no intake of the run is pending"
+                why = f"no reference yet: {unplanned}"
             out[stem] = ("waiting", f"field {field} filter {key[2]}: {why}", None, None)
     return out
 
@@ -685,6 +707,7 @@ def run(record: Any, planner: Any, settings: dict, dry: bool, now: datetime.date
     did: dict[str, Any] = {"label": label, **_runs(version),
                            **_lane(record, planner, version, settings, dry, now, refused)}
     did["sends"] = planner.sends(version)
+    behind = [(version, did, settings, False)]
     candidate = record.candidate()
     if candidate is not None:
         did["candidate"] = {"label": candidate["label"], **_runs(candidate)}
@@ -692,7 +715,25 @@ def run(record: Any, planner: Any, settings: dict, dry: bool, now: datetime.date
             did["candidate"]["stopped"] = str(candidate["stopped"])
         elif approved_only(record.eligible(candidate["label"]), candidate["label"]):
             did["candidate"].update(_lane(record, planner, candidate, settings["candidate"], dry, now, refused, batch=True))
+            behind.append((candidate, did["candidate"], settings["candidate"], True))
+    for label, done, bounds, batch in behind:
+        side = injected_side(label)
+        if side is not None:
+            done["injected"] = _behind(record, planner, side, bounds, dry, now, refused, batch,
+                                       done["room"] - sum(done["submitted"].values()) - len(done["retried"]))
     return did
+
+
+def _behind(record: Any, planner: Any, side: dict, bounds: dict, dry: bool, now: datetime.datetime, refused: list[dict],
+            batch: bool, room: int) -> dict:
+    """The lane of a label's injected ``side``, in the ``room`` its delivered side left. An error in it ends this lane
+    alone, said under ``error``: the pass's other lanes and its line stand."""
+    if side.get("stopped"):
+        return {"stopped": str(side["stopped"])}
+    try:
+        return _lane(record, planner, side, bounds, dry, now, refused, batch, room)
+    except Exception as exc:  # noqa: BLE001 - whatever it is, it is not the delivered side's
+        return {"error": failing.cut(f"{type(exc).__name__}: {exc}", 300)}
 
 
 def approved_only(rows: list[dict], label: str) -> list[dict]:
@@ -716,15 +757,18 @@ def unreadable(record: Any, version: dict, rows: list[dict], stems: list[str]) -
 
 
 def _lane(record: Any, planner: Any, version: dict, bounds: dict, dry: bool, now: datetime.datetime,
-          refused: list[dict], batch: bool = False) -> dict:
-    """Admit, submit and record one lane of a pass, the current label's work or the candidate's: the
-    arrivals eligible at ``version``'s label, admitted at its run within ``bounds``
+          refused: list[dict], batch: bool = False, spare: int | None = None) -> dict:
+    """Admit, submit and record one lane of a pass, the current label's work, the candidate's or
+    that of the injected side of either: the arrivals eligible at ``version``'s label, admitted at its run within ``bounds``
     (``admit_per_pass``, ``max_outstanding``). With ``batch``, a candidate's work, only the approved
     are taken, the planner is given only the admitted stems that await their intake while any does,
     and the room under ``max_outstanding`` replaces the run's per-pass limit. ``refused`` is
     the pass's list of resubmissions Batch refused, the earlier lane's in it and this lane's added:
-    after the first no lane resubmits anything more ("A failed job")."""
-    key = version["label"]
+    after the first no lane resubmits anything more ("A failed job"). For an injected side ``spare`` is the
+    room its delivered side left in this pass, and its arrivals are those admitted at the label, each
+    with its injected copy in the place of its kept one: those that have one are taken in, all of them
+    ("The injected side")."""
+    key, injected = version["label"], version.get("side") == "injected"
     did: dict[str, Any] = {}
     before = len(refused)
     recovered = planner.recover(version, dry)
@@ -733,26 +777,33 @@ def _lane(record: Any, planner: Any, version: dict, bounds: dict, dry: bool, now
 
     def eligible() -> list[dict]:
         found = record.eligible(key)
+        if injected:
+            copies = record.copies(key, version["injected"])
+            return of_side([{**r, "kept_url": copies.get((r["file_set"], r["delivered"]))} for r in found if r.get("admitted_at")],
+                           version)
         return approved_only(found, key) if batch else found
     rows = eligible()
     wanted = sorted({r["filter"] for r in rows if r.get("filter")})
-    did["setup"] = planner.setup(version, wanted, dry)
+    did["setup"] = planner.setup(version, wanted, dry or spare == 0) if rows or not injected else []
     new = []
     if not did["setup"]:
         admitted = {(r["file_set"], r["delivered"]) for r in rows if r.get("admitted_at")}
-        new = choose(rows, admitted, key, int(bounds["admit_per_pass"]))
+        new = ([r for r in rows if r["kept_url"] and not r.get("admitted_at")] if injected
+               else choose(rows, admitted, key, int(bounds["admit_per_pass"])))
         if not dry and new:
-            record.admit(key, new, now)
+            (record.take if injected else record.admit)(key, new, now)
     did["admitted"] = len(new)
     stems = sorted({r["file_set"] for r in rows if r.get("admitted_at")} | {r["file_set"] for r in new})
     barred = unreadable(record, version, rows, stems)
     unread = set(planner.awaiting_intake(version, sorted(barred)) if barred else ())
     ready = [s for s in stems if s not in unread]
-    asked = (planner.awaiting_intake(version, ready) or ready) if batch and ready else ready
+    # an injected side's references are given, so none can be planned from part of a batch
+    asked = (planner.awaiting_intake(version, ready) or ready) if batch and ready and not injected else ready
     sources = {r["file_set"]: r["kept_url"] for r in [*(r for r in rows if r.get("admitted_at")), *new]
                if r.get("kept_url")} if names_copy(version) else {}
     outstanding = planner.outstanding(version)
-    room = max(0, int(bounds["max_outstanding"]) - outstanding)
+    beside = sum(map(planner.outstanding, sides(version)[1:]))         # the jobs of its injected side
+    room = spare if injected else max(0, int(bounds["max_outstanding"]) - outstanding - beside)
     again = set(stems) - set(barred)
 
     def to_retry(jobs: list[dict]) -> set[int]:
@@ -776,7 +827,7 @@ def _lane(record: Any, planner: Any, version: dict, bounds: dict, dry: bool, now
     if not dry:
         if did["retried"] or refused[before:]:
             found = look()
-        record.update(key, {f: v[:3] for f, v in found.items()}, now)
+        record.update(key, {f: v[:3] for f, v in found.items()}, now, **({"injected": True} if injected else {}))
         rows = eligible()
         did["references"] = planner.references(version, counts.get("held", []))
     else:
@@ -1013,6 +1064,25 @@ class Record:
             execute_values(cur, "INSERT INTO admissions (label, file_set, delivered, admitted_at, state, reason,"
                                 " changed_at) VALUES %s",
                            [(label, r["file_set"], r["delivered"], now, "admitted", "not yet taken in", now) for r in rows])
+        self.conn.commit()
+
+    def copies(self, label: str, version: str) -> dict[tuple, str]:
+        """The injected copies recorded, at the catalogue ``version``, of the arrivals admitted at ``label``: each
+        one's place by ``(file_set, delivered)``."""
+        return {(r["file_set"], r["delivered"]): r["copy_url"] for r in self._rows(
+            "SELECT c.file_set, c.delivered, c.copy_url FROM injected_copies c JOIN admissions m ON m.file_set = c.file_set"
+            " AND m.delivered = c.delivered WHERE m.label = %s AND c.version = %s AND c.state = 'made'", (label, version))}
+
+    def take(self, label: str, rows: list[dict], now: datetime.datetime) -> None:
+        """Take the arrivals ``rows``, admitted at ``label``, in on its injected side."""
+        from psycopg2.extras import execute_values
+        with self.conn.cursor() as cur:
+            execute_values(cur, "UPDATE admissions m SET injected_admitted_at = v.at, injected_state = 'admitted',"
+                                " injected_reason = 'not yet taken in', injected_changed_at = v.at FROM (VALUES %s)"
+                                " AS v (label, file_set, delivered, at) WHERE m.label = v.label AND m.file_set = v.file_set"
+                                " AND m.delivered = v.delivered AND m.injected_state IS NULL",
+                           [(label, r["file_set"], r["delivered"], now) for r in rows],
+                           template="(%s, %s, %s::timestamp, %s::timestamptz)")
         self.conn.commit()
 
     def update(self, label: str, found: dict[str, tuple], now: datetime.datetime, injected: bool = False) -> int:
@@ -1614,13 +1684,15 @@ class Pipeline:
         """The planner's pass over ``stems``, at most ``room`` submissions (in place of the run's
         per-pass limit with ``own_bound``, else under it), nothing rerun; its counts. An intake's scope
         names the copy ``sources`` gives for its stem. ``owed`` is ``loop.run_pass``'s: the failed
-        jobs the pass will itself submit again, planned around as pending."""
+        jobs the pass will itself submit again, planned around as pending. An injected side's pass is
+        handed its references (:meth:`given`), none included."""
         from rapidpipe.foundation import loop
         settings = self.settings
         selection = loop.Selection.parse(reader="kept", stems=stems)
+        given = self.given(version) if version.get("side") == "injected" else None
         if dry:
             plan = loop.dry_run(self.connect, version["run"], selection, stems, max_intake,
-                                max_submissions=room, own_bound=own_bound, owed=owed)
+                                max_submissions=room, own_bound=own_bound, owed=owed, given=given)
             plan["submitted"] = dict(zip(plan["submitted"], _cut(list(plan["submitted"].values()), room)))
             return plan
         roots = self.roots(version)
@@ -1629,7 +1701,24 @@ class Pipeline:
             source = (sources or {}).get(item["scope"]["file"]) if item["stage"] == "intake" else None
             return self._submit(version, settings, roots, {**item, "scope": {**item["scope"], "source": source}} if source else item)
         return loop.run_pass(self.connect, version["run"], selection, stems, submit, max_intake, self.batch,
-                             rerun=None, max_submissions=room, own_bound=own_bound, owed=owed)
+                             rerun=None, max_submissions=room, own_bound=own_bound, owed=owed, given=given)
+
+    def given(self, side: dict) -> dict[tuple[int, int], list[tuple[str, int]]]:
+        """The frames of each official reference of the label's delivered side, by ``(field, fid)``, as that
+        reference's own record has them (``refimimages``), each the exposure's name and the detector: what
+        ``loop.run_pass`` is handed for the injected ``side``. Those the side has already are left out."""
+        with self.connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT r.field, r.fid, e.name, l.sca FROM refimages_official r"
+                        " JOIN refimimages m ON m.job = r.job AND m.rfid = r.rfid JOIN l2files l ON l.rid = m.rid"
+                        " LEFT JOIN exposure_ids e ON e.dataset = l.dataset AND e.expid = l.expid WHERE r.dataset = %s"
+                        " AND NOT EXISTS (SELECT 1 FROM refimages_official i WHERE i.dataset = %s AND i.field = r.field AND i.fid = r.fid)",
+                        (side["delivered_dataset"], side["dataset"]))
+            rows = cur.fetchall()
+            conn.commit()
+        given: dict[tuple[int, int], list[tuple[str, int]]] = {}
+        for field, fid, name, sca in rows:
+            given.setdefault((field, fid), []).append((name or "an exposure with no name", sca))
+        return given
 
     def states(self, version: dict, stems: list[str], held: list[dict]) -> dict:
         snap = self._snapshot(version)
@@ -1639,7 +1728,8 @@ class Pipeline:
             conn.commit()
         jobs = [{**j, "ended": ended.get(j["id"])} for j in snap.jobs]
         l2 = {v["stem"]: (k, v["field"]) for k, v in snap.l2.items() if v.get("stem")}
-        return states(stems, jobs, l2, snap.refs, {(h["field"], h["fid"]): h["reason"] for h in held})
+        return states(stems, jobs, l2, snap.refs, {(h["field"], h["fid"]): h["reason"] for h in held},
+                      **({"unplanned": "planned once the label's delivered side has its own"} if version.get("side") == "injected" else {}))
 
     def references(self, version: dict, held: list[dict]) -> dict:
         """The dataset's references: ``official``, ``held`` by the planner, and of the fields with none

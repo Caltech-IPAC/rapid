@@ -1,8 +1,9 @@
 """A label made with a catalogue version has an injected side, a second run on its one row, and each label verb takes the
 two as one label; a dataset's mark says what is injected; and a label that names no version is what it was.
 
-The commands, the record and its Batch are :mod:`tests.db.test_products_route`'s. No pass works an injected side
-yet, so what one would have recorded and submitted there is written by :class:`Side`, the submission by the planner itself.
+The commands, the record and its Batch are :mod:`tests.db.test_products_route`'s. What a pass would have
+recorded and submitted on an injected side is written by :class:`Side`, the submission by the planner itself; the passes
+that work one are :mod:`tests.db.test_products_injected_lane`'s.
 """
 
 from __future__ import annotations

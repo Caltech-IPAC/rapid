@@ -283,7 +283,12 @@ catalogue version, with the label's image, settings and calibration inputs.
 Its products go to `other-kept` for a label in `flight-kept` and to
 `other-expiring` for one in `flight-expiring`; a label in an `other` store
 may name no version. Every `vpo` command on the label is on both, and `vpo
-retry` takes either run. Nothing of the injected side is sent to a topic. A
+retry` takes either run. Nothing of the injected side is sent to a topic.
+The products pass works it after both labels' own work, in the room the
+label's own jobs left under `max_outstanding`: each admitted image once its
+copy is recorded, and each reference once the label's own is official, from
+the same frames. `vpo status` gives its figures under `injected`, with an
+`error` there when its work could not go on; the label's own go on. A
 dataset made by hand from injected copies must be given the same mark:
 `rapidpipe dataset create ... --injected VERSION`.
 
