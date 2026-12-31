@@ -143,7 +143,11 @@ columns. No HDU keeps a ``GAIN`` or ``RDNOISE`` card.
 
 A copy with injected sources is marked in its ASDF tree, and every HDU of the
 FITS file made from it carries the mark as ``INJECTED``
-(:mod:`rapidpipe.science.injection.mark`).
+(:mod:`rapidpipe.science.injection.mark`). The file's mark and its dataset's
+(``datasets.injected``) must be the same catalogue version, or both none: the
+stage exits 65 on any other pair, before it converts anything, so no dataset
+holds injected pixels without the mark the publisher refuses to send by
+(:func:`rapidpipe.foundation.publish_kafka.route`).
 """
 
 from __future__ import annotations
@@ -248,6 +252,7 @@ def run(job: JobContext) -> None:
         source = job.scope.get("source") or newest(source, unsigned=bool(settings["unsigned"]))
     asdf_path = get(source, unsigned=bool(settings["unsigned"]))
     lap("fetch")
+    injected = _check_mark(job, asdf_path, source)
     area_map = area_source = None
     if area_settings["lookup"]:
         with step("pixel_area_map"):
@@ -283,7 +288,7 @@ def run(job: JobContext) -> None:
             # No GAIN or RDNOISE in the file, so no tool adds the Poisson noise a second time.
             effective_gain.update_fits_keywords(fits_path, extnames=("PRIMARY", "SCI"), gain=gain_eff,
                                                 readout_noise=read_noise_eff, units="DN")
-        injection_mark.write([fits_path], injection_mark.read([asdf_path]))
+        injection_mark.write([fits_path], injected)
         lap("effective_gain")
         with step("gzip"):
             gzip_file(fits_path, job.path / fits_name, int(settings["gzip_level"]))
@@ -528,6 +533,41 @@ def _check_key(stem: str, ids: dict, header) -> None:
     named = {k: ids[k] for k in own}
     if own != named:
         raise ValueError(f"{stem}: the file's own identifiers {own} are not its name's {named}")
+
+
+def _check_mark(job: JobContext, path: Path, source: str) -> str | None:
+    """The catalogue version ``path`` is an injected copy of, checked to be its dataset's mark.
+
+    Parameters
+    ----------
+    job : JobContext
+        The intake job: its dataset, and its connection for the read.
+    path : pathlib.Path
+        The fetched input file.
+    source : str
+        The file's URL, for the message.
+
+    Returns
+    -------
+    str or None
+        The version, ``None`` for a delivered file.
+
+    Raises
+    ------
+    CommandExit
+        Exit 65 when the file's mark is not the dataset's: an injected copy in a dataset not marked
+        with its version, or a delivered file in a marked one.
+    """
+    version = injection_mark.read([path])
+    with job.connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT injected FROM datasets WHERE name = %s", (job.dataset,))
+        marked = cur.fetchone()[0]
+    if version != marked:
+        file_is = "a delivered file" if version is None else f"an injected copy of catalogue version {version}"
+        dataset_is = "not marked injected" if marked is None else f"marked injected, catalogue version {marked}"
+        raise CommandExit(int(ExitCode.INPUT_REJECTED), f"{source} is {file_is} and dataset {job.dataset} is {dataset_is}:"
+                                                   " a dataset holds only the files its mark says")
+    return version
 
 
 def _check_expid(job: JobContext, stem: str) -> int:

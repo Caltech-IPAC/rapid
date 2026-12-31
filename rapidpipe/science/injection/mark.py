@@ -4,8 +4,8 @@ In an injected copy of an L2 file it is ``rapid: {injected: <version>}`` at the 
 the SOC's ``roman`` and outside it. In a FITS image it is the header keyword ``INJECTED``, in every HDU. A file
 made from delivered data alone has neither.
 
-The mark is carried from an input to what is made from it and never acted on: no stage does anything else
-differently for a marked input.
+The mark is carried from an input to what is made from it. One stage acts on it, once: the intake refuses a file
+whose mark is not its dataset's (``datasets.injected``). No stage does anything else differently for a marked input.
 """
 
 from __future__ import annotations

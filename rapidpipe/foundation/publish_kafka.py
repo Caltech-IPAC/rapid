@@ -10,7 +10,10 @@ local``); ``rapidpipe publish --run <id>`` is the sweep (:func:`publish`) and
 one is not sent.
 
 **Where the set's run sends** (:func:`route`), decided from the set's own run
-whatever topic the caller brought. A run whose ``[kafka] send`` is false
+whatever topic the caller brought. A run whose dataset is marked injected
+(``datasets.injected``) sends nowhere, by any path, a person's copy
+included; the dataset's row alone decides it, and the intake keeps that mark
+true of the files the dataset holds. A run whose ``[kafka] send`` is false
 sends nowhere, by any path. The run of a version label
 (``processing_versions``, :mod:`rapidpipe.vpo.products`) sends to the topic
 on its label's row and nowhere while that is null, as for a candidate under
@@ -687,7 +690,7 @@ def copy(connect: Callable[[], Any], dataset: str, producer: Any, topic: str) ->
     the gate ``held``, those whose image ``topic`` was sent already (``already_sent``) or another
     sender has (``claimed``), and the wall time. The first set that fails stops the copy:
     :class:`PublishError` names it and the sets already sent; so does a set of a run that sends
-    nowhere (``[kafka] send`` false).
+    nowhere (its dataset injected, or ``[kafka] send`` false).
     """
     started = time.monotonic()
     sets, held, packets, total, largest, already, claimed = [], [], 0, 0, 0, [], []
