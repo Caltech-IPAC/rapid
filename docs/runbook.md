@@ -222,6 +222,49 @@ To admit it in one pass:
 Nothing else waits meanwhile but new arrivals of the other entries, which
 are fetched and marked as ever and admitted at the resume.
 
+## The labels: a candidate, or another image for a label
+
+A label is one version of the processing: an image, a settings body and
+calibration inputs, with a run, a store and a topic of its own
+(`rapidpipe/vpo/products.py`). A change to the calculation a job performs
+is a new label, made beside the current one and moved to: `vpo candidate`,
+`vpo approve`, then `vpo current` or `vpo retire`. A new image that leaves
+the calculation as it is needs no new label:
+
+```sh
+vpo image v2 --image production --dry \
+    --why "the same calculation: the two commits between the images change an upload's retry and a log line, read by <who>"
+```
+
+- **When it is used.** The new image changes how a job runs and not what
+  it computes: an upload, a retry, a log line. Later jobs of the label run
+  on the new image; its run, store, topic, settings, calibration inputs
+  and references stay, nothing is made again, and no image is sent to the
+  topic twice.
+- **When a candidate is owed instead.** The operator cannot declare the
+  calculation unchanged; or a setting or a calibration input is to
+  change, which this command never does.
+- **Equivalence is the operator's declaration**, the command's `--why`,
+  which says what it rests on and is kept on the label with who, when and
+  the image replaced. Nothing checks it. A wrong one mixes two
+  calculations in one label, told apart afterwards by each job's
+  `image_digest`.
+- **Two kinds of evidence are open to the operator, and neither is owed.**
+  Reading the difference between the two images' commits: the code a job
+  runs, `rapidpipe/settings/base.toml` and `python-lock/`. And
+  `scripts/compare_runs.py` on the science set, run at both images: it
+  judges the scorecard's columns on 432 images, so it can show a
+  declaration wrong and cannot show one right.
+- **It is refused** while a pass runs, for the image the label has
+  already, and for an image not known to read the kept copies the label
+  notes or its second root, naming which. The image known to read both is
+  the one the command runs in, so promote first and then run it with
+  `--image production`. No other test of the image is made: whether an
+  older one honours the calibration inputs the label names is part of the
+  declaration.
+- **Read `--dry` first**: the image, its commit and the image it would
+  replace. Promoting an image changes the duties' code and no label.
+
 ## The check
 
 After every run, `rp run account --run $RUN` (the loop page, The run's

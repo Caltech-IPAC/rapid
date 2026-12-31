@@ -16,6 +16,8 @@ beside the current version, a copy of it but for what is named; ``vpo approve LA
 [--program N ...] [--file-set NAME ...]`` gives it arrivals, which the ``products`` duty
 then works; ``vpo current LABEL`` makes it the current version and closes the old one; ``vpo retire
 LABEL`` closes it instead.
+``vpo image LABEL --image production|DIGEST``, of the same form, replaces the image of the current label or the
+candidate in place, on the operator's declaration, its ``--why``, that the new image performs the same calculation.
 ``vpo retry RUN [--job N ...] [--dry]`` submits again the failed jobs of a run the ``products`` duty
 works, by the duty's own rule (``rapidpipe.vpo.products``, "A failed job"), or the jobs named; it prints
 one line of JSON, each job with its cause and earlier tries, and exits 65 when refused.
@@ -119,8 +121,19 @@ def add_parser(subparsers: Any) -> None:
         "retire", help="Close the candidate: it is worked no more, its products and rows kept.",
         description="Close the candidate LABEL in the record. Refused while a job of it is launched or running.")
     closed.add_argument("label", help="The candidate's label.")
-    for sub in (made, given, moved, closed):
-        sub.add_argument("--why", required=True, help="The reason, recorded on the label with who and when.")
+    replaced = verbs.add_parser(
+        "image", help="Replace a label's image by one declared to perform the same calculation.",
+        description="Replace the image of LABEL, the current label or the candidate: jobs submitted afterwards run on the "
+                    "new image, and the label's run, store, topic, settings and calibration inputs, and all it has made, "
+                    "stay. --why is the operator's declaration that the new image performs the same calculation, and says "
+                    "what that rests on; nothing checks it, and a change that cannot be declared so is a new candidate. "
+                    "Refused when the image is not known to read the kept copies the label notes, or its second root.")
+    replaced.add_argument("label", help="The current label or the candidate's.")
+    replaced.add_argument("--image", required=True, metavar="IMAGE",
+                          help="The new image: 'production', the production definition's, or a digest (sha256:...).")
+    for sub in (made, given, moved, closed, replaced):
+        sub.add_argument("--why", required=True, help="The declaration, recorded on the label with who, when and the image replaced."
+                         if sub is replaced else "The reason, recorded on the label with who and when.")
         sub.add_argument("--dry", action="store_true", help="Say what would be done and change nothing.")
         sub.add_argument("--root", help="The duties' store (default RAPIDPIPE_VPO_ROOT).")
     again = verbs.add_parser(
@@ -268,6 +281,7 @@ def on_products(args: argparse.Namespace) -> int:
         "approve": lambda r, p, s: products.approve_arrivals(r, args.label, args.why, who, args.dry, args.rules,
                                                              args.programs, args.file_sets),
         "current": lambda r, p, s: products.move_current(r, p, s, args.label, args.why, who, args.dry, args.topic),
+        "image": lambda r, p, s: products.replace_image(r, p, args.label, args.image, args.why, who, args.dry),
         "retire": lambda r, p, s: products.retire_candidate(r, p, args.label, args.why, who, args.dry),
         "retry": lambda r, p, s: products.retry_run(r, p, s, args.run, args.jobs, args.dry)}[args.verb]
     try:
@@ -312,7 +326,7 @@ def command(args: argparse.Namespace) -> int:
     verb = getattr(args, "verb", None)
     if verb == "scope":
         return on_scope(args)
-    if verb in ("candidate", "approve", "current", "retire", "retry"):
+    if verb in ("candidate", "approve", "current", "image", "retire", "retry"):
         return on_products(args)
     if verb == "run" and args.full and args.duty != "catalogue":
         raise CommandExit(int(ExitCode.USAGE), "--full is the catalogue duty's: rapidpipe vpo run catalogue --full")

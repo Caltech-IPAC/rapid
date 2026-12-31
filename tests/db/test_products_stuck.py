@@ -56,6 +56,7 @@ class Batch:
         batch_id = f"batch-{len(self.jobs) + 1}"
         self.jobs[batch_id] = {"jobId": batch_id, "jobName": request["jobName"], "status": "RUNNING",
                                "jobQueue": f"arn:aws:batch:r:a:job-queue/{request['jobQueue']}",
+                               "jobDefinition": request["jobDefinition"],
                                "createdAt": self.at.timestamp() * 1000, "container": request["containerOverrides"]}
         if self.kill == "after":
             raise Killed

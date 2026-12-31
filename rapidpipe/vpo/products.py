@@ -28,7 +28,8 @@ made, and the pass says so under ``no_label``): the dataset,
 the run (the recipe over the shipped base, the intake reading the fetch duty's kept copies), its
 live binding and the label, made current. The revision chosen is the newest ACTIVE revision of
 the settings' ``job_definition`` whose image is the production definition's, so the version's
-image is production's when it is made, and stays the label's after any later build or promotion.
+image is production's when it is made, and stays the label's after any later build or promotion,
+until a person replaces it ("Another image for a label").
 Each pass then finds or makes what the run's dataset needs before anything is admitted: the
 catalogs (one import job on Batch) and, for each filter an eligible arrival has, the science
 PSFs and the reference PSF set (imported in this process), those the label names. Nothing of the
@@ -207,6 +208,28 @@ A label is closed only when none of its jobs is launched or running, and what it
 written to its admissions first, so no outcome is lost: where arrivals never let that happen, pause
 ``products``, let the jobs end, move the marker and resume. Going back is a new candidate made with
 the old image.
+
+Another image for a label
+-------------------------
+``rapidpipe vpo image LABEL --image IMAGE`` replaces the image of the current label or the candidate
+(:func:`replace_image`), a command of the candidate's form. Its ``--why`` is the operator's declaration that the
+new image performs the same calculation, and says what that rests on; nothing checks it. A change that
+cannot be declared so takes the candidate route.
+
+The label's ``image_digest`` and ``job_definition`` become the new image's, and its ``why`` gains who, when,
+the declaration and both digests. Jobs submitted later, a failed job's other try among them, run on the new
+image; one submitted earlier ends on the image it was given, and each job's row names its own. Nothing made is
+made again. What else on the label is tied to its image:
+
+- its run's ``revision`` stays the code the run was made with. So a copy of the label takes the revision
+  of the label's image from its job definition, and ``--set`` is judged by that (:meth:`Pipeline.copy_version`);
+- its note ``kept_copy`` stays, as its run's ``[intake] reader`` does: a new image that is not known to read
+  as much is refused, and one that reads more is used as the note says. So the note holds for the image replaced
+  too, and an image gone back to is still known by it (:meth:`Pipeline._noted`);
+- the second root follows from the store, so it stays: for a label that has one, an image not known to
+  read it is refused. The one image known to is the one the command runs in;
+- its calibration inputs stay named. Whether the new image honours the names is part of the declaration:
+  an older one may ignore them, and is not refused for it.
 
 What a label owes is one rule, :meth:`Record.eligible`'s: of the arrivals marked ``process`` and
 those approved for it, one delivery a file set, its chosen one ("The approval"). Admission,
@@ -849,6 +872,12 @@ class Record:
         self._write(("UPDATE processing_versions SET topic = %s, why = why || E'\\n' || %s"
                      " WHERE label = %s AND current_since IS NOT NULL AND retired_at IS NULL", (topic, text, label)))
 
+    def replace_image(self, version: dict, made: dict, text: str) -> None:
+        """Give the label ``version``, open and on the image it was read with, the image of ``made``."""
+        self._write(("UPDATE processing_versions SET image_digest = %s, job_definition = %s, why = why || E'\\n' || %s"
+                     " WHERE label = %s AND image_digest = %s AND retired_at IS NULL",
+                     (made["image_digest"], made["job_definition"], text, version["label"], version["image_digest"])))
+
     def retire(self, label: str, text: str) -> None:
         """Close the candidate ``label``."""
         self._write(("UPDATE processing_versions SET retired_at = now(), why = why || E'\\n' || %s"
@@ -1046,6 +1075,8 @@ class Pipeline:
                 if digest != version["image_digest"]:
                     differs.append(f"image {version['image_digest'][:19]} ({version['job_definition']}) ->"
                                    f" {digest[:19]} ({definition}, revision {revision[:12]})")
+            else:                                   # the run's own names the image the label was made with, since replaced or not
+                revision = self._definition(self.settings, digest)[2]
             was = inputs.named(before)
             if not was and digest == version["image_digest"]:
                 raise ValueError(f"{version['label']} names no calibration inputs and its image reads none by name:"
@@ -1068,12 +1099,32 @@ class Pipeline:
                 "calibration": {**self._note(body), **kept}, "differs": differs,
                 **_fits_only(kept, revision if image else None, version["label"])}
 
+    def other_image(self, version: dict, image: str) -> dict:
+        """The image ``image`` (``production`` or a digest) as the fields of ``version``'s row it would replace;
+        a ``ValueError`` when it is the label's already, or is not known to read what the row shows the label's
+        jobs wrote or were given: see the module's text, "Another image for a label"."""
+        definition, digest, revision = self._definition(self.settings, None if image == "production" else image)
+        if digest == version["image_digest"]:
+            raise ValueError(f"{version['label']} is on the image {digest} already")
+        with self.connect() as conn:
+            reads = (_kept_copy(revision) or self._noted(conn, digest)).get("kept_copy")
+        noted, unread = (version["calibration"] or {}).get("kept_copy"), []
+        if KEPT_COPY.index(reads) < KEPT_COPY.index(noted):
+            unread.append(f"the kept copies (the label's note is {noted!r}, the image's {reads or 'nothing'!r})")
+        if version.get("store") in TWINS and not _own(revision):
+            unread.append(f"the second root (the store {version['store']} has one, {TWINS[version['store']]})")
+        if unread:
+            raise ValueError(f"the image {digest[:19]} ({definition}, revision {revision[:12] or 'unknown'}) is not known to read"
+                             f" {' or '.join(unread)}: the image this command runs in is (revision"
+                             f" {(os.environ.get('RAPID_SOURCE_REVISION') or 'unknown')[:12]})")
+        return {"job_definition": definition, "image_digest": digest, "revision": revision}
+
     @staticmethod
     def _noted(conn: Any, digest: str) -> dict[str, str]:
-        """The ``kept_copy`` an earlier label with the image ``digest`` has on it, as a label's; empty when none has."""
+        """The ``kept_copy`` an earlier label that has, or had, the image ``digest`` has on it, as a label's; empty when none has."""
         with conn.cursor() as cur:
-            cur.execute("SELECT calibration ->> 'kept_copy' FROM processing_versions WHERE image_digest = %s"
-                        " AND calibration ->> 'kept_copy' IS NOT NULL ORDER BY made_at DESC LIMIT 1", (digest,))
+            cur.execute("SELECT calibration ->> 'kept_copy' FROM processing_versions WHERE (image_digest = %s OR strpos(why, %s) > 0)"
+                        " AND calibration ->> 'kept_copy' IS NOT NULL ORDER BY made_at DESC LIMIT 1", (digest, IN_PLACE_OF + digest))
             row = cur.fetchone()
         return {"kept_copy": row[0]} if row else {}
 
@@ -1583,11 +1634,15 @@ def _override(body: dict, record: dict | None, sets: tuple | list, revision: str
         raise ValueError(f"{refused}: the candidate's image, {image}, does not read it") from refused
 
 
+def _own(revision: str) -> bool:
+    """Whether an image built from ``revision`` is the one this command runs in."""
+    return bool(revision) and os.environ.get("RAPID_SOURCE_REVISION") == revision
+
+
 def _kept_copy(revision: str) -> dict[str, str]:
     """``{"kept_copy": "either"}`` for an image built from this code's own revision, which reads the kept
     copy its scope names, of either kind; nothing for any other, of which it is not known."""
-    own = os.environ.get("RAPID_SOURCE_REVISION")
-    return {"kept_copy": "either"} if own and own == revision else {}
+    return {"kept_copy": "either"} if _own(revision) else {}
 
 
 def _fits_only(kept: dict[str, str], revision: str | None, copied: str) -> dict[str, str]:
@@ -1606,6 +1661,10 @@ def _fits_only(kept: dict[str, str], revision: str | None, copied: str) -> dict[
                      + "; a candidate made by a command that runs in the label's own image reads either kind"}
 
 
+#: A label's note ``kept_copy``, from an image that reads the least to one that reads the most.
+KEPT_COPY = (None, "named", "either")
+#: What a label's ``why`` puts before the whole digest of an image replaced.
+IN_PLACE_OF = "in place of "
 #: ``[intake] reader`` for the kept copies: by an image that reads either kind, and by any other.
 KEPT_READERS = ("kept", "kept-fits")
 
@@ -1758,6 +1817,21 @@ def move_current(record: Any, planner: Any, settings: dict, label: str, why: str
         record.move(old["label"], label, _said(f"the current marker moved from {old['label']} to {label}, its alerts"
                                                f" going to {to or 'no topic'}", who, why), to)
     return out
+
+
+def replace_image(record: Any, planner: Any, label: str, image: str, why: str, who: str, dry: bool) -> dict:
+    """The image of ``label``, the current label or the candidate, replaced by ``image`` on the declaration
+    ``why`` that it performs the same calculation: see the module's text, "Another image for a label"."""
+    version = next((v for v in (record.current(), record.candidate()) if v and v["label"] == label), None)
+    if version is None:
+        raise ValueError(f"{label} is neither the current label nor the candidate")
+    made = planner.other_image(version, image)
+    if not dry:
+        record.replace_image(version, made, _said(
+            f"image {made['image_digest']} ({made['job_definition']}, revision {made['revision'][:12]})"
+            f" {IN_PLACE_OF}{version['image_digest']} ({version['job_definition']}), declared equivalent", who, why))
+    return {"label": label, "run": version["run"], "dry": dry, **made,
+            "replaced": {k: version[k] for k in ("job_definition", "image_digest")}}
 
 
 def retire_candidate(record: Any, planner: Any, label: str, why: str, who: str, dry: bool) -> dict:
