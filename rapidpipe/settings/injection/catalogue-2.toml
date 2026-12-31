@@ -1,0 +1,46 @@
+# The synthetic sky's catalogue, version 2: every number rapidpipe.science.injection.catalogue draws with.
+#
+# These numbers are a first choice, for the team to replace. A catalogue is never edited once sources of it
+# have been rendered: other numbers are another version, in a file of their own. Version 2 differs from version 1
+# in its event times, which follow the frame a source was drawn on, and in the rule of the draw (each part of the
+# sky on the first frame given that covers it), which is the module's.
+
+version = "2"
+# Seeds the draw, with the field.
+seed = 20261230
+# In equal shares.
+kinds = ["steady", "new", "burst", "periodic"]
+# In equal shares, within each kind.
+placements = ["blank", "hosted"]
+# The density: this many sources on one detector's area (4088 pixels of 0.11 arcsec on a side).
+per_detector = 100
+detector_area_deg2 = 0.0156
+
+[light_curves]
+# AB magnitude, uniform, the same in every filter.
+mag = [21.0, 27.0]
+# A new source appears, and a burst peaks, within this many days after the start of the frame it was drawn on,
+# uniform. A field observed for longer has no event after them.
+event_days = 90
+# A burst's Gaussian standard deviation in days, uniform in its logarithm: one hour to 60 days.
+width = [0.041666666666666664, 60.0]
+# A periodic source's period in days, uniform in its logarithm, and its amplitude in magnitudes, uniform. Its
+# phase is uniform over a cycle.
+period = [0.1, 100.0]
+amplitude = [0.05, 1.0]
+
+[positions]
+# Pixels kept clear of the edge of the frame drawn on, so that its source catalogue surrounds every position.
+margin = 100.0
+# Arcseconds between any two sources.
+min_sep = 5.0
+# A blank position has no catalogued source within blank_clear arcseconds, and none brighter than bright_mag
+# within bright_clear.
+blank_clear = 2.0
+bright_mag = 16.0
+bright_clear = 10.0
+# A host is an extended catalogued source of this Kron AB magnitude and at least this half-light radius in
+# arcseconds; its source sits up to host_offset_max half-light radii from its centre.
+host_mag = [19.0, 24.0]
+host_min_r50 = 0.22
+host_offset_max = 2.0
