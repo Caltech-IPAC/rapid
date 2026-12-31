@@ -89,6 +89,12 @@ under ``"measured"`` expects the 18 keys of its own measured set, each
 naming the binding it replaces; a missing science row plans one psf job
 from the reference's stem and holds the reference, and a missing set row
 stops the pass; with the catalog off a reference names no PSF.
+Handed its references' frames (``given``): a pass plans a reference only for
+a field and filter it is handed, from exactly those frames and once each is
+official, naming what it waits for; handed none it plans none, and handed
+nothing it chooses; one official, in work or failed is not planned again, one
+refused for its coverage only for other frames; every row of the field is
+differenced against it.
 The drain on request (SIGUSR1): a pass never asked returns what it returns
 without the question; once asked, between two submissions, no later psf,
 intake, reference or difference submission starts while the packets still
@@ -1755,6 +1761,112 @@ def test_a_reference_whose_runs_set_has_no_official_row_stops_the_pass_and_says_
                                             " for fid 8 sca 8"):
         loop.plan(snap(settings=psfcat_settings("precomputed", REFERENCE_SET), l2=two_rows(),
                        psfs={(8, 8, "science", None): (10, 100)}), [], SEL)
+
+
+# A pass handed its references' frames.
+def handed(*passes: int, sca: int = 8) -> list[tuple[str, int]]:
+    """The frames of visit 1, exposure 1 of the given survey passes, as a caller hands them."""
+    return [(name(stem(p, 1, 1, sca)), sca) for p in passes]
+
+
+def taken_in(*passes: int, field: int = 7, sca: int = 8) -> dict:
+    """Those frames' official L2 rows, each of job 20 plus its pass."""
+    return {(expid(p, 1, 1), sca, 8): l2row(field, float(p), 20 + p, stem=stem(p, 1, 1, sca)) for p in passes}
+
+
+def frame_jobs(ref: dict) -> list[int]:
+    return [i["source_job"] for i in ref["inputs"] if i["product"] == "l2files"]
+
+
+@pytest.mark.parametrize("settings", [SETTINGS, covering()], ids=["nframes", "coverage"])
+def test_a_handed_reference_is_planned_from_exactly_its_frames_and_no_other_reference_is(settings):
+    """Pass 3 covers the handed field too, and field 9 has frames enough for either rule."""
+    l2 = {**taken_in(1, 2, 3), **taken_in(4, 5, 6, field=9)}
+    subs, counts = loop.plan(snap(settings=settings, l2=l2), [], SEL, given={(7, 8): handed(2, 1)})
+    (ref,) = stages(subs, "reference")
+    assert ref["scope"] == {"field": 7, "fid": 8, "sca": 8} and frame_jobs(ref) == [21, 22]
+    assert counts["held"] == []
+
+
+def test_a_handed_reference_waits_for_every_frames_official_row_and_says_for_which():
+    given = {(7, 8): handed(1, 2, 3)}
+    subs, counts = loop.plan(snap(l2=taken_in(1, 2)), [], SEL, given=given)
+    assert stages(subs, "reference") == []
+    (held,) = counts["held"]
+    assert (held["field"], held["fid"]) == (7, 8)
+    assert held["reason"].startswith("waits for") and name(stem(3, 1, 1)) in held["reason"]
+    assert name(stem(1, 1, 1)) not in held["reason"]
+
+    subs, counts = loop.plan(snap(l2=taken_in(1, 2, 3)), [], SEL, given=given)
+    assert [frame_jobs(r) for r in stages(subs, "reference")] == [[21, 22, 23]] and counts["held"] == []
+
+
+def test_a_handed_reference_waits_for_no_other_intake_and_needs_no_row_of_its_own_field_or_the_selection():
+    """Its frames, of detectors 9 and 10, are centred in field 9 and outside the pass's selection."""
+    l2 = {**taken_in(1, field=9, sca=10), **taken_in(2, field=9, sca=9)}
+    pending = [{"id": 50, "stage": "intake", "state": "running", "refusal": None, "claims": True,
+                "scope": {"dataset": D, "file": stem(5, 1, 1), "expid": expid(5, 1, 1)}}]
+    subs, _ = loop.plan(snap(l2=l2, jobs=pending), [], SEL,
+                        given={(7, 8): handed(1, sca=10) + handed(2, sca=9)})
+    (ref,) = stages(subs, "reference")
+    assert frame_jobs(ref) == [21, 22] and ref["scope"]["sca"] == 9
+
+
+def test_handed_frames_for_no_reference_a_pass_plans_none_and_handed_nothing_it_chooses(monkeypatch):
+    monkeypatch.setattr(loop, "snapshot", lambda conn, run: snap(l2=taken_in(1, 2, 3)))
+    monkeypatch.setattr(loop, "exposure_ids", lambda conn, dataset, names: {})
+    monkeypatch.setattr(loop, "known_exposure_ids", lambda conn, dataset, names: {})
+
+    def connect():
+        return contextlib.nullcontext(None)
+
+    def made(**kw):
+        submitted = []
+        loop.run_pass(connect, 12, SEL, [], lambda item: submitted.append(item["stage"]), **kw)
+        planned = [s["stage"] for s in loop.dry_run(connect, 12, SEL, [], **kw)["submissions"]]
+        assert planned == submitted
+        return submitted
+    assert made(given={}) == []
+    assert made() == made(given=None) == made(given={(7, 8): handed(1, 2)}) == ["reference"]
+
+
+@pytest.mark.parametrize("state, refusal", [("launched", None), ("running", None), ("failed", "ToolFailed: x"),
+                                            ("published", "binding refused")])
+def test_a_handed_reference_official_in_work_or_failed_is_not_planned_again(state, refusal):
+    given = {(7, 8): handed(1, 2)}
+    subs, _ = loop.plan(snap(l2=taken_in(1, 2), refs={(7, 8): 30}), [], SEL, given=given)
+    assert stages(subs, "reference") == []
+    job = {"id": 40, "stage": "reference", "state": state, "refusal": refusal, "scope": {"field": 7, "fid": 8, "sca": 8}}
+    subs, _ = loop.plan(snap(l2=taken_in(1, 2), jobs=[job]), [], SEL, given=given)
+    assert stages(subs, "reference") == []
+
+
+def test_every_row_is_differenced_against_its_own_fields_handed_reference_the_frames_it_was_built_from_included():
+    l2 = {**taken_in(1, 2, 3), **taken_in(4, field=9)}
+    subs, _ = loop.plan(snap(l2=l2, refs={(7, 8): 30, (9, 8): 31}), [], SEL,
+                        given={(7, 8): handed(1, 2), (9, 8): handed(1, 4)})
+    named = {d["scope"]["expid"]: i["source_job"] for d in stages(subs, "difference")
+             for i in d["inputs"] if i["product"] == "refimages"}
+    assert named == {expid(1, 1, 1): 30, expid(2, 1, 1): 30, expid(3, 1, 1): 30, expid(4, 1, 1): 31}
+
+
+def test_a_handed_reference_refused_for_coverage_is_reported_and_planned_again_only_for_other_frames():
+    job = {**refused_reference(40, {(expid(p, 1, 1), 8) for p in (1, 2)}), "scope": {"field": 7, "fid": 8, "sca": 8}}
+
+    def planned(*passes):
+        subs, counts = loop.plan(snap(settings=covering(), l2=taken_in(1, 2, 3), jobs=[job]), [], SEL,
+                                 given={(7, 8): handed(*passes)})
+        assert [(f["job"], f["refusal"]) for f in counts["failed"]] == [(40, job["refusal"])]
+        return [frame_jobs(r) for r in stages(subs, "reference")], [h["reason"] for h in counts["held"]]
+    assert planned(1, 2) == ([], [])                                        # more rows arrived; the frames are the same
+    assert planned(1, 3) == ([[21, 23]], [])
+    again, (why,) = planned(1, 2, 4)
+    assert again == [] and name(stem(4, 1, 1)) in why
+
+
+def test_a_reference_handed_no_frame_is_refused():
+    with pytest.raises(ValueError, match="field 7 fid 8 is handed no frame"):
+        loop.plan(snap(l2=taken_in(1, 2)), [], SEL, given={(7, 8): []})
 
 
 # The drain on request (SIGUSR1): the cut at the submission, the packets carried, the exit.
