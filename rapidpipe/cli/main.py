@@ -185,8 +185,9 @@ The foundation verbs wrap ``rapidpipe.foundation``:
 
 A refused change group, or a job published but refused its automatic
 binding, exits 1 (``ExitCode.FAILURE``) with the binding named on stderr;
-a job published under a run that is not live exits 0 with the refusal on
-stderr and on its row, so Batch's status means "the job ran". A run, job,
+a job published unbound only because its run is not live exits 0 with the
+refusal on stderr and on its row, by the rule ``job wait`` and ``run account``
+read (``rapidpipe.foundation.account.failed``). A run, job,
 group or dataset that does not exist, or an unreadable file, exits 64. A transient
 failure (the database unavailable or failing mid-query, a storage or AWS
 call throttled, timed out or unreachable) exits 75, so Batch repeats the
@@ -738,13 +739,15 @@ def _run_job(args: argparse.Namespace) -> int:
         if args.run is None or args.scope is None:
             raise CommandExit(int(ExitCode.USAGE), "--run, --stage and --scope are required without --job")
         stage, stage_run = args.stage, _stage_run(args.stage)
+        run = args.run
         with connect_job() as conn:
-            job_id = foundation.create_job(conn, args.run, stage, args.scope, args.inputs,
+            job_id = foundation.create_job(conn, run, stage, args.scope, args.inputs,
                                            args.expects)
     else:
         job_id = args.job
         with connect_job() as conn:
-            stage = foundation.job_show(conn, job_id)["stage"]
+            job = foundation.job_show(conn, job_id)
+        run, stage = job["run"], job["stage"]
         stage_run = _stage_run(stage)
     if args.verb == "submit":
         try:
@@ -768,7 +771,7 @@ def _run_job(args: argparse.Namespace) -> int:
     if result["published"] and result["refusal"]:
         sys.stderr.write(f"rapidpipe job {args.verb}: job {job_id} published, binding refused: "
                          f"{result['refusal']}\n")
-        if result["live"] is not False:
+        if run_account.publication_failed(run, result):
             return int(ExitCode.FAILURE)
     return int(ExitCode.SUCCESS)
 

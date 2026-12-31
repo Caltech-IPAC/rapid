@@ -12,7 +12,7 @@ divided by sky, a file, the topic or Batch.
 
 - ``live``: whether the run holds its survey and dataset's live binding. A run
   that is not live publishes its rows unbound, which is what such a run is for
-  (``job run`` exits 0 for it, ``reprocess`` chains by job): its jobs refused
+  (``job run`` and ``job wait`` exit 0 for it, ``reprocess`` chains by job): its jobs refused
   only for that (:data:`rapidpipe.foundation.publish.NOT_LIVE`) are counted
   ``unbound``, never as failures. Under the live run a refused binding is a
   failure whatever its reason.
@@ -124,6 +124,13 @@ def failed(job: dict, unbound: str | None) -> bool:
     for any reason but its run's not being live (:func:`_unbound`)."""
     return job["state"] == "failed" or (
         job["state"] == "published" and bool(job.get("refusal")) and not _unbound(job, unbound))
+
+
+def publication_failed(run: int, result: dict) -> bool:
+    """:func:`failed` for a job just published here: ``result`` is what
+    :func:`rapidpipe.foundation.publish.publish` returned for it, ``run`` its run."""
+    unbound = NOT_LIVE.format(run=run) if result["live"] is False else None
+    return failed({"state": "published", "refusal": result["refusal"]}, unbound)
 
 
 def jobs_summary(jobs: list[dict], unbound: str | None = None) -> dict:

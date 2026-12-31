@@ -237,7 +237,7 @@ def test_job_run_gives_the_job_the_expiring_root_of_its_environment(roots, monke
         monkeypatch.delenv(stores.EXPIRING_ROOT)
     taken = {}
     monkeypatch.setattr(cli, "connect", lambda **_: contextlib.nullcontext(None))
-    monkeypatch.setattr(cli.foundation, "job_show", lambda conn, job: {"stage": "difference"})
+    monkeypatch.setattr(cli.foundation, "job_show", lambda conn, job: {"run": 3, "stage": "difference"})
     monkeypatch.setattr(cli.foundation, "run_job", lambda connect, job, root, run, **kwargs: taken.update(
         kwargs, root=root) or {"job": job, "published": True, "group": 1, "refusal": None, "live": True})
     assert cli.main(["job", "run", "--job", "7"]) == 0

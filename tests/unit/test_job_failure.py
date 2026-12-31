@@ -81,7 +81,7 @@ def job_run(monkeypatch, tmp_path):
     recorded: list = []
     monkeypatch.setenv("RAPIDPIPE_OUTPUTS_ROOT", tmp_path.as_uri())
     monkeypatch.setattr(cli, "connect", lambda **_: contextlib.nullcontext(Connection(recorded)))
-    monkeypatch.setattr(foundation, "job_show", lambda conn, job: {"stage": "trivial"})
+    monkeypatch.setattr(foundation, "job_show", lambda conn, job: {"run": 3, "stage": "trivial"})
     monkeypatch.setattr(local, "instance_type", lambda: None)
 
     def invoke(exc: BaseException):
