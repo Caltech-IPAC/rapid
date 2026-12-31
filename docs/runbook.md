@@ -277,6 +277,16 @@ delivered file with that version's sources rendered in, and its truth, under
 (`rapidpipe/vpo/injected_copies.py`). They are supply: retiring the label
 ends the work and leaves the copies.
 
+Such a label is made with an injected side: a second run on its one row
+(`injected_run`), on the dataset `LABEL+injected`, which carries the
+catalogue version, with the label's image, settings and calibration inputs.
+Its products go to `other-kept` for a label in `flight-kept` and to
+`other-expiring` for one in `flight-expiring`; a label in an `other` store
+may name no version. Every `vpo` command on the label is on both, and `vpo
+retry` takes either run. Nothing of the injected side is sent to a topic. A
+dataset made by hand from injected copies must be given the same mark:
+`rapidpipe dataset create ... --injected VERSION`.
+
 - **What it is doing.** `vpo status`: `rendering`, `waiting` (the frame's
   source catalogue is not at the archive; asked for again an hour later) and
   what is failing. Each arrival's state and reason are its row of

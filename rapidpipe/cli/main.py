@@ -165,8 +165,9 @@ The foundation verbs wrap ``rapidpipe.foundation``:
   has none (``rapidpipe.foundation.loop.exposure_ids``, the loop's own
   resolution): a hand-run ``intake``, or an ``import`` of an epoch, takes
   its scope's ``expid`` from it;
-- ``dataset create --name --description`` registers a
-  dataset and prints its name, which ``run create --dataset`` then accepts
+- ``dataset create --name --description [--injected VERSION]`` registers a
+  dataset, marked with the synthetic catalogue's version when it is to be
+  made from injected copies, and prints its name, which ``run create --dataset`` then accepts
   (a name not registered exits 64, naming the registered ones; a name
   registered twice exits 1); ``dataset list`` prints the registered
   datasets as JSON;
@@ -554,6 +555,10 @@ def _build_parser() -> argparse.ArgumentParser:
                                 help="The dataset's name, e.g. flight-trial-3; its objects are shared by its "
                                      "runs and no other dataset's.")
     dataset_create.add_argument("--description", required=True, help="What the dataset is.")
+    dataset_create.add_argument("--injected", metavar="VERSION",
+                                help="For a dataset made from injected copies: the version of the synthetic catalogue "
+                                     "they carry. It is given here or never, and nothing of a dataset so marked is sent "
+                                     "to a topic.")
     dataset_subparsers.add_parser("list", help="Print the registered datasets as JSON.",
                                   description="Print every registered dataset as JSON, ordered by name.")
 
@@ -1223,8 +1228,13 @@ def _foundation_command(args: argparse.Namespace) -> int:
         with connect(application_name="rapidpipe-exposure-id") as conn:
             print(loop.exposure_ids(conn, args.dataset, [args.name])[args.name])
     elif command == ("dataset", "create"):
+        if args.injected is not None:
+            from rapidpipe.science.injection.catalogue import versions
+            if args.injected not in versions():
+                raise CommandExit(int(ExitCode.USAGE), f"there is no catalogue version {args.injected!r}: --injected takes"
+                                                       f" {', '.join(versions())}")
         with connect(application_name="rapidpipe-dataset-create") as conn:
-            print(foundation.create_dataset(conn, args.name, args.description))
+            print(foundation.create_dataset(conn, args.name, args.description, args.injected))
     elif command == ("dataset", "list"):
         with connect(application_name="rapidpipe-dataset-list") as conn:
             _print_json(foundation.list_datasets(conn))

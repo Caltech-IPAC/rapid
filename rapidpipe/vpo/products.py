@@ -191,8 +191,8 @@ refused while a pass runs (:func:`only_pass`); who, when and why are added to th
    where the duties run production's); a key the copied body alone has does not count.
    ``--injected VERSION`` names the version of the synthetic catalogue the label's arrivals get injected
    copies of (``processing_versions.injected``, which the ``injected-copies`` duty reads), one the package
-   draws, and ``none`` names none; without it the candidate takes the current label's. It changes
-   nothing this duty does.
+   draws, and ``none`` names none; without it the candidate takes the current label's. A label that names
+   one is made with an injected side ("The injected side").
 2. ``rapidpipe vpo approve LABEL`` gives it arrivals (:func:`approve_arrivals`, "The approval").
    Each pass, after the current label's work and never ahead of it, admits them at the candidate's
    own run, under bounds of its own (``[candidate]``'s ``admit_per_pass`` and ``max_outstanding``),
@@ -212,6 +212,29 @@ A label is closed only when none of its jobs is launched or running, and what it
 written to its admissions first, so no outcome is lost: where arrivals never let that happen, pause
 ``products``, let the jobs end, move the marker and resume. Going back is a new candidate made with
 the old image.
+
+The injected side
+-----------------
+A label that names a catalogue version has a second run on its one row, ``processing_versions.injected_run``, the
+label's injected side: the label's images again, from their injected copies. It is made with the label
+(:meth:`Pipeline.make_side`) and :func:`injected_side` gives it as a version of its own, which the planner takes as it
+takes any. A label that names none has none. No pass works it yet: a pass names it, as ``injected_run``.
+
+- Its run is a copy of the label's: the revision, the settings body and so the calibration inputs.
+  Its jobs run on the label's own job definition, read from the one row, so an image replaced is replaced for both.
+- Its dataset is its own, the label's name with ``bookkeeping.INJECTED_SIDE`` after it, which no label can be named
+  and no other dataset is given. The dataset carries the catalogue version (``datasets.injected``), the one authority for
+  what is injected, and a run of a dataset so marked is sent to no topic (``publish_kafka.route``).
+  A candidate whose name is that of a dataset with a mark is refused.
+- Its store follows the label's (:data:`INJECTED_STORES`): ``other-kept`` for ``flight-kept``, with its expiring twin
+  as the second root, and ``other-expiring`` for ``flight-expiring``. A label in an ``other`` store may name no version.
+- The state of each image on it is in the ``injected_`` columns of the image's one ``admissions`` row (:func:`of_side`).
+
+Every command on a label is on both its sides. An approval is of the arrival, for the label. ``current`` and
+``retire`` refuse while a job of either side of the label to be closed is launched or running, and write what the
+ended jobs of both did; ``current --dry`` counts what the new label's injected side has not finished apart, under
+``unfinished``. ``retry RUN`` takes the run of either side, and the two share the label's ceiling on outstanding jobs.
+The topic is the delivered side's alone.
 
 Another image for a label
 -------------------------
@@ -373,6 +396,8 @@ from rapidpipe.vpo.store import Store
 
 SETTINGS = Path(__file__).resolve().parents[1] / "settings" / "vpo-products.toml"
 STATES = ("admitted", "waiting", "working", "finished", "failed")
+#: What an ``admissions`` row says of an image, and with ``injected_`` before it, of it on the label's injected side.
+ADMISSION = ("admitted_at", "state", "reason", "finished_at")
 WHO = "rapidpipe-vpo-products"
 PENDING = ("launched", "running")
 #: The start of a failed image's reason when what failed is its field's reference, not a job of its own.
@@ -414,6 +439,8 @@ ASDF_KEPT = "its kept copy is the SOC's ASDF and the label's image reads only FI
 STORES = ("flight-kept", "flight-expiring", "other-kept", "other-expiring")
 #: The expiring store beside each kept one.
 TWINS = {"flight-kept": "flight-expiring", "other-kept": "other-expiring"}
+#: The store of a label's injected side, by the label's: see "The injected side".
+INJECTED_STORES = {"flight-kept": "other-kept", "flight-expiring": "other-expiring"}
 #: A label is one component of an S3 key, and not one that holds the SOC's copies, the duties' store or the injected copies.
 LABEL = re.compile(r"(?!(?:l2|soc|injected)$)[A-Za-z0-9][A-Za-z0-9._-]*")
 
@@ -436,6 +463,34 @@ def check_place(label: str, store: str | None) -> None:
     if not LABEL.fullmatch(label):
         raise ValueError(f"{label!r} cannot be a label: it names a directory of its store, so letters, digits, '.', '_' and"
                          " '-', and none of l2, soc and injected")
+
+
+def injected_side(version: dict) -> dict | None:
+    """The injected side of the label ``version``, as a version the planner takes: the label's own fields but for
+    its run, that run's dataset, survey, settings and stop, its store, and no topic, with ``side`` ``injected``. None
+    for a label with none. See "The injected side"."""
+    if version.get("injected_run") is None:
+        return None
+    return {**version, **{k: version[f"injected_{k}"] for k in ("run", "dataset", "survey", "settings", "stopped")},
+            "store": INJECTED_STORES[version["store"]], "topic": None, "injected_run": None, "side": "injected"}
+
+
+def sides(version: dict) -> list[dict]:
+    """The label ``version`` and, where it has one, its injected side."""
+    return [v for v in (version, injected_side(version)) if v is not None]
+
+
+def of_side(rows: list[dict], side: dict) -> list[dict]:
+    """The arrivals ``rows`` of a label, each with its admission, as the label's ``side`` has them: as they are for the
+    delivered side, and with the ``injected_`` fields in the place of the delivered side's for the injected one."""
+    if side.get("side") != "injected":
+        return rows
+    return [{**r, **{k: r.get(f"injected_{k}") for k in ADMISSION}} for r in rows]
+
+
+def _runs(version: dict) -> dict[str, int]:
+    """The label's ``run``, and its ``injected_run`` where it has one, as a command or a pass names them."""
+    return {k: version[k] for k in ("run", "injected_run") if k == "run" or version.get(k) is not None}
 
 
 def load_settings(name: str | None = None) -> dict:
@@ -627,12 +682,12 @@ def run(record: Any, planner: Any, settings: dict, dry: bool, now: datetime.date
         version = record.make_current(made)
     label = version["label"]
     refused: list[dict] = []             # the resubmissions Batch refused in this pass, every lane's
-    did: dict[str, Any] = {"label": label, "run": version["run"],
+    did: dict[str, Any] = {"label": label, **_runs(version),
                            **_lane(record, planner, version, settings, dry, now, refused)}
     did["sends"] = planner.sends(version)
     candidate = record.candidate()
     if candidate is not None:
-        did["candidate"] = {"label": candidate["label"], "run": candidate["run"]}
+        did["candidate"] = {"label": candidate["label"], **_runs(candidate)}
         if candidate.get("stopped"):
             did["candidate"]["stopped"] = str(candidate["stopped"])
         elif approved_only(record.eligible(candidate["label"]), candidate["label"]):
@@ -808,8 +863,10 @@ class Record:
         return found
 
     def _version(self, current: bool) -> dict | None:
-        found = self._rows("SELECT v.label, v.run, v.job_definition, v.image_digest, v.calibration, v.topic, v.store, v.injected, r.dataset,"
-                           " r.survey, r.settings, r.stopped FROM processing_versions v JOIN runs r ON r.id = v.run"
+        found = self._rows("SELECT v.label, v.run, v.job_definition, v.image_digest, v.calibration, v.topic, v.store, v.injected, v.injected_run,"
+                           " r.dataset, r.survey, r.settings, r.stopped, i.dataset AS injected_dataset, i.survey AS injected_survey,"
+                           " i.settings AS injected_settings, i.stopped AS injected_stopped"
+                           " FROM processing_versions v JOIN runs r ON r.id = v.run LEFT JOIN runs i ON i.id = v.injected_run"
                            f" WHERE v.current_since IS {'NOT ' if current else ''}NULL AND v.retired_at IS NULL")
         return found[0] if found else None
 
@@ -826,10 +883,11 @@ class Record:
         from psycopg2.extras import Json
         with self.conn.cursor() as cur:
             cur.execute("INSERT INTO processing_versions (label, run, made_by, why, current_since, job_definition,"
-                        f" image_digest, calibration, store, injected) VALUES (%s, %s, %s, %s, {'now()' if current else 'NULL'},"
-                        " %s, %s, %s, %s, %s)",
+                        f" image_digest, calibration, store, injected, injected_run) VALUES (%s, %s, %s, %s,"
+                        f" {'now()' if current else 'NULL'}, %s, %s, %s, %s, %s, %s)",
                         (version["label"], version["run"], who, version["why"], version["job_definition"],
-                         version["image_digest"], Json(version["calibration"]), version["store"], version.get("injected")))
+                         version["image_digest"], Json(version["calibration"]), version["store"], version.get("injected"),
+                         version.get("injected_run")))
         self.conn.commit()
 
     def make_current(self, version: dict) -> dict:
@@ -936,7 +994,8 @@ class Record:
         written or not."""
         names = [label, *([carrying] if carrying else [])]
         made = {(r["file_set"], r["delivered"]): r for r in self._rows(
-            "SELECT file_set, delivered, admitted_at, state, reason, finished_at FROM admissions WHERE label = %s", (label,))}
+            f"SELECT file_set, delivered, {', '.join(ADMISSION)}, {', '.join(f'injected_{c}' for c in ADMISSION)}"
+            " FROM admissions WHERE label = %s", (label,))}
         columns = "file_set, delivered, first_seen, mark, approved_for, filter, rule, kept_url"
         rows = self._rows(f"SELECT {columns}, {HELD_LATER} AS held_later FROM arrivals a"
                           " WHERE mark = 'process' OR approved_for && %s::text[]", (names,))
@@ -956,17 +1015,20 @@ class Record:
                            [(label, r["file_set"], r["delivered"], now, "admitted", "not yet taken in", now) for r in rows])
         self.conn.commit()
 
-    def update(self, label: str, found: dict[str, tuple], now: datetime.datetime) -> int:
+    def update(self, label: str, found: dict[str, tuple], now: datetime.datetime, injected: bool = False) -> int:
         """Write the states that changed; how many. A label has one delivery of a file set (:func:`choose`),
-        so the file set names the row."""
+        so the file set names the row. With ``injected``, the states are of the label's injected side, of the images
+        taken there."""
         from psycopg2.extras import execute_values
+        c = "injected_" if injected else ""
         held = {r["file_set"]: (r["state"], r["reason"], r["finished_at"]) for r in self._rows(
-            "SELECT file_set, state, reason, finished_at FROM admissions WHERE label = %s", (label,))}
+            f"SELECT file_set, {c}state AS state, {c}reason AS reason, {c}finished_at AS finished_at FROM admissions"
+            f" WHERE label = %s AND {c}state IS NOT NULL", (label,))}
         changed = [(label, f, *v, now) for f, v in found.items() if f in held and held[f] != v]
         if changed:
             with self.conn.cursor() as cur:
-                execute_values(cur, "UPDATE admissions m SET state = v.state, reason = v.reason, finished_at = v.finished_at,"
-                                    " changed_at = v.changed_at FROM (VALUES %s) AS v (label, file_set, state, reason,"
+                execute_values(cur, f"UPDATE admissions m SET {c}state = v.state, {c}reason = v.reason,"
+                                    f" {c}finished_at = v.finished_at, {c}changed_at = v.changed_at FROM (VALUES %s) AS v (label, file_set, state, reason,"
                                     " finished_at, changed_at) WHERE m.label = v.label AND m.file_set = v.file_set",
                                changed, template="(%s, %s, %s, %s, %s::timestamptz, %s::timestamptz)")
         self.conn.commit()
@@ -1048,15 +1110,38 @@ class Pipeline:
         conn.commit()
         return row
 
-    def _copy(self, conn: Any, of: tuple[str, dict, dict | None], name: str, why: str, who: str = WHO) -> None:
+    def _copy(self, conn: Any, of: tuple[str, dict, dict | None], name: str, why: str, who: str = WHO,
+              injected: str | None = None) -> int:
         """A run with ``of``'s revision, settings body and layers (:meth:`_body`), the live run of dataset
-        (and survey) ``name``, made with the dataset when it is missing."""
-        from rapidpipe.foundation import bookkeeping, official
-        revision, body, layers = of
-        if name not in {d["name"] for d in bookkeeping.list_datasets(conn)}:
-            bookkeeping.create_dataset(conn, name, why)
-        made = bookkeeping.create_run(conn, who, why, revision, body, name, name, layers=layers)
-        official.change(conn, [{"open": {"survey": name, "dataset": name, "run": made}}], who, f"run {made} live: {why}")
+        (and survey) ``name``, made with the dataset when it is missing, which is marked with the catalogue
+        version ``injected``; the run's id. A live run left by a command that was cut off is used when it is the
+        one asked for, and refused when it is not, as a dataset with another mark is."""
+        from rapidpipe.foundation import bookkeeping, layers, official
+        revision, body, record = of
+        marks = {d["name"]: d["injected"] for d in bookkeeping.list_datasets(conn)}
+        if name not in marks:
+            bookkeeping.create_dataset(conn, name, why, injected, side=injected is not None)
+        elif marks[name] != injected:
+            raise ValueError(f"dataset {name} is there already, of {f'catalogue version {marks[name]}' if marks[name] else 'delivered data'},"
+                             f" and this is to be of {f'catalogue version {injected}' if injected else 'delivered data'}: choose another label")
+        run = self._live(conn, name)
+        if run is None:
+            run = bookkeeping.create_run(conn, who, why, revision, body, name, name, layers=record)
+            official.change(conn, [{"open": {"survey": name, "dataset": name, "run": run}}], who, f"run {run} live: {why}")
+        held, made, _ = self._body(conn, run)
+        if held != revision or layers.differences(made, body):
+            raise ValueError(f"dataset {name} has a live run already, {run}, of another revision or other"
+                             " settings: choose another label")
+        return run
+
+    def make_side(self, version: dict, who: str) -> int:
+        """The run of the injected side of the label ``version``, a copy of the label's own on a dataset of its own
+        marked with the catalogue version the label names: see the module's text, "The injected side"."""
+        from rapidpipe.foundation.bookkeeping import INJECTED_SIDE
+        with self.connect() as conn:
+            why = (f"{version['label']}: its injected side, a copy of run {version['run']}, from the arrivals' injected"
+                   f" copies at catalogue version {version['injected']}")
+            return self._copy(conn, self._body(conn, version["run"]), version["label"] + INJECTED_SIDE, why, who, version["injected"])
 
     def copy_version(self, version: dict, label: str, why: str, who: str, dry: bool, image: str | None = None,
                      sets: tuple | list = (), differs: tuple | list = ()) -> dict:
@@ -1065,7 +1150,6 @@ class Pipeline:
         (``production`` or a digest) and the settings ``sets`` names, as the fields of a
         ``processing_versions`` row with what ``differs``, after what the caller says does; with ``dry`` the run is not made and ``run`` is None. A run of dataset ``label`` left by a command
         that was cut off is used when it is the one asked for, and refused when it is not."""
-        from rapidpipe.foundation import layers
         definition, digest = version["job_definition"], version["image_digest"]
         kept = {k: v for k, v in (version["calibration"] or {}).items() if k == "kept_copy"}
         run, differs = None, list(differs)
@@ -1092,14 +1176,7 @@ class Pipeline:
             differs += _differences(before, body)
             why = f"{why} (a copy of {version['label']}, run {version['run']}; differs in: {'; '.join(differs) or 'nothing'})"
             if not dry:
-                run = self._live(conn, label)
-                if run is None:
-                    self._copy(conn, (revision, body, record), label, f"{label}: {why}", who)
-                    run = self._live(conn, label)
-                held, made, _ = self._body(conn, run)
-                if held != revision or layers.differences(made, body):
-                    raise ValueError(f"dataset {label} has a live run already, {run}, of another revision or other"
-                                     " settings: choose another label")
+                run = self._copy(conn, (revision, body, record), label, f"{label}: {why}", who)
         return {"label": label, "run": run, "why": why, "job_definition": definition, "image_digest": digest,
                 "calibration": {**self._note(body), **kept}, "differs": differs,
                 **_fits_only(kept, revision if image else None, version["label"])}
@@ -1708,10 +1785,16 @@ def make_candidate(record: Any, planner: Any, label: str, store: str, why: str, 
     check_place(label, store)
     was = current.get("injected")
     named = _injected(was if injected is None else injected)
+    if named and store not in INJECTED_STORES:
+        raise ValueError(f"{label} would name catalogue version {named} in the store {store}: a label that names one is in"
+                         f" {' or '.join(INJECTED_STORES)}, its injected side in the {' or '.join(INJECTED_STORES.values())}"
+                         f" that goes with it (--injected {NONE} names none)")
     differs = [f"injected {was or NONE} -> {named or NONE}"] if named != was else []
     version = {**planner.copy_version(current, label, why, who, dry, image, sets, differs), "store": store, "injected": named}
+    if named and not dry:
+        version["injected_run"] = planner.make_side(version, who)
     made = version if dry else record.make_candidate(version, who)
-    return {"candidate": label, "copy_of": current["label"], "run": made["run"], "store": store, "dry": dry,
+    return {"candidate": label, "copy_of": current["label"], **_runs(made), "store": store, "dry": dry,
             "job_definition": made["job_definition"], "image_digest": made["image_digest"],
             "differs": version.get("differs", []), **({"injected": named} if named else {}), **({"reads": version["reads"]} if version.get("reads") else {})}
 
@@ -1768,24 +1851,26 @@ def approve_arrivals(record: Any, label: str, why: str, who: str, dry: bool,
         what = [f"--rule {r}" for r in rules] + [f"--program {p}" for p in programs] + [f"--file-set {f}" for f in file_sets]
         record.note(label, _said(f"{len(new)} arrivals approved ({' '.join(what[:5])}{' ...' if what[5:] else ''})", who, why))
         record.approve(label, new)
-    return {"label": label, "run": version["run"], "dry": dry, "approved": len(new), "already": len(taken) - len(new), "left": left}
+    return {"label": label, **_runs(version), "dry": dry, "approved": len(new), "already": len(taken) - len(new), "left": left}
 
 
 def _end(record: Any, planner: Any, version: dict, dry: bool) -> int:
-    """Before a label is closed: refuse while a job of it is launched or running, and write to its
+    """Before a label is closed: refuse while a job of it, of either side, is launched or running, and write to its
     admissions what the ended ones did since the last pass; with ``dry``, only count the jobs."""
     label = version["label"]
-    jobs = (0 if dry else planner.reconcile(version)) + planner.outstanding(version)
+    jobs = sum((0 if dry else planner.reconcile(side)) + planner.outstanding(side) for side in sides(version))
     if dry:
         return jobs
     if jobs:
         raise ValueError(f"{label} has {jobs} jobs launched or running: let them end (pause products if arrivals"
                          " keep it busy), so that what they made is recorded")
-    was = {r["file_set"]: r["state"] for r in record.eligible(label) if r.get("admitted_at")}
-    found = planner.states(version, sorted(was), [])
-    # one never taken in keeps its recorded reason: "waiting" for a copy its image cannot read
-    changed = {f: v[:3] for f, v in found.items() if v[0] != was[f] and (was[f], v[0]) != ("waiting", "admitted")}
-    record.update(label, changed, datetime.datetime.now(datetime.timezone.utc))
+    rows = record.eligible(label)
+    for side in sides(version):
+        was = {r["file_set"]: r["state"] for r in of_side(rows, side) if r.get("admitted_at")}
+        found = planner.states(side, sorted(was), [])
+        # one never taken in keeps its recorded reason: "waiting" for a copy its image cannot read
+        changed = {f: v[:3] for f, v in found.items() if v[0] != was[f] and (was[f], v[0]) != ("waiting", "admitted")}
+        record.update(label, changed, datetime.datetime.now(datetime.timezone.utc), **({} if side is version else {"injected": True}))
     return jobs
 
 
@@ -1797,7 +1882,8 @@ def move_current(record: Any, planner: Any, settings: dict, label: str, why: str
                  topic: str | None = None, admin: Any = None) -> dict:
     """The current marker moved to the candidate ``label`` and the old label closed: see the module's
     text, "The candidate". ``unfinished`` is what the label owes and has not finished, which the next
-    passes work: by ``states``, ``backlog`` in all, ``not_retried`` the failed left as they are.
+    passes work: by ``states``, ``backlog`` in all, ``not_retried`` the failed left as they are; the same of its
+    injected side, where it has one, under ``injected``.
     ``topic`` is where the label's alerts go ("The topic"): unnamed, the label's own; :data:`NO_TOPIC`,
     nowhere. For the label that is current already, ``topic`` alone is changed, and must be named.
     ``topic_made`` says whether the cluster lacked the topic, which is made, on the cluster the
@@ -1824,13 +1910,15 @@ def move_current(record: Any, planner: Any, settings: dict, label: str, why: str
         made = to != old.get("topic") and make(old)
         if not dry and to != old.get("topic"):
             record.send_to(label, to, _said(f"its alerts go to {to or 'no topic'}, not {old.get('topic') or 'no topic'}", who, why))
-        return {"current": label, "run": old["run"], "topic": to, "topic_was": old.get("topic"), "topic_made": made, "dry": dry}
+        return {"current": label, **_runs(old), "topic": to, "topic_was": old.get("topic"), "topic_made": made, "dry": dry}
     version = _candidate(record, label)
     jobs = _end(record, planner, old, dry)
-    owed = figures(record.eligible(label, old["label"]), datetime.datetime.now(datetime.timezone.utc))
+    rows, now = record.eligible(label, old["label"]), datetime.datetime.now(datetime.timezone.utc)
+    owed, *injected = ({k: of[k] for k in ("states", "backlog", "not_retried")}
+                       for of in (figures(of_side(rows, side), now) for side in sides(version)))
     made = make(version)
-    out = {"current": label, "run": version["run"], "topic": to, "topic_made": made, "retired": old["label"], "dry": dry,
-           "jobs_of_retired": jobs, "unfinished": {k: owed[k] for k in ("states", "backlog", "not_retried")}}
+    out = {"current": label, **_runs(version), "topic": to, "topic_made": made, "retired": old["label"], "dry": dry,
+           "jobs_of_retired": jobs, "unfinished": {**owed, **({"injected": injected[0]} if injected else {})}}
     if not dry:
         record.move(old["label"], label, _said(f"the current marker moved from {old['label']} to {label}, its alerts"
                                                f" going to {to or 'no topic'}", who, why), to)
@@ -1848,7 +1936,7 @@ def replace_image(record: Any, planner: Any, label: str, image: str, why: str, w
         record.replace_image(version, made, _said(
             f"image {made['image_digest']} ({made['job_definition']}, revision {made['revision'][:12]})"
             f" {IN_PLACE_OF}{version['image_digest']} ({version['job_definition']}), declared equivalent", who, why))
-    return {"label": label, "run": version["run"], "dry": dry, **made,
+    return {"label": label, **_runs(version), "dry": dry, **made,
             "replaced": {k: version[k] for k in ("job_definition", "image_digest")}}
 
 
@@ -1858,25 +1946,26 @@ def retire_candidate(record: Any, planner: Any, label: str, why: str, who: str, 
     jobs = _end(record, planner, version, dry)
     if not dry:
         record.retire(label, _said("retired", who, why))
-    return {"retired": label, "run": version["run"], "dry": dry, "jobs_of_retired": jobs}
+    return {"retired": label, **_runs(version), "dry": dry, "jobs_of_retired": jobs}
 
 
 def retry_run(record: Any, planner: Any, settings: dict, run: int, named: list[int] | None, dry: bool) -> dict:
     """The failed jobs of ``run`` submitted again as a pass would (:func:`_retry`), or those of
-    ``named``; ``run`` is one a pass works: the current label's or the candidate's."""
-    lanes = [(v, b) for v, b in ((record.current(), settings), (record.candidate(), settings["candidate"])) if v]
+    ``named``; ``run`` is that of either side of the current label or the candidate."""
+    lanes = [(side, v, b) for v, b in ((record.current(), settings), (record.candidate(), settings["candidate"])) if v
+             for side in sides(v)]
     mine = next((lane for lane in lanes if lane[0]["run"] == run), None)
     if mine is None:
-        raise ValueError(f"run {run} is not one the products duty works: those are {sorted(v['run'] for v, _ in lanes)}")
-    version, bounds = mine
+        raise ValueError(f"run {run} is not one the products duty works: those are {sorted(side['run'] for side, *_ in lanes)}")
+    version, label, bounds = mine
     key = version["label"]
     unknown = sorted(set(named or []) - {j["job"] for j in planner.job_rows(version, named or [])})
     if unknown:
         raise ValueError(f"not jobs of run {run}: {unknown}")
-    rows = record.eligible(key)
+    rows = of_side(record.eligible(key), version)
     stems = sorted({r["file_set"] for r in rows if r.get("admitted_at")})
     found = planner.states(version, stems, [])
-    room = int(bounds["max_outstanding"]) - planner.outstanding(version)
+    room = int(bounds["max_outstanding"]) - sum(map(planner.outstanding, sides(label)))
     done, left = _retry(planner, version, found, room, dry, named,
                         unreadable(record, version, rows, stems))
     reasons = list(left["why"].values())

@@ -85,7 +85,18 @@ def test_dataset_create_registers_a_name_once_and_dataset_list_prints_them(capsy
     assert [(d["name"], d["description"]) for d in listed] == [
         (DATASET, "a test dataset"), ("flight", "Flight, every program; the first, program 1049"),
         ("flight-trial-1", "a trial on flight data")]
-    assert set(listed[0]) == {"name", "description", "created"}
+    assert set(listed[0]) == {"name", "description", "created", "injected"}
+
+
+def test_dataset_create_marks_a_dataset_of_injected_copies_and_refuses_a_version_there_is_no_catalogue_of(capsys, conn):
+    create = ["dataset", "create", "--description", "injected copies", "--name"]
+    assert _run(capsys, *create, "by-hand", "--injected", "1")[0] == ExitCode.SUCCESS       # a version kept as a record
+    code, out, err = _run(capsys, *create, "mistyped", "--injected", "l")
+    assert (code, out) == (ExitCode.USAGE, "") and "there is no catalogue version 'l'" in err
+    code, out, err = _run(capsys, *create, "v9+injected", "--injected", "2")
+    assert (code, out) == (ExitCode.FAILURE, "") and "injected side" in err
+    listed = {d["name"]: d["injected"] for d in json.loads(_run(capsys, "dataset", "list")[1])}
+    assert listed == {DATASET: None, "flight": None, "by-hand": "1"}
 
 
 def test_run_create_stores_the_resolved_body_and_its_layers(capsys, conn, tmp_path):
