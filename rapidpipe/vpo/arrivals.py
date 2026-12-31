@@ -16,7 +16,7 @@ A **delivery** is one version of one file set (the catalogue's ``fileSetName``, 
 scope uses). The catalogue's own key (``fileSetName, filedate, productLevel``) is not one row per
 delivery: one delivery can have two L2 rows a fraction of a second apart, since a row's
 ``filedate`` is that of whichever file of the set it stands for, and a row with no L2 is no
-delivered L2 version at all. So catalogue L2 rows of one file set within ``tie_seconds`` (10 s,
+delivered L2 version at all. So catalogue L2 rows of one file set within ``tie_seconds`` (60 s,
 the fetch duty's ``TIE_SECONDS``) of a delivery are that delivery, and a row further from every
 delivery of its file set is a new one. Rows are met in the order of their first sight, then their
 ``filedate``, so the grouping does not depend on the order the catalogue lists them. A delivery is

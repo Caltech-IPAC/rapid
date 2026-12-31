@@ -26,12 +26,14 @@ A download is the version's when all three hold:
 
 1. the MD5 of the bytes equals the object's ``content-md5`` (else the download failed);
 2. the file's ``meta.filename`` is ``<file set>_cal.asdf``;
-3. ``0 <= catalogue filedate - file's own file_date <= TIE_SECONDS`` (10 s).
+3. ``0 <= catalogue filedate - file's own file_date <= TIE_SECONDS`` (60 s).
 
 The catalogue's ``filedate`` is the date of whichever file of the set the search row stands for
 (``fileType``). On a row for the L4 segmentation map it runs 0.94 to 2.63 s after the L2's own
 date (360 of 360 rows measured, all of one program). On a row for the L2 itself it is equal (28 of
-28). The object's stamp is 0.46 to 1.06 s after the file's own date (all 388).
+28). The object's stamp is 0.46 to 1.06 s after the file's own date (all 388). A few rows run later:
+of some 24,000 files taken by 2026-12-31, two were 10.0 and 30.4 s behind their row, each the only
+row of its file set, so the limit is 60 s.
 
 When the check fails:
 
@@ -190,7 +192,7 @@ from rapidpipe.vpo.store import Store
 
 DOOR = "https://mast.stsci.edu/search/roman/api/v0.1/retrieve_product?product_name={}_cal.asdf"
 AGENT = {"User-Agent": "rapid-vpo-fetch"}
-TIE_SECONDS = 10.0
+TIE_SECONDS = 60.0
 WORKERS = 12
 MAX_VERSIONS = 4000
 STOP_AFTER = 2700.0

@@ -222,6 +222,14 @@ def test_the_kept_bytes_are_the_archives_and_the_record_carries_their_md5_and_si
     assert len(body) == row["bytes"] == row["source_bytes"]
 
 
+def test_a_file_dated_half_a_minute_before_its_row_is_that_rows_delivery(world):
+    store, kept, archive = world
+    archive.serves = {"a": "2026-12-28T07:55:03.597"}
+    _catalogue(store, [_row("a", "2026-12-28T07:55:33.958")])
+    assert _pass(world)["kept"] == 1
+    assert _record(store).iloc[0]["key"] == "l2/a/20261228T075503597.asdf"
+
+
 @pytest.mark.parametrize("check, says", [("md5", "MD5"), ("name", "calls itself other_cal.asdf"), ("date", "behind the catalogue")])
 def test_a_download_that_fails_a_check_is_not_kept_and_its_version_records_the_check(world, monkeypatch, check, says):
     store, kept, archive = world
