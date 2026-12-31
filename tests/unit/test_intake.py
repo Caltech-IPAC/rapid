@@ -167,10 +167,11 @@ def write_asdf(path: Path, stem: str = STEM) -> None:
     model.save(path)
 
 
-def fake_connect(psf_filename: str, surveys: tuple[int, ...] = (-1, -4), exposure_ids=None):
+def fake_connect(psf_filename: str, surveys: tuple[int, ...] = (-1, -4), exposure_ids=None,
+                 injected: str | None = None):
     """A connection factory answering the PSF lookup with ``psf_filename``, the surveys lookup from
     ``surveys`` and the exposure-id lookup with ``exposure_ids(dataset, name)``, an id or ``None``
-    (every name :data:`EXPID` by default; ``run_intake`` answers its scope's)."""
+    (every name :data:`EXPID` by default; ``run_intake`` answers its scope's); the dataset's mark is ``injected``."""
     class Cursor:
         def __enter__(self):
             return self
@@ -181,6 +182,9 @@ def fake_connect(psf_filename: str, surveys: tuple[int, ...] = (-1, -4), exposur
         def execute(self, statement, params):
             if "FROM surveys" in statement:
                 self.row = (1,) if params[0] in surveys else None
+                return
+            if "FROM datasets" in statement:
+                self.row = (injected,)
                 return
             if "FROM exposure_ids" in statement:
                 held = exposure_ids(*params) if exposure_ids else EXPID
@@ -215,7 +219,7 @@ def run_intake(tmp_path: Path, source: Path, stem: str = STEM, *,
                rederive_wcs: bool = False, program_id: int | str = -1,
                surveys: tuple[int, ...] = (-1, -4), expid: int = EXPID, exposure_ids=None,
                gw_ghost=(), pixel_area_map: dict | None = None, scope: dict | None = None,
-               jump_grow: int | None = None) -> Path:
+               jump_grow: int | None = None, injected: str | None = None) -> Path:
     prefix = tmp_path / "outputs"
     prefix.mkdir(parents=True)
     settings = {**SETTINGS, "intake": {**SETTINGS["intake"], "source_root": source.as_uri() + "/",
@@ -238,7 +242,7 @@ def run_intake(tmp_path: Path, source: Path, stem: str = STEM, *,
                               "binding": None}, *expects],
                      attempt=1, prefix=prefix.as_uri() + "/",
                      connect=fake_connect((source / "psf.fits").as_uri(), surveys,
-                                          exposure_ids or (lambda dataset, name: expid)))
+                                          exposure_ids or (lambda dataset, name: expid), injected))
     intake.run(job)
     return prefix
 

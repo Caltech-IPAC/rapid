@@ -408,7 +408,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--dataset", metavar="NAME",
         help="Copy every official packet set of this dataset, of whichever run, to --topic; no "
              "set is stamped, each send is recorded, and an image that topic was sent already is "
-             "not sent again. Refused for a run whose [kafka] send is false.")
+             "not sent again. Refused for a dataset marked injected and for a run whose [kafka] send is false.")
     publish_parser.add_argument(
         "--topic", metavar="TOPIC",
         help="With --dataset: the topic the copy goes to, on the cluster the [kafka] table names.")

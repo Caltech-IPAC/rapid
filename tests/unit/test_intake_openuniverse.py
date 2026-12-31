@@ -132,6 +132,9 @@ def fake_connect(psf_filename: str):
             if "FROM surveys" in statement:  # the unknown-program check: every program is known
                 self.row = (1,)
                 return
+            if "FROM datasets" in statement:  # the dataset's mark: delivered data
+                self.row = (None,)
+                return
             if "FROM exposure_ids" in statement:
                 assert params == ("ou-tds1", "roman_tds_H158_10032")
                 self.row = (EXPID,)
