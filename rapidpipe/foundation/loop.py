@@ -209,6 +209,14 @@ One pass, in order:
   no reference and is reported under ``held`` with the reason, every pass;
   it does not stop the drain. Rows before the bound are the reference's:
   they get no difference or packet.
+- A pass handed its references' frames (``given``, :func:`handed_frames`)
+  chooses none itself: none of the rules above for which references are
+  planned, from which frames and when apply, the wait for the intake's
+  drain included. A reference is planned for each field and filter handed,
+  from exactly the frames handed, once each has an official L2 row in the
+  dataset, and is reported under ``held`` until then with what it waits
+  for; one refused for its coverage is planned again only when handed other
+  frames. Handed frames for no reference, the pass plans none.
 - ``difference``: a job per official L2 row whose field has an official
   reference and whose key has no official difference and no difference job
   of this run pending or failed. It associates its sources with the
@@ -1112,9 +1120,55 @@ def packet_catalogs(snap: Snapshot) -> list[str]:
     return wanted
 
 
+#: The frames handed for each reference of a run: ``(field, fid)`` to its frames, each the exposure's
+#: name (:func:`stem_ids`) and the detector.
+Given = Mapping[tuple[int, int], Iterable[tuple[str, int]]]
+
+
+def handed_frames(snap: Snapshot, given: Given) -> tuple[dict[tuple[int, int], list], dict[tuple[int, int], str]]:
+    """The official L2 rows of each reference's handed frames, and what a reference short of any waits for.
+
+    A frame is found among every official L2 row of the dataset, whatever the pass's selection, by
+    the stem its intake read; a row with no stem (an import's) answers to no name.
+
+    Parameters
+    ----------
+    snap : Snapshot
+        The pass's snapshot.
+    given : mapping
+        The frames handed for each reference (:data:`Given`).
+
+    Returns
+    -------
+    frames : dict
+        ``(field, fid)`` to its ``(expid, sca, job)`` rows in ``mjdobs`` order, empty while any is missing.
+    waits : dict
+        ``(field, fid)`` to the reason it is held, for each with a frame missing.
+
+    Raises
+    ------
+    ValueError
+        A reference is handed no frame.
+    """
+    rows = {(ids["name"], sca, fid): (row["mjdobs"], expid, sca, row["job"])
+            for (expid, sca, fid), row in snap.l2.items() if (ids := stem_ids(row.get("stem") or ""))}
+    frames, waits = {}, {}
+    for (field, fid), handed in given.items():
+        wanted = sorted(set(handed))
+        if not wanted:
+            raise ValueError(f"the reference of field {field} fid {fid} is handed no frame")
+        missing = [(name, sca) for name, sca in wanted if (name, sca, fid) not in rows]
+        frames[field, fid] = [] if missing else [r[1:] for r in sorted(rows[n, s, fid] for n, s in wanted)]
+        if missing:
+            more = f" and {len(missing) - 3} more" if len(missing) > 3 else ""
+            waits[field, fid] = (f"waits for the official L2 rows of {len(missing)} of its {len(wanted)} handed"
+                                 f" frames: {', '.join(f'{n} sca {s}' for n, s in missing[:3])}{more}")
+    return frames, waits
+
+
 def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
          max_intake: int = 100, max_submissions: int | None = None,
-         ids: Mapping[str, int | None] | None = None) -> tuple[list[dict], dict]:
+         ids: Mapping[str, int | None] | None = None, given: Given | None = None) -> tuple[list[dict], dict]:
     """Every submission one pass makes, and the pass's counts; reads nothing but its arguments.
 
     A submission is ``{"stage", "scope", "inputs", "expects"}``, ``job submit``'s arguments.
@@ -1141,6 +1195,10 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
     A reference refused for its coverage (:func:`coverage_refused`), when it is its field and
     filter's latest, is planned again once the coverage selection gives it a frame the refused
     job did not have.
+    With ``given`` (:data:`Given`, an empty one included) the pass plans the references it is
+    handed and no other, each from exactly its handed frames once all are official
+    (:func:`handed_frames`), whatever intake is pending; a refused one again only when its handed
+    frames are not the refused job's. ``None`` is a pass handed nothing, which chooses.
     """
     ids = ids or {}
     d = snap.dataset
@@ -1224,7 +1282,7 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
         """Plan the science PSF a reference needs from one of its stems, once, and say why it waits."""
         if (fid, sca) in served:
             return f"waits for the official science psfs row of fid {fid} sca {sca}"
-        stems = [selected[e, s, fid].get("stem") for e, s, _ in rows if s == sca]
+        stems = [snap.l2[e, s, fid].get("stem") for e, s, _ in rows if s == sca]
         stems += [row.get("stem") for (_, s, f), row in sorted(selected.items()) if (s, f) == (sca, fid)]
         stem = next((x for x in stems if x), None)
         if stem is None:
@@ -1235,7 +1293,7 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
     # Reference: per (field, filter) a row to be differenced has as its own field, from the rows
     # (before the bound, when set) whose overlapfields list it ("nframes") or any tile under the
     # reference ("coverage"), of any SCA, once no intake is pending; with the bound, once the
-    # selection's intake has drained.
+    # selection's intake has drained. Handed its references' frames, a pass applies none of this.
     chosen = snap.settings["reference"]["selection"]
     mode = chosen.get("selection_type", "nframes")
     if mode not in coverage.SELECTION_TYPES:
@@ -1255,7 +1313,10 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
     frames: dict[tuple[int, int], list] = {need: [] for need in scope_sca}
     held_why: dict[tuple[int, int], str] = {}
     ready = not intake_pending and (bound is None or all(s in snap.published_stems for s in admitted))
-    if mode == "nframes":
+    if given is not None:
+        frames, held_why = handed_frames(snap, given)
+        ready = True
+    elif mode == "nframes":
         for (expid, sca, fid), row in pool:
             for field in row["overlapfields"]:
                 if (field, fid) in frames:
@@ -1274,14 +1335,16 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
         for (field, fid), rows in sorted(frames.items()):
             if (field, fid) in snap.refs or (field, fid) in held_refs:
                 continue
-            if (field, fid) in refused and {(e, s) for e, s, _ in rows} <= refused[field, fid]:
+            had, now = refused.get((field, fid)), {(e, s) for e, s, _ in rows}
+            if had is not None and (now <= had if given is None else now == had):
                 continue                        # it would be refused again; none chosen (short again) is no new frame
             if (field, fid) in held_why:
                 held.append({"field": field, "fid": fid, "reason": held_why[field, fid]})
                 continue
-            if mode == "nframes" and len(rows) < min_frames:
+            if given is None and mode == "nframes" and len(rows) < min_frames:
                 continue
-            sca = scope_sca[field, fid]
+            # A handed reference may come before any row of its own field: then its frames' first SCA.
+            sca = scope_sca[field, fid] if (field, fid) in scope_sca else min(s for _, s, _ in rows)
             psf_inputs, psf_expects = [], []
             if psfcat_on and psf_mode in ("measured", "science"):
                 if (fid, sca, "science", None) not in snap.psfs:
@@ -1419,7 +1482,8 @@ def pass_cap(settings: dict, max_submissions: int | None = None, own_bound: bool
 
 def dry_run(conn_factory: Callable[[], Any], run: int, selection: Selection, stems: list[str],
             max_intake: int = 100, stage: str | None = None, max_submissions: int | None = None,
-            own_bound: bool = False, owed: Callable[[list[dict]], Iterable[int]] | None = None) -> dict:
+            own_bound: bool = False, owed: Callable[[list[dict]], Iterable[int]] | None = None,
+            given: Given | None = None) -> dict:
     """One pass's plan without the pass: the submissions it would make, as ``job submit``
     takes them, under ``submissions``, with the pass's counts; nothing is recorded or
     submitted and Batch is not asked. ``stage`` keeps one stage's (:func:`cut_to_stage`).
@@ -1429,13 +1493,13 @@ def dry_run(conn_factory: Callable[[], Any], run: int, selection: Selection, ste
     expected keys, and the exposure's name is listed under ``unassigned``. The pass itself
     assigns each such name its id before it plans, so its submissions differ from these only in
     those ids; ``rapidpipe exposure id --dataset D --name N`` assigns one by hand.
-    ``max_submissions``, ``own_bound`` and ``owed`` are :func:`run_pass`'s."""
+    ``max_submissions``, ``own_bound``, ``owed`` and ``given`` are :func:`run_pass`'s."""
     with conn_factory() as conn:
         snap = snapshot(conn, run)
         ids = known_exposure_ids(conn, snap.dataset, _new_names(snap, stems, selection))
     _in_flight(snap, owed(snap.jobs) if owed else ())
     cap = pass_cap(snap.settings, max_submissions, own_bound)
-    submissions, counts = plan(snap, stems, selection, max_intake, cap, ids)
+    submissions, counts = plan(snap, stems, selection, max_intake, cap, ids, given)
     submissions = cut_to_stage(submissions, counts, stage)
     return {"run": run, "selection": selection.summary(), "submissions": submissions, **counts}
 
@@ -1447,7 +1511,8 @@ def run_pass(conn_factory: Callable[[], Any], run: int, selection: Selection, st
              unsent_sets: Callable[[], list[dict]] | None = None, spot: dict | None = None,
              stage: str | None = None, queue: str = "prompt",
              draining: Callable[[], bool] = lambda: False, max_submissions: int | None = None,
-             own_bound: bool = False, owed: Callable[[list[dict]], Iterable[int]] | None = None) -> dict:
+             own_bound: bool = False, owed: Callable[[list[dict]], Iterable[int]] | None = None,
+             given: Given | None = None) -> dict:
     """One pass: reconcile with ``batch`` (a Batch client) when given, rerun once through ``rerun``
     (``(job, stage)``, on the prompt queue) each job whose container died for a reason not the
     code's, or whose Spot submission ended unpublished or was hedged (``spot``, the run's
@@ -1470,7 +1535,8 @@ def run_pass(conn_factory: Callable[[], Any], run: int, selection: Selection, st
     except with ``own_bound``, when it replaces it (:func:`pass_cap`). ``owed`` is given the snapshot's
     jobs, after the reconcile, and answers with the failed ones its caller will itself submit again
     (the products duty's retry): the plan counts each as pending, so an intake among them keeps its
-    exposure's claim and holds the references until its frame is in."""
+    exposure's claim and holds the references until its frame is in. ``given`` hands the pass the
+    frames of each of the run's references, which it then does not choose (:func:`plan`)."""
     with conn_factory() as conn:
         if batch is not None:
             medians = median_seconds(conn, run) if spot and spot.get("hedge_factor") else None
@@ -1490,7 +1556,7 @@ def run_pass(conn_factory: Callable[[], Any], run: int, selection: Selection, st
     _in_flight(snap, {*(checked["retrying"] if checked else ()), *rerunning, *(owed(snap.jobs) if owed else ())})
     cap = pass_cap(snap.settings, max_submissions, own_bound)
     asked = draining()
-    submissions, counts = plan(snap, stems, selection, max_intake, None if asked else cap, ids)
+    submissions, counts = plan(snap, stems, selection, max_intake, None if asked else cap, ids, given)
     submissions = cut_to_stage(submissions, counts, stage)
     if asked and cap is not None:                       # the cap is the packets' alone
         over = {id(s) for s in [s for s in submissions if s["stage"] == "packet"][cap:]}
