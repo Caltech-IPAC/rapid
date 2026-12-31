@@ -17,6 +17,9 @@ import pytest
 from astropy.io import fits
 from astropy.table import Table
 
+from rapidpipe.science.difference import sfft
+from rapidpipe.science.difference.tools import ToolFailed, ToolRunner
+
 SCRIPT = Path(__file__).resolve().parents[2] / "modules" / "sfft" / "sfft_rapid_crowded.py"
 STUBS = {
     "sfft": [], "sfft.utils": [], "sfft.utils.pyAstroMatic": [],
@@ -118,3 +121,25 @@ def test_zero_mask_covers_zeros_in_either_image_and_their_margin(script):
 
 def test_zero_mask_with_no_zero_pixel_masks_nothing(script):
     assert not script.zero_mask(np.ones((9, 9)), np.ones((9, 9)), 2).any()
+
+
+def test_a_mask_over_the_whole_frame_exits_with_the_code_the_stage_reads(script):
+    with pytest.raises(SystemExit) as stopped:
+        script.require_fit_pixels(np.ones((9, 9), dtype=bool))
+    assert stopped.value.code == sfft.NO_FIT_PIXELS_EXIT
+
+
+def test_a_mask_that_leaves_a_pixel_goes_on_to_the_fit(script):
+    mask = np.ones((9, 9), dtype=bool)
+    mask[4, 4] = False
+    script.require_fit_pixels(mask)
+
+
+def test_no_pixel_to_fit_is_the_failure_the_job_reports(tmp_path):
+    with pytest.raises(sfft.NoFitPixels, match="no pixel is left"):
+        sfft.run_sfft(ToolRunner(), f"exit {sfft.NO_FIT_PIXELS_EXIT}", cwd=tmp_path)
+
+
+def test_any_other_sfft_failure_is_the_tools_own(tmp_path):
+    with pytest.raises(ToolFailed):
+        sfft.run_sfft(ToolRunner(), "exit 1", cwd=tmp_path)

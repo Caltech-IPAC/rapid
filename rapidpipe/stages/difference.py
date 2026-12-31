@@ -2213,7 +2213,7 @@ def _run_sfft(*, kit, work_dir, settings, seed, science_image_filename,
         s.get("sfft_zero_margin", ""), s.get("sfft_bsmask_isoarea", ""), s.get("sfft_bsmask_isofactor", ""))
     # Checked like every tool: SFFT is the published differencer, so no fallback to ZOGY.
     with step("sfft_solve"):
-        kit.runner.run_shell(sfft.shell_command(s["activate_cmd"], sfft_cmd), cwd=work_dir)
+        sfft.run_sfft(kit.runner, sfft.shell_command(s["activate_cmd"], sfft_cmd), cwd=work_dir)
 
     def w(name: str) -> Path:
         return work_dir / name

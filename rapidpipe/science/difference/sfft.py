@@ -1,7 +1,8 @@
 """SFFT: the command line.
 
 SFFT itself is ``modules/sfft/sfft_rapid_crowded.py``, run by subprocess.
-It is the published differencer, so a non-zero exit fails the job.
+It is the published differencer, so a non-zero exit fails the job; the one it
+gives when its masks leave no pixel to fit is raised as :class:`NoFitPixels`.
 
 By default it runs with no activation step under the stage's own
 interpreter, whose conda environment the pipeline image installs sfft
@@ -13,8 +14,28 @@ into, as ``[paths] python`` runs ZOGY. ``[sfft] python_cmd`` and
 from __future__ import annotations
 
 import logging
+from pathlib import Path
+
+from rapidpipe.science.difference.tools import ToolFailed, ToolRunner
 
 logger = logging.getLogger(__name__)
+
+#: The script's exit code (its ``NO_FIT_PIXELS_EXIT``) when its masks leave no pixel to fit.
+NO_FIT_PIXELS_EXIT = 4
+
+
+class NoFitPixels(RuntimeError):
+    """The masks cover the whole frame, as a very crowded field's bright stars do, so SFFT has nothing to fit."""
+
+
+def run_sfft(runner: ToolRunner, command: str, *, cwd: Path) -> None:
+    """Run SFFT's shell command; a nonzero exit raises, as :class:`NoFitPixels` when that is why."""
+    try:
+        runner.run_shell(command, cwd=cwd)
+    except ToolFailed as exc:
+        if exc.returncode != NO_FIT_PIXELS_EXIT:
+            raise
+        raise NoFitPixels("SFFT's masks cover the whole frame, so no pixel is left for the kernel fit") from exc
 
 
 def build_sfft_command_args(python_cmd,
