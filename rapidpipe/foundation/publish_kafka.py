@@ -386,14 +386,18 @@ def route(conn, run: int, topic: str | None, copy: bool = False) -> dict:
     ``''`` for a label's run, else the run's own).
 
     ``topic`` is what the caller would send to: the run's ``[kafka]`` table's, or the one a copy
-    names (``copy``). A run whose ``[kafka] send`` is false goes nowhere, whoever asks. A version
+    names (``copy``). A run whose dataset is marked injected goes nowhere, and one whose ``[kafka]
+    send`` is false, whoever asks. A version
     label's run goes to the topic on its label's row and nowhere while that is null; a copy of it
     goes where the person named. A run with no label goes to ``topic``.
     """
-    row = _query(conn, "SELECT r.dataset, r.settings -> 'kafka' -> 'send' AS send, v.label, v.topic FROM runs r"
-                       " LEFT JOIN processing_versions v ON v.run = r.id WHERE r.id = %s", (run,))[0]
+    row = _query(conn, "SELECT r.dataset, d.injected, r.settings -> 'kafka' -> 'send' AS send, v.label, v.topic FROM runs r"
+                       " JOIN datasets d ON d.name = r.dataset LEFT JOIN processing_versions v ON v.run = r.id WHERE r.id = %s", (run,))[0]
     why = None
-    if row["send"] is False:
+    if row["injected"] is not None:
+        topic, why = None, (f"run {run}'s dataset, {row['dataset']}, is injected (catalogue version {row['injected']}):"
+                            " its sets go to no topic")
+    elif row["send"] is False:
         topic, why = None, f"run {run}'s [kafka] send is false: its sets go to no topic"
     elif row["label"] is not None and not copy:
         topic = row["topic"]

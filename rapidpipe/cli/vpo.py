@@ -96,7 +96,9 @@ def add_parser(subparsers: Any) -> None:
                       help="A setting that differs, its value as TOML writes it; repeat for more.")
     made.add_argument("--injected", metavar="VERSION",
                       help="The version of the synthetic catalogue its arrivals get injected copies of (the injected-copies "
-                           "duty), or 'none'. Default: the current label's. One the package does not draw is refused.")
+                           "duty), or 'none'. The label is made with an injected side for them: a second run, on a dataset "
+                           "marked with the version, its products in the 'other' store that goes with --store, which must then "
+                           "be a 'flight' one. Default: the current label's. One the package does not draw is refused.")
     given = verbs.add_parser(
         "approve", help="Approve arrivals for the candidate.",
         description="Approve for the candidate LABEL the arrivals of any --rule, any --program and any --file-set given "
@@ -146,7 +148,7 @@ def add_parser(subparsers: Any) -> None:
                     "other try: what the duty's next pass would do. --job names jobs instead, whatever their cause "
                     "and tries. Either way a job is left alone when no admitted, unfinished image waits on it, "
                     "its run is stopped, Batch has not ended it, or the ceiling on outstanding jobs is reached.")
-    again.add_argument("run", type=int, metavar="RUN", help="The run's id.")
+    again.add_argument("run", type=int, metavar="RUN", help="The run's id: of either side of a label that has an injected one.")
     again.add_argument("--job", type=int, action="append", dest="jobs", metavar="N", help="A job by id; repeat for more.")
     again.add_argument("--dry", action="store_true", help="Name each job it would submit, its cause and its tries, and change nothing.")
     again.add_argument("--root", help="The duties' store (default RAPIDPIPE_VPO_ROOT).")

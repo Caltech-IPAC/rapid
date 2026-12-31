@@ -28,7 +28,7 @@ def test_schema_registers_flight_and_a_dataset_is_registered_once(connect):
     assert [(d["name"], d["description"]) for d in rows] == [
         ("flight", "Flight, every program; the first, program 1049"),
         ("flight-trial-1", "a trial on flight data")]
-    assert set(rows[0]) == {"name", "description", "created"}
+    assert set(rows[0]) == {"name", "description", "created", "injected"}
 
 
 def test_a_run_under_a_name_not_registered_is_refused_naming_the_registered_and_records_nothing(connect):

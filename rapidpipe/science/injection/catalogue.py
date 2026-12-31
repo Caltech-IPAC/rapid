@@ -82,6 +82,11 @@ def flux(row: Any, mjd: Any) -> Any:
     return float(out) if out.ndim == 0 else out
 
 
+def versions() -> list[str]:
+    """Every version there is a file of, drawn by this package or kept as a record."""
+    return sorted(path.stem.removeprefix("catalogue-") for path in SETTINGS.glob("catalogue-*.toml"))
+
+
 def load_version(version: str) -> dict:
     """The version file of ``version``, refused when it is not one of ``DRAWS``, or names another version or an
     unknown kind or placement."""

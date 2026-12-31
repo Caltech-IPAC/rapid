@@ -60,7 +60,12 @@ def stopped_message(run_id: int, stopped: Any, by: str, why: str) -> str:
             "further job; a new run takes the work on (rapidpipe run create)")
 
 
-def create_dataset(conn, name: str, description: str) -> str:
+#: The end of the name of the dataset of a version label's injected side (``rapidpipe.vpo.products``). A label
+#: holds no ``+``, and no other dataset is given a name that ends so.
+INJECTED_SIDE = "+injected"
+
+
+def create_dataset(conn, name: str, description: str, injected: str | None = None, side: bool = False) -> str:
     """Register a dataset in ``datasets``, so runs may name it; one transaction.
 
     Parameters
@@ -71,6 +76,12 @@ def create_dataset(conn, name: str, description: str) -> str:
         The dataset's name, the one every scientific key carries.
     description : str
         What the dataset is.
+    injected : str, optional
+        The version of the synthetic catalogue its images are injected copies of: the dataset's mark,
+        given when it is made. ``None`` for delivered data.
+    side : bool
+        Whether this is the dataset of a label's injected side, the only kind whose name ends in
+        :data:`INJECTED_SIDE`.
 
     Returns
     -------
@@ -80,12 +91,15 @@ def create_dataset(conn, name: str, description: str) -> str:
     Raises
     ------
     Refused
-        When ``name`` is already registered; nothing is changed.
+        When ``name`` is already registered, or is kept for a label's injected side; nothing is changed.
     """
+    if name.endswith(INJECTED_SIDE) and not side:
+        raise Refused(f"dataset {name!r}: a name that ends in {INJECTED_SIDE} is a version label's injected side's"
+                      " (rapidpipe vpo candidate --injected)")
     try:
         with conn.cursor() as cur:
-            cur.execute("INSERT INTO datasets (name, description) VALUES (%s, %s)"
-                        " ON CONFLICT (name) DO NOTHING RETURNING name", (name, description))
+            cur.execute("INSERT INTO datasets (name, description, injected) VALUES (%s, %s, %s)"
+                        " ON CONFLICT (name) DO NOTHING RETURNING name", (name, description, injected))
             if cur.fetchone() is None:
                 raise Refused(f"dataset {name!r} is already registered (rapidpipe dataset list)")
         conn.commit()
@@ -106,10 +120,11 @@ def list_datasets(conn) -> list[dict[str, Any]]:
     Returns
     -------
     list of dict
-        One ``datasets`` row each: ``name``, ``description`` and ``created``.
+        One ``datasets`` row each: ``name``, ``description``, ``created`` and ``injected``, the
+        catalogue version of the injected copies it is made from, ``None`` for delivered data.
     """
     with conn.cursor(cursor_factory=RealDictCursor) as cur:
-        cur.execute("SELECT name, description, created FROM datasets ORDER BY name")
+        cur.execute("SELECT name, description, created, injected FROM datasets ORDER BY name")
         return [dict(r) for r in cur.fetchall()]
 
 

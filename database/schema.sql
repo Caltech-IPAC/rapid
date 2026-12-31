@@ -142,11 +142,14 @@ CREATE TABLE fields (
 -- datasets): registered once, by `rapidpipe dataset create`, before its first
 -- run. runs.dataset references it, so `run create` refuses a name it does not
 -- hold and a misspelt name cannot found an object catalog of its own. A run
--- records its own survey and overlay.
+-- records its own survey and overlay. injected is the one authority for what is
+-- made from injected copies: every dataset of them carries their catalogue
+-- version, a label's injected side and one made by hand alike.
 CREATE TABLE datasets (
     name text PRIMARY KEY,                           -- the dataset every scientific key carries
     description text NOT NULL,
-    created timestamp with time zone DEFAULT now() NOT NULL
+    created timestamp with time zone DEFAULT now() NOT NULL,
+    injected text CHECK (injected <> '')             -- the synthetic catalogue's version its images were injected from; null: as delivered
 );
 
 -- Flight is one dataset for every program (rapid_docs datasets, Flight data).
@@ -851,7 +854,9 @@ CREATE INDEX arrivals_exposure_start_idx ON arrivals (exposure_start);
 -- store its products are in, under <label>/, chosen when it is made; a label
 -- with none gets no job. injected is the version of the synthetic catalogue
 -- its arrivals get injected copies of (rapidpipe.vpo.injected_copies), null
--- for none.
+-- for none, and injected_run its injected side: a second run, on a marked
+-- dataset of its own, of the same image, settings and calibration inputs, which
+-- reads those copies. topic is never that run's.
 CREATE TABLE processing_versions (
     label text PRIMARY KEY,
     run bigint NOT NULL UNIQUE REFERENCES runs (id),
@@ -865,7 +870,9 @@ CREATE TABLE processing_versions (
     calibration jsonb,
     topic text,                                      -- where its alerts go; null: nowhere
     store text CHECK (store IN ('flight-kept', 'flight-expiring', 'other-kept', 'other-expiring')),
-    injected text                                    -- the synthetic catalogue's version its arrivals are copied with; null: none
+    injected text,                                   -- the synthetic catalogue's version its arrivals are copied with; null: none
+    injected_run bigint UNIQUE REFERENCES runs (id), -- the run of its injected side; null: it has none
+    CHECK (injected_run IS NULL OR (injected IS NOT NULL AND injected_run <> run))
 );
 
 CREATE UNIQUE INDEX processing_versions_one_current ON processing_versions ((true))
@@ -878,7 +885,9 @@ CREATE UNIQUE INDEX processing_versions_one_candidate ON processing_versions ((t
 -- the duty's last pass found it (admitted, waiting on a reference, working,
 -- finished, failed) with the reason, and when its products were finished (its
 -- packet job's end). First sight is the arrival's first_seen, so the time from
--- first sight to finished products is a join. Written by the duty alone. No
+-- first sight to finished products is a join. The injected_ columns say the
+-- same of the arrival's image on the label's injected side, null where it was
+-- not taken in there. Written by the duty alone. No
 -- foreign key, as arrivals has none: the record is the VPO's, beside the runs,
 -- and scripts/delete_dataset.py reads only tables a key joins to a run.
 CREATE TABLE admissions (
@@ -890,7 +899,13 @@ CREATE TABLE admissions (
     reason text,
     finished_at timestamp with time zone,
     changed_at timestamp with time zone NOT NULL,
-    PRIMARY KEY (label, file_set, delivered)        -- (file_set, delivered) is an arrivals row's key
+    injected_admitted_at timestamp with time zone,   -- the same five of the arrival's image on the label's injected side; null: not taken there
+    injected_state text CHECK (injected_state IN ('admitted', 'waiting', 'working', 'finished', 'failed')),
+    injected_reason text,
+    injected_finished_at timestamp with time zone,
+    injected_changed_at timestamp with time zone,
+    PRIMARY KEY (label, file_set, delivered),       -- (file_set, delivered) is an arrivals row's key
+    CHECK ((injected_state IS NULL) = (injected_admitted_at IS NULL) AND (injected_state IS NULL) = (injected_changed_at IS NULL))
 );
 
 CREATE INDEX admissions_state_idx ON admissions (label, state);
