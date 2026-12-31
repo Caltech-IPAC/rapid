@@ -228,12 +228,16 @@ boundary keeps the once, by its record ``alert_sends``.
 
 - A candidate has no topic, so it sends nothing while under test; a person may copy its sets to a
   topic they name (``rapidpipe publish --dataset LABEL --topic T``).
-- ``rapidpipe vpo current LABEL`` gives the label the topic of the label it replaces, ``--topic T``
-  another and ``--topic none`` none; ``--dry`` shows it. An image the old label sent to that topic
-  is not sent again by the new one; an arrival after the move is sent once. A new topic is sent
-  every image the label has, once, by a sweep of its run (``rapidpipe publish --run N``): the
-  packet sets made before the move were not sent when they were made.
-- The same command on the label that is current already changes its topic alone.
+- ``rapidpipe vpo current LABEL`` gives the label a topic of its own, named for it (the settings'
+  ``[topic] name``), ``--topic T`` another and ``--topic none`` none, and makes the topic where the
+  cluster lacks it, as ``[topic]`` sizes it
+  (:func:`rapidpipe.foundation.publish_kafka.make_topic`); ``--dry`` shows the topic and, as
+  ``topic_made``, whether it would be made. An arrival after the move is sent once. The images
+  the label has already are sent to a new topic, once each, by a sweep of its run (``rapidpipe
+  publish --run N``): the packet sets made before the move were not sent when they were made. A
+  label given the topic of another (``--topic``) does not send again an image that topic was sent.
+  A topic that could not be made refuses the command, and no label is changed.
+- The same command on the label that is current already changes its topic alone, and must name it.
 - The first label, which a pass makes where there is none, has no topic: the record of sends is
   the pipeline database's and is emptied with it, so after a fresh start nothing here remembers
   what a topic was sent before, and sending starts when a person names the topic.
@@ -1712,27 +1716,43 @@ def _end(record: Any, planner: Any, version: dict, dry: bool) -> int:
 NO_TOPIC = "none"
 
 
-def move_current(record: Any, planner: Any, label: str, why: str, who: str, dry: bool,
-                 topic: str | None = None) -> dict:
+def move_current(record: Any, planner: Any, settings: dict, label: str, why: str, who: str, dry: bool,
+                 topic: str | None = None, admin: Any = None) -> dict:
     """The current marker moved to the candidate ``label`` and the old label closed: see the module's
     text, "The candidate". ``unfinished`` is what the label owes and has not finished, which the next
     passes work: by ``states``, ``backlog`` in all, ``not_retried`` the failed left as they are.
-    ``topic`` is where the label's alerts go ("The topic"): unnamed, the old label's; :data:`NO_TOPIC`,
-    nowhere. For the label that is current already, ``topic`` alone is changed, and must be named."""
+    ``topic`` is where the label's alerts go ("The topic"): unnamed, the label's own; :data:`NO_TOPIC`,
+    nowhere. For the label that is current already, ``topic`` alone is changed, and must be named.
+    ``topic_made`` says whether the cluster lacked the topic, which is made, on the cluster the
+    label's run names, before the record changes (``admin``:
+    :func:`rapidpipe.foundation.publish_kafka.make_topic`'s)."""
+    from rapidpipe.foundation import publish_kafka
     old = record.current()
     if old is None:
         raise ValueError("there is no current label")
-    to = old.get("topic") if topic is None else None if topic == NO_TOPIC else topic
+    if old["label"] == label and topic is None:
+        raise ValueError(f"{label} is the current label already: name --topic to change where its alerts go")
+    own = settings["topic"]
+    to = own["name"].format(env=planner.env, label=label) if topic is None else None if topic == NO_TOPIC else topic
+
+    def make(version: dict) -> bool:
+        from kafka.errors import KafkaError
+        try:
+            return to is not None and publish_kafka.make_topic(version["settings"].get("kafka", {}), to, own["partitions"],
+                                                               own["partition_bytes"], dry, admin)
+        except KafkaError as refused:    # such as a caller whose role may not make a topic
+            raise ValueError(f"the cluster lacks the topic {to} and it could not be made ({type(refused).__name__}):"
+                             " no label was changed") from refused
     if old["label"] == label:
-        if topic is None:
-            raise ValueError(f"{label} is the current label already: name --topic to change where its alerts go")
+        made = to != old.get("topic") and make(old)
         if not dry and to != old.get("topic"):
             record.send_to(label, to, _said(f"its alerts go to {to or 'no topic'}, not {old.get('topic') or 'no topic'}", who, why))
-        return {"current": label, "run": old["run"], "topic": to, "topic_was": old.get("topic"), "dry": dry}
+        return {"current": label, "run": old["run"], "topic": to, "topic_was": old.get("topic"), "topic_made": made, "dry": dry}
     version = _candidate(record, label)
     jobs = _end(record, planner, old, dry)
     owed = figures(record.eligible(label, old["label"]), datetime.datetime.now(datetime.timezone.utc))
-    out = {"current": label, "run": version["run"], "topic": to, "retired": old["label"], "dry": dry,
+    made = make(version)
+    out = {"current": label, "run": version["run"], "topic": to, "topic_made": made, "retired": old["label"], "dry": dry,
            "jobs_of_retired": jobs, "unfinished": {k: owed[k] for k in ("states", "backlog", "not_retried")}}
     if not dry:
         record.move(old["label"], label, _said(f"the current marker moved from {old['label']} to {label}, its alerts"

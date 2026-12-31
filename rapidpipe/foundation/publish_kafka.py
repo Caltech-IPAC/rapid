@@ -147,6 +147,12 @@ own body for a packet job) names the SSM parameters that hold the
 bootstrap servers, the topic and the maximum request size, never their
 values, and ``send``, false for a run none of whose sets is ever sent. The cluster's auth is IAM (``SASL_SSL``/``OAUTHBEARER`` with
 ``aws_msk_iam_sasl_signer``) under the caller's AWS credentials and region.
+
+**Making a topic.** The marker's move makes the topic it gives a label where
+the cluster lacks it (:func:`make_topic`; :mod:`rapidpipe.vpo.products`,
+"The topic"), with the partitions it is told and its cap on each partition's
+size (``retention.bytes``); the topic's replication and how long it keeps a
+message are the cluster's defaults. Nothing here deletes a topic.
 """
 
 from __future__ import annotations
@@ -787,3 +793,26 @@ def producer(bootstrap_servers: list[str], max_request_bytes: int):
                          batch_size=min(BATCH_BYTES, max_request_bytes), linger_ms=LINGER_MS,
                          compression_type=COMPRESSION,
                          **client_config(bootstrap_servers))
+
+
+def make_topic(kafka_settings: dict, topic: str, partitions: int, partition_bytes: int, dry: bool, admin: Any = None) -> bool:
+    """Whether the cluster lacks ``topic``, which is then made with ``partitions`` partitions, each
+    capped at ``partition_bytes`` (module docstring, "Making a topic"); ``dry`` asks the cluster to
+    validate the request and makes nothing, so a dry run also shows whether the caller may make it.
+    False, and nothing asked, in an environment without a cluster. ``admin`` is a kafka-python admin
+    client, made here for the ``[kafka]`` endpoint when none is given, and closed here."""
+    if admin is None:
+        servers = endpoint(kafka_settings)["bootstrap_servers"]
+        if servers == NO_CLUSTER:
+            return False
+        from kafka.admin import KafkaAdminClient
+        admin = KafkaAdminClient(**client_config(servers))
+    from kafka.admin import NewTopic
+    try:
+        if topic in admin.list_topics():
+            return False
+        admin.create_topics([NewTopic(topic, num_partitions=partitions, topic_configs={"retention.bytes": str(partition_bytes)})],
+                            validate_only=dry)
+        return True
+    finally:
+        admin.close()

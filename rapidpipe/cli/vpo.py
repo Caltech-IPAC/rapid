@@ -107,12 +107,14 @@ def add_parser(subparsers: Any) -> None:
         "current", help="Make the candidate the current version and close the old one.",
         description="Move the current marker to the candidate LABEL and close the old label, in one transaction; arrivals "
                     "then go to LABEL. Refused while a job of the old label is launched or running. --dry says how many "
-                    "images LABEL has not finished, which the next passes work, and the topic its alerts would go to. "
-                    "For the label that is current already, --topic alone changes where its alerts go.")
+                    "images LABEL has not finished, which the next passes work, the topic its alerts would go to and "
+                    "whether that topic would be made. For the label that is current already, --topic alone changes "
+                    "where its alerts go.")
     moved.add_argument("label", help="The candidate's label, or the current one with --topic.")
     moved.add_argument("--topic", metavar="TOPIC",
-                       help="The Kafka topic LABEL's alerts go to, or 'none' for no topic. Default: the topic of the label "
-                            "it replaces. An image already sent to a topic is not sent there again.")
+                       help="The Kafka topic LABEL's alerts go to, or 'none' for no topic. Default: a topic of the label's "
+                            "own, <environment>.internal.LABEL (the duty's [topic] settings). The topic is made where the "
+                            "cluster lacks it. An image already sent to a topic is not sent there again.")
     closed = verbs.add_parser(
         "retire", help="Close the candidate: it is worked no more, its products and rows kept.",
         description="Close the candidate LABEL in the record. Refused while a job of it is launched or running.")
@@ -265,7 +267,7 @@ def on_products(args: argparse.Namespace) -> int:
         "candidate": lambda r, p, s: products.make_candidate(r, p, args.label, args.store, args.why, who, args.dry, args.image, args.sets),
         "approve": lambda r, p, s: products.approve_arrivals(r, args.label, args.why, who, args.dry, args.rules,
                                                              args.programs, args.file_sets),
-        "current": lambda r, p, s: products.move_current(r, p, args.label, args.why, who, args.dry, args.topic),
+        "current": lambda r, p, s: products.move_current(r, p, s, args.label, args.why, who, args.dry, args.topic),
         "retire": lambda r, p, s: products.retire_candidate(r, p, args.label, args.why, who, args.dry),
         "retry": lambda r, p, s: products.retry_run(r, p, s, args.run, args.jobs, args.dry)}[args.verb]
     try:

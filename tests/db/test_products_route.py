@@ -14,11 +14,14 @@ import pytest
 
 from rapidpipe.vpo import products
 from rapidpipe.vpo.store import Store
+from tests.support.fakekafka import Admin
 from tests.db import test_products_stuck as stuck
 from tests.db.proof.fixture import CURRENT
 from tests.db.test_products_stuck import BOUNDS, FID, SCA, duty, stem  # noqa: F401 (duty: a fixture)
 
 IMAGE = ("d:2", "sha256:" + "b" * 64, "new-revision")
+#: The duty's ``[topic]`` settings: a label's own topic, as the shipped file names it.
+TOPIC = {"name": "{env}.internal.{label}", "partitions": 36, "partition_bytes": 1 << 30}
 
 
 class Pipeline(stuck.Pipeline):
@@ -73,7 +76,7 @@ class Route:
                                          file_sets=[stem(n) for n in numbers], **by)
 
     def move(self, label: str = "v2", dry: bool = False) -> dict:
-        return products.move_current(self.record, self.planner, label, "a test", "ben", dry)
+        return products.move_current(self.record, self.planner, {"topic": TOPIC}, label, "a test", "ben", dry, admin=Admin())
 
     def retire(self, label: str = "v2", dry: bool = False) -> dict:
         return products.retire_candidate(self.record, self.planner, label, "a test", "ben", dry)
