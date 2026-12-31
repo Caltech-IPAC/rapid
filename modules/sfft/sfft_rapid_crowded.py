@@ -377,6 +377,9 @@ if __name__ == "__main__":
     parser.add_argument('--bsmaskisofactor', help='masking radius in units of the isophotal equivalent radius (see --bsmaskisoarea)', type=float, default=2.0)
     parser.add_argument('--zeromargin', help='leave out of the kernel fit pixels that are exactly 0 in either image (NaNs filled with 0 upstream) and those within this many pixels of one', type=float, default=None)
     parser.add_argument('--outlabel', help='label prefix for output file names', type=str, default='sfft')
+    parser.add_argument('--forceconv', help='the image SFFT convolves; with SCI the difference has the PSF of the reference', choices=['REF', 'SCI'], default=ForceConv)
+    parser.add_argument('--gkerhw', help='half-width of the matching kernel (in pixels)', type=int, default=GKerHW)
+    parser.add_argument('--bgpolyorder', help='polynomial order of the differential background', type=int, default=BGPolyOrder)
 
     args = parser.parse_args()
     sciim = args.scifile
@@ -399,6 +402,9 @@ if __name__ == "__main__":
     bsmask_isoarea = args.bsmaskisoarea
     bsmask_isofactor = args.bsmaskisofactor
     zero_margin = args.zeromargin
+    ForceConv = args.forceconv
+    GKerHW = args.gkerhw
+    BGPolyOrder = args.bgpolyorder
 
     if crossconv and (scipsf is None or refpsf is None):
         parser.error('--scipsf and --refpsf are required when --crossconv is used')
