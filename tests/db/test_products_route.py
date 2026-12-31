@@ -20,6 +20,8 @@ from tests.db.proof.fixture import CURRENT
 from tests.db.test_products_stuck import BOUNDS, FID, SCA, duty, stem  # noqa: F401 (duty: a fixture)
 
 IMAGE = ("d:2", "sha256:" + "b" * 64, "new-revision")
+#: The image the duty's fixture makes the first label on.
+FIRST_IMAGE = ("d:1", "sha256:0", "first-revision")
 #: The duty's ``[topic]`` settings: a label's own topic, as the shipped file names it.
 TOPIC = {"name": "{env}.internal.{label}", "partitions": 36, "partition_bytes": 1 << 30}
 
@@ -48,7 +50,8 @@ class Pipeline(stuck.Pipeline):
         return body, record
 
     def _definition(self, settings, digest=None):
-        return IMAGE
+        """Each image under its own job definition and revision, as Batch has them; production's is ``IMAGE``."""
+        return {None: IMAGE, IMAGE[1]: IMAGE, FIRST_IMAGE[1]: FIRST_IMAGE}[digest]
 
 
 class Route:
