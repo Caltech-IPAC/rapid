@@ -5,7 +5,8 @@ code and the job row records that same code, so a transient failure (a
 throttled AWS call, S3's ``SlowDown``, ``psycopg2.OperationalError``) is 75
 on both and Batch repeats it, while a plain ``ValueError`` is 70 on both;
 the row's ``refusal`` is ``<Class>: <message>``, a ``CommandExit``'s
-included, its code unchanged; when that recording write itself fails, the
+included, its code unchanged, and one too long to store keeps its start and its
+end, where a failed tool's own error is; when that recording write itself fails, the
 stage's own exception is the one that propagates.
 """
 
@@ -21,6 +22,7 @@ from rapidpipe import foundation
 from rapidpipe.cli import main as cli
 from rapidpipe.exitcodes import CommandExit, ExitCode
 from rapidpipe.foundation import local
+from rapidpipe.science.difference.tools import ToolFailed
 
 
 class ClientError(Exception):
@@ -117,9 +119,13 @@ def test_a_named_stop_keeps_its_code_and_records_its_class_and_message(job_run):
     assert refusal == "CommandExit: no frames"
 
 
-def test_the_reason_is_at_most_500_characters(job_run):
-    _, (_, refusal) = job_run(ValueError("x" * 2000))
-    assert len(refusal) == local.REFUSAL_CHARS == 500
+@pytest.mark.parametrize("before", [0, 10, 5000])
+def test_the_reason_holds_a_failed_tools_own_error_whatever_its_output_before_it(job_run, before):
+    error = "numpy.linalg.LinAlgError: Singular matrix"
+    _, (_, refusal) = job_run(ToolFailed("python tool.py", 1, "x" * before + f"\n{error}\n"))
+    assert refusal.startswith("ToolFailed: python tool.py exited with code 1")
+    assert refusal.endswith(error)
+    assert len(refusal) <= local.REFUSAL_CHARS
 
 
 def test_a_failed_recording_write_lets_the_stages_own_exception_propagate(monkeypatch, tmp_path, caplog):

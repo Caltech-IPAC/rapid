@@ -133,11 +133,21 @@ def _claim_attempt(job_root: Path) -> int:
 
 #: The longest reason a failed job's ``refusal`` records, in characters.
 REFUSAL_CHARS = 500
+#: How many of them are the reason's start (what failed) when it is longer; the rest are its end.
+REFUSAL_HEAD = 200
+_CUT = " [...] "
 
 
 def failure_reason(exc: BaseException) -> str:
-    """``<Class>: <message>``, at most :data:`REFUSAL_CHARS` characters: what a failed job's row says."""
-    return f"{type(exc).__name__}: {exc}"[:REFUSAL_CHARS]
+    """``<Class>: <message>``, at most :data:`REFUSAL_CHARS` characters: what a failed job's row says.
+
+    A longer one loses its middle: a failed tool's message (``ToolFailed``) opens with the tool
+    and its exit code and ends with the tool's own error, the last line of its output.
+    """
+    reason = f"{type(exc).__name__}: {exc}".rstrip()
+    if len(reason) <= REFUSAL_CHARS:
+        return reason
+    return reason[:REFUSAL_HEAD] + _CUT + reason[len(_CUT) + REFUSAL_HEAD - REFUSAL_CHARS:]
 
 
 def named_exit_code(exc: BaseException) -> int:
