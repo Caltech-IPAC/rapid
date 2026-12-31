@@ -201,8 +201,9 @@ net_ensure() {
   fi
 }
 
-net_args() { if [ "$(engine)" = podman ]; then echo "--pod=$POD"; else echo "--network=$POD"; fi; }
-db_host() { if [ "$(engine)" = podman ]; then echo 127.0.0.1; else echo "$DB_CONTAINER"; fi; }
+# What puts a container beside the database, which it then reaches at 127.0.0.1, the only
+# kind of address the database tests take (tests/support/localdb.py).
+net_args() { if [ "$(engine)" = podman ]; then echo "--pod=$POD"; else echo "--network=container:$DB_CONTAINER"; fi; }
 
 db_running() {
   local eng; eng=$(engine)
@@ -213,18 +214,19 @@ db_running() {
 db_exists() { "$(engine)" container inspect "$DB_CONTAINER" >/dev/null 2>&1; }
 
 db_start() {
-  local eng; eng=$(engine)
+  local eng net; eng=$(engine)
+  if [ "$eng" = podman ]; then net="--pod=$POD"; else net="--network=$POD"; fi
   net_ensure
   if db_running; then echo "db: $DB_CONTAINER already running" >&2; return 0; fi
   if db_exists; then                               # stopped: it is throwaway, so a new one replaces it
     echo "db: $DB_CONTAINER was left stopped; removing it and starting a new one" >&2
     "$eng" rm -f "$DB_CONTAINER" >/dev/null
   fi
-  "$eng" run -d "$(net_args)" --name "$DB_CONTAINER" -e POSTGRES_PASSWORD="$DB_PASSWORD" \
+  "$eng" run -d "$net" --name "$DB_CONTAINER" -e POSTGRES_PASSWORD="$DB_PASSWORD" \
     -e POSTGRES_DB=rapid "$PG_IMAGE" >/dev/null
   until "$eng" exec "$DB_CONTAINER" pg_isready -h 127.0.0.1 -U postgres -d rapid >/dev/null 2>&1; do sleep 1; done
   "$eng" exec -i "$DB_CONTAINER" psql -U postgres -d rapid -X -q -v ON_ERROR_STOP=1 < "$ROOT/database/schema.sql"
-  echo "db: $DB_CONTAINER up, schema applied ($(net_args), host $(db_host), port 5432, user postgres, db rapid)" >&2
+  echo "db: $DB_CONTAINER up, schema applied ($(net_args), host 127.0.0.1, port 5432, user postgres, db rapid)" >&2
 }
 
 db_stop() {
@@ -238,7 +240,7 @@ db_stop() {
 
 db_status() {
   if db_running && "$(engine)" exec "$DB_CONTAINER" pg_isready -h 127.0.0.1 -U postgres -d rapid >/dev/null 2>&1; then
-    echo "db: up ($(net_args), host $(db_host))"
+    echo "db: up ($(net_args), host 127.0.0.1)"
   else
     echo "db: down"; return 1
   fi
@@ -283,7 +285,7 @@ container_args() {  # target -> the engine's run arguments, one per line
   case "$target" in
     local)
       db_running || db_start >&2   # keeps a running one and its runs; `db reset` clears it
-      printf '%s\n' "$(net_args)" -e PGHOST="$(db_host)" -e PGPORT=5432 -e PGDATABASE=rapid \
+      printf '%s\n' "$(net_args)" -e PGHOST=127.0.0.1 -e PGPORT=5432 -e PGDATABASE=rapid \
         -e PGUSER=postgres -e PGPASSWORD="$DB_PASSWORD" \
         -e RAPIDPIPE_OUTPUTS_ROOT="${RAPIDPIPE_OUTPUTS_ROOT:-file:///work/out}" \
         -e RAPID_SOURCE_REVISION="$(checkout_revision)" \

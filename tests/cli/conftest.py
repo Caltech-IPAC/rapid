@@ -1,3 +1,3 @@
-"""The foundation database fixture, shared with tests/db: these tests commit."""
+"""The foundation database fixtures, shared with tests/db: these tests commit, on a local database only."""
 
-from tests.db.conftest import connect  # noqa: F401
+from tests.db.conftest import connect, only_a_local_database  # noqa: F401
