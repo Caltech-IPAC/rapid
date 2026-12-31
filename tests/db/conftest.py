@@ -9,8 +9,12 @@ that is rolled back at teardown, for tests that never commit; ``connect``
 is a factory of connections for tests of the foundation's operations,
 which commit, and empties the bookkeeping tables before and after.
 
-Failing, not skipping: the ``conn`` and ``connect`` fixtures fail with "PGHOST is not
-set; database tests need a database" when ``PGHOST`` is unset. A skip is
+``only_a_local_database`` runs before every test here and in tests/cli, and
+fails it, with nothing connected to, unless the ``PG*`` environment names a
+database on this machine (``tests/support/localdb.py``): these tests empty
+tables, and a shell's ``PG*`` can name a real database.
+
+Failing, not skipping, there as where ``PGHOST`` is unset. A skip is
 never a pass: a suite that silently skips every database test reports
 green while proving nothing.
 """
@@ -21,16 +25,17 @@ import os
 
 import pytest
 
-PG_VARS = ("PGHOST", "PGPORT", "PGDATABASE", "PGUSER", "PGPASSWORD")
+from tests.support.localdb import refusal
 
 
-def _pg_configured() -> bool:
-    return bool(os.environ.get("PGHOST"))
+@pytest.fixture(scope="session", autouse=True)
+def only_a_local_database():
+    reason = refusal(os.environ)
+    if reason:
+        pytest.fail(reason, pytrace=False)
 
 
 def _connect():
-    if not _pg_configured():
-        pytest.fail("PGHOST is not set; database tests need a database")
     import psycopg2
 
     return psycopg2.connect(
