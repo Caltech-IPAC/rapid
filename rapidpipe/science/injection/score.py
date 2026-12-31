@@ -13,8 +13,10 @@ A positive change is looked for among the positive detections and a negative one
 ``steady`` source, or a change within the image's noise, is a control: nothing is expected of it, a detection
 of either sign is counted, and it is never a miss.
 
-This module reads and writes no database and no store: ``scripts/completeness.py`` gives it a run's rows. No
-pipeline stage imports it.
+:func:`score` follows a whole run's opportunities and :func:`score_image` one image's, to the same outcomes;
+:func:`report` is what a set of them says. This module reads and writes no database and no store:
+``rapidpipe.vpo.run_rows`` gives it a run's rows, for ``scripts/completeness.py`` and the duty ``injected-score``.
+No pipeline stage imports it.
 """
 
 from __future__ import annotations
@@ -86,6 +88,32 @@ def inside(frame: Any, ra: np.ndarray, dec: np.ndarray) -> np.ndarray:
     side = np.roll(corners, -1, axis=0) - corners
     turn = [s[0] * (p[:, 1] - c[1]) - s[1] * (p[:, 0] - c[0]) for s, c in zip(side, corners)]
     return near & (np.all(np.array(turn) >= 0, axis=0) | np.all(np.array(turn) <= 0, axis=0))
+
+
+def _terms(x, y):
+    return np.column_stack([np.ones_like(x), x, y, x * x, x * y, y * y])
+
+
+def corrected_positions(truth: pd.DataFrame, shift: tuple[float, float]) -> pd.DataFrame:
+    """The truth with each row's ``ra`` and ``dec`` through the shifted WCS, per epoch."""
+    truth = truth.copy()
+    sx, sy = shift
+    if not (sx or sy):
+        return truth
+    ra_c = np.empty(len(truth))
+    dec_c = np.empty(len(truth))
+    for idx in truth.groupby(["exposure", "sca"]).indices.values():
+        t = truth.iloc[idx]
+        x, y = t["x"].to_numpy(), t["y"].to_numpy()
+        terms = 6 if len(t) >= 12 else 3          # quadratic where the rows determine it, else affine
+        design = _terms(x, y)[:, :terms]
+        moved = _terms(x - sx, y - sy)[:, :terms]
+        ra0 = t["ra"].to_numpy()[0]
+        dra = (t["ra"].to_numpy() - ra0 + 180.0) % 360.0 - 180.0
+        ra_c[idx] = ra0 + moved @ np.linalg.lstsq(design, dra, rcond=None)[0]
+        dec_c[idx] = moved @ np.linalg.lstsq(design, t["dec"].to_numpy(), rcond=None)[0]
+    truth["ra"], truth["dec"] = ra_c % 360.0, dec_c
+    return truth
 
 
 def _njy(mag: Any) -> np.ndarray:
@@ -279,6 +307,28 @@ def score(truth: pd.DataFrame, run: dict, catalogue: pd.DataFrame | None = None,
     return rows.assign(**named), per.assign(**named)
 
 
+def score_image(image: tuple[str, int], truth: pd.DataFrame, beside: pd.DataFrame, run: dict, twin: dict | None = None,
+                radius_arcsec: float = 0.3, inspect: Callable | None = None) -> tuple[pd.DataFrame, dict]:
+    """One injected image, its exposure's name and SCA, against its ``truth``: its opportunities, as :func:`score`
+    gives them, and of its delivered ``twin`` the real-bogus score of each alert (``twin_alerts``) and whether its
+    reference was built from the same frames (``same_reference``, null where a side has none); both null without one.
+
+    ``beside`` is the truth of the reference's other frames, which gives a source's flux at each: there is no
+    catalogue. ``run`` and ``twin`` are as :func:`score` reads them, of this image.
+    """
+    rows = truth
+    if len(truth):
+        known = pd.concat([truth, beside], ignore_index=True)
+        # A source that gives no light on a frame has no magnitude there: its flux is zero, not unknown.
+        rows, _ = score(known.assign(mag_ab=known["mag_ab"].astype(float).fillna(np.inf)), run, None, None, radius_arcsec, inspect)
+        rows = rows[(rows["exposure"] == image[0]) & (rows["sca"] == image[1])]
+    if twin is None:
+        return rows, {"twin_alerts": None, "same_reference": None}
+    ours, theirs = _built_from(run).get(image), _built_from(twin).get(image)
+    return rows, {"twin_alerts": _fired(twin)["rb"].tolist(),
+                  "same_reference": ours == theirs if ours and theirs else None}
+
+
 def _count(per: pd.DataFrame, table: pd.DataFrame, columns: dict[str, str | None]) -> pd.DataFrame:
     """``per`` with, for each name of ``columns``, how many of an image's rows of ``table`` there are, or for how
     many the column it names is true."""
@@ -323,3 +373,54 @@ def summary(rows: pd.DataFrame, by: tuple[str, ...] = ("kind", "placement", "cha
     for c in found:
         out[f"share_{c}"] = out[c] / out["opportunities"]
     return out.reset_index()
+
+
+def half_recovered(rows: pd.DataFrame, found: str) -> float | None:
+    """The expected change, in AB, at which half of ``rows`` are ``found`` (a true or false column): between the
+    centres of the two half magnitudes the share falls through one half across, the faintest such pair; none where
+    it never does."""
+    bins = summary(rows, ("change_bin",)).groupby("change_bin")[["opportunities", found]].sum()
+    at, share = bins.index.to_numpy(float) + BIN / 2, (bins[found] / bins["opportunities"]).to_numpy(float)
+    falls = [i for i in range(len(at) - 1) if at[i + 1] - at[i] == BIN and share[i] >= 0.5 > share[i + 1]]
+    if not falls:
+        return None
+    i = falls[-1]
+    return float(at[i] + BIN * (share[i] - 0.5) / (share[i] - share[i + 1]))
+
+
+def report(rows: pd.DataFrame, twin_alerts: Any, images: int) -> dict:
+    """What the opportunities ``rows`` of ``images`` paired images say, ``twin_alerts`` the real-bogus scores of every
+    alert of their delivered twins, which stand in for false ones.
+
+    ``rows`` has ``kind``, ``placement``, ``change_njy``, ``control``, ``outcome``, ``detected``, ``alerted``, ``rb`` and
+    ``measured_njy``. ``cuts`` are those that leave the twins each of :data:`RATES` alerts an image, with the rate left.
+    ``recovery`` counts the opportunities with a change to find, by kind, by placement and by half magnitude of it, and
+    how many were ``detected``, ``alerted`` with no cut and alerted above each (``alerted_100``, ``alerted_10``);
+    ``half`` is the change at which half are; ``flux`` the measured over the expected change of those detected, and
+    ``steady`` the steady sources and their alerts.
+    """
+    cuts = {rate: loosest_cut(twin_alerts, images, rate) for rate in RATES}
+    found = ["detected", "alerted", *(f"alerted_{rate}" for rate in sorted(RATES, reverse=True))]
+    with np.errstate(divide="ignore"):
+        rows = rows.assign(change_mag=NJY_ZERO_POINT - 2.5 * np.log10(rows["change_njy"].astype(float).abs()),
+                           **{f"alerted_{rate}": rows["alerted"] & above(rows["rb"], cut) for rate, (cut, _) in cuts.items()})
+    sought, steady = rows[~rows["control"]], rows[rows["kind"] == "steady"]
+
+    def counts(of: pd.DataFrame) -> dict:
+        return {"opportunities": len(of), **{f: int(of[f].sum()) for f in found}}
+
+    def table(by: str) -> list[dict]:
+        if sought.empty:
+            return []
+        return [{by: None if pd.isna(r[by]) else r[by], **{c: int(r[c]) for c in ("opportunities", *found)}}
+                for r in summary(sought, (by,)).to_dict("records")]
+    ratio = (sought["measured_njy"] / sought["change_njy"])[sought["detected"]].astype(float).dropna()
+    low, middle, high = np.percentile(ratio, [16, 50, 84]).tolist() if len(ratio) else (None, None, None)
+    return {"images": images, "twin_alerts_an_image": len(twin_alerts) / images,
+            "cuts": {rate: {"above": None if np.isneginf(cut) else cut, "twin_alerts_an_image": left}
+                     for rate, (cut, left) in cuts.items()},
+            "recovery": {"all": counts(sought), **{by: table(by) for by in ("kind", "placement", "change_bin")}},
+            "half": {f: half_recovered(sought, f) if len(sought) else None for f in found},
+            "flux": {"detected": len(ratio), "p16": low, "p50": middle, "p84": high,
+                     "within_10_percent": int(((ratio - 1).abs() <= 0.1).sum())},
+            "steady": counts(steady)}

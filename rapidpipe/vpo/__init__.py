@@ -41,11 +41,12 @@ A pass that fails is tried again an interval later and tells nobody until then, 
 source that is briefly down. That list is all the deployment's alarm reads. A paused duty is
 neither due nor in need of attention.
 
-Eight duties are built. Six are in ``supply``: ``schedule``, the SOC's site; ``catalogue``, MAST's
+Nine duties are built. Six are in ``supply``: ``schedule``, the SOC's site; ``catalogue``, MAST's
 rows of what is delivered, apart from it so that a slow site never delays the check for new L2; ``fetch``, which works off what the
 catalogue records; ``injected-copies``, which works off what is admitted at a label that names a version of the
 synthetic catalogue; and the two daily duties, ``solar-system`` and ``calibration``, which do the work
-of the catalog store's commands ``ingest-ss`` and ``sync-crds``. Two are in ``plan``: ``arrivals``, the record
+of the catalog store's commands ``ingest-ss`` and ``sync-crds``. One is in ``watch``: ``injected-score``, which scores
+each pair of images of a label with an injected side as ``products`` records that both have ended. Two are in ``plan``: ``arrivals``, the record
 of every delivered version with its mark, process or hold, which works off what ``catalogue`` and
 ``fetch`` record; and ``products``, which works off
 that record and takes each arrival marked process to finished products at the current version
@@ -61,7 +62,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from rapidpipe.vpo import arrivals, calibration, catalogue, fetch, injected_copies, products, schedule, solar_system
+from rapidpipe.vpo import arrivals, calibration, catalogue, fetch, injected_copies, injected_score, products, schedule, solar_system
 from rapidpipe.vpo.store import Store
 
 GROUPS = ("supply", "plan", "deliver", "watch")
@@ -138,6 +139,14 @@ DUTIES = {d.name: d for d in (
          "the arrivals eligible at the current version (marked process, or approved for it) still to be worked: "
          "not yet admitted, admitted, waiting on a reference, working, or failed and owed another try; the oldest's "
          "age from its first sight. Failed images nothing will retry are counted apart, as not_retried"),
+    # injected-score every 300 s, as products, whose record of an image's end it works off.
+    Duty("injected-score", "watch", "the score of each pair of images of a label that has an injected side, one arrival as "
+         "delivered and from its injected copy: what became of every synthetic source the image covers, and the delivered "
+         "image's alerts, in the pipeline database's pair_scores and opportunity_scores tables; a pair is scored once both "
+         "sides have ended, finished or failed, and again when a side tried again ends (the command vpo score prints a label's)", 300,
+         injected_score.work,
+         "the pairs whose two sides have ended and that have no score, or one older than either side's end; the oldest's "
+         "age from its later side's end"),
 )}
 
 

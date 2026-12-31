@@ -68,7 +68,7 @@ def connect():
     and again after it, so each test starts from no rows and leaves none for the
     rolled-back ``conn`` tests. The tables divided by sky declare no foreign key, so
     the cascade does not reach them, nor the record of sends (``alert_sends``) or the duties' three records of supply
-    (``catalogue_l2``, ``fetches``, ``injected_copies``): each is named. Every
+    (``catalogue_l2``, ``fetches``, ``injected_copies``) or its scores (``pair_scores``, ``opportunity_scores``): each is named. Every
     connection it hands out is closed at teardown.
     """
     opened = []
@@ -84,7 +84,7 @@ def connect():
             with connection, connection.cursor() as cur:
                 cur.execute("TRUNCATE runs, jobs, job_inputs, official, exposure_ids, sources, xsources, objects,"
                             " memberships, xobjects, xmemberships, forced, alert_sends, catalogue_l2, fetches,"
-                            " injected_copies CASCADE")
+                            " injected_copies, pair_scores, opportunity_scores CASCADE")
                 cur.execute("DELETE FROM datasets WHERE name <> 'flight'")
         finally:
             connection.close()

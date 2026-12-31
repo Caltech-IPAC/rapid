@@ -178,3 +178,71 @@ def test_a_null_score_passes_only_no_cut():
 
 def test_the_catalogue_s_light_curve_is_the_only_one():
     assert score.flux is cat.flux
+
+
+def lights(rows: pd.DataFrame, mjd: float, image: tuple) -> pd.DataFrame:
+    """A frame's truth as the render writes it: each source's own magnitude then, none where it gives no light."""
+    njy = cat.flux(rows, mjd)
+    with np.errstate(divide="ignore"):
+        return truth(rows, mjd, image).assign(mag_ab=np.where(njy > 0, 31.4 - 2.5 * np.log10(njy), np.nan))
+
+
+@pytest.mark.parametrize("mjd", [NOW, 92.0], ids=["all present", "the new source not yet there"])
+def test_an_image_scored_alone_from_the_truths_of_its_frames_ends_as_it_does_in_a_whole_run(mjd):
+    rows = catalogue()
+    r = run(sources=[source(1, 1), source(2, 2, rb=0.4), source(3, 3)], alerts=[1, 2])
+    whole, _ = scored(r, mjd=mjd)
+    beside = pd.concat([lights(rows, t, (f"ref{i}", 8)) for i, t in enumerate((EARLY, LATE))])
+    alone, of_twin = score.score_image(SCI, lights(rows, mjd, SCI), beside, r)
+    alone = alone.set_index("src_id")
+    assert alone.index.tolist() == whole.index.tolist() and of_twin["twin_alerts"] is None
+    assert alone["change_njy"].to_numpy() == pytest.approx(whole["change_njy"].to_numpy(), abs=1e-6)
+    same = ["control", "detected", "alerted", "outcome"]
+    assert alone[same].to_dict() == whole[same].to_dict()
+
+
+def test_an_image_scored_alone_has_its_twins_alerts_and_whether_the_references_are_alike():
+    rows = catalogue()
+    twin = run(sources=[source(1, 21, rb=0.2), source(2, 22, rb=np.nan), source(3, 23)], alerts=[1, 2])
+    _, said = score.score_image(SCI, lights(rows, NOW, SCI), rows.iloc[:0], run(), twin)
+    assert said["same_reference"] is True and said["twin_alerts"] == pytest.approx([0.2, np.nan], nan_ok=True)
+    assert score.score_image(SCI, lights(rows, NOW, SCI), rows.iloc[:0], run(), run(frames=(EARLY,)))[1]["same_reference"] is False
+    lost = run(job=None, packet_job=None, rfid=None)
+    assert score.score_image(SCI, lights(rows, NOW, SCI), rows.iloc[:0], lost, twin)[1]["same_reference"] is None
+
+
+def test_an_image_no_source_falls_on_has_no_opportunity_and_still_its_twins_alerts():
+    none = lights(catalogue(), NOW, SCI).iloc[:0]
+    rows, said = score.score_image(SCI, none, none, run(), run(sources=[source(1, 21)], alerts=[1]))
+    assert len(rows) == 0 and said == {"twin_alerts": [0.9], "same_reference": True}
+
+
+def opportunities(*rows: tuple) -> pd.DataFrame:
+    """``(kind, magnitude of the change, rb or None when lost)``, each measured 5 % bright."""
+    change = [10 ** (0.4 * (31.4 - m)) for _, m, _ in rows]
+    found = [rb is not None for *_, rb in rows]
+    return pd.DataFrame({"kind": [k for k, *_ in rows], "placement": "blank", "change_njy": change, "change_mag": [m for _, m, _ in rows],
+                         "control": [k == "steady" for k, *_ in rows], "detected": found, "alerted": found,
+                         "outcome": ["alerted" if f else "not_detected" for f in found],
+                         "rb": [np.nan if rb is None else rb for *_, rb in rows],
+                         "measured_njy": [c * 1.05 if f else np.nan for c, f in zip(change, found)]})
+
+
+def test_a_report_counts_recovery_at_the_cuts_of_the_twins_alerts_and_the_steady_apart(monkeypatch):
+    monkeypatch.setattr(score, "RATES", (1, 2))
+    rows = opportunities(("new", 22.1, 0.9), ("new", 22.2, 0.3), ("burst", 23.1, 0.6), ("burst", 23.2, None), ("steady", 22.0, 0.95))
+    said = score.report(rows, [0.1, 0.2, 0.4, 0.5, 0.7, None], 2)
+    assert said["twin_alerts_an_image"] == 3 and {r: c["twin_alerts_an_image"] for r, c in said["cuts"].items()} == {1: 1, 2: 2}
+    assert (said["cuts"][2]["above"], said["cuts"][1]["above"]) == (0.1, 0.4)
+    want = {"opportunities": 4, "detected": 3, "alerted": 3, "alerted_2": 3, "alerted_1": 2}
+    assert said["recovery"]["all"] == want
+    assert {r["kind"]: r["alerted_1"] for r in said["recovery"]["kind"]} == {"new": 1, "burst": 1}
+    assert [(r["change_bin"], r["opportunities"], r["detected"]) for r in said["recovery"]["change_bin"]] == [(22.0, 2, 2), (23.0, 2, 1)]
+    assert said["steady"]["alerted"] == 1 and said["flux"]["p50"] == pytest.approx(1.05) and said["flux"]["within_10_percent"] == 3
+
+
+def test_half_is_recovered_where_the_share_falls_through_one_half_between_two_bins_the_faintest_such():
+    bright = [("new", 21.1, None), ("new", 21.2, None), ("new", 21.6, 0.9)]             # few, and lost
+    fall = [("new", 22.1, 0.9)] * 3 + [("new", 22.2, None)] + [("new", 22.6, 0.9)] + [("new", 22.7, None)] * 3
+    assert score.half_recovered(opportunities(*bright, *fall), "detected") == pytest.approx(22.5)
+    assert score.half_recovered(opportunities(*fall[:4]), "detected") is None

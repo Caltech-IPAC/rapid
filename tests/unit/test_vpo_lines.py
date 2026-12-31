@@ -11,7 +11,7 @@ from rapidpipe import vpo
 from rapidpipe.cli import main as cli
 from rapidpipe.exitcodes import ExitCode
 from rapidpipe.science.difference.tools import ToolFailed
-from rapidpipe.vpo import catalogue, failing, injected_copies, products, schedule
+from rapidpipe.vpo import catalogue, failing, injected_copies, injected_score, products, schedule
 from rapidpipe.vpo.store import Store
 from tests.support.vpo import Versions
 from tests.unit import test_vpo_arrivals as of_arrivals
@@ -105,10 +105,29 @@ def _passes(tmp_path, soc, fetching, arriving, jpl, crds):  # noqa: F811
     for labels in ([], ["2"]):
         record = _Copies(labels)
         yield "injected-copies", injected_copies.run(record, record, dry=False, now=of_products.NOW)
+    for owed in ([], [{"file_set": "a", "ended": of_products.NOW}]):
+        yield "injected-score", injected_score.run(_Pairs(owed), _unread, dry=False, now=of_products.NOW)
     jpl["clock"] = jpl["clock"].replace(hour=15)
     for name in ("solar-system", "calibration"):
         for dry in (True, False):
             yield name, vpo.run_pass(store, vpo.DUTIES[name], dry=dry)["did"]
+
+
+def _unread(row):
+    raise FileNotFoundError("its truth")
+
+
+class _Pairs:
+    """The score's record, with the pairs owed one."""
+
+    def __init__(self, owed: list[dict]):
+        self._owed, self.conn = owed, self
+
+    def owed(self):
+        return self._owed
+
+    def rollback(self):
+        pass
 
 
 class _Copies:
