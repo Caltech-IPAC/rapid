@@ -1,7 +1,7 @@
 """The reference image's coverage: which frames it is coadded from, chosen by how much of it they cover.
 
 Holds ``make_refimage_wcs``, ``coverage_sample_grid``,
-``compute_footprint_mask``, ``coverage_fraction`` and
+``project_corners``, ``add_footprint``, ``coverage_fraction`` and
 ``select_refimage_inputs``, with the tolerance a setting
 (``[reference.selection] coverage_estimate_tolerance``) and the decision its
 own function (:func:`coverage_decision`) so the stage judges the frames the
@@ -65,7 +65,7 @@ def make_refimage_wcs(ra0: float, dec0: float, naxis1: int, naxis2: int, cdelt1:
 
 
 def coverage_sample_grid(naxis1: int, naxis2: int) -> tuple[np.ndarray, np.ndarray]:
-    """Zero-based pixel coordinates of the grid that samples a reference image every :data:`COVERAGE_GRID_STEP` pixels.
+    """The columns and rows of the grid that samples a reference image every :data:`COVERAGE_GRID_STEP` pixels.
 
     Parameters
     ----------
@@ -74,43 +74,77 @@ def coverage_sample_grid(naxis1: int, naxis2: int) -> tuple[np.ndarray, np.ndarr
 
     Returns
     -------
-    x_grid, y_grid : numpy.ndarray
-        2-D arrays of the grid points' x and y pixel coordinates.
+    x_axis, y_axis : numpy.ndarray
+        Zero-based x pixel coordinates of the grid's columns and y of its rows, ascending.
     """
-    x = np.arange(COVERAGE_GRID_STEP // 2, naxis1, COVERAGE_GRID_STEP)
-    y = np.arange(COVERAGE_GRID_STEP // 2, naxis2, COVERAGE_GRID_STEP)
-    return np.meshgrid(x, y)
+    return (np.arange(COVERAGE_GRID_STEP // 2, naxis1, COVERAGE_GRID_STEP),
+            np.arange(COVERAGE_GRID_STEP // 2, naxis2, COVERAGE_GRID_STEP))
 
 
-def compute_footprint_mask(w: WCS, x_grid: np.ndarray, y_grid: np.ndarray, ras, decs) -> np.ndarray:
-    """Flag the grid points inside an input image's footprint, given its four corners in order around it.
+def project_corners(w: WCS, corners: list) -> tuple[np.ndarray, np.ndarray]:
+    """Project every image's four corners onto the reference's pixels, all in one call.
 
     The corners are projected onto the reference's tangent plane, so a
-    footprint across R.A. 0/360 is handled.
+    footprint across R.A. 0/360 is handled. One call for all the images,
+    because astropy's cost is by the call and not by the position.
 
     Parameters
     ----------
     w : astropy.wcs.WCS
         WCS of the reference image.
-    x_grid, y_grid : numpy.ndarray
-        Zero-based pixel coordinates of the grid points.
-    ras, decs : sequence of float
-        R.A. and Dec. of the input image's four corners [deg].
+    corners : list of (ras, decs)
+        Each image's four corners' R.A. and Dec. [deg], in order around it.
 
     Returns
     -------
-    numpy.ndarray of bool
-        True for the grid points inside the footprint.
+    x, y : numpy.ndarray
+        Zero-based pixel coordinates of the corners, shape ``(len(corners), 4)``.
     """
-    x, y = w.world_to_pixel(SkyCoord(ra=ras, dec=decs, unit="deg"))
-    inside_pos = np.ones(x_grid.shape, dtype=bool)
-    inside_neg = np.ones(x_grid.shape, dtype=bool)
-    for i in range(4):
-        j = (i + 1) % 4
-        cross = (x[j] - x[i]) * (y_grid - y[i]) - (y[j] - y[i]) * (x_grid - x[i])
-        inside_pos &= cross >= 0.0
-        inside_neg &= cross <= 0.0
-    return inside_pos | inside_neg
+    if not corners:
+        return np.empty((0, 4)), np.empty((0, 4))
+    sky = np.asarray(corners, dtype=float)
+    return w.world_to_pixel(SkyCoord(ra=sky[:, 0], dec=sky[:, 1], unit="deg"))
+
+
+def add_footprint(depth: np.ndarray, x_axis: np.ndarray, y_axis: np.ndarray, x: np.ndarray, y: np.ndarray) -> bool:
+    """Add one to the depth of each grid point inside a footprint, its edges included.
+
+    A point is inside when it lies on the same side of all four edges. Only
+    the points within the corners' extremes are tested, since none beyond
+    them can be inside.
+
+    Parameters
+    ----------
+    depth : numpy.ndarray of int
+        Images over each grid point, ``(len(y_axis), len(x_axis))``; changed in place.
+    x_axis, y_axis : numpy.ndarray
+        Zero-based pixel coordinates of the grid's columns and rows, ascending.
+    x, y : numpy.ndarray
+        The footprint's four corners in order around it, in the same pixels (:func:`project_corners`).
+
+    Returns
+    -------
+    bool
+        Whether any grid point is inside.
+    """
+    x, y = x.tolist(), y.tolist()       # four numbers each: plain floats are quicker than arrays this short
+    # One pixel of margin, so a point on an extreme is judged by the edges and not by rounding here.
+    left, right = np.searchsorted(x_axis, (min(x) - 1.0, max(x) + 1.0))
+    low, high = np.searchsorted(y_axis, (min(y) - 1.0, max(y) + 1.0))
+    if left >= right or low >= high:
+        return False
+    x_near, y_near = x_axis[left:right], y_axis[low:high, None]
+    edges = [(x[i], y[i], x[j] - x[i], y[j] - y[i]) for i, j in ((0, 1), (1, 2), (2, 3), (3, 0))]
+    # A point's cross products with the four edges add up to twice the signed area, so its sign is the only
+    # one all four can share.
+    side = np.greater_equal if sum(x0 * dy - y0 * dx for x0, y0, dx, dy in edges) >= 0.0 else np.less_equal
+    inside = np.ones((high - low, right - left), dtype=bool)
+    for x0, y0, dx, dy in edges:
+        inside &= side(dx * (y_near - y0), dy * (x_near - x0))
+    if not inside.any():
+        return False
+    depth[low:high, left:right] += inside
+    return True
 
 
 def coverage_fraction(cov_map: np.ndarray, min_coverage_depth: float) -> float:
@@ -197,17 +231,15 @@ def select_refimage_inputs(w: WCS, naxis1: int, naxis2: int, candidate_corners: 
     decision : str
         :func:`coverage_decision`'s.
     """
-    x_grid, y_grid = coverage_sample_grid(naxis1, naxis2)
-    depth = np.zeros(x_grid.shape, dtype=np.int32)
+    x_axis, y_axis = coverage_sample_grid(naxis1, naxis2)
+    depth = np.zeros((y_axis.size, x_axis.size), dtype=np.int32)
     selected_indices: list[int] = []
     estimated_fraction_max = 0.0
-    for i, (ras, decs) in enumerate(candidate_corners):
+    for i, (x, y) in enumerate(zip(*project_corners(w, candidate_corners))):
         if len(selected_indices) >= max_n_images_to_coadd:
             break
-        mask = compute_footprint_mask(w, x_grid, y_grid, ras, decs)
-        if not mask.any():
+        if not add_footprint(depth, x_axis, y_axis, x, y):
             continue
-        depth += mask
         selected_indices.append(i)
         estimated_fraction_max = coverage_fraction(depth, max_coverage_depth)
         if estimated_fraction_max >= max_coverage_fraction:
@@ -239,13 +271,11 @@ def footprint_depth(w: WCS, naxis1: int, naxis2: int, candidate_corners: list) -
     depth : numpy.ndarray
         Frames over each grid point of :func:`coverage_sample_grid`.
     """
-    x_grid, y_grid = coverage_sample_grid(naxis1, naxis2)
-    depth = np.zeros(x_grid.shape, dtype=np.int32)
+    x_axis, y_axis = coverage_sample_grid(naxis1, naxis2)
+    depth = np.zeros((y_axis.size, x_axis.size), dtype=np.int32)
     covering = []
-    for i, (ras, decs) in enumerate(candidate_corners):
-        mask = compute_footprint_mask(w, x_grid, y_grid, ras, decs)
-        if mask.any():
-            depth += mask
+    for i, (x, y) in enumerate(zip(*project_corners(w, candidate_corners))):
+        if add_footprint(depth, x_axis, y_axis, x, y):
             covering.append(i)
     return covering, depth
 

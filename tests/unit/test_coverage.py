@@ -1,7 +1,8 @@
 """The reference's coverage selection (``rapidpipe.products.coverage``), on synthetic footprints.
 
 Contracts: the coverage fraction counts a pixel at the depth; a frame
-larger than the reference covers all of it and one beside it none;
+larger than the reference covers all of it and one beside it none; the frames
+chosen are those that testing every grid point against every edge chooses;
 selection stops at the maximum coverage or the frame cap, skips a frame
 that misses the reference without spending the cap, and judges the
 selection build, verify (within the tolerance of the minimum) or reject; a
@@ -18,6 +19,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from astropy.coordinates import SkyCoord
 
 from rapidpipe.products import coverage as cov
 from rapidpipe.products.spatial import tessellation_field
@@ -51,15 +53,52 @@ def test_coverage_fraction_is_inclusive():
 
 
 def test_frame_larger_than_reference_covers_everything():
-    w = _ref_wcs(150.0, 2.0)
-    x_grid, y_grid = cov.coverage_sample_grid(NAXIS, NAXIS)
-    assert cov.compute_footprint_mask(w, x_grid, y_grid, *_frame_corners(150.0, 2.0, 2 * NAXIS, 2 * NAXIS)).all()
+    frame = _frame_corners(150.0, 2.0, 2 * NAXIS, 2 * NAXIS)
+    covering, depth = cov.footprint_depth(_ref_wcs(150.0, 2.0), NAXIS, NAXIS, [frame])
+    assert covering == [0] and (depth == 1).all()
 
 
 def test_frame_outside_reference_covers_nothing():
-    w = _ref_wcs(150.0, 2.0)
-    x_grid, y_grid = cov.coverage_sample_grid(NAXIS, NAXIS)
-    assert not cov.compute_footprint_mask(w, x_grid, y_grid, *_frame_corners(150.2, 2.0, NAXIS, NAXIS)).any()
+    frame = _frame_corners(150.2, 2.0, NAXIS, NAXIS)
+    covering, depth = cov.footprint_depth(_ref_wcs(150.0, 2.0), NAXIS, NAXIS, [frame])
+    assert covering == [] and not depth.any()
+
+
+def _by_the_definition(w, naxis, corners):
+    """The depth of the frames over every grid point: inside is the same side of all four edges, each point tested."""
+    x_grid, y_grid = np.meshgrid(*cov.coverage_sample_grid(naxis, naxis))
+    masks = []
+    for ras, decs in corners:
+        x, y = w.world_to_pixel(SkyCoord(ra=ras, dec=decs, unit="deg"))
+        cross = [(x[j] - x[i]) * (y_grid - y[i]) - (y[j] - y[i]) * (x_grid - x[i])
+                 for i, j in ((0, 1), (1, 2), (2, 3), (3, 0))]
+        masks.append(np.all(np.greater_equal(cross, 0.0), axis=0) | np.all(np.less_equal(cross, 0.0), axis=0))
+    return masks
+
+
+def test_the_frames_chosen_are_those_of_testing_every_grid_point_against_every_edge():
+    """A synthetic field of frames at any angle, either way round, over the reference, its edges and beside it."""
+    rng = np.random.default_rng(20261231)
+    w = _ref_wcs(0.005, -30.0)              # the field lies across R.A. 0
+    corners = []
+    for i in range(60):
+        angle = rng.uniform(0.0, 2.0 * np.pi) + np.arange(4) * (np.pi / 2.0) * (-1) ** i
+        x0, y0 = rng.uniform(-600.0, NAXIS + 600.0, 2)
+        sky = w.pixel_to_world(x0 + 400.0 * np.cos(angle), y0 + 400.0 * np.sin(angle))
+        corners.append((list(sky.ra.deg), list(sky.dec.deg)))
+    masks = _by_the_definition(w, NAXIS, corners)
+    meeting = [i for i, mask in enumerate(masks) if mask.any()]
+    assert 0 < len(meeting) < len(corners)
+
+    covering, depth = cov.footprint_depth(w, NAXIS, NAXIS, corners)
+    assert covering == meeting
+    np.testing.assert_array_equal(depth, np.sum(masks, axis=0))
+
+    # The walk stops at the frame that brings half the reference to depth 3.
+    running = np.cumsum([masks[i] for i in meeting], axis=0)
+    enough = next(n for n, d in enumerate(running, 1) if np.mean(d >= 3) >= 0.5)
+    selected, _, _, _ = cov.select_refimage_inputs(w, NAXIS, NAXIS, corners, 1, 0.5, 3, 0.5, 60)
+    assert selected == meeting[:enough]
 
 
 def test_selection_stops_once_maximum_reached():
@@ -125,13 +164,8 @@ def test_footprints_straddling_ra_zero_match_same_geometry_elsewhere(ra0):
     # At ra0 = 0.01 and 359.99 one frame crosses R.A. = 0/360; coverage must match ra0 = 180.
 
     def depth_map(ra_ref):
-        w = _ref_wcs(ra_ref, -30.0)
-        x_grid, y_grid = cov.coverage_sample_grid(NAXIS, NAXIS)
-        depth = np.zeros(x_grid.shape, dtype=np.int32)
-        for d_ra in (-0.006, 0.006):
-            depth += cov.compute_footprint_mask(w, x_grid, y_grid,
-                                                *_frame_corners((ra_ref + d_ra) % 360.0, -30.0, NAXIS, NAXIS))
-        return depth
+        frames = [_frame_corners((ra_ref + d_ra) % 360.0, -30.0, NAXIS, NAXIS) for d_ra in (-0.006, 0.006)]
+        return cov.footprint_depth(_ref_wcs(ra_ref, -30.0), NAXIS, NAXIS, frames)[1]
 
     depth = depth_map(ra0)
     np.testing.assert_array_equal(depth, depth_map(180.0))
