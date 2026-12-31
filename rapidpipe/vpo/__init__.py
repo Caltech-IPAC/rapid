@@ -106,9 +106,9 @@ DUTIES = {d.name: d for d in (
          86400, solar_system.work,
          "today's catalogue once its hour has come and it is not written: 1 or 0, aged from the hour; past days are "
          "never written, so nothing older is outstanding", solar_system.AT, DAILY),
-    Duty("calibration", "supply", "the calibration reference files the pipeline reads (ePSF, pixel area, distortion) "
-         "that the operational CRDS context names, copied once under the catalogs bucket's crds/ (the command sync-crds, "
-         "whose work it calls)", 86400, calibration.work,
+    Duty("calibration", "supply", "the calibration reference files the pipeline reads (ePSF, pixel area, distortion, "
+         "photom) that the operational CRDS context names, copied once under the catalogs bucket's crds/ "
+         "(the command sync-crds, whose work it calls)", 86400, calibration.work,
          "the files the operational context names that the store lacks after the pass (for a dry pass, those it would "
          "copy); their age is not known, since CRDS records no time a file joined a context", calibration.AT, DAILY),
     # arrivals every 300 s, as products: a kept copy waits 40 minutes on average for an hourly pass

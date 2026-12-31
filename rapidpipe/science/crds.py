@@ -12,7 +12,7 @@ context (``roman_0077.pmap``) names the WFI instrument mapping, that names
 one reference mapping per type (``roman_wfi_area_0006.rmap``), and a
 reference mapping lists every file of its type with what it applies to and
 from when. So a run makes one request for the context's name, one per
-mapping (five) and one for the files' sizes and checksums, then one per
+mapping (six) and one for the files' sizes and checksums, then one per
 file the store lacks; never one per detector.
 """
 
@@ -181,7 +181,8 @@ def download(server: str, name: str, directory: Path, size: int, sha1sum: str) -
 
 def sync(dest: str, server: str = SERVER, context: str = "", max_bytes: int = 100 * 10 ** 9,
          dry: bool = False) -> dict:
-    """Copy into the store every ePSF, area and distortion reference a context names and the store lacks.
+    """Copy into the store every ePSF, area, distortion and photometric reference a context names
+    and the store lacks.
 
     One request to the server at a time. A name already in the store is
     skipped without a download; each new file is written by conditional
@@ -195,7 +196,7 @@ def sync(dest: str, server: str = SERVER, context: str = "", max_bytes: int = 10
     ----------
     dest : str
         The store's root, ``s3://bucket/prefix`` or a directory, holding
-        ``epsf/``, ``area/`` and ``distortion/``.
+        ``epsf/``, ``area/``, ``distortion/`` and ``photom/``.
     server : str
         The CRDS server.
     context : str

@@ -60,7 +60,8 @@ def test_a_run_created_before_the_store_reads_the_deployments_by_its_parameter_r
     ssm, old = Ssm(), {"psf": {"crds_server": "https://crds.invalid", "epsf_cache": ""},
                        "pixel_area_map": {"store": "", "crds_server": "https://crds.invalid"}}
     assert [references.location(old, kind, ssm) for kind in references.KINDS] == [
-        "s3://the-bucket/crds/epsf", "s3://the-bucket/crds/area", "s3://the-bucket/crds/distortion"]
+        "s3://the-bucket/crds/epsf", "s3://the-bucket/crds/area", "s3://the-bucket/crds/distortion",
+        "s3://the-bucket/crds/photom"]
     assert ssm.asked == ["/rapid/pipeline/s3/catalogs-bucket"]
 
 
@@ -69,7 +70,7 @@ def test_a_root_replaces_the_deployments_store_and_a_runs_own_prefix_replaces_ei
     settings = {"crds_store": {"root": "file:///refs/", "bucket_parameter": "/unused", "key": "crds"},
                 "psf": {"epsf_cache": "s3://mine/epsf/"}, "pixel_area_map": {"store": "s3://mine/maps"}}
     assert [references.location(settings, kind, ssm) for kind in references.KINDS] == [
-        "s3://mine/epsf", "s3://mine/maps", "file:///refs/distortion"]
+        "s3://mine/epsf", "s3://mine/maps", "file:///refs/distortion", "file:///refs/photom"]
     assert ssm.asked == []
     with pytest.raises(ValueError, match="'gain' is not one of the store's kinds"):
         references.location(settings, "gain", ssm)

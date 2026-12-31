@@ -2,7 +2,7 @@
 ``sync-crds`` keeps them.
 
 The work is ``sync-crds``'s, called: :func:`rapidpipe.science.crds.sync` asks Roman's CRDS server
-which ePSF, pixel-area and distortion files the operational context names, copies into
+which ePSF, pixel-area, distortion and photometric (``photom``) files the operational context names, copies into
 ``<catalogs bucket>/crds/`` each one the store lacks, one request at a time, and replaces nothing.
 A second pass with nothing changed at CRDS asks the server the same small questions and copies
 nothing. ``--dry`` asks them and copies nothing.
