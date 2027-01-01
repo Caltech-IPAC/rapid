@@ -66,3 +66,16 @@ def test_the_script_matches_the_seed(conn):
         cur.execute("SELECT program_id, program_title, category FROM surveys WHERE program_id = ANY(%s)",
                     (sorted(NEW),))
         assert set(cur.fetchall()) == seed and len(seed) == len(NEW)
+
+
+def test_the_rapid_sims_script_adds_the_seeds_row(conn):
+    """``database/2027-01-01-survey-rapid-sims.sql`` gives an older database the seed's row for id -5."""
+    script = (SCRIPT.parent / "2027-01-01-survey-rapid-sims.sql").read_text().replace("BEGIN;", "").replace("COMMIT;", "")
+    with conn.cursor() as cur:
+        cur.execute("SELECT program_title, category FROM surveys WHERE program_id = -5")
+        seed = cur.fetchall()
+        cur.execute("DELETE FROM surveys WHERE program_id = -5")
+        cur.execute(script)
+        cur.execute(script)
+        cur.execute("SELECT program_title, category FROM surveys WHERE program_id = -5")
+        assert cur.fetchall() == seed == [("RAPID sims", "SIM")]

@@ -70,7 +70,7 @@ def _publish_intake(conn, run, tmp_path, source, stem):  # noqa: F811
 def test_the_surveys_seed_holds_one_id_per_simulation_and_the_commissioning_programs(conn):
     with conn.cursor() as cur:
         cur.execute("SELECT program_id FROM surveys WHERE category = 'SIM' ORDER BY 1")
-        assert cur.fetchall() == [(-4,), (-3,), (-2,), (-1,)]
+        assert cur.fetchall() == [(-5,), (-4,), (-3,), (-2,), (-1,)]
         cur.execute("SELECT program_id FROM surveys WHERE category = 'COM'")
         assert {r[0] for r in cur.fetchall()} == COMMISSIONING
 

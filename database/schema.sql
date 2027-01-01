@@ -77,6 +77,7 @@ INSERT INTO surveys (program_id, program_title, category) VALUES
     (-2, 'OpenUniverse', 'SIM'),
     (-3, 'RimTimSims', 'SIM'),
     (-4, 'SOCSIMS HLWAS', 'SIM'),
+    (-5, 'RAPID sims', 'SIM'),
     (1006, 'WFI photometric and astrometric performance', 'COM'),
     (1007, 'WFI Bandpass Uniformity', 'COM'),
     (1008, 'WFI Photometric Stability', 'COM'),
