@@ -4,7 +4,12 @@
 image, and :func:`inspector` what its published files say of a source that was not detected. The
 ``injected-score`` duty reads a pair of images through this module, and ``scripts/completeness.py`` a run.
 
-An image's noise is its L2 file's limiting magnitude over ``[intake] limmag_nsigma``. An image without a
+Under ``[reference.generations] rule = "doubling"`` an image's difference, source rows and packet set are its
+search's (:func:`searches`), whatever difference is official since: a history difference takes the search's bindings
+and makes no alert. Its reference is the one its search was given, and an image the rule does not search is
+``not_searched`` and has none. Under ``"once"`` they are the run's official ones.
+
+An image's noise is its L2 file's limiting magnitude over ``[intake] limmag_nsigma``. Under ``"once"`` an image without a
 difference is given the official reference of its field and filter. A set is held when the quality gate says so
 (``rapidpipe.foundation.gate``), whether or not the run sends. A published file is read where its manifest says it
 was put, the job's own prefix or the expiring one beside it.
@@ -50,8 +55,27 @@ def _only(table: str, expids: list[int] | None, sca: int | None) -> tuple[str, t
     return "".join(c for c, v in kept if v is not None), tuple(v for _, v in kept if v is not None)
 
 
+def searches(q, run: int) -> list[int] | None:
+    """Under the rule ``doubling``, the run's search of each image, by job: the last one published and bound, whether
+    or not a history difference has replaced it since. ``None`` under ``once``. ``q`` as :func:`detections`'s."""
+    from rapidpipe.foundation import generations
+
+    (row,) = q("SELECT settings FROM runs WHERE id = %s", (run,))
+    if generations.rule_of(_body(row["settings"])) != generations.DOUBLING:
+        return None
+    return [r["job"] for r in q(
+        "SELECT max(id) AS job FROM jobs WHERE run = %s AND stage = 'difference' AND state = 'published'"
+        " AND refusal IS NULL AND scope ->> 'purpose' = %s"
+        " GROUP BY scope ->> 'expid', scope ->> 'sca', scope ->> 'fid' ORDER BY 1", (run, generations.SEARCH))]
+
+
+def _body(settings: dict) -> dict:
+    """A run's settings body, from its row's ``settings``."""
+    return settings.get("settings", settings)
+
+
 def detections(q, run: int, expids: list[int] | None = None, sca: int | None = None) -> pd.DataFrame:
-    """Every detection of the run's official source sets, of ``expids`` and ``sca`` when given (:data:`DETECTIONS`).
+    """Every detection of the run's official source sets, or of its :func:`searches`, of ``expids`` and ``sca`` when given (:data:`DETECTIONS`).
 
     From each set's ``xsources.parquet``, since the database holds only those that can trigger or be
     matched. ``q`` is a query callable returning dicts. ``sid`` is the ``xsid``, so a packet's
@@ -60,12 +84,14 @@ def detections(q, run: int, expids: list[int] | None = None, sca: int | None = N
     from rapidpipe.foundation.published import read_file
 
     only, values = _only("d", expids, sca)
+    of = searches(q, run)
+    joined, kept = (("official o JOIN jobs j ON j.id = o.job", "o.closed_at IS NULL AND o.product = 'sources' AND j.run = %s")
+                    if of is None else ("jobs j", "j.id = ANY(%s)"))
     sets = q("SELECT d.job, d.field, j.manifest ->> 'prefix' AS prefix, x.value ->> 'path' AS path"
-             " FROM official o JOIN jobs j ON j.id = o.job JOIN diffimages d ON d.job = o.job"
+             f" FROM {joined} JOIN diffimages d ON d.job = j.id"
              " CROSS JOIN LATERAL jsonb_array_elements(j.manifest -> 'outputs') x"
-             " WHERE o.closed_at IS NULL AND o.product = 'sources' AND j.run = %s"
-             " AND x.value ->> 'table' = 'xsources'"
-             + only + " ORDER BY d.job", (run, *values))
+             f" WHERE {kept} AND x.value ->> 'table' = 'xsources'"
+             + only + " ORDER BY d.job", (run if of is None else of, *values))
     client = _client(s["prefix"] for s in sets)
 
     def read(s: dict) -> pd.DataFrame:
@@ -103,6 +129,7 @@ def load(conn, run_id: int, expids: set[int] | None = None, sca: int | None = No
     ``files``. ``expids`` keeps to those exposures and ``sca`` to that detector."""
     import psycopg2.extras
 
+    from rapidpipe.foundation import generations, loop
     from rapidpipe.foundation.gate import decide_all
 
     def q(sql, params=()):
@@ -116,29 +143,42 @@ def load(conn, run_id: int, expids: set[int] | None = None, sca: int | None = No
         return pd.DataFrame(q(sql, params), columns=columns)
 
     (run,) = q("SELECT dataset, revision, settings FROM runs WHERE id = %s", (run_id,))
-    body = run["settings"].get("settings", run["settings"])
+    body = _body(run["settings"])
     dataset, intake = run["dataset"], body["intake"]
     names = {r["name"]: r["expid"] for r in q("SELECT name, expid FROM exposure_ids WHERE dataset = %s", (dataset,))}
     sample = sorted(int(e) for e in (expids if expids is not None else names.values()))
     one, of = _only("l", sample, sca)
     l2 = table("SELECT expid, sca, fid, field, limmag, zptmag FROM l2files_official l WHERE dataset = %s" + one, (dataset, *of),
                ["expid", "sca", "fid", "field", "limmag", "zptmag"])
+    searched = searches(q, run_id)
+    made_by = ("diffimages_official d", "d.run = %s", run_id) if searched is None else (
+        "diffimages d", "d.job = ANY(%s)", searched)
     one, of = _only("d", sample, sca)
     diffs = q("SELECT d.expid, d.sca, d.job, d.rfid, j.image_digest, j.manifest ->> 'prefix' AS prefix,"
               " j.manifest #> '{difference,published,files}' AS files, j.manifest -> 'files' AS stored,"
-              " j.manifest ->> 'expiring_prefix' AS expiring FROM diffimages_official d"
-              " JOIN jobs j ON j.id = d.job WHERE d.run = %s" + one, (run_id, *of))
+              f" j.manifest ->> 'expiring_prefix' AS expiring FROM {made_by[0]}"
+              f" JOIN jobs j ON j.id = d.job WHERE {made_by[1]}" + one, (made_by[2], *of))
     made = pd.DataFrame(diffs, columns=["expid", "sca", "job", "rfid", "image_digest"])
     one, of = _only("p", sample, sca)
-    sets = table("SELECT expid, sca, job AS packet_job FROM packets_official p WHERE run = %s" + one, (run_id, *of),
-                 ["expid", "sca", "packet_job"])
+    its, by = ("", ()) if searched is None else (" AND p.source_job = ANY(%s)", (searched,))
+    sets = table("SELECT expid, sca, job AS packet_job FROM packets_official p WHERE run = %s" + one + its,
+                 (run_id, *of, *by), ["expid", "sca", "packet_job"])
     answers = decide_all(conn, [int(j) for j in sets["packet_job"]], body.get("gate"))
     sets["held"] = [not answers[j]["send"] if j in answers else False for j in sets["packet_job"]]
-    official = table("SELECT field, fid, rfid AS official_rfid FROM refimages_official WHERE dataset = %s", (dataset,),
-                     ["field", "fid", "official_rfid"])
     images = l2.merge(made, on=["expid", "sca"], how="outer").merge(sets, on=["expid", "sca"], how="left")
-    images = images.merge(official, on=["field", "fid"], how="left")
-    images["rfid"] = images["rfid"].fillna(images["official_rfid"])
+    if searched is None:
+        other = table("SELECT field, fid, rfid AS other_rfid FROM refimages_official WHERE dataset = %s", (dataset,),
+                      ["field", "fid", "other_rfid"])
+        images = images.merge(other, on=["field", "fid"], how="left")
+    else:
+        # The image whose search failed, or is still to run, has the reference it was given.
+        rule = {k[:2]: s for k, s in loop.image_searches(loop.snapshot(conn, run_id)).items()}
+        given = {r["job"]: r["rfid"] for r in q("SELECT job, rfid FROM refimages WHERE job = ANY(%s)", (
+            sorted({s.job for s in rule.values() if s.job is not None}),))}
+        its_own = [rule.get(k) for k in zip(images["expid"], images["sca"])]
+        images["other_rfid"] = pd.Series([given.get(s.job) if s else None for s in its_own], index=images.index, dtype=float)
+        images["not_searched"] = [s is not None and s.state == generations.NOT_SEARCHED for s in its_own]
+    images["rfid"] = images["rfid"].fillna(images["other_rfid"])
     images["exposure"] = images["expid"].map({e: n for n, e in names.items()})
     noise = 10 ** (0.4 * (score.NJY_ZERO_POINT - images["limmag"].astype(float)))
     images["noise_njy"] = noise / float(intake.get("limmag_nsigma", 5.0))

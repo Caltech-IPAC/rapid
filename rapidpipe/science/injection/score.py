@@ -13,6 +13,9 @@ A positive change is looked for among the positive detections and a negative one
 ``steady`` source, or a change within the image's noise, is a control: nothing is expected of it, a detection
 of either sign is counted, and it is never a miss.
 
+An image the reference rule does not search (``rapidpipe.foundation.generations``) is ``not_searched`` on every
+source: its opportunities are counted and are in no share, since no alert was to be made of them.
+
 :func:`score` follows a whole run's opportunities and :func:`score_image` one image's, to the same outcomes;
 :func:`report` is what a set of them says. This module reads and writes no database and no store:
 ``rapidpipe.vpo.run_rows`` gives it a run's rows, for ``scripts/completeness.py`` and the duty ``injected-score``.
@@ -30,11 +33,12 @@ import pandas as pd
 from rapidpipe.science.alerts.calibration import NJY_ZERO_POINT
 from rapidpipe.science.injection.catalogue import KINDS, PLACEMENTS, flux, tangent
 
-#: The outcomes, in the order an opportunity can be lost. ``filtered``: in SExtractor's catalog and cut before
+#: The outcomes, in the order an opportunity can be lost. ``not_searched``: the run's reference rule makes no search
+#: of the image, which is no loss. ``filtered``: in SExtractor's catalog and cut before
 #: the source set. ``not_trigger``: in the source set, and no alert was made of it. ``alerted_held``: its alert
 #: was made and the quality gate holds the image's set. ``unknown``: the run does not record why.
-OUTCOMES = ("no_difference", "masked", "not_detected", "filtered", "not_trigger", "alerted_held", "alerted",
-            "unknown")
+OUTCOMES = ("not_searched", "no_difference", "masked", "not_detected", "filtered", "not_trigger", "alerted_held",
+            "alerted", "unknown")
 #: Alerts an image left to the twin by the cuts on the real-bogus score.
 RATES = (10, 100)
 #: The width of a bin of expected change, in magnitudes.
@@ -172,7 +176,7 @@ def expected_change(truth: pd.DataFrame, images: pd.DataFrame, members: pd.DataF
 def outcomes(rows: pd.DataFrame) -> np.ndarray:
     """Each row's outcome (:data:`OUTCOMES`), the first that holds.
 
-    From ``difference``, ``detected``, ``alerted``, ``held``, ``packet_set`` (the image has one),
+    From ``not_searched``, ``difference``, ``detected``, ``alerted``, ``held``, ``packet_set`` (the image has one),
     ``can_trigger`` (the source's flags let it), and ``in_catalog`` and ``masked``, which are null where the
     run's files do not say.
     """
@@ -182,10 +186,10 @@ def outcomes(rows: pd.DataFrame) -> np.ndarray:
         return value.fillna(False).to_numpy(bool)
 
     return np.select(
-        [~rows["difference"], rows["alerted"] & rows["held"], rows["alerted"],
+        [rows["not_searched"], ~rows["difference"], rows["alerted"] & rows["held"], rows["alerted"],
          rows["detected"] & (rows["packet_set"] | ~rows["can_trigger"]), rows["detected"],
          yes(listed), yes(masked), yes(~listed) & yes(~masked)],
-        ["no_difference", "alerted_held", "alerted", "not_trigger", "unknown", "filtered", "masked",
+        ["not_searched", "no_difference", "alerted_held", "alerted", "not_trigger", "unknown", "filtered", "masked",
          "not_detected"], "unknown")
 
 
@@ -230,9 +234,9 @@ def score(truth: pd.DataFrame, run: dict, catalogue: pd.DataFrame | None = None,
     ``run`` holds a run's rows, as ``scripts/completeness.py`` reads them:
 
     - ``id``, ``revision`` (its code) and ``trigger_flags`` (the SExtractor flags a trigger has);
-    - ``images``: ``exposure``, ``sca``, ``expid``, ``job`` (the official difference, null without one),
+    - ``images``: ``exposure``, ``sca``, ``expid``, ``job`` (the difference its alerts come from, null without one),
       ``image_digest``, ``rfid``, ``packet_job`` (null without a set), ``held``, ``noise_njy`` (one sigma for a
-      point source) and ``zptmag``;
+      point source), ``zptmag`` and, where the run's reference rule leaves images unsearched, ``not_searched``;
     - ``members`` and ``frames``: as :func:`expected_change` reads them;
     - ``sources``: the source sets (``job``, ``sid``, ``expid``, ``sca``, ``ra``, ``dec``, ``isdiffpos``,
       ``fluxfit``, ``flags``, ``rb``); ``alerts``: ``job``, ``source_job``, ``sid``.
@@ -242,16 +246,19 @@ def score(truth: pd.DataFrame, run: dict, catalogue: pd.DataFrame | None = None,
     cuts and whether the position is masked, as two sequences; without it both are unknown.
     """
     images = run["images"]
+    if "not_searched" not in images:
+        images = images.assign(not_searched=False)
     truth = truth.reset_index(drop=True)
     for c in ("kind", "placement"):
         if c not in truth:
             truth[c] = "unstated"
     rows = expected_change(truth, images, run["members"], run["frames"], catalogue)
-    own = ["expid", "job", "image_digest", "packet_job", "held", "noise_njy", "zptmag"]
+    own = ["expid", "job", "image_digest", "packet_job", "held", "noise_njy", "zptmag", "not_searched"]
     rows = rows.drop(columns=[c for c in own if c in rows]).merge(
         images[[*IMAGE, *own]].rename(columns={"job": "difference_job"}), on=IMAGE, how="left")
     rows["difference"], rows["packet_set"] = rows["difference_job"].notna(), rows["packet_job"].notna()
-    rows["held"] = rows["held"].astype("boolean").fillna(False).astype(bool)
+    for c in ("held", "not_searched"):
+        rows[c] = rows[c].astype("boolean").fillna(False).astype(bool)
     change = rows["change_njy"]
     rows["control"] = (rows["kind"] == "steady") | (change.abs() <= rows["noise_njy"].fillna(0.0))
     rows["sign"] = np.where(rows["control"] | change.isna(), 0, np.sign(change)).astype(int)
@@ -300,9 +307,12 @@ def score(truth: pd.DataFrame, run: dict, catalogue: pd.DataFrame | None = None,
         absent = [k not in there for k in keys]
         per.loc[absent, [c for c in per if c.startswith("twin_alerts")]] = np.nan
 
+    # No alert was to be made of an image not searched: it has no count of them, rather than none.
+    per.loc[per["outcome_not_searched"] > 0, [c for c in per if c.split("_")[0] in ("alerts", "recovered")]] = np.nan
     named = {"run": run["id"], "revision": run["revision"],
              "catalogue_version": truth["catalogue_version"].iloc[0] if "catalogue_version" in truth else None}
-    rows = rows.drop(columns=["can_trigger", "packet_set", "in_catalog", "masked", "isdiffpos", "catalogue_version"],
+    rows = rows.drop(columns=["can_trigger", "packet_set", "in_catalog", "masked", "isdiffpos", "catalogue_version",
+                              "not_searched"],
                      errors="ignore").rename(columns={"job": "source_job"})
     return rows.assign(**named), per.assign(**named)
 
@@ -361,7 +371,8 @@ def summary(rows: pd.DataFrame, by: tuple[str, ...] = ("kind", "placement", "cha
     ``change_bin`` is the bright edge of the half magnitude of the expected change; null for a change that is
     null or zero. Each row has its ``opportunities``, its outcomes, which sum to them, how many were ``detected`` (in
     the source set) and ``alerted`` (an alert was made, held or not) and, where the score had a twin, alerted
-    above each cut (``alerted_10``, ``alerted_100``), with each of those as a share (``share_``).
+    above each cut (``alerted_10``, ``alerted_100``), with each of those as a share (``share_``) of the opportunities
+    on images searched.
     """
     rows = rows.assign(change_bin=(np.floor(rows["change_mag"] / BIN) * BIN).where(np.isfinite(rows["change_mag"])))
     found = ["detected", "alerted", *(c for r in RATES if (c := f"alerted_{r}") in rows)]
@@ -371,7 +382,7 @@ def summary(rows: pd.DataFrame, by: tuple[str, ...] = ("kind", "placement", "cha
     out = grouped[[f"outcome_{n}" for n in OUTCOMES] + found].sum().astype(int)
     out.insert(0, "opportunities", grouped.size())
     for c in found:
-        out[f"share_{c}"] = out[c] / out["opportunities"]
+        out[f"share_{c}"] = out[c] / (out["opportunities"] - out["outcome_not_searched"])
     return out.reset_index()
 
 
@@ -379,7 +390,7 @@ def half_recovered(rows: pd.DataFrame, found: str) -> float | None:
     """The expected change, in AB, at which half of ``rows`` are ``found`` (a true or false column): between the
     centres of the two half magnitudes the share falls through one half across, the faintest such pair; none where
     it never does."""
-    bins = summary(rows, ("change_bin",)).groupby("change_bin")[["opportunities", found]].sum()
+    bins = summary(rows[rows["outcome"] != "not_searched"], ("change_bin",)).groupby("change_bin")[["opportunities", found]].sum()
     at, share = bins.index.to_numpy(float) + BIN / 2, (bins[found] / bins["opportunities"]).to_numpy(float)
     falls = [i for i in range(len(at) - 1) if at[i + 1] - at[i] == BIN and share[i] >= 0.5 > share[i + 1]]
     if not falls:
@@ -397,8 +408,10 @@ def report(rows: pd.DataFrame, twin_alerts: Any, images: int) -> dict:
     ``recovery`` counts the opportunities with a change to find, by kind, by placement and by half magnitude of it, and
     how many were ``detected``, ``alerted`` with no cut and alerted above each (``alerted_100``, ``alerted_10``);
     ``half`` is the change at which half are; ``flux`` the measured over the expected change of those detected, and
-    ``steady`` the steady sources and their alerts.
+    ``steady`` the steady sources and their alerts. An opportunity ``not_searched`` is in none of it, and ``images``
+    is the caller's to count without such images.
     """
+    rows = rows[rows["outcome"] != "not_searched"]
     cuts = {rate: loosest_cut(twin_alerts, images, rate) for rate in RATES}
     found = ["detected", "alerted", *(f"alerted_{rate}" for rate in sorted(RATES, reverse=True))]
     with np.errstate(divide="ignore"):

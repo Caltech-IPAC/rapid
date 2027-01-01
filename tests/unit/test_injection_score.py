@@ -131,6 +131,26 @@ def test_an_image_without_a_difference_loses_every_opportunity_and_they_still_su
     assert table["opportunities"].sum() == table[[f"outcome_{o}" for o in score.OUTCOMES]].to_numpy().sum() == len(SOURCES)
 
 
+def test_an_image_not_searched_ends_so_on_every_source_and_is_in_no_rate():
+    """Beside an image searched: the shares, the magnitude half are recovered at and the report are the searched one's."""
+    r = run(sources=[source(i, i) for i in SOURCES], alerts=list(SOURCES))
+    alone, _ = scored(r)
+    other = {**r["images"].iloc[0].to_dict(), "exposure": "early", "expid": 6, "job": None, "packet_job": None, "rfid": None}
+    r["images"] = pd.DataFrame([{**r["images"].iloc[0].to_dict(), "not_searched": False}, {**other, "not_searched": True}])
+    both = pd.concat([truth(catalogue()), truth(catalogue(), image=("early", 8))], ignore_index=True)
+    rows, images = score.score(both, r, catalogue(), run())
+    of = rows["exposure"] == "early"
+    assert (rows.loc[of, "outcome"] == "not_searched").all() and rows.loc[of, "change_njy"].isna().all()
+    assert rows.loc[~of, "outcome"].tolist() == alone["outcome"].tolist()
+    per = images.set_index("exposure")
+    assert per.loc["early", "outcome_not_searched"] == per.loc["early", "opportunities"] == len(SOURCES)
+    assert np.isnan(per.loc["early", "alerts"]) and images["alerts"].mean() == per.loc[SCI[0], "alerts"] == len(SOURCES)
+    table, was = (score.summary(t.reset_index(), ("kind",)).set_index(["control", "kind"]) for t in (rows, alone))
+    assert table["opportunities"].sum() == table[[f"outcome_{o}" for o in score.OUTCOMES]].to_numpy().sum() == 2 * len(SOURCES)
+    assert table["share_alerted"].dropna().to_dict() == was["share_alerted"].to_dict()
+    assert score.report(rows, [0.5], 1) == score.report(alone.reset_index(), [0.5], 1)
+
+
 def test_the_twin_gives_the_false_alerts_the_cuts_and_whether_the_references_match(monkeypatch):
     monkeypatch.setattr(score, "RATES", (1, 2))
     twin = run(sources=[source(i, 20 + i, rb=rb) for i, rb in enumerate((0.2, 0.5, 0.8))], alerts=[0, 1, 2])
