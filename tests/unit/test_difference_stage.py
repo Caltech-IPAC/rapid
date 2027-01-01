@@ -1385,12 +1385,13 @@ def test_reference_psf_science_takes_the_metrics_stars_from_the_reference_catalo
     for x, y, flux in stars:
         reference += flux * _gaussian(n, x, y, 1.5) / (2 * np.pi * 1.5 ** 2)
     science = np.roll(reference, 1, axis=1)               # one pixel in x
+    holes = np.zeros((n, n), dtype=bool)
     header = wcs_header(n, sip=False)
     ra, dec = WCS(header).all_pix2world([s[0] for s in stars] + [400.0],
                                         [s[1] for s in stars] + [400.0], 0)
     catalog = [[r, d, flux, flux, 1.0] for r, d, flux in zip(ra, dec, [900.0, 700.0, 500.0, 999.0])]
 
-    found, stars_xy = difference._catalog_stars(catalog, header, reference)
+    found, stars_xy = difference._catalog_stars(catalog, header, reference, science, holes)
 
     assert found[:, :2] == pytest.approx(np.array(stars)[:, :2], abs=1e-6)   # off the image: dropped
     assert found[:, 2].tolist() == [900.0, 700.0, 500.0]                     # FLUX_AUTO
@@ -1403,12 +1404,29 @@ def test_reference_psf_science_takes_the_metrics_stars_from_the_reference_catalo
     sources = pa.table({"xfit": [50.0], "yfit": [70.0], "fluxfit": [100.0], "fluxerr": [1.0]})
     catalog = pa.table({"x_fit": [50.0], "y_fit": [70.0], "flux_fit": [100.0], "flux_err": [1.0]})
     difference._quality_metrics(
-        recorded, found, thresh=0.5, candidates=1, sources=sources, catalog=catalog,
+        recorded, found, holes, thresh=0.5, candidates=1, sources=sources, catalog=catalog,
         in_footprint=np.array([False]), gainmatched_reference=tmp_path / "ref.fits",
         difference=tmp_path / "diff.fits", coverage=tmp_path / "cov.fits", reference_xy=found[:, :2])
     assert recorded["n_residual_stars"] == 3
     assert recorded["n_sources_ring_snr_gt20"] == 1                 # 10 px from the star at (50, 60)
     assert {"core_fraction", "ring_fraction", "registration_dy_px"} <= set(recorded)
+
+
+def test_the_measured_psfs_finder_stars_lose_the_one_whose_core_is_masked(tmp_path, files, fakes, refpsf, monkeypatch):
+    """Core and ring read no star with a masked core when the PSF measurement gives the stars too."""
+    from dataclasses import replace
+
+    from rapidpipe.science.difference import metrics as quality
+
+    monkeypatch.setattr(quality, "MARGIN_PX", 16)          # the fixture's frame is 65 px across
+    stars = [(30.0, 44.0), (20.0, 22.0), (40.0, 18.0)]     # tests.support.fakedifftools.STARS, by flux
+    rows = np.array([(x, y, 1000.0 - k) for k, (x, y) in enumerate(stars)])
+    monkeypatch.setattr(type(refpsf), "__call__", lambda self, *a, _call=type(refpsf).__call__:
+                        replace(_call(self, *a), found=rows))
+    mask_science(files, [(22, 20)])                        # (row, column) of the second
+    recorded = manifest(run_difference(tmp_path, files))["difference"]
+    assert recorded["refpsf"]["mode"] == "measured" and not recorded["refpsf"].get("fallback")
+    assert [(s["x"], s["y"]) for s in recorded["residual_stars"]] == [stars[0], stars[2]]
 
 
 def test_the_sources_and_the_xsources_prefilters_are_set_apart(tmp_path, files, fakes):
