@@ -562,8 +562,10 @@ coverage_estimate_tolerance = 0.05
 # never rebuilt, every image differenced against it. "doubling": a reference
 # from the tile's first 1, 2, 4, 8, ... passes in turn, each replacing the
 # last; an image is searched only against the one made from passes that ended
-# before its own began, and not at all when there is none. "doubling" needs
-# selection_type = "coverage" and refuses a before_mjd.
+# before its own began, and not at all when there is none. Once the tile has
+# none left to build, each image is differenced again against the newest, for
+# the history later alerts read, and no alert is made from that. "doubling"
+# needs selection_type = "coverage" and refuses a before_mjd.
 rule = "once"
 
 [reference.instrument]

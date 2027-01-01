@@ -6,7 +6,10 @@ file of the selection is still to be taken in; a generation short of coverage ma
 neither the next nor the tile, and one failed otherwise holds the tile; an image is differenced against
 the generation of its earlier passes and no other, waits for it, or is not searched, each counted under
 ``images``; a packet is planned from a search alone and names that search's reference after the tile's
-official one has moved on; a cap leaves out references first, then packets, then searches. Under
+official one has moved on; once a tile has nothing in work or left to build, each image that is not
+searched, or whose search has its packets, and whose official difference is against another reference
+gets a history difference against the official one, replacing its bindings, from which no packet is
+planned; a cap leaves out the history first, then references, then packets, then searches. Under
 ``"once"`` the counts have no ``images`` and a handed reference is as it was; under ``"doubling"`` a pass
 handed frames is refused.
 """
@@ -72,6 +75,11 @@ class Field:
         if sub["stage"] == "difference":
             (ref,) = [i["source_job"] for i in sub["inputs"] if i["product"] == "refimages"]
             s.differences[job] = g.scope_difference(scope, ref)
+            if state == "published":
+                for e in sub["expects"]:
+                    assert e["binding"] == s.diff_bindings.get(k, {}).get(e["product"])
+                s.against[k] = ref
+                s.diff_bindings[k] = {"diffimages": 6000 + job, "sources": 7000 + job}
         if state == "published":
             for product in [e["product"] for e in sub["expects"]]:
                 {"diffimages": s.diffs, "sources": s.sources, "packets": s.packets}[product][k] = job
@@ -93,6 +101,10 @@ class Field:
 
 def built(subs: list[dict]) -> list[int]:
     return [s["scope"]["generation"] for s in stages(subs, "reference")]
+
+
+def differences(subs: list[dict], purpose: str) -> list[dict]:
+    return [s for s in stages(subs, "difference") if s["scope"]["purpose"] == purpose]
 
 
 def reference_of(sub: dict) -> int:
@@ -118,7 +130,7 @@ def test_a_six_pass_tile_builds_one_two_four_in_turn_and_searches_each_pass_agai
     assert frames == [[1], [1, 2], [1, 2, 3, 4]]
     job_of = {x.n: x.job for x in field.snap.generations[FIELD, 8]}
     searched = {s["scope"]["expid"] // 100: (s["scope"]["purpose"], s["scope"]["generation"], reference_of(s))
-                for subs in made for s in stages(subs, "difference")}
+                for subs in made for s in differences(subs, "search")}
     assert searched == {p: ("search", n, job_of[n]) for p, n in ((2, 1), (3, 1), (4, 2), (5, 4), (6, 4))}
     # Each packet names its search's reference, whatever the official one was when it was planned.
     packets = {s["scope"]["expid"] // 100: reference_of(s) for subs in made for s in stages(subs, "packet")}
@@ -155,7 +167,7 @@ def test_a_generation_short_by_the_planners_estimate_makes_no_job_and_the_next_i
     subs, counts = field.plan()
     assert built(subs) == [2] and counts["images"] == images(0, 3, no_pass=1, short=2)
     made = [subs for subs in field.drain()]
-    assert [s["scope"]["expid"] for subs in made for s in stages(subs, "difference")] == [400, 500, 600]
+    assert [s["scope"]["expid"] for subs in made for s in differences(subs, "search")] == [400, 500, 600]
 
 
 def test_no_generation_is_planned_while_a_file_is_still_to_be_taken_in_but_for_one_whose_psf_failed():
@@ -201,10 +213,98 @@ def test_no_packet_is_planned_from_a_difference_that_is_no_search():
         assert stages(field.plan()[0], "packet") == []
 
 
+def test_each_settled_image_gets_one_history_difference_against_the_newest_once_the_tile_has_caught_up():
+    field = Field()
+    made = field.drain()
+    newest = field.snap.refs[FIELD, 8]
+    history = [[(s["scope"]["expid"] // 100, s["scope"]["generation"], reference_of(s))
+                for s in differences(subs, "history")] for subs in made]
+    # Generation 4 comes in the third pass; pass 4's packets, whose search came with it, in the fourth.
+    assert history == [[], [], [], [(1, 4, newest), (2, 4, newest), (3, 4, newest)], [(4, 4, newest)]]
+    assert field.snap.against == {key(p): newest for p in range(1, 7)}
+    subs, counts = field.plan()
+    assert subs == [] and counts["history_owed"] == 0 and counts["images"] == images(5, 0, no_pass=1)
+    assert len(field.snap.packets) == 5 and key(1) not in field.snap.packets
+
+
+def test_an_image_gets_no_history_before_its_searchs_packets_are_official():
+    field = Field(days=DAYS[:3])
+    while not (subs := field.plan()[0]) or not stages(subs, "packet"):
+        for sub in subs:
+            field.publish(sub)
+    packets = {s["scope"]["expid"]: s for s in stages(subs, "packet")}
+    assert [s["scope"]["expid"] for s in differences(subs, "history")] == [100]
+    field.publish(packets[200])
+    field.publish(packets[300], state="failed", refusal="ToolFailed: x")
+    assert [s["scope"]["expid"] for s in differences(field.plan()[0], "history")] == [100, 200]
+
+
+def test_a_history_difference_in_work_or_failed_is_not_planned_again_until_the_reference_moves_on():
+    field = Field(days=DAYS[:1])
+    field.step()
+    (history,) = field.plan()[0]
+    job = field.publish(history, state="running")
+    field.take_in(2, 3.0)
+    assert built(field.step()[0]) == [2]
+    assert [s["scope"]["expid"] for s in differences(field.plan()[0], "history")] == []    # pass 1's is in work
+    next(j for j in field.snap.jobs if j["id"] == job)["state"] = "failed"
+    (again,) = differences(field.plan()[0], "history")
+    assert again["scope"]["expid"] == 100 and reference_of(again) == field.snap.refs[FIELD, 8]
+    field.publish(again, state="failed", refusal="ToolFailed: x")
+    _, counts = field.plan()
+    assert differences(field.plan()[0], "history") == [] and counts["history_owed"] == 1
+
+
+def test_no_history_is_planned_while_a_file_is_still_to_be_taken_in():
+    field = Field(days=DAYS[:1])
+    field.step()
+    late = stem(7)
+    subs, _ = loop.plan(field.snap, [*sorted(field.snap.published_stems), late], SEL,
+                        ids={loop.stem_ids(late)["name"]: 700})
+    assert [s["stage"] for s in subs] == ["intake"]
+
+
+def test_an_image_given_its_history_unsearched_stays_not_searched_when_an_earlier_pass_arrives():
+    field = Field(days=())
+    field.take_in(3, 9.0)
+    field.drain()
+    assert field.snap.against == {key(3): field.snap.refs[FIELD, 8]}
+    field.take_in(1, 0.0)
+    field.take_in(2, 3.0)
+    made = field.drain()
+    assert [s for subs in made for s in differences(subs, "search") if s["scope"]["expid"] == 300] == []
+    assert field.plan()[1]["images"]["not_searched"][g.ALREADY_HISTORY] == 1
+    assert field.snap.against == {key(p): field.snap.refs[FIELD, 8] for p in (1, 2, 3)}
+
+
+def test_a_difference_made_under_no_rule_against_the_official_reference_owes_no_history():
+    field = Field(days=DAYS[:1])
+    field.step()
+    field.snap.diffs[key(1)] = field.snap.sources[key(1)] = 9
+    field.snap.against[key(1)] = field.snap.refs[FIELD, 8]                      # reprocess's, say
+    assert field.plan()[0] == []
+
+
+def test_a_short_room_leaves_the_history_out_first_and_searches_take_the_differences_cap_before_it():
+    two = Field(days=DAYS[:2])
+    two.step()
+    two.step()
+    other = key(2)[0] + 50, 8, 8                                                # a second image of pass 2
+    two.snap.l2[other] = {**two.snap.l2[key(2)], "stem": stem(2).replace("_0001_", "_0002_")}
+    subs, counts = two.plan()
+    assert [(s["stage"], s["scope"].get("purpose")) for s in subs] == [
+        ("difference", "search"), ("packet", None), ("difference", "history")]
+    assert counts["history_owed"] == 1
+    assert two.plan(max_submissions=2)[0] == subs[:2]
+    two.snap.settings = {**DOUBLING, "batch": {"max_differences_in_flight": 1}}
+    cut, counts = two.plan()
+    assert cut == subs[:2] and counts["deferred_differences"] == 1
+
+
 def test_under_once_no_image_is_counted_and_under_doubling_handed_frames_are_refused():
     field = Field()
     with pytest.raises(ValueError, match="doubling"):
         field.plan(given={})
     field.snap.settings = covering()
     subs, counts = field.plan()
-    assert "images" not in counts and subs[0]["scope"] == {"field": FIELD, "fid": 8, "sca": 8}
+    assert not {"images", "history_owed"} & set(counts) and subs[0]["scope"] == {"field": FIELD, "fid": 8, "sca": 8}
