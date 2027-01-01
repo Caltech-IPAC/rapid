@@ -4,17 +4,23 @@ a label's scores say.
 What it keeps
 -------------
 A pair is one arrival's image on the two sides of one label (:mod:`rapidpipe.vpo.products`, "The injected side"). Once
-each side has ended, finished or failed, the duty follows every synthetic source the injected image covers to its
-outcome (:mod:`rapidpipe.science.injection.score`) and keeps:
+each side has ended, finished, failed or not searched, the duty follows every synthetic source the injected image covers
+to its outcome (:mod:`rapidpipe.science.injection.score`) and keeps:
 
 - a row of ``pair_scores``: when it was scored, why it is ``unpaired`` if it is, and the real-bogus scores of the
   delivered image's alerts;
 - a row of ``opportunity_scores`` for each source: its kind and placement, its expected change against the
   reference's frames, whether it is a control, its outcome, detected, alerted, its real-bogus score and measured flux.
 
-An injected image with no product is scored as the package scores a frame without one: every opportunity a loss. A pair
-is unpaired, and in no rate, when its delivered side failed, or when the two references were not built from the same
-frames, which the products duty does not let happen.
+An injected image with no product is scored as the package scores a frame without one: every opportunity a loss. What a
+pair's two ends make of it is :data:`PAIRINGS`: paired, or in no rate, with why. So is a pair whose two references were
+not built from the same frames, which the products duty does not let happen.
+
+Under the reference rule ``doubling`` an image can end not searched. A pair not searched on either side is recorded as
+such and is counted apart from the unpaired; one searched on one side alone is unpaired, with the other's reason. An
+injected image that was not searched has no opportunity kept and its truth is not opened: there is no search to follow.
+A pair's score is of its searches, whenever it is made: a history difference, which takes a search's bindings and changes
+neither side's end, changes nothing of it (:mod:`rapidpipe.vpo.run_rows`).
 
 A pair has one score. Its row holds both sides' ``changed_at`` as the admissions row had them when it was read; where
 either differs now, a side was tried again since, and the pair is scored again and its rows replaced, in one
@@ -31,7 +37,8 @@ The pairs owed, the last to end first, until none is left or :data:`SECONDS` hav
 named under ``failing``, holds no other and is met again by the next pass; being taken last to end first, it never
 stands before a new one. One pass runs at a time (:func:`rapidpipe.vpo.products.only_pass`).
 
-``did``: ``scored`` and, of those, ``unpaired``; ``opportunities`` (rows written); ``failing``; ``backlog``, the pairs
+``did``: ``scored``, the pairs recorded, and, of those, ``unpaired`` and, when there are any, ``not_searched``;
+``opportunities`` (rows written); ``failing``; ``backlog``, the pairs
 ended and not scored, and ``oldest_hours``, the oldest's age from its later side's end.
 
 The report
@@ -58,10 +65,21 @@ WHO = "rapidpipe-vpo-injected-score"
 SECONDS = 240
 #: The match radius, as ``scripts/completeness.py`` has it.
 RADIUS_ARCSEC = 0.3
-ENDED = ("finished", "failed")
-#: Why a pair is unpaired.
+NOT_SEARCHED = products.NOT_SEARCHED
+ENDED = ("finished", "failed", NOT_SEARCHED)
+#: Why a pair is in no rate. ``NEITHER`` is no fault: the rule searches neither image.
+NEITHER = "not searched on either side"
 NO_TWIN = "its delivered side failed"
+DELIVERED_ALONE = "its injected side was not searched and its delivered side was"
+INJECTED_ALONE = "its delivered side was not searched and its injected side was"
+INJECTED_FAILED = "its delivered side was not searched and its injected side failed"
 UNLIKE = "the two sides' references are not built from the same frames"
+#: What a pair is by how its delivered side and its injected side ended: None, paired and scored, or why it is not.
+PAIRINGS = {
+    ("finished", "finished"): None, ("finished", "failed"): None, ("finished", NOT_SEARCHED): DELIVERED_ALONE,
+    ("failed", "finished"): NO_TWIN, ("failed", "failed"): NO_TWIN, ("failed", NOT_SEARCHED): NO_TWIN,
+    (NOT_SEARCHED, "finished"): INJECTED_ALONE, (NOT_SEARCHED, "failed"): INJECTED_FAILED,
+    (NOT_SEARCHED, NOT_SEARCHED): NEITHER}
 #: What is kept of an opportunity.
 COLUMNS = ("src_id", "kind", "placement", "control", "detected", "alerted", "outcome", "change_njy", "measured_njy", "rb")
 #: A pair ``a`` (admissions) whose score ``s`` is of both sides as they stand.
@@ -85,8 +103,8 @@ class Record:
     def owed(self) -> list[dict]:
         """The pairs ended and without an up-to-date score, the last to end first."""
         return self.rows(
-            "SELECT a.label, a.file_set, a.state, a.injected_state, a.changed_at, a.injected_changed_at, v.run, v.injected_run,"
-            " v.injected AS version, c.truth_url, greatest(coalesce(a.finished_at, a.changed_at),"
+            "SELECT a.label, a.file_set, a.state, a.injected_state, a.reason, a.injected_reason, a.changed_at,"
+            " a.injected_changed_at, v.run, v.injected_run, v.injected AS version, c.truth_url, greatest(coalesce(a.finished_at, a.changed_at),"
             " coalesce(a.injected_finished_at, a.injected_changed_at)) AS ended"
             " FROM processing_versions v JOIN admissions a ON a.label = v.label"
             " LEFT JOIN injected_copies c ON c.version = v.injected AND c.file_set = a.file_set AND c.delivered = a.delivered"
@@ -145,6 +163,9 @@ class Scorer:
         from rapidpipe.foundation.loop import stem_ids
         from rapidpipe.science.injection import score
         from rapidpipe.vpo import run_rows
+        why = pairing(row)
+        if row["injected_state"] == NOT_SEARCHED:
+            return why, None, []
         if row["truth_url"] is None:
             raise ValueError("no injected copy of it is recorded, so there is no truth")
         image = (row["file_set"].rsplit("_", 2)[0], int(stem_ids(row["file_set"])["sca"]))
@@ -161,10 +182,17 @@ class Scorer:
         beside = pd.concat(others, ignore_index=True) if others else truth.iloc[:0]
         rows, of_twin = score.score_image(image, score.corrected_positions(truth, shift), beside, injected, twin, RADIUS_ARCSEC,
                                           run_rows.inspector(injected["files"], RADIUS_ARCSEC))
-        unpaired = NO_TWIN if twin is None else UNLIKE if of_twin["same_reference"] is False else None
+        unpaired = why or (UNLIKE if of_twin["same_reference"] is False else None)
         alerts = of_twin["twin_alerts"]
         return (unpaired, None if alerts is None else [_null(a) for a in alerts],
                 [tuple(map(_null, o)) for o in rows[list(COLUMNS)].itertuples(index=False, name=None)] if len(rows) else [])
+
+
+def pairing(row: dict) -> str | None:
+    """What :data:`PAIRINGS` says of a pair ended, with the planner's reason where one side alone was searched."""
+    why = PAIRINGS[row["state"], row["injected_state"]]
+    reason = {DELIVERED_ALONE: row["injected_reason"], INJECTED_ALONE: row["reason"]}.get(why)
+    return f"{why}: {reason}" if reason else why
 
 
 def _null(value: Any) -> Any:
@@ -191,7 +219,10 @@ def run(record: Any, scorer: Any, dry: bool, now: datetime.datetime | None = Non
             failed.append(f"{type(exc).__name__}: {exc}")
             continue
         did["scored"] += 1
-        did["unpaired"] += unpaired is not None
+        if unpaired == NEITHER:                 # a label at "once" never has one, and is not told of it
+            did["not_searched"] = did.get("not_searched", 0) + 1
+        else:
+            did["unpaired"] += unpaired is not None
         did["opportunities"] += len(opportunities)
     return {**did, "failing": failing.summary(failed), **_backlog(record.owed(), now)}
 
@@ -219,9 +250,9 @@ def work(store: Store, dry: bool) -> dict:
 # --- what a label's scores say -----------------------------------------------------------------------
 
 def report(conn: Any, label: str) -> dict | None:
-    """The score of ``label``: its ``pairs`` by what became of them and, over the paired ones,
-    :func:`rapidpipe.science.injection.score.report`'s figures under ``score`` (none without a paired one). None for a
-    label with no injected side; ``ValueError`` for no label."""
+    """The score of ``label``: its ``pairs`` by what became of them (``not_searched``, on either side, when there are any)
+    and, over the paired ones, :func:`rapidpipe.science.injection.score.report`'s figures under ``score``
+    (none without a paired one). None for a label with no injected side; ``ValueError`` for no label."""
     import pandas as pd
 
     from rapidpipe.science.injection import score
@@ -237,9 +268,11 @@ def report(conn: Any, label: str) -> dict | None:
                         " WHERE a.label = %s", (list(ENDED), list(ENDED), label))
     scored = [p for p in pairs if p["scored"]]
     paired = [p for p in scored if p["unpaired"] is None]
-    unpaired = [p["unpaired"] for p in scored if p["unpaired"] is not None]
+    unpaired = [p["unpaired"] for p in scored if p["unpaired"] not in (None, NEITHER)]
+    neither = len(scored) - len(paired) - len(unpaired)
     out = {"label": label, **found[0], "pairs": {
-        "admitted": len(pairs), "paired": len(paired), "unpaired": {why: unpaired.count(why) for why in sorted(set(unpaired))},
+        "admitted": len(pairs), "paired": len(paired), **({"not_searched": neither} if neither else {}),
+        "unpaired": {why: unpaired.count(why) for why in sorted(set(unpaired))},
         "unscored": {"ended": sum(p["ended"] and not p["scored"] for p in pairs), "in work": sum(not p["ended"] for p in pairs)}},
         "score": None}
     if paired:
@@ -259,7 +292,9 @@ def text(said: dict) -> str:
     pairs, figures = said["pairs"], said["score"]
     lines = [f"score of {said['label']}: run {said['run']} and its injected side, run {said['injected_run']}, at catalogue version"
              f" {said['injected']}",
-             f"pairs: {pairs['admitted']} admitted, {pairs['paired']} paired and scored, {sum(pairs['unpaired'].values())} unpaired"
+             f"pairs: {pairs['admitted']} admitted, {pairs['paired']} paired and scored,"
+             + (f" {pairs['not_searched']} {NEITHER}," if "not_searched" in pairs else "")
+             + f" {sum(pairs['unpaired'].values())} unpaired"
              + "".join(f" ({n}: {why})" for why, n in pairs["unpaired"].items())
              + f", {sum(pairs['unscored'].values())} unscored ({pairs['unscored']['ended']} ended, {pairs['unscored']['in work']} in work)"]
     if figures is None:

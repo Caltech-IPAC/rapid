@@ -143,7 +143,7 @@ DUTIES = {d.name: d for d in (
     Duty("injected-score", "watch", "the score of each pair of images of a label that has an injected side, one arrival as "
          "delivered and from its injected copy: what became of every synthetic source the image covers, and the delivered "
          "image's alerts, in the pipeline database's pair_scores and opportunity_scores tables; a pair is scored once both "
-         "sides have ended, finished or failed, and again when a side tried again ends (the command vpo score prints a label's)", 300,
+         "sides have ended, finished, failed or not searched, and again when a side tried again ends (the command vpo score prints a label's)", 300,
          injected_score.work,
          "the pairs whose two sides have ended and that have no score, or one older than either side's end; the oldest's "
          "age from its later side's end"),
