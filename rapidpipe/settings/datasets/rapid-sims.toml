@@ -1,0 +1,33 @@
+# The overlay for RAPID's own simulations, made by the team's rapid-sims tool
+# on sky and observing sequences of its choosing: romanisim 0.16.0 L1 ramps
+# with CRDS references and the CRDS ePSF, calibrated to L2 ASDF by romancal
+# 1.2.0's exposure pipeline, with a truth table beside every image; given at
+# `rapidpipe run create --overlay`. It holds only the keys whose value differs
+# from the shipped defaults (base.toml) for this dataset, each with the
+# measurement that earned it; a key the base does not have is refused
+# (rapidpipe.foundation.layers). `intake.source_root` (a run's L2 prefix) and
+# `reference.selection.before_mjd` come by `--set` at `run create`. The
+# measurements are of file r9000101001001001001_0001_wfi01_f158 (F158, WFI01,
+# 66 s, RA 270, Dec +66), the only one taken in so far: its PSF and intake
+# jobs published under the two keys below on 2027-01-01, and nothing after
+# intake has been run on this data.
+#
+# Read by the `soc-l2` reader unchanged: the SOC's stem grammar and meta tree,
+# meta.photometry present (ZPTMAG 25.749), the file naming its CRDS ePSF
+# (roman_wfi_epsf_0364). The files are in a private bucket the job role reads,
+# so unsigned stays false. Each file's own PROGRAM is between 90000 and 99999,
+# a range no flight program or SOC simulation uses, and its
+# meta.program.title begins "SIMULATED by rapid-sims".
+#
+# No dq_mask_bits: no mask has been measured on these files, so the base's 0
+# stands. No crpix_shift: the WCS is the simulation's own (tweakreg is skipped
+# when the files are made) and the stars sit on it, below.
+
+[intake]
+# surveys: (-5, 'RAPID sims', 'SIM'), one id for every run of the tool; a run
+# is told from another by its dataset.
+program_id = -5
+# The tool places Gaia DR3's stars where their proper motions carry them at
+# the run's start date, so the intake's gaia_dx_px / gaia_dy_px carry the copy
+# there too: with it the 119 stars of the frame sit at (-0.008, +0.053) px.
+gaia_proper_motion = true
