@@ -6,6 +6,8 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 _SPEC = importlib.util.spec_from_file_location("attribution_count", SCRIPTS / "attribution_count.py")
@@ -107,3 +109,39 @@ def test_read_sextractor_reads_columns_by_name_and_vector_element():
     c = ac.read_sextractor(text)
     assert c["flux3"].tolist() == [2.0] and c["fluxerr3"].tolist() == [0.2] and c["mag3"].tolist() == [22.0]
     assert c["xwin"].tolist() == [10.5] and c["ra"].tolist() == [294.1]
+
+
+def _parquet(path, **columns):
+    pq.write_table(pa.table(columns), path)
+    return path.as_uri()
+
+
+def test_a_file_is_read_in_the_store_its_manifest_names_and_under_the_jobs_prefix_otherwise():
+    split = dict(prefix="s3://kept/1/", expiring_prefix="s3://expiring/1/",
+                 files=[dict(path="diff/a.txt", store="expiring"), dict(path="diff/a.fits", store="own")])
+    assert ac.file_url(split, "diff/a.txt") == "s3://expiring/1/diff/a.txt"
+    assert ac.file_url(split, "diff/a.fits") == "s3://kept/1/diff/a.fits"
+    assert ac.file_url(dict(prefix="s3://one/1/", expiring_prefix=None, files=None), "diff/a.txt") == "s3://one/1/diff/a.txt"
+
+
+def test_a_source_is_known_by_its_catalogue_number_and_sign(tmp_path):
+    _parquet(tmp_path / "xsources.parquet", num=[7, 7, 9], isdiffpos=[True, False, False], xsid=[70, 71, 90])
+    manifest = dict(prefix=tmp_path.as_uri(), outputs=[dict(table="sources", path="sources.parquet"),
+                                                       dict(table="xsources", path="xsources.parquet")])
+    assert ac.read_xsids(manifest) == {(7, 1): 70, (7, 0): 71, (9, 0): 90}
+
+
+def test_alerts_are_counted_by_source_over_an_images_packet_sets(tmp_path):
+    first = _parquet(tmp_path / "a.parquet", source_job=[5, 5, 6], sid=[70, 71, 70])
+    second = _parquet(tmp_path / "b.parquet", source_job=[5], sid=[70])
+    assert ac.read_alert_counts([first, second], 5) == {70: 2, 71: 1}   # job 6's source 70 is another source
+    assert ac.read_alert_counts([], 5) == {}
+
+
+def test_an_exposures_saturated_pixels_come_from_the_l2_file_its_intake_read(tmp_path, monkeypatch):
+    dq = np.zeros((4, 4), np.uint32)
+    dq[1, 2] = ac.SATURATED | ac.JUMP_DET
+    files = {"s3://kept/l2/e1/20261206.asdf": dict(dq=dq)}
+    monkeypatch.setattr(ac, "fetch_asdf", lambda s3, url, arrays, workdir: files[url])
+    exposure = dict(stem="e1", source="s3://kept/l2/e1/20261206.asdf")
+    assert ac.sat_pixels(None, exposure, str(tmp_path), str(tmp_path)).tolist() == [6]
