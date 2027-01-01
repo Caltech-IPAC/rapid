@@ -53,6 +53,8 @@ class Passes:
         for job, *_ in self.duty.jobs("intake"):
             if self.state_of(job) == "launched":
                 self.duty.take_in(job)
+        # the helper dates a frame by its job's id, which in a long session is in the future: no pass has then ended
+        self.sql("UPDATE l2files l SET mjdobs = 61000 + substr(j.scope->>'file', 9, 3)::int FROM jobs j WHERE j.id = l.job")
         return self.one_pass()
 
     def state_of(self, job: int) -> str:
