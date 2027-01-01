@@ -1,8 +1,10 @@
 """Attribute every raw difference detection of a run's images to a cause: the attribution count.
 
 Outside the pipeline, like ``completeness.py``: it reads the database (one read-only REPEATABLE READ
-transaction through ``rapidpipe.db.connection``), the difference products and the L2 inputs in S3, and
-writes nothing but its own files under ``--out``.
+transaction through ``rapidpipe.db.connection``), the files of the run's difference, packet and intake jobs
+and the L2 inputs in S3, and writes nothing but its own files under ``--out``. Each file is read where its
+job's manifest says it is: the job's own prefix or the expiring one beside it, and for an L2 input the URL
+its intake read.
 
 For each image with a published difference in ``--run`` (all of them, or those named in ``--images``,
 one L2 stem per line), it reads the earliest catalogues of the difference (SExtractor on the
@@ -13,8 +15,9 @@ difference and on its negation, uncapped and unfiltered: ``<catalog-stem>.txt`` 
   measurement: Gaia stars through the L2 gwcs land 0.06 to 0.15 px from their light; the
   difference is 4089 square with the extra row and column at the end, so the pixel indexes the L2
   4088 square array directly);
-- whether it reached ``xsources`` (joined on the difference job, ``num`` and sign) and how many
-  packets (alerts) came from it, and whether its set passed the gate (``[gate]
+- whether it reached the difference job's ``xsources.parquet`` (joined on ``num`` and sign; the database
+  holds only part of that file) and how many packets (alerts) came from it, by the index files of the
+  image's packet sets, and whether its set passed the gate (``[gate]
   fatal_infobitssci_bit_mask`` of the run against the difference's ``infobitssci``);
 - the labels: the OR of the L2 ``dq`` within the core (pixel centres within 1 and 3 px), the
   persistence candidate (seconds since an exposure of the same detector that ended at most an hour
@@ -69,11 +72,14 @@ import os
 import re
 import sys
 import tempfile
+from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
 import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 N = 4088                      # L2 detector array side
 ARCSEC_PER_PX = 0.11          # WFI plate scale, for the arcsecond radii
@@ -350,26 +356,28 @@ def l2_stem(filename: str) -> str:
 # ---------------------------------------------------------------- the database
 
 IMAGES_SQL = """
-select d.expid, d.sca, d.job, d.infobitssci, d.filename, l.filename as l2, l.dateobs, l.exptime, l.dataset
+select d.expid, d.sca, d.job, d.infobitssci, d.filename, l.filename as l2, l.dateobs, l.exptime, l.dataset,
+       i.manifest ->> 'source' as source,
+       jsonb_build_object('prefix', j.manifest -> 'prefix', 'expiring_prefix', j.manifest -> 'expiring_prefix',
+                          'files', j.manifest -> 'files', 'outputs', j.manifest -> 'outputs') as manifest
 from diffimages d join jobs j on j.id = d.job join l2files l on l.expid = d.expid and l.sca = d.sca
-     and l.dataset = d.dataset
+     and l.dataset = d.dataset join jobs i on i.id = l.job
 where j.run = %s and j.state = 'published' and d.status = 1
 """
 NEAR_SQL = """
-select expid, sca, filename, dateobs, exptime from l2files
-where dataset = %s and sca = any(%s) and dateobs between %s and %s
+select l.expid, l.sca, l.filename, l.dateobs, l.exptime, i.manifest ->> 'source' from l2files l
+join jobs i on i.id = l.job
+where l.dataset = %s and l.sca = any(%s) and l.dateobs between %s and %s
 """
-XS_SQL = "select job, xsid, num, isdiffpos from xsources where job = any(%s)"
-PK_SQL = """
-select p.source_job, p.sid, count(*) from packets p join jobs j on j.id = p.job
-where j.run = %s and p.source_job = any(%s) group by 1, 2
+SETS_SQL = """
+select p.source_job, p.index_filename from packets p join jobs j on j.id = p.job
+where j.run = %s and p.source_job = any(%s) and p.npackets > 0
 """
 
 
 def read_database(run: int, stems: set | None):
     """Everything the count needs from the database, in one read-only snapshot."""
     from datetime import timedelta
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from rapidpipe.db.connection import connect
     with connect(application_name="attribution_count") as conn:
         conn.set_session(isolation_level="REPEATABLE READ", readonly=True)
@@ -391,23 +399,54 @@ def read_database(run: int, stems: set | None):
             t0 = min(im["dateobs"] for im in images) - timedelta(seconds=PERSIST_WINDOW_S + 3600)
             t1 = max(im["dateobs"] for im in images)
             cur.execute(NEAR_SQL, (dataset, sorted({im["sca"] for im in images}), t0, t1))
-            near = [dict(expid=r[0], sca=r[1], stem=l2_stem(r[2]), dateobs=r[3], exptime=float(r[4]))
+            near = [dict(expid=r[0], sca=r[1], stem=l2_stem(r[2]), dateobs=r[3], exptime=float(r[4]), source=r[5])
                     for r in cur.fetchall()]
             jobs = sorted({im["job"] for im in images})
-            cur.execute(XS_SQL, (jobs,))
-            xs = {(j, int(n), int(bool(p))): x for j, x, n, p in cur.fetchall()}
-            cur.execute(PK_SQL, (run, jobs))
-            pk = {(j, s): int(c) for j, s, c in cur.fetchall()}
-    return dict(run=run, dataset=dataset, settings=settings, images=images, near=near, xs=xs, pk=pk)
+            cur.execute(SETS_SQL, (run, jobs))
+            indexes = {}
+            for job, url in cur.fetchall():
+                indexes.setdefault(job, []).append(url)
+            for im in images:
+                im["indexes"] = indexes.get(im["job"], [])
+    return dict(run=run, dataset=dataset, settings=settings, images=images, near=near)
+
+
+# ---------------------------------------------------------------- a job's files
+
+def file_url(manifest: dict, path: str) -> str:
+    """Where the job of ``manifest`` put its file ``path``: its own prefix, or the expiring one beside it when the
+    manifest's ``files`` say so."""
+    from rapidpipe.products import stores
+    aside = any(f["path"] == path and f["store"] == stores.EXPIRING for f in manifest.get("files") or [])
+    return manifest["expiring_prefix" if aside else "prefix"].rstrip("/") + "/" + path
+
+
+def read_xsids(manifest: dict, client=None) -> dict:
+    """``(num, sign) -> xsid`` of every row of a difference job's ``xsources`` output; sign 1 positive, 0 negative."""
+    from rapidpipe.foundation.published import read_file
+    (path,) = [o["path"] for o in manifest["outputs"] if o["table"] == "xsources"]
+    t = read_file(file_url(manifest, path), ("num", "isdiffpos", "xsid"), client).to_pydict()
+    return {(n, int(p)): x for n, p, x in zip(t["num"], t["isdiffpos"], t["xsid"])}
+
+
+def read_alert_counts(indexes: list[str], job: int, client=None) -> dict:
+    """``sid -> alerts`` of the difference ``job``'s sources, over the packet sets' index files ``indexes``."""
+    from rapidpipe.foundation.published import read_file
+    counts = Counter()
+    for url in indexes:
+        t = read_file(url, ("source_job", "sid"), client).to_pydict()
+        counts.update(s for j, s in zip(t["source_job"], t["sid"]) if j == job)
+    return counts
 
 
 # ---------------------------------------------------------------- one image
 
-def sat_pixels(s3, source_root: str, stem: str, cache: str, workdir: str):
-    c = os.path.join(cache, f"{stem}.npy")
+def sat_pixels(s3, exposure: dict, cache: str, workdir: str):
+    """The flat indices of the saturated pixels of ``exposure``'s L2 file, the one its intake read (``source``)."""
+    c = os.path.join(cache, f"{exposure['stem']}.npy")
     if os.path.exists(c):
         return np.load(c)
-    z = fetch_asdf(s3, f"{source_root}{stem}_cal.asdf", ["dq"], workdir)
+    z = fetch_asdf(s3, exposure["source"], ["dq"], workdir)
     idx = np.flatnonzero(z["dq"] & SATURATED).astype(np.uint32)
     tmp = c + f".{os.getpid()}.npy"
     np.save(tmp, idx)
@@ -431,8 +470,7 @@ def attribute_image(im: dict, ctx: dict):
 
     s3 = boto3.client("s3", region_name=os.environ.get("AWS_DEFAULT_REGION", "us-east-1"))
     work = ctx["workdir"]
-    src_root = ctx["source_root"]
-    z = fetch_asdf(s3, f"{src_root}{im['stem']}_cal.asdf", ["dq", "chisq"], work)
+    z = fetch_asdf(s3, im["source"], ["dq", "chisq"], work)
     dq, chisq, wcs = z["dq"], z["chisq"], z["wcs"]
     events = maps = None
     if ctx.get("hits"):
@@ -449,7 +487,7 @@ def attribute_image(im: dict, ctx: dict):
         p0 = p["dateobs"].timestamp()
         p1 = p0 + p["exptime"]
         if p0 < t0 and p1 <= t0 and t0 - p1 <= PERSIST_WINDOW_S:
-            idx = sat_pixels(s3, src_root, p["stem"], ctx["satcache"], work)
+            idx = sat_pixels(s3, p, ctx["satcache"], work)
             since[idx] = np.minimum(since[idx], t0 - p1)
             preds.append((p["stem"], round(t0 - p1, 1), int(idx.size)))
     since = since.reshape(N, N)
@@ -470,13 +508,16 @@ def attribute_image(im: dict, ctx: dict):
         kf = []
     tree_k = cKDTree(np.c_[kx[kf], ky[kf]]) if len(kf) else None
 
-    base = im["filename"].rsplit("/", 1)[0]
+    manifest = im["manifest"]
+    diff = im["filename"].removeprefix(manifest["prefix"].rstrip("/") + "/").rsplit("/", 1)[0]
+    xs, pk = read_xsids(manifest, s3), read_alert_counts(im["indexes"], im["job"], s3)
     trees = {}
     info = dict(expid=im["expid"], sca=im["sca"], stem=im["stem"], visit=im["stem"].split("_")[0],
                 start=im["dateobs"].isoformat(), job=im["job"], infobitssci=im["infobitssci"],
                 passes=(im["infobitssci"] & ctx["gate_mask"]) == 0, predecessors=preds)
     for tag, fn in ctx["source_catalogs"].items():
-        b = np.loadtxt(io.StringIO(s3_get(s3, f"{base}/{fn}").decode()), comments="#", usecols=(2, 3), ndmin=2)
+        text = s3_get(s3, file_url(manifest, f"{diff}/{fn}")).decode()
+        b = np.loadtxt(io.StringIO(text), comments="#", usecols=(2, 3), ndmin=2)
         trees[tag] = cKDTree(b - 1)
         info[f"n_{tag}_sources"] = len(b)
 
@@ -505,7 +546,7 @@ def attribute_image(im: dict, ctx: dict):
 
     frames = []
     for sign, suffix in ((1, ""), (0, "_negative")):
-        cat = read_sextractor(s3_get(s3, f"{base}/{ctx['catalog_stem']}{suffix}.txt").decode())
+        cat = read_sextractor(s3_get(s3, file_url(manifest, f"{diff}/{ctx['catalog_stem']}{suffix}.txt")).decode())
         n = len(cat["num"])
         info[f"n_raw_{sign}"] = n
         x0, y0 = cat["xwin"] - 1, cat["ywin"] - 1
@@ -513,8 +554,8 @@ def attribute_image(im: dict, ctx: dict):
         info[f"sky_pix_p95_{sign}"] = float(np.nanpercentile(np.hypot(sx - x0, sy - y0), 95)) if n else None
         lab = label_positions(x0, y0, np.full(n, 1 if sign else -1))
         num = cat["num"].astype(int)
-        xsid = np.array([ctx["xs"].get((im["job"], k, sign), -1) for k in num])
-        npk = np.array([ctx["pk"].get((im["job"], s), 0) if s >= 0 else 0 for s in xsid])
+        xsid = np.array([xs.get((k, sign), -1) for k in num])
+        npk = np.array([pk.get(s, 0) if s >= 0 else 0 for s in xsid])
         with np.errstate(divide="ignore", invalid="ignore"):
             snr = np.where(cat["fluxerr3"] > 0, cat["flux3"] / cat["fluxerr3"], np.nan)
         frames.append(pd.DataFrame(dict(
@@ -761,9 +802,10 @@ def main(argv=None):
         near.setdefault(p["sca"], []).append(p)
     work = a.out / "work"
     (work / "sat").mkdir(parents=True, exist_ok=True)
-    ctx = dict(workdir=str(work), satcache=str(work / "sat"), source_root=db["settings"]["intake"]["source_root"],
-               gate_mask=int(db["settings"]["gate"]["fatal_infobitssci_bit_mask"]), near=near, xs=db["xs"],
-               pk=db["pk"], gaia=read_gaia(a.gaia), hits=a.hits, footprints=a.footprints, known=read_known(a.known), catalog_stem=a.catalog_stem,
+    ctx = dict(workdir=str(work), satcache=str(work / "sat"),
+               gate_mask=int(db["settings"]["gate"]["fatal_infobitssci_bit_mask"]), near=near,
+               gaia=read_gaia(a.gaia), hits=a.hits, footprints=a.footprints, known=read_known(a.known),
+               catalog_stem=a.catalog_stem,
                source_catalogs={"sci": "bkg_subbed_science_image_scigainmatchsexcat.txt",
                                 "ref": "awaicgen_output_mosaic_image_resampled_refgainmatchsexcat.txt"})
     images = sorted(db["images"], key=lambda im: (im["sca"], im["dateobs"]))
