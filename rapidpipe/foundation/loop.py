@@ -216,7 +216,13 @@ One pass, in order:
   from exactly the frames handed, once each has an official L2 row in the
   dataset, and is reported under ``held`` until then with what it waits
   for; one refused for its coverage is planned again only when handed other
-  frames. Handed frames for no reference, the pass plans none.
+  frames. Handed frames for no reference, the pass plans none. Under
+  ``"doubling"`` what is handed is the delivered side itself
+  (:func:`hand_over`): its generations, each tile's built in order from
+  exactly their frames, one with a frame whose intake failed for good or
+  refused for its coverage passed over; and what each of its images is searched
+  against, which the same image here follows. No history is planned on a tile
+  while the delivered side may still build a generation of it.
 - ``difference``: a job per official L2 row whose field has an official
   reference and whose key has no official difference and no difference job
   of this run pending or failed. It associates its sources with the
@@ -1212,36 +1218,125 @@ def _holding(job: Mapping[str, Any]) -> bool:
     return job["state"] in ("launched", "running", "failed") or job["state"] == "published" and bool(job.get("refusal"))
 
 
-def _searches(snap: Snapshot, images: Iterable[tuple], pass_of: Mapping[tuple, generations.PassId],
-              tiles: Mapping[tuple[int, int], Tile], held: Collection[tuple]) -> dict[tuple, generations.Search]:
+def _by_own_passes(snap: Snapshot, pass_of: Mapping[tuple, generations.PassId],
+                   tiles: Mapping[tuple[int, int], Tile]) -> Callable[[tuple], generations.Search]:
+    """What an image of the snapshot with no search yet is searched against, by :func:`generations.search_of`."""
+    def search(k: tuple) -> generations.Search:
+        tile = tiles[snap.l2[k]["field"], k[2]]
+        return generations.search_of(pass_of[k], tile.passes, tile.generations, tile.choose)
+    return search
+
+
+def _by_twin(snap: Snapshot, handed: generations.Handed) -> Callable[[tuple], generations.Search]:
+    """The same on an injected side, by :func:`generations.search_handed`."""
+    passed_over = _passed_over(snap, handed)
+
+    def search(k: tuple) -> generations.Search:
+        need = snap.l2[k]["field"], k[2]
+        return generations.search_handed(handed.searches.get(_named(snap.l2[k].get("stem"), k[2])),
+                                         snap.generations.get(need, []), functools.partial(passed_over, need))
+    return search
+
+
+def _named(stem: str | None, fid: int) -> tuple[str, int, int] | None:
+    """An image as both sides of a label know it: its exposure's name, its detector and its filter id."""
+    ids = stem_ids(stem or "")
+    return ids and (ids["name"], ids["sca"], fid)
+
+
+def _failed_intakes(snap: Snapshot) -> set[tuple[str, int, int]]:
+    """The images (:func:`_named`) with no official row whose latest intake failed or was refused its binding."""
+    latest = {j["scope"]["file"]: j for j in snap.jobs if j["stage"] == "intake" and not never_submitted(j)}
+    taken_in = {row.get("stem") for row in snap.l2.values()}
+    return {_named(stem, _fid(stem_ids(stem)["filter"], snap.fids)) for stem, j in latest.items()
+            if j["state"] not in PENDING and _holding(j) and stem not in taken_in}
+
+
+def _passed_over(snap: Snapshot, handed: generations.Handed) -> Callable[[tuple[int, int], int], str | None]:
+    """Why an injected side passes over generation n of a tile it was ``handed``, ``None`` when it does not: a frame
+    of it will not come, or its own reference job for it was refused for its coverage."""
+    lost = _failed_intakes(snap)
+
+    def passed_over(need: tuple[int, int], n: int) -> str | None:
+        made = handed.generations.get(need, {}).get(n)
+        if made is not None and any((name, sca, need[1]) in lost for name, sca in made.frames):
+            return generations.FRAME_LOST
+        return (generations.SHORT_OF_COVERAGE if any(g.refused and g.n == n for g in snap.generations.get(need, []))
+                else None)
+    return passed_over
+
+
+def _searches(snap: Snapshot, images: Iterable[tuple], held: Collection[tuple],
+              search: Callable[[tuple], generations.Search]) -> dict[tuple, generations.Search]:
     """What each of ``images`` is searched against under the rule ``doubling``: by its search's own job once
-    it has one, official or among the ``held`` keys, else as :func:`generations.search_of` says."""
+    it has one, official or among the ``held`` keys, else as ``search`` says."""
     made = {diff.key: generations.Search(generations.SEARCH, diff.n, diff.reference)
             for _, diff in sorted(snap.differences.items())
             if diff.purpose == generations.SEARCH and (diff.key in snap.diffs or diff.key in held)}
     remade = {diff.key for diff in snap.differences.values() if diff.purpose == generations.HISTORY}
     found = {}
     for k in images:
-        tile = tiles[snap.l2[k]["field"], k[2]]
-        found[k] = made.get(k) or generations.search_of(pass_of[k], tile.passes, tile.generations, tile.choose)
+        found[k] = made.get(k) or search(k)
         if k in remade and k not in made and found[k].state != generations.NOT_SEARCHED:
             found[k] = generations.Search(generations.NOT_SEARCHED, reason=generations.ALREADY_HISTORY)
     return found
 
 
-def image_searches(snap: Snapshot) -> dict[tuple[int, int, int], generations.Search]:
+def image_searches(snap: Snapshot, handed: generations.Handed | None = None
+                   ) -> dict[tuple[int, int, int], generations.Search]:
     """What every official image of the snapshot's dataset is searched against, as a pass that selects them all
     decides it; empty but under ``[reference.generations] rule = "doubling"``.
 
     For a reader of a run and not its planner: a row whose stem names no pass, which a pass refuses, is left out.
+    ``handed`` is what the pass of a label's injected side is handed (:func:`hand_over`).
     """
     if generations.rule_of(snap.settings) != generations.DOUBLING:
         return {}
-    rows = {k: row for k, row in snap.l2.items() if (stem_ids(row.get("stem") or "") or {}).get("pass") is not None}
+    rows = _rows_with_passes(snap)
+    if handed is not None:
+        return _searches(snap, rows, _held_differences(snap), _by_twin(snap, handed))
     pass_of = row_passes(rows)
-    held = {_l2key(j["scope"]) for j in snap.jobs
+    return _searches(snap, rows, _held_differences(snap),
+                     _by_own_passes(snap, pass_of, tiles_in_passes(snap, rows, pass_of)))
+
+
+def _rows_with_passes(snap: Snapshot) -> dict[tuple, dict]:
+    """The official L2 rows whose stem names a pass."""
+    return {k: row for k, row in snap.l2.items() if (stem_ids(row.get("stem") or "") or {}).get("pass") is not None}
+
+
+def _held_differences(snap: Snapshot) -> set[tuple[int, int, int]]:
+    return {_l2key(j["scope"]) for j in snap.jobs
             if j["stage"] == "difference" and not never_submitted(j) and _holding(j)}
-    return _searches(snap, rows, pass_of, tiles_in_passes(snap, rows, pass_of), held)
+
+
+def hand_over(snap: Snapshot) -> generations.Handed:
+    """What the delivered side of a label under ``[reference.generations] rule = "doubling"`` hands its injected
+    side, from the delivered run's snapshot: see :class:`rapidpipe.foundation.generations.Handed`."""
+    rows = _rows_with_passes(snap)
+    pass_of = row_passes(rows)
+    tiles = tiles_in_passes(snap, rows, pass_of)
+    jobs = [j for j in snap.jobs if not never_submitted(j)]
+    references = [((int(j["scope"]["field"]), int(j["scope"]["fid"])), j) for j in jobs
+                  if j["stage"] == "reference" and _holding(j) and not coverage_refused(j)]
+    failed = {need for need, j in references if j["state"] not in PENDING}
+    taking_in = any(j["stage"] in ("psf", "intake") and j["state"] in PENDING for j in jobs)
+    building = {need for need, tile in tiles.items() if taking_in or generations.due_generation(
+        tile.passes, tile.generations, snap.at, tile.choose) is not None}
+
+    def frames(of: generations.Generation, fid: int) -> frozenset[tuple[str, int]]:
+        named = ((_named((snap.l2.get((expid, sca, fid)) or {}).get("stem"), fid), sca) for expid, sca in of.frames)
+        return frozenset(name[:2] if name else ("an exposure with no name", sca) for name, sca in named)
+    searches = dict.fromkeys(_failed_intakes(snap), generations.Search(
+        generations.NOT_SEARCHED, reason=generations.TWIN_NOT_TAKEN_IN))
+    for k, search in _searches(snap, rows, _held_differences(snap), _by_own_passes(snap, pass_of, tiles)).items():
+        if search.state == generations.WAITS and (rows[k]["field"], k[2]) in failed:
+            search = generations.Search(generations.NOT_SEARCHED, search.n, reason=generations.TWINS_REFERENCE_FAILED)
+        searches[_named(rows[k]["stem"], k[2])] = search
+    return generations.Handed(
+        {need: {g.n: generations.HandedGeneration(g.passes, frames(g, need[1])) for g in made if not g.refused}
+         for need, made in snap.generations.items()},
+        searches, frozenset(building | {need for need, _ in references}))
 
 
 def psf_input(snap: Snapshot, fid: int, sca: int, kind: str = "science",
@@ -1390,7 +1485,8 @@ def handed_frames(snap: Snapshot, given: Given) -> tuple[dict[tuple[int, int], l
 
 def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
          max_intake: int = 100, max_submissions: int | None = None,
-         ids: Mapping[str, int | None] | None = None, given: Given | None = None) -> tuple[list[dict], dict]:
+         ids: Mapping[str, int | None] | None = None,
+         given: Given | generations.Handed | None = None) -> tuple[list[dict], dict]:
     """Every submission one pass makes, and the pass's counts; reads nothing but its arguments.
 
     A submission is ``{"stage", "scope", "inputs", "expects"}``, ``job submit``'s arguments.
@@ -1425,14 +1521,16 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
     planned by that rule (the module's text), at the snapshot's clock ``snap.at``; the cut keeps
     :data:`DOUBLING_ORDER`; the counts' ``images`` is :func:`generations.tally` of the selected
     images and ``history_owed`` how many are still to have a history difference, those in work or
-    failed included, on the tiles that have caught up; and a pass handed frames is a ``ValueError``,
-    since the rule chooses its own.
+    failed included, on the tiles that have caught up. What such a pass is ``given``, a label's injected
+    side's, is its delivered side (:func:`hand_over`), which it then follows; frames alone are a
+    ``ValueError`` there, and a delivered side under any other rule.
     """
     ids = ids or {}
     doubling = generations.rule_of(snap.settings) == generations.DOUBLING
-    if doubling and given is not None:
-        raise ValueError(f"[reference.generations] rule {generations.DOUBLING!r} chooses its references' frames:"
-                         " a pass under it is handed none")
+    following = given if isinstance(given, generations.Handed) else None
+    if given is not None and doubling != (following is not None):
+        raise ValueError(f"a pass is handed a delivered side's generations under [reference.generations] rule"
+                         f" {generations.DOUBLING!r}, and its references' frames under any other")
     d = snap.dataset
     # The selected filters' fids by pipeline name; every filter of the table when none is selected.
     names = selection.filters if selection.filters is not None else {"F" + n[1:] for n in snap.fids}
@@ -1549,14 +1647,22 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
     ready = not intake_pending and (bound is None or all(s in snap.published_stems for s in admitted))
     # (field, fid) -> what a generation's job adds to its scope.
     built_as: dict[tuple[int, int], dict] = {}
-    tiles: dict[tuple[int, int], Tile] = {}
-    pass_of: dict[tuple, generations.PassId] = {}
-    if given is not None:
+    searched_by: Callable[[tuple], generations.Search] | None = None
+    if following is not None:
+        searched_by, passed_over, due = _by_twin(snap, following), _passed_over(snap, following), {}
+        for need, made in following.generations.items():
+            n = generations.due_handed(made, snap.generations.get(need, []), functools.partial(passed_over, need))
+            if n is not None:
+                due[need], built_as[need] = made[n].frames, generations.generation_scope(n, made[n].passes)
+        frames, held_why = handed_frames(snap, due)
+        ready = True
+    elif given is not None:
         frames, held_why = handed_frames(snap, given)
         ready = True
     elif doubling:
         pass_of = row_passes(selected)
         tiles = tiles_in_passes(snap, selected, pass_of)
+        searched_by = _by_own_passes(snap, pass_of, tiles)
         no_psf = {(_fid(of["filter"], snap.fids), of["sca"]) for j in run_jobs["psf"] if j["state"] == "failed"
                   if (of := stem_ids(j["scope"]["file"]))}
         # A frame still to be taken in may be of a tile's first passes; one whose PSF failed never will be.
@@ -1570,7 +1676,7 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
             n = generations.due_generation(tile.passes, tile.generations, snap.at, tile.choose)
             if n is not None:
                 frames[need] = list(tile.choose(n)[0])
-                built_as[need] = generations.generation_scope(n, tile.passes[:n])
+                built_as[need] = generations.generation_scope(n, (p.id for p in tile.passes[:n]))
     elif mode == "nframes":
         for (expid, sca, fid), row in pool:
             for field in row["overlapfields"]:
@@ -1632,7 +1738,7 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
     room = in_flight_cap - len(pending["difference"])
     deferred_differences = 0
     held_diffs = {scope_l2(j) for j in taken["difference"]}
-    searches = _searches(snap, after, pass_of, tiles, held_diffs) if doubling else {}
+    searches = _searches(snap, after, held_diffs, searched_by) if doubling else {}
 
     def plan_difference(k, ref, purpose, replaces):
         """Plan image ``k``'s difference against reference job ``ref``, if the cap has room, expecting the
@@ -1667,8 +1773,9 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
     for k, search in searches.items():
         on_tile[after[k]["field"], k[2]][k] = search
     for need, images in sorted(on_tile.items()):
-        newest = generations.official_generation(tiles[need].generations)
-        building = not ready or need in held_refs or need in frames
+        newest = generations.official_generation(snap.generations.get(need, []))
+        building = (not ready or need in held_refs or need in frames
+                    or following is not None and need in following.building)
         for k in generations.history_owed(images, snap.packets, snap.against, newest and newest.job, building):
             owed_history += 1
             if k not in in_work and (k, newest.job) not in tried:   # one against an earlier reference ends first
@@ -1777,7 +1884,7 @@ def pass_cap(settings: dict, max_submissions: int | None = None, own_bound: bool
 def dry_run(conn_factory: Callable[[], Any], run: int, selection: Selection, stems: list[str],
             max_intake: int = 100, stage: str | None = None, max_submissions: int | None = None,
             own_bound: bool = False, owed: Callable[[list[dict]], Iterable[int]] | None = None,
-            given: Given | None = None) -> dict:
+            given: Given | generations.Handed | None = None) -> dict:
     """One pass's plan without the pass: the submissions it would make, as ``job submit``
     takes them, under ``submissions``, with the pass's counts; nothing is recorded or
     submitted and Batch is not asked. ``stage`` keeps one stage's (:func:`cut_to_stage`).
@@ -1806,7 +1913,7 @@ def run_pass(conn_factory: Callable[[], Any], run: int, selection: Selection, st
              stage: str | None = None, queue: str = "prompt",
              draining: Callable[[], bool] = lambda: False, max_submissions: int | None = None,
              own_bound: bool = False, owed: Callable[[list[dict]], Iterable[int]] | None = None,
-             given: Given | None = None) -> dict:
+             given: Given | generations.Handed | None = None) -> dict:
     """One pass: reconcile with ``batch`` (a Batch client) when given, rerun once through ``rerun``
     (``(job, stage)``, on the prompt queue) each job whose container died for a reason not the
     code's, or whose Spot submission ended unpublished or was hedged (``spot``, the run's

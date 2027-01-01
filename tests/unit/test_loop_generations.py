@@ -11,7 +11,7 @@ searched, or whose search has its packets, and whose official difference is agai
 gets a history difference against the official one, replacing its bindings, from which no packet is
 planned; a cap leaves out the history first, then references, then packets, then searches. Under
 ``"once"`` the counts have no ``images`` and a handed reference is as it was; under ``"doubling"`` a pass
-handed frames is refused.
+handed frames is refused, and one handed its delivered side (``loop.hand_over``) plans what that side made.
 """
 
 from __future__ import annotations
@@ -305,6 +305,34 @@ def test_under_once_no_image_is_counted_and_under_doubling_handed_frames_are_ref
     field = Field()
     with pytest.raises(ValueError, match="doubling"):
         field.plan(given={})
+    side = loop.hand_over(field.snap)
     field.snap.settings = covering()
+    with pytest.raises(ValueError, match="doubling"):
+        field.plan(given=side)
     subs, counts = field.plan()
     assert not {"images", "history_owed"} & set(counts) and subs[0]["scope"] == {"field": FIELD, "fid": 8, "sca": 8}
+
+
+def test_a_pass_handed_its_delivered_side_makes_what_that_side_made_and_nothing_of_its_own():
+    delivered, field = Field(), Field()
+    made = delivered.drain()
+    assert field.plan(given=loop.hand_over(Field().snap))[0] == []               # nothing built there, nothing here
+    side, mine = loop.hand_over(delivered.snap), []
+    while subs := field.plan(given=side)[0]:
+        mine.append(subs)
+        for sub in subs:
+            field.publish(sub)
+        assert len(mine) < 20
+
+    def scopes(passes):
+        return sorted((s["stage"], str(s["scope"])) for subs in passes for s in subs)
+    assert scopes(mine) == scopes(made)
+
+
+def test_an_injected_image_whose_tile_has_gone_past_its_generation_is_not_searched():
+    """Generation 2 was built there while 1 could not be: 1 is not built after it."""
+    two = g.Generation(50, 2, frozenset(), frozenset(), official=True)
+    twin = g.Search(g.SEARCH, 1, job=9)
+    assert g.due_handed([1, 2], [two], lambda n: None) is None and g.due_handed([1, 2, 4], [two], lambda n: None) == 4
+    assert g.search_handed(twin, [two], lambda n: None) == g.Search(g.NOT_SEARCHED, 1, reason=g.NO_SUCH_GENERATION)
+    assert g.search_handed(twin, [], lambda n: None) == g.Search(g.WAITS, 1)

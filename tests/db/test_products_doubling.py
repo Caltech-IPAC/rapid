@@ -17,7 +17,6 @@ from pathlib import Path
 import pytest
 
 from rapidpipe.foundation import publish
-from tests.db.proof.fixture import DATASET
 from tests.db.test_products_stuck import FID, SCA, SEEN, Duty, duty  # noqa: F401 (duty: a fixture)
 
 BROKEN = "IncompleteReadError: a broken read"
@@ -27,6 +26,33 @@ SCRIPT = Path(__file__).resolve().parents[2] / "database" / "2027-01-01-admissio
 
 def stem(p: int) -> str:
     return f"r0034201{p:03d}001004001_0001_wfi{SCA:02d}_f184"
+
+
+def end_well(duty: Duty, job: int) -> None:
+    """A reference's, difference's or packet's container: what its stage writes, published."""
+    ((stage, scope, dataset),) = duty.sql("SELECT j.stage, j.scope, r.dataset FROM jobs j JOIN runs r ON r.id = j.run WHERE j.id = %s", (job,))
+    if stage == "reference":
+        outputs = {"refimages": [{"dataset": dataset, "field": scope["field"], "fid": FID, "filename": "r.fits",
+                                  "checksum": "0" * 32, "status": 1, "nframes": 1}]}
+    else:
+        ((rid, field, mjd, ra, dec),) = duty.sql("SELECT rid, field, mjdobs, ra0, dec0 FROM l2files WHERE dataset = %s AND expid = %s",
+                                                (dataset, scope["expid"]))
+        key = {"dataset": dataset, "expid": scope["expid"], "sca": SCA, "fid": FID}
+        corners = {f"{a}{i}": v for i in range(5) for a, v in (("ra", ra), ("dec", dec))}
+    if stage == "difference":
+        outputs = {"diffimages": [{**key, **corners, "rid": rid, "field": field, "jd": 2460000.5, "infobitssci": 0, "infobitsref": 0,
+                                   "status": 1, "filename": "d.fits"}],
+                   "sources": [{"sid": 1, **key, "pid": scope["expid"], "id": 1, "field": field, "hp6": 0, "hp9": 0, "mjdobs": mjd,
+                                "ra": ra, "dec": dec, "xfit": 1.0, "yfit": 1.0, "xerr": 0.1, "yerr": 0.1, "fluxfit": 100.0,
+                                "fluxerr": 1.0, "flags": 0, "qfit": 0.0, "cfit": 0.0, "npixfit": 9, "sharpness": 0.5,
+                                "roundness1": 0.0, "roundness2": 0.0, "peak": 10.0}]}
+    elif stage == "packet":
+        ((source,),) = duty.sql("SELECT source_job FROM job_inputs WHERE job = %s AND product = 'sources'", (job,))
+        outputs = {"packets": [{**key, "source_job": source, "trigger_mjd": mjd, "band": "F184", "schema_version": "00.12",
+                                "npackets": 0, "filename": "p.avro", "index_filename": "p.parquet"}]}
+    world = duty.world
+    world.write(job, 1, outputs)
+    assert publish(world.conn, job, 1, world.prefix(job, 1))["refusal"] is None
 
 
 class Passes:
@@ -69,29 +95,7 @@ class Passes:
                 if purpose is None or scope["purpose"] == purpose}
 
     def end_well(self, job: int) -> None:
-        """A reference's, difference's or packet's container: what its stage writes, published."""
-        ((stage, scope),) = self.sql("SELECT stage, scope FROM jobs WHERE id = %s", (job,))
-        if stage == "reference":
-            outputs = {"refimages": [{"dataset": DATASET, "field": scope["field"], "fid": FID, "filename": "r.fits",
-                                      "checksum": "0" * 32, "status": 1, "nframes": 1}]}
-        else:
-            ((rid, field, mjd, ra, dec),) = self.sql("SELECT rid, field, mjdobs, ra0, dec0 FROM l2files WHERE expid = %s", (scope["expid"],))
-            key = {"dataset": DATASET, "expid": scope["expid"], "sca": SCA, "fid": FID}
-            corners = {f"{a}{i}": v for i in range(5) for a, v in (("ra", ra), ("dec", dec))}
-        if stage == "difference":
-            outputs = {"diffimages": [{**key, **corners, "rid": rid, "field": field, "jd": 2460000.5, "infobitssci": 0, "infobitsref": 0,
-                                       "status": 1, "filename": "d.fits"}],
-                       "sources": [{"sid": 1, **key, "pid": scope["expid"], "id": 1, "field": field, "hp6": 0, "hp9": 0, "mjdobs": mjd,
-                                    "ra": ra, "dec": dec, "xfit": 1.0, "yfit": 1.0, "xerr": 0.1, "yerr": 0.1, "fluxfit": 100.0,
-                                    "fluxerr": 1.0, "flags": 0, "qfit": 0.0, "cfit": 0.0, "npixfit": 9, "sharpness": 0.5,
-                                    "roundness1": 0.0, "roundness2": 0.0, "peak": 10.0}]}
-        elif stage == "packet":
-            ((source,),) = self.sql("SELECT source_job FROM job_inputs WHERE job = %s AND product = 'sources'", (job,))
-            outputs = {"packets": [{**key, "source_job": source, "trigger_mjd": mjd, "band": "F184", "schema_version": "00.12",
-                                    "npackets": 0, "filename": "p.avro", "index_filename": "p.parquet"}]}
-        world = self.duty.world
-        world.write(job, 1, outputs)
-        assert publish(world.conn, job, 1, world.prefix(job, 1))["refusal"] is None
+        end_well(self.duty, job)
 
     def states(self) -> dict[int, str]:
         return {int(f[8:11]): s for f, (s, _) in self.duty.states().items()}

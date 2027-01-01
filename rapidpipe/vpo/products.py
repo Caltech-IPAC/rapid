@@ -140,6 +140,18 @@ pass asks it what each image is searched against (``loop.image_searches``) and r
 - a failed history difference, and a failed reference no image waits for, hold history alone. They are
   tried again by the one rule for a failed job, the images whose history they hold waiting on them.
 
+The label's injected side follows its delivered side (``loop.hand_over``):
+
+- each generation the delivered side built is built there too, lowest first, one at a time, from the same
+  frames, once they are all taken in, however far ahead the delivered side is;
+- each image is searched against the generation of the n its delivered twin is searched against, waits while
+  the twin does, and is ``not searched`` when the twin is not, for the same reason;
+- a generation that cannot be built there is passed over, its images ``not searched`` with the reason: one with a
+  frame whose intake failed and will not be tried again, or refused for its coverage. So is an image whose twin
+  failed its intake, or waits on a reference that failed. A reference that failed on the injected side itself
+  fails its images, as on the delivered side;
+- history is by the same rule, from its own generations, and not while the delivered side may build another.
+
 A label at ``once``, or whose run was stored without the key, has none of this, and its figures are as they
 were.
 
@@ -252,6 +264,7 @@ before the candidate's:
 - *Its references are given, never chosen* (:meth:`Pipeline.given`, ``loop.run_pass``'s ``given``): for each field and filter
   the delivered side has an official reference of, the frames that one was built from. So each comes after its
   delivered twin, from the same frames, once those are all taken in here; until then an image that needs it waits.
+  At ``doubling`` it is given the delivered side itself ("Under the rule doubling").
 - *Behind.* A failed job is tried again by the one rule ("A failed job"), in that room. An error in the lane ends the lane
   alone, said under its ``error``, and is met again by the next pass; a run a person stopped is not worked (``stopped``).
 
@@ -425,6 +438,7 @@ backlog's oldest from its first sight. With no current label, every arrival mark
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import datetime
 import json
 import os
@@ -520,12 +534,12 @@ def check_place(label: str, store: str | None) -> None:
 def injected_side(version: dict) -> dict | None:
     """The injected side of the label ``version``, as a version the planner takes: the label's own fields but for
     its run, that run's dataset, survey, settings and stop, its store, and no topic, with ``side`` ``injected`` and the
-    label's own dataset as ``delivered_dataset``. None for a label with none. See "The injected side"."""
+    label's own dataset and run as ``delivered_dataset`` and ``delivered_run``. None for a label with none. See "The injected side"."""
     if version.get("injected_run") is None:
         return None
     return {**version, **{k: version[f"injected_{k}"] for k in ("run", "dataset", "survey", "settings", "stopped")},
             "store": INJECTED_STORES[version["store"]], "topic": None, "injected_run": None, "side": "injected",
-            "delivered_dataset": version["dataset"]}
+            "delivered_dataset": version["dataset"], "delivered_run": version["run"]}
 
 
 def sides(version: dict) -> list[dict]:
@@ -690,7 +704,9 @@ def states(admitted: list[str], jobs: list[dict], l2: dict, refs: dict, held: di
             elif reference is not None:
                 why = f"reference job {reference['id']} {reference['state']}"
             else:
-                why = f"{'no reference' if search is None else f'generation {search.n} not built'} yet: {unplanned}"
+                missing = ("no reference" if search is None else "its delivered twin not taken in" if search.n is None
+                           else f"generation {search.n} not built")
+                why = f"{missing} yet: {unplanned}"
             out[stem] = ("waiting", f"field {field} filter {key[2]}: {why}", None, None)
     return out
 
@@ -1787,7 +1803,7 @@ class Pipeline:
         per-pass limit with ``own_bound``, else under it), nothing rerun; its counts. An intake's scope
         names the copy ``sources`` gives for its stem. ``owed`` is ``loop.run_pass``'s: the failed
         jobs the pass will itself submit again, planned around as pending. An injected side's pass is
-        handed its references (:meth:`given`), none included."""
+        handed its references (:meth:`given`), none included; at ``doubling``, its delivered side."""
         from rapidpipe.foundation import loop
         settings = self.settings
         selection = loop.Selection.parse(reader="kept", stems=stems)
@@ -1805,10 +1821,14 @@ class Pipeline:
         return loop.run_pass(self.connect, version["run"], selection, stems, submit, max_intake, self.batch,
                              rerun=None, max_submissions=room, own_bound=own_bound, owed=owed, given=given)
 
-    def given(self, side: dict) -> dict[tuple[int, int], list[tuple[str, int]]]:
+    def given(self, side: dict) -> dict[tuple[int, int], list[tuple[str, int]]] | generations.Handed:
         """The frames of each official reference of the label's delivered side, by ``(field, fid)``, as that
         reference's own record has them (``refimimages``), each the exposure's name and the detector: what
-        ``loop.run_pass`` is handed for the injected ``side``. Those the side has already are left out."""
+        ``loop.run_pass`` is handed for the injected ``side``. Those the side has already are left out. At
+        ``doubling``, the delivered side as ``loop.hand_over`` gives it."""
+        if doubling(side):
+            from rapidpipe.foundation import loop
+            return loop.hand_over(self._snapshot({"run": side["delivered_run"]}))
         with self.connect() as conn, conn.cursor() as cur:
             cur.execute("SELECT r.field, r.fid, e.name, l.sca FROM refimages_official r"
                         " JOIN refimimages m ON m.job = r.job AND m.rfid = r.rfid JOIN l2files l ON l.rid = m.rid"
@@ -1822,8 +1842,17 @@ class Pipeline:
             given.setdefault((field, fid), []).append((name or "an exposure with no name", sca))
         return given
 
-    def states(self, version: dict, stems: list[str], held: list[dict]) -> dict:
+    def _searches(self, version: dict, snap: Any, stems: list[str]) -> dict:
+        """What each image of the run is searched against, at ``doubling``; on an injected side a failed intake
+        still owed its other try is no lost frame, as in the planner's pass."""
         from rapidpipe.foundation import loop
+        if version.get("side") != "injected":
+            return loop.image_searches(snap)
+        owed = self.owed(version, snap.jobs, set(stems))
+        jobs = [{**j, "state": "running"} if j["id"] in owed else j for j in snap.jobs]
+        return loop.image_searches(dataclasses.replace(snap, jobs=jobs), self.given(version))
+
+    def states(self, version: dict, stems: list[str], held: list[dict]) -> dict:
         snap = self._snapshot(version)
         with self.connect() as conn, conn.cursor() as cur:
             cur.execute("SELECT id, ended FROM jobs WHERE run = %s AND stage = 'packet'", (version["run"],))
@@ -1832,7 +1861,7 @@ class Pipeline:
         jobs = [{**j, "ended": ended.get(j["id"])} for j in snap.jobs]
         l2 = {v["stem"]: (k, v["field"]) for k, v in snap.l2.items() if v.get("stem")}
         return states(stems, jobs, l2, snap.refs, {(h["field"], h["fid"]): h["reason"] for h in held},
-                      searches=loop.image_searches(snap) if doubling(version) else None,
+                      searches=self._searches(version, snap, stems) if doubling(version) else None,
                       **({"unplanned": "planned once the label's delivered side has its own"} if version.get("side") == "injected" else {}))
 
     def history(self, version: dict) -> dict:
