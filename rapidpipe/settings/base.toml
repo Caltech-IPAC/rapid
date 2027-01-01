@@ -567,6 +567,15 @@ coverage_estimate_tolerance = 0.05
 # the history later alerts read, and no alert is made from that. "doubling"
 # needs selection_type = "coverage" and refuses a before_mjd.
 rule = "once"
+# The length of a replay's step [days of observing time]; 0 is no replay, and
+# any other value needs "doubling". The loop then works the run's images in the
+# order they were taken: it plans from those taken before its clock, as if that
+# were the time now, and the clock, which stands at the end of a step, moves to
+# the end of the next step that holds an image once it has nothing to plan and
+# nothing of the run is in work or still to be taken in. It stops at the time
+# now, where the loop plans as it does without this key
+# (rapidpipe.foundation.loop, "The replay").
+replay_step_days = 0.0
 
 [reference.instrument]
 # The SOC simulations' values, as [difference.instrument].

@@ -331,3 +331,18 @@ def test_precomputed_without_a_reference_psf_set_is_refused():
         "precomputed", "1043_20260928")
     with pytest.raises(LayerError, match="needs a reference_psf_set"):
         resolve(SHIPPED, FLIGHT, ['difference.reference_psf_set=""'])
+
+
+COVERAGE = 'reference.selection.selection_type="coverage"'
+DOUBLING = 'reference.generations.rule="doubling"'
+
+
+def test_a_replay_step_is_a_number_of_days_and_needs_the_rule_doubling():
+    assert resolve(SHIPPED)[0]["reference"]["generations"] == {"rule": "once", "replay_step_days": 0.0}
+    body, _ = resolve(SHIPPED, None, [COVERAGE, DOUBLING, "reference.generations.replay_step_days=1.0"])
+    assert body["reference"]["generations"] == {"rule": "doubling", "replay_step_days": 1.0}
+    with pytest.raises(LayerError, match="replay_step_days needs rule"):
+        resolve(SHIPPED, None, ["reference.generations.replay_step_days=1.0"])
+    for bad in ("-1.0", '"1"', "true", "inf", "nan"):
+        with pytest.raises(LayerError, match="not a number of days"):
+            resolve(SHIPPED, None, [COVERAGE, DOUBLING, f"reference.generations.replay_step_days={bad}"])

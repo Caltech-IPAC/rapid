@@ -225,11 +225,17 @@ def check_values(body: dict[str, Any]) -> None:
         ``[difference] reference_psf = "precomputed"`` names no ``reference_psf_set``;
         ``[reference.generations] rule`` is none of its values, or is ``"doubling"`` with a
         ``before_mjd``, which also says which frames a reference takes, or without coverage
-        selection, whose candidates and refusals it is stated in.
+        selection, whose candidates and refusals it is stated in; its ``replay_step_days`` is no
+        number of days, or is set without ``"doubling"``, whose order of work it replays.
     """
     rule = generations.rule_of(body)
     if rule not in generations.RULES:
         raise LayerError(f"[reference.generations] rule {rule!r} is not one of {', '.join(generations.RULES)}")
+    step = body.get("reference", {}).get("generations", {}).get("replay_step_days", 0.0)
+    if isinstance(step, bool) or not isinstance(step, (int, float)) or not 0 <= step < float("inf"):
+        raise LayerError(f"[reference.generations] replay_step_days {step!r} is not a number of days, 0 or more")
+    if step and rule != generations.DOUBLING:
+        raise LayerError(f'[reference.generations] replay_step_days needs rule = "doubling", not {rule!r}')
     if rule == generations.DOUBLING:
         selection = body["reference"].get("selection", {})
         if "before_mjd" in selection:
