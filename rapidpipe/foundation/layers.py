@@ -28,6 +28,8 @@ import tomllib
 from pathlib import Path
 from typing import Any, Sequence
 
+from rapidpipe.foundation import generations
+
 #: Keys the base documents as absent by default and a higher layer may add:
 #: the source root is a location (never in the repository) and the reference
 #: bound differs per run (base.toml's comments on both).
@@ -220,8 +222,22 @@ def check_values(body: dict[str, Any]) -> None:
     Raises
     ------
     LayerError
-        ``[difference] reference_psf = "precomputed"`` names no ``reference_psf_set``.
+        ``[difference] reference_psf = "precomputed"`` names no ``reference_psf_set``;
+        ``[reference.generations] rule`` is none of its values, or is ``"doubling"`` with a
+        ``before_mjd``, which also says which frames a reference takes, or without coverage
+        selection, whose candidates and refusals it is stated in.
     """
+    rule = generations.rule_of(body)
+    if rule not in generations.RULES:
+        raise LayerError(f"[reference.generations] rule {rule!r} is not one of {', '.join(generations.RULES)}")
+    if rule == generations.DOUBLING:
+        selection = body["reference"].get("selection", {})
+        if "before_mjd" in selection:
+            raise LayerError('[reference.generations] rule = "doubling" and [reference.selection] before_mjd'
+                             " both say which frames a reference takes: give one")
+        if selection.get("selection_type") != "coverage":
+            raise LayerError('[reference.generations] rule = "doubling" needs [reference.selection]'
+                             ' selection_type = "coverage"')
     difference = body.get("difference")
     if not isinstance(difference, dict):
         return

@@ -1,0 +1,251 @@
+"""The reference rule ``doubling``: a tile's reference built in generations, and what each image is searched against.
+
+Under ``[reference.generations] rule = "once"`` (the base's, and what a run stored without the key
+means) none of this applies: a tile and filter has one reference, never rebuilt, and every image is
+differenced against it.
+
+Under ``"doubling"`` the passes that reach a tile's reference in one filter are put in the order they
+ended (:func:`passes_on_tile`). Generation n of the tile, for n = 1, 2, 4, 8 and so on, is a reference
+whose frames come from the first n of them and no other. It is due once the n-th has been quiet for
+:data:`QUIET_DAYS`, and the generations are built one at a time, lowest first, each replacing the last
+as the tile's official reference (:func:`due_generation`). An image is searched against the one
+generation made from the earlier passes that count for it, and no other, or is not searched
+(:func:`search_of`). Once a tile has no generation left to build, each settled image whose official
+difference is against another reference is owed a history difference against the newest
+(:func:`history_owed`).
+
+Everything here is a decision from its arguments: no database, no clock and no settings are read.
+Times are MJD (UTC), as ``l2files.mjdobs``. The planner that calls them is
+:mod:`rapidpipe.foundation.loop`.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from typing import Any, Callable, Collection, Iterable, Mapping, Sequence
+
+#: ``[reference.generations] rule``'s values.
+ONCE, DOUBLING = "once", "doubling"
+RULES = (ONCE, DOUBLING)
+
+#: How long after its newest frame a pass is taken to have ended [days]: 12 hours. It closes a pass
+#: before the next of the one field observed daily begins, 18 hours after the last.
+QUIET_DAYS = 0.5
+
+#: A survey pass: program, execution plan and pass number, as the SOC's file name gives them.
+PassId = tuple[int, int, int]
+#: An L2 row's key: ``(expid, sca, fid)``.
+L2Key = tuple[int, int, int]
+#: The frames the planner's selection takes from a tile's first n passes, each ``(expid, sca, job)``,
+#: and why their estimated coverage is refused, ``None`` when it is not.
+Choice = tuple[Sequence[tuple[int, int, int]], str | None]
+
+#: :func:`search_of`'s states.
+SEARCH, WAITS, NOT_SEARCHED = "search", "waits", "not_searched"
+#: Why an image is not searched.
+NO_EARLIER_PASS = "no earlier pass"
+SHORT_OF_COVERAGE = "the generation of its earlier passes is short of coverage"
+NO_SUCH_GENERATION = "no generation was built from exactly its earlier passes"
+
+
+@dataclasses.dataclass(frozen=True)
+class Pass:
+    """One pass as it reaches one tile's reference: its first and newest candidate frames' ``mjdobs``
+    and the keys of all of them."""
+
+    id: PassId
+    first: float
+    last: float
+    keys: frozenset[L2Key]
+
+
+@dataclasses.dataclass(frozen=True)
+class Generation:
+    """One reference job of a tile and filter built as a generation: its ``n``, the ``passes`` its
+    frames were allowed to come from, and the ``frames`` it was given, each ``(expid, sca)``.
+
+    ``official`` while it holds the tile's ``refimages`` binding; ``refused`` when the reference stage
+    failed it for want of coverage. Neither: it was official and a later generation replaced it.
+    """
+
+    job: int
+    n: int
+    passes: frozenset[PassId]
+    frames: frozenset[tuple[int, int]]
+    official: bool = False
+    refused: bool = False
+
+
+@dataclasses.dataclass(frozen=True)
+class Search:
+    """What an image is searched against: ``state`` is :data:`SEARCH` with the reference's ``job``,
+    :data:`WAITS` for generation ``n``, or :data:`NOT_SEARCHED` with the ``reason``."""
+
+    state: str
+    n: int | None = None
+    job: int | None = None
+    reason: str | None = None
+
+
+def rule_of(settings: Mapping[str, Any]) -> str:
+    """A run's ``[reference.generations] rule``; :data:`ONCE` for a body stored without it."""
+    return ((settings.get("reference") or {}).get("generations") or {}).get("rule", ONCE)
+
+
+def generation_scope(n: int, passes: Iterable[Pass]) -> dict:
+    """What a generation's reference job adds to its scope: its ``generation``, n, and its allowed ``passes``."""
+    return {"generation": n, "passes": sorted(list(p.id) for p in passes)}
+
+
+def scope_generation(scope: Mapping[str, Any]) -> tuple[int, frozenset[PassId]] | None:
+    """:func:`generation_scope` read back: n and the allowed passes; ``None`` for a reference built as no generation."""
+    if "generation" not in scope:
+        return None
+    return int(scope["generation"]), frozenset((int(a), int(b), int(c)) for a, b, c in scope["passes"])
+
+
+def passes_on_tile(candidates: Iterable[tuple[L2Key, float]], pass_of: Mapping[L2Key, PassId]) -> list[Pass]:
+    """A tile's passes in one filter, in the order they ended.
+
+    The passes that ended before any moment are so always the first of the list, whichever began first.
+
+    Parameters
+    ----------
+    candidates : iterable of (key, mjdobs)
+        The frames the planner may choose the tile's reference from, of one filter.
+    pass_of : mapping
+        Each frame's pass.
+
+    Returns
+    -------
+    list of Pass
+        Ordered by the newest frame's ``mjdobs``, an exact tie by the pass's id.
+    """
+    frames: dict[PassId, list[tuple[float, L2Key]]] = {}
+    for key, mjdobs in candidates:
+        frames.setdefault(pass_of[key], []).append((float(mjdobs), key))
+    return sorted((Pass(pid, min(rows)[0], max(rows)[0], frozenset(k for _, k in rows))
+                   for pid, rows in frames.items()), key=lambda p: (p.last, p.id))
+
+
+def official_generation(generations: Iterable[Generation]) -> Generation | None:
+    """The generation that is the tile's official reference, if one is."""
+    return next((g for g in generations if g.official), None)
+
+
+def coverage_refusal(n: int, generations: Iterable[Generation], choose: Callable[[int], Choice]) -> str | None:
+    """Why generation ``n`` is passed over for coverage, ``None`` when it is not.
+
+    Either the planner's estimate refuses the frames of the first n passes, or the reference stage
+    already refused a job given all of them: fewer of the same frames cover no more.
+    """
+    frames, refusal = choose(n)
+    if refusal is not None:
+        return refusal
+    now = {(expid, sca) for expid, sca, _ in frames}
+    for g in generations:
+        if g.refused and now <= g.frames:
+            return f"reference job {g.job} was refused for its coverage with these frames"
+    return None
+
+
+def due_generation(passes: Sequence[Pass], generations: Collection[Generation], now: float,
+                   choose: Callable[[int], Choice]) -> int | None:
+    """The generation to build next: the lowest due one above the official one's n.
+
+    Parameters
+    ----------
+    passes : sequence of Pass
+        The tile's passes, as :func:`passes_on_tile` orders them.
+    generations : collection of Generation
+        The tile's generations so far, those refused for coverage included.
+    now : float
+        The planner's clock [MJD].
+    choose : callable
+        The frames the planner's selection takes from the first n passes (:data:`Choice`).
+
+    Returns
+    -------
+    int or None
+        n, whose n-th pass has been quiet for more than :data:`QUIET_DAYS` and which is not passed over
+        for coverage (:func:`coverage_refusal`); ``None`` when none is left to build. Whether the tile
+        already has a reference job in work, or a failed one that holds it, is the caller's to ask.
+    """
+    official = official_generation(generations)
+    n = 1
+    while n <= len(passes) and now - passes[n - 1].last > QUIET_DAYS:
+        if (official is None or n > official.n) and coverage_refusal(n, generations, choose) is None:
+            return n
+        n *= 2
+    return None
+
+
+def search_of(own: PassId, passes: Sequence[Pass], generations: Collection[Generation],
+              choose: Callable[[int], Choice]) -> Search:
+    """What an image on the tile is searched against.
+
+    Its earlier passes are those whose newest frame is at least :data:`QUIET_DAYS` before the first
+    frame of its own pass; with e of them, it is searched against the generation allowed exactly the
+    first n, n the largest power of two not above e, and against no other. It is judged at its own
+    time and not the clock's, so the order the work is done in changes nothing.
+
+    Parameters
+    ----------
+    own : PassId
+        The image's pass, one of ``passes``.
+    passes, generations, choose
+        As :func:`due_generation`'s.
+
+    Returns
+    -------
+    Search
+        Not searched with no earlier pass, when its generation is passed over for coverage, or when
+        the tile has gone past n with no generation of exactly those passes (an earlier pass arrived
+        after it was built); waiting while its generation is still to be built.
+    """
+    first = next(p.first for p in passes if p.id == own)
+    earlier = sum(first - p.last >= QUIET_DAYS for p in passes)
+    if not earlier:
+        return Search(NOT_SEARCHED, reason=NO_EARLIER_PASS)
+    n = 1 << (earlier.bit_length() - 1)
+    wanted = frozenset(p.id for p in passes[:n])
+    same = [g for g in generations if g.n == n and g.passes == wanted]
+    if built := [g.job for g in same if not g.refused]:
+        return Search(SEARCH, n, job=max(built))
+    official = official_generation(generations)
+    gone_past = official is not None and official.n >= n
+    # A refused generation the tile has gone past is not built again, whatever frames have come since.
+    if (gone_past and same) or coverage_refusal(n, generations, choose) is not None:
+        return Search(NOT_SEARCHED, n, reason=SHORT_OF_COVERAGE)
+    if gone_past:
+        return Search(NOT_SEARCHED, n, reason=NO_SUCH_GENERATION)
+    return Search(WAITS, n)
+
+
+def history_owed(searches: Mapping[L2Key, Search], packets: Collection[L2Key], against: Mapping[L2Key, int],
+                 reference: int | None, building: bool) -> list[L2Key]:
+    """The images on a tile owed a history difference against its official reference, in key order.
+
+    Parameters
+    ----------
+    searches : mapping
+        Each image centred on the tile, and what it is searched against (:func:`search_of`).
+    packets : collection of L2Key
+        The images whose packet set is official.
+    against : mapping
+        The reference job each image's official difference was made against; no entry for an image with none.
+    reference : int or None
+        The job of the tile's official reference.
+    building : bool
+        Whether the tile has a generation due, in work or failed: then none is owed yet.
+
+    Returns
+    -------
+    list of L2Key
+        The settled images, not searched or with their search's packets official, whose official
+        difference is not against ``reference``.
+    """
+    if building or reference is None:
+        return []
+    return sorted(k for k, s in searches.items()
+                  if (s.state == NOT_SEARCHED or k in packets) and against.get(k) != reference)

@@ -8,7 +8,10 @@ a reference from the selected program's frames only, and, once the field
 has an official reference, differences only the selected program's rows.
 Each row carries the file its intake job's scope names (``stem``), ``None``
 for an imported row, so ``--passes`` and ``--pointings`` select rows by it
-and never by the id's digits (rapid_docs exposure-id). Run by
+and never by the id's digits (rapid_docs exposure-id). Under ``[reference.generations] rule =
+"doubling"`` it carries every generation of each tile, the official, those
+it replaced and those the stage refused for coverage, with the passes and
+frames each was given; under ``"once"`` none. Run by
 database-tests.yml against database/schema.sql.
 """
 
@@ -18,6 +21,7 @@ import dataclasses
 import datetime
 
 from rapidpipe.foundation import loop
+from rapidpipe.foundation.generations import Generation
 from tests.db.proof.fixture import CURRENT, DATASET, World
 
 SETTINGS = {"reference": {"selection": {"min_frames": 1}},
@@ -102,3 +106,37 @@ def test_the_snapshot_reads_each_rows_intake_stem_and_the_selection_reads_the_ro
     everyone, _ = loop.plan(snap, [], loop.Selection.parse("F184", str(SCA), "all"))
     (ref,) = [s for s in everyone if s["stage"] == "reference"]
     assert [i["key"]["expid"] for i in ref["inputs"]] == [11, 12, 13]
+
+
+def test_the_snapshot_carries_every_generation_of_a_tile_under_doubling_and_none_under_once(connect, tmp_path):
+    w = World(connect(), tmp_path)
+    doubling = {**SETTINGS, "reference": {**SETTINGS["reference"], "generations": {"rule": "doubling"}}}
+    run = w.run("generations", doubling, live=True)
+    for expid in (1, 2, 3):
+        _intake(w, run, expid, 1043)
+    key = {"dataset": DATASET, "field": FIELD, "fid": FID}
+    row = {**key, "filename": "ref.fits", "checksum": "0" * 32, "status": 1, "nframes": 1, "cov5percent": 50.0}
+
+    def reference(frames: list[int], scope: dict, published: bool = True) -> int:
+        return w.job(run, "reference", {"field": FIELD, "fid": FID, "sca": SCA, **scope}, {"refimages": [row]},
+                     inputs=[{"product": "l2files", "key": _key(e)} for e in frames],
+                     expects=[{"product": "refimages", "key": key, "binding": CURRENT}], published=published)
+    passes = [[1043, 5, p] for p in (1, 2, 3, 4)]
+    reference([1, 2, 3], {})                                     # made by another rule: no generation
+    first = reference([1], {"generation": 1, "passes": passes[:1]})
+    second = reference([1, 2], {"generation": 2, "passes": passes[:2]})
+    refused = reference([1, 2, 3], {"generation": 4, "passes": passes}, published=False)
+    died = reference([1, 2, 3], {"generation": 4, "passes": passes}, published=False)
+    with w.conn.cursor() as cur:
+        for job, why in ((refused, "CommandExit: measured coverage 0.3000 < 0.4"), (died, "ToolFailed: awaicgen")):
+            cur.execute("UPDATE jobs SET state = 'failed', refusal = %s WHERE id = %s", (why, job))
+    w.conn.commit()
+
+    ids = [tuple(p) for p in passes]
+    snap = loop.snapshot(w.conn, run)
+    assert snap.refs == {(FIELD, FID): second}
+    assert snap.generations == {(FIELD, FID): [
+        Generation(first, 1, frozenset(ids[:1]), frozenset({(1, SCA)})),
+        Generation(second, 2, frozenset(ids[:2]), frozenset({(1, SCA), (2, SCA)}), official=True),
+        Generation(refused, 4, frozenset(ids), frozenset({(1, SCA), (2, SCA), (3, SCA)}), refused=True)]}
+    assert loop.snapshot(w.conn, w.run("once", SETTINGS)).generations == {}
