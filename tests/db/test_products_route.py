@@ -12,6 +12,7 @@ import json
 
 import pytest
 
+from rapidpipe.foundation import generations
 from rapidpipe.vpo import products
 from rapidpipe.vpo.store import Store
 from tests.support.fakekafka import Admin
@@ -186,6 +187,19 @@ def test_a_set_is_refused_naming_its_key_and_the_image_unless_the_candidates_ima
     monkeypatch.setenv("RAPID_SOURCE_REVISION", IMAGE[2])
     assert "intake.jump_grow: (absent) -> 1" in route.candidate(image="production", sets=[new])["differs"]
     assert body(route, "v2")[0]["intake"] == {"jump_grow": 1}
+
+
+def test_a_candidate_has_the_reference_rule_it_is_made_with_on_both_sides_and_once_without_it(route, monkeypatch):
+    monkeypatch.setenv("RAPID_SOURCE_REVISION", IMAGE[2])                    # the command runs in the image it names
+    sets = ['reference.generations.rule="doubling"']
+    for label, named, rule in (("v2", {"sets": sets}, "doubling"), ("v3", {}, "once")):
+        made = route.candidate(label, image="production", injected="2", **named)
+        bodies = route.sql("SELECT r.settings FROM processing_versions v JOIN runs r ON r.id IN (v.run, v.injected_run) WHERE v.label = %s",
+                           (label,))
+        assert [generations.rule_of(b) for b, in bodies] == [rule, rule]
+        assert any("reference.generations" in d for d in made["differs"]) == (rule == "doubling")
+        assert products.doubling(route.record.candidate()) == (rule == "doubling")
+        route.retire(label)
 
 
 def test_each_labels_jobs_write_under_its_own_name_in_its_own_store_and_its_expiring_twin(route):

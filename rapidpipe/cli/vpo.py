@@ -149,7 +149,7 @@ def add_parser(subparsers: Any) -> None:
                     "sides: the synthetic sources recovered by kind, by placement and by half magnitude of expected change, with "
                     "no cut and at the real-bogus cuts that leave the delivered side 100 and 10 alerts an image over the same "
                     "images; the brightness at which half are recovered; measured over expected flux; the steady sources that "
-                    "alerted; the delivered side's alerts an image; and the pairs unscored or unpaired. It reads the database alone.")
+                    "alerted; the delivered side's alerts an image; and the pairs not searched, unpaired or unscored. It reads the database alone.")
     score.add_argument("label", help="The label.")
     score.add_argument("--json", action="store_true", help="Print the same figures as one line of JSON.")
     again = verbs.add_parser(

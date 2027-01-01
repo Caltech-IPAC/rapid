@@ -7,7 +7,8 @@ image, and :func:`inspector` what its published files say of a source that was n
 Under ``[reference.generations] rule = "doubling"`` an image's difference, source rows and packet set are its
 search's (:func:`searches`), whatever difference is official since: a history difference takes the search's bindings
 and makes no alert. Its reference is the one its search was given, and an image the rule does not search is
-``not_searched`` and has none. Under ``"once"`` they are the run's official ones.
+``not_searched`` and has none. A label's injected run is asked with its delivered side handed over, as its planner
+was (:func:`_rule`). Under ``"once"`` they are the run's official ones.
 
 An image's noise is its L2 file's limiting magnitude over ``[intake] limmag_nsigma``. Under ``"once"`` an image without a
 difference is given the official reference of its field and filter. A set is held when the quality gate says so
@@ -74,6 +75,16 @@ def _body(settings: dict) -> dict:
     return settings.get("settings", settings)
 
 
+def _rule(conn, q, run: int) -> dict:
+    """What the planner of a run under ``doubling`` has each image searched against, by ``(expid, sca)``: an injected
+    side's follows the delivered run of its label."""
+    from rapidpipe.foundation import loop
+
+    side = q("SELECT run FROM processing_versions WHERE injected_run = %s", (run,))
+    handed = loop.hand_over(loop.snapshot(conn, side[0]["run"])) if side else None
+    return {k[:2]: s for k, s in loop.image_searches(loop.snapshot(conn, run), handed).items()}
+
+
 def detections(q, run: int, expids: list[int] | None = None, sca: int | None = None) -> pd.DataFrame:
     """Every detection of the run's official source sets, or of its :func:`searches`, of ``expids`` and ``sca`` when given (:data:`DETECTIONS`).
 
@@ -129,7 +140,7 @@ def load(conn, run_id: int, expids: set[int] | None = None, sca: int | None = No
     ``files``. ``expids`` keeps to those exposures and ``sca`` to that detector."""
     import psycopg2.extras
 
-    from rapidpipe.foundation import generations, loop
+    from rapidpipe.foundation import generations
     from rapidpipe.foundation.gate import decide_all
 
     def q(sql, params=()):
@@ -171,8 +182,9 @@ def load(conn, run_id: int, expids: set[int] | None = None, sca: int | None = No
                       ["field", "fid", "other_rfid"])
         images = images.merge(other, on=["field", "fid"], how="left")
     else:
-        # The image whose search failed, or is still to run, has the reference it was given.
-        rule = {k[:2]: s for k, s in loop.image_searches(loop.snapshot(conn, run_id)).items()}
+        # The image whose search failed, or is still to run, has the reference it was given. The planner reads the whole
+        # run to say so, and is asked only when one of these images has no search.
+        rule = _rule(conn, q, run_id) if images["job"].isna().any() else {}
         given = {r["job"]: r["rfid"] for r in q("SELECT job, rfid FROM refimages WHERE job = ANY(%s)", (
             sorted({s.job for s in rule.values() if s.job is not None}),))}
         its_own = [rule.get(k) for k in zip(images["expid"], images["sca"])]
