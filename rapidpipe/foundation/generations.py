@@ -42,6 +42,9 @@ Choice = tuple[Sequence[tuple[int, int, int]], str | None]
 
 #: :func:`search_of`'s states.
 SEARCH, WAITS, NOT_SEARCHED = "search", "waits", "not_searched"
+#: A difference job's ``purpose``, beside :data:`SEARCH`: the one that remakes a settled image's
+#: difference against its tile's newest reference, from which no packet is made.
+HISTORY = "history"
 #: Why an image is not searched.
 NO_EARLIER_PASS = "no earlier pass"
 SHORT_OF_COVERAGE = "the generation of its earlier passes is short of coverage"
@@ -87,6 +90,17 @@ class Search:
     reason: str | None = None
 
 
+@dataclasses.dataclass(frozen=True)
+class Difference:
+    """One difference job made under the rule: its image's ``key``, its ``purpose`` (:data:`SEARCH` or
+    :data:`HISTORY`), its reference's ``n`` and the ``reference`` job it was given."""
+
+    key: L2Key
+    purpose: str
+    n: int
+    reference: int
+
+
 def rule_of(settings: Mapping[str, Any]) -> str:
     """A run's ``[reference.generations] rule``; :data:`ONCE` for a body stored without it."""
     return ((settings.get("reference") or {}).get("generations") or {}).get("rule", ONCE)
@@ -102,6 +116,20 @@ def scope_generation(scope: Mapping[str, Any]) -> tuple[int, frozenset[PassId]] 
     if "generation" not in scope:
         return None
     return int(scope["generation"]), frozenset((int(a), int(b), int(c)) for a, b, c in scope["passes"])
+
+
+def difference_scope(purpose: str, n: int) -> dict:
+    """What a difference job's scope adds under the rule: its ``purpose`` and its reference's ``generation``, n."""
+    return {"purpose": purpose, "generation": n}
+
+
+def scope_difference(scope: Mapping[str, Any], reference: int) -> Difference | None:
+    """:func:`difference_scope` read back, with the ``reference`` job the difference was given; ``None`` for a
+    difference made under no rule."""
+    if "purpose" not in scope:
+        return None
+    return Difference((int(scope["expid"]), int(scope["sca"]), int(scope["fid"])), scope["purpose"],
+                      int(scope["generation"]), reference)
 
 
 def passes_on_tile(candidates: Iterable[tuple[L2Key, float]], pass_of: Mapping[L2Key, PassId]) -> list[Pass]:
@@ -220,6 +248,17 @@ def search_of(own: PassId, passes: Sequence[Pass], generations: Collection[Gener
     if gone_past:
         return Search(NOT_SEARCHED, n, reason=NO_SUCH_GENERATION)
     return Search(WAITS, n)
+
+
+def tally(searches: Iterable[Search]) -> dict:
+    """How many images are searched, waiting for their generation, and not searched by reason."""
+    found = {"searched": 0, "waiting": 0, "not_searched": {}}
+    for s in searches:
+        if s.state == NOT_SEARCHED:
+            found["not_searched"][s.reason] = found["not_searched"].get(s.reason, 0) + 1
+        else:
+            found["searched" if s.state == SEARCH else "waiting"] += 1
+    return found
 
 
 def history_owed(searches: Mapping[L2Key, Search], packets: Collection[L2Key], against: Mapping[L2Key, int],

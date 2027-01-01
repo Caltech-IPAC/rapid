@@ -225,6 +225,18 @@ One pass, in order:
   with a ``reference_psf_set`` named (its fallback), it also names the
   official reference ``psfs`` row of that set, filter and SCA; with none
   official the pass stops with ``NotFound``, as for a missing science PSF.
+- With ``[reference.generations] rule = "doubling"``
+  (:mod:`rapidpipe.foundation.generations`) a tile's reference is built in
+  generations: one job a tile at a time, the lowest generation due, from the
+  coverage selection's choice among its first n passes' frames, its scope
+  carrying n and those passes, and expecting the binding it replaces. None is
+  planned while a file of the selection is still to be taken in, but for one
+  whose PSF's job failed. An image is differenced against the one generation
+  made from the passes before its own (``purpose`` ``search`` in the job's
+  scope), waits for it, or is not searched; the pass's ``images`` counts each,
+  the last by reason. A packet is planned from a search alone and names that
+  search's own reference, whatever has become of it since. The stages keep
+  another order: psf, intake, difference, packet, reference.
 - ``packet``: a job per official source set of a selected key with no
   official packet set and no packet job of this run pending or failed,
   naming the reference, the dataset's catalogs whose ``[packet] <name>_match``
@@ -242,6 +254,7 @@ run beside the loop as its own process
 from __future__ import annotations
 
 import dataclasses
+import functools
 import re
 import time
 from collections import defaultdict
@@ -287,6 +300,9 @@ DIFFERENCES_IN_FLIGHT = 500
 #: Batch's job states before it ends one (``SUCCEEDED`` and ``FAILED`` end it).
 BATCH_ACTIVE = ("SUBMITTED", "PENDING", "RUNNABLE", "STARTING", "RUNNING")
 STAGES = ("psf", "intake", "reference", "difference", "packet")
+#: The order a pass submits in under ``[reference.generations] rule = "doubling"``, and so what a cap
+#: leaves out first: a search and its packets before the next generation.
+DOUBLING_ORDER = ("psf", "intake", "difference", "packet", "reference")
 #: The start of the ``refusal`` of a job shown never to have run: its row was made and its launcher
 #: died before anything was started (``rapidpipe.vpo.products`` finds and marks them). Nothing ran, so
 #: :func:`plan` plans its work again.
@@ -746,7 +762,7 @@ class Snapshot:
     unpublished intake's has ``claims``, whether it expects its exposure's
     ``exposures`` row, and a reference refused for its coverage
     (:func:`coverage_refused`) has ``frames``, the ``(expid, sca)`` it was given.
-    ``generations`` is empty but under ``[reference.generations] rule = "doubling"``.
+    ``generations`` and ``differences`` are empty but under ``[reference.generations] rule = "doubling"``.
     """
 
     dataset: str
@@ -766,6 +782,10 @@ class Snapshot:
     # (field, fid) -> its generations in job order: every reference of the dataset built as one that is or
     # was official, and this run's refused for their coverage.
     generations: dict[tuple[int, int], list[generations.Generation]] = dataclasses.field(default_factory=dict)
+    # job -> what it was made for and against: the dataset's official differences and every one of this run's.
+    differences: dict[int, generations.Difference] = dataclasses.field(default_factory=dict)
+    ref_bindings: dict[tuple[int, int], int] = dataclasses.field(default_factory=dict)  # (field, fid) -> refs' binding
+    at: float = 0.0                                              # when it was read [MJD]: the planner's clock
 
 
 def _rows(cur, sql: str, params=()) -> list[dict]:
@@ -797,6 +817,14 @@ def _generations(cur, dataset: str, refused: Iterable[dict]) -> dict[tuple[int, 
     return dict(found)
 
 
+def _differences(cur, jobs: Iterable[int]) -> dict[int, generations.Difference]:
+    """Those of the difference ``jobs`` made under the reference rule, with the reference each was given."""
+    rows = _rows(cur, "SELECT j.id, j.scope, i.source_job FROM jobs j JOIN job_inputs i ON i.job = j.id"
+                      " AND i.kind = 'input' AND i.product = 'refimages'"
+                      " WHERE j.id = ANY(%s) AND j.stage = 'difference'", (sorted(set(jobs)),))
+    return {r["id"]: d for r in rows if (d := generations.scope_difference(r["scope"], r["source_job"])) is not None}
+
+
 def snapshot(conn, run: int) -> Snapshot:
     """One read of the tables for one pass, in one transaction."""
     with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
@@ -822,10 +850,13 @@ def snapshot(conn, run: int) -> Snapshot:
         for r in (_rows(cur, "SELECT job, key FROM job_inputs WHERE job = ANY(%s) AND kind = 'input'"
                              " AND product = 'l2files'", (list(refused),)) if refused else ()):
             refused[r["job"]]["frames"].add((int(r["key"]["expid"]), int(r["key"]["sca"])))
-        built = (_generations(cur, d, refused.values())
-                 if generations.rule_of(meta[0]["settings"]) == generations.DOUBLING else {})
+        doubling = generations.rule_of(meta[0]["settings"]) == generations.DOUBLING
+        built = _generations(cur, d, refused.values()) if doubling else {}
         bound = _rows(cur, "SELECT id, product, key, job FROM official WHERE closed_at IS NULL"
                            " AND job IS NOT NULL AND key->>'dataset' = %s", (d,))
+        differences = _differences(cur, [*(j["id"] for j in jobs if j["stage"] == "difference"),
+                                         *(b["job"] for b in bound if b["product"] in ("diffimages", "sources"))]
+                                   ) if doubling else {}
         # A row's stem is the file its intake job read (null for an imported row), which the selection
         # reads; its program is its exposure's official exposures row's, null while none is bound.
         l2 = {_l2key(r): {"field": r["field"], "overlapfields": r["overlapfields"], "mjdobs": r["mjdobs"],
@@ -859,7 +890,9 @@ def snapshot(conn, run: int) -> Snapshot:
         diffs={_l2key(b["key"]): b["job"] for b in by["diffimages"]},
         sources={_l2key(b["key"]): b["job"] for b in by["sources"]},
         packets={_l2key(b["key"]): b["job"] for b in by["packets"]},
-        catalogs=catalogs, generations=built)
+        catalogs=catalogs, generations=built, differences=differences,
+        ref_bindings={(int(b["key"]["field"]), int(b["key"]["fid"])): b["id"] for b in by["refimages"]},
+        at=time.time() / 86400 + 40587)                          # the Unix epoch is MJD 40587
 
 
 #: The Batch job name's suffix of the loop's one automatic rerun of a job (``launch.submit``'s
@@ -1018,17 +1051,77 @@ def reference_center(reference: dict, field: int) -> tuple[float, float]:
     return float(mosaic["ra_center"]), float(mosaic["dec_center"])
 
 
+#: A reference's mosaic: its centre ``(ra, dec)`` [deg], its WCS and the tiles under its footprint.
+Mosaic = tuple[tuple[float, float], Any, frozenset[int]]
+
+
+def reference_mosaic(reference: dict, field: int) -> Mosaic:
+    """The mosaic of the run's ``[reference]`` table for ``field``."""
+    mosaic, center = reference["mosaic"], reference_center(reference, field)
+    naxis1, naxis2 = int(mosaic["naxis1"]), int(mosaic["naxis2"])
+    w = coverage.make_refimage_wcs(*center, naxis1, naxis2, float(mosaic["cdelt1"]), float(mosaic["cdelt2"]),
+                                   float(mosaic["rotation"]))
+    return center, w, frozenset(coverage.reference_tiles(w, naxis1, naxis2))
+
+
+def rows_by_tile(pool: Iterable[tuple[tuple, dict]]) -> dict[tuple[int, int], dict[tuple, dict]]:
+    """The L2 rows of ``pool`` under each ``(field, fid)`` their ``overlapfields`` list, by L2 key."""
+    found: dict[tuple[int, int], dict[tuple, dict]] = defaultdict(dict)
+    for k, row in pool:
+        for tile in row["overlapfields"]:
+            found[tile, k[2]][k] = row
+    return found
+
+
+def coverage_candidates(by_tile: Mapping[tuple[int, int], dict[tuple, dict]], mosaic: Mosaic,
+                        fid: int) -> dict[tuple, dict]:
+    """The rows a reference may take: those of its filter that overlap any tile under its mosaic, by L2 key."""
+    found: dict[tuple, dict] = {}
+    for tile in mosaic[2]:
+        found.update(by_tile.get((tile, fid), {}))
+    return found
+
+
+def choose_by_coverage(reference: dict, mosaic: Mosaic, candidates: Mapping[tuple, dict]) -> generations.Choice:
+    """The frames a reference takes of its ``candidates``, and why their estimated coverage is refused.
+
+    Walked in ``mjdobs`` order, then distance from the reference's centre, then L2 key, through
+    :func:`rapidpipe.products.coverage.select_refimage_inputs`.
+
+    Parameters
+    ----------
+    reference : dict
+        The run's ``[reference]`` table.
+    mosaic : Mosaic
+        The reference's (:func:`reference_mosaic`).
+    candidates : mapping
+        L2 key to row (:func:`coverage_candidates`).
+
+    Returns
+    -------
+    frames : list of (expid, sca, job)
+        The chosen frames, in the order they are walked.
+    refusal : str or None
+        ``"estimated coverage X < Z ..."`` when they cover too little of it, else ``None``.
+    """
+    chosen, (center, w, _) = reference["selection"], mosaic
+    walked = sorted(candidates.items(), key=lambda kv: coverage.candidate_order(
+        kv[1]["mjdobs"], kv[1]["ra0"], kv[1]["dec0"], kv[0], center))
+    picked, estimate, _, decision = coverage.select_refimage_inputs(
+        w, int(reference["mosaic"]["naxis1"]), int(reference["mosaic"]["naxis2"]),
+        [row["corners"] for _, row in walked],
+        float(chosen["min_coverage_depth"]), float(chosen["min_coverage_fraction"]),
+        float(chosen["max_coverage_depth"]), float(chosen["max_coverage_fraction"]), int(chosen["max_frames"]),
+        float(chosen["coverage_estimate_tolerance"]))
+    refusal = (f"estimated coverage {estimate:.3f} < {chosen['min_coverage_fraction']}"
+               f" (pixels at depth {chosen['min_coverage_depth']} or more, {len(picked)} of"
+               f" {len(walked)} candidate frames)") if decision == "reject" else None
+    return [(k[0], k[1], row["job"]) for k, row in (walked[i] for i in picked)], refusal
+
+
 def select_by_coverage(reference: dict, pool: list[tuple[tuple, dict]],
                        needs: dict[tuple[int, int], list]) -> dict[tuple[int, int], str]:
     """Choose each needed reference's frames by coverage (``selection_type = "coverage"``), in place.
-
-    For each ``(field, fid)`` of ``needs``: the candidates are the rows of
-    ``pool`` of that filter whose ``overlapfields`` meet any tile under
-    the reference's footprint (``overlapfields &&``), walked in ``mjdobs``
-    order, then distance from the reference's centre, then L2 key, through
-    :func:`rapidpipe.products.coverage.select_refimage_inputs`. A build or
-    verify fills ``needs[(field, fid)]`` with the selected frames; a reject
-    is held.
 
     Parameters
     ----------
@@ -1037,39 +1130,62 @@ def select_by_coverage(reference: dict, pool: list[tuple[tuple, dict]],
     pool : list of (key, row)
         The selected official L2 rows a reference may take (before the bound, when set).
     needs : dict
-        ``(field, fid)`` to an empty list, filled with the chosen ``(expid, sca, job)``.
+        ``(field, fid)`` to an empty list, filled with the chosen ``(expid, sca, job)``
+        (:func:`choose_by_coverage`) unless they are refused.
 
     Returns
     -------
     dict
         ``(field, fid)`` to the reason it is held, ``"estimated coverage X < Z ..."``.
     """
-    chosen, mosaic = reference["selection"], reference["mosaic"]
-    naxis1, naxis2 = int(mosaic["naxis1"]), int(mosaic["naxis2"])
-    held = {}
-    tiles_of: dict[int, tuple] = {}
+    held, by_tile = {}, rows_by_tile(pool)
+    mosaics = {field: reference_mosaic(reference, field) for field, _ in needs}
     for field, fid in sorted(needs):
-        if field not in tiles_of:
-            center = reference_center(reference, field)
-            w = coverage.make_refimage_wcs(*center, naxis1, naxis2, float(mosaic["cdelt1"]),
-                                           float(mosaic["cdelt2"]), float(mosaic["rotation"]))
-            tiles_of[field] = (center, w, set(coverage.reference_tiles(w, naxis1, naxis2)))
-        center, w, tiles = tiles_of[field]
-        candidates = sorted(((k, row) for k, row in pool if k[2] == fid and tiles.intersection(row["overlapfields"])),
-                            key=lambda kv: coverage.candidate_order(kv[1]["mjdobs"], kv[1]["ra0"], kv[1]["dec0"],
-                                                                    kv[0], center))
-        picked, estimate, _, decision = coverage.select_refimage_inputs(
-            w, naxis1, naxis2, [row["corners"] for _, row in candidates],
-            float(chosen["min_coverage_depth"]), float(chosen["min_coverage_fraction"]),
-            float(chosen["max_coverage_depth"]), float(chosen["max_coverage_fraction"]), int(chosen["max_frames"]),
-            float(chosen["coverage_estimate_tolerance"]))
-        if decision == "reject":
-            held[field, fid] = (f"estimated coverage {estimate:.3f} < {chosen['min_coverage_fraction']}"
-                                f" (pixels at depth {chosen['min_coverage_depth']} or more, {len(picked)} of"
-                                f" {len(candidates)} candidate frames)")
+        frames, refusal = choose_by_coverage(reference, mosaics[field],
+                                             coverage_candidates(by_tile, mosaics[field], fid))
+        if refusal is not None:
+            held[field, fid] = refusal
             continue
-        needs[field, fid].extend((k[0], k[1], row["job"]) for k, row in (candidates[i] for i in picked))
+        needs[field, fid].extend(frames)
     return held
+
+
+@dataclasses.dataclass(frozen=True)
+class Tile:
+    """One ``(field, fid)`` under the rule ``doubling``: its ``passes`` in order, its ``generations`` so
+    far and ``choose``, the frames the coverage selection takes from its first n passes."""
+
+    passes: list[generations.Pass]
+    generations: list[generations.Generation]
+    choose: Callable[[int], generations.Choice]
+
+
+def tiles_in_passes(snap: Snapshot, rows: Mapping[tuple, dict],
+                    pass_of: Mapping[tuple, generations.PassId]) -> dict[tuple[int, int], Tile]:
+    """Every ``(field, fid)`` one of ``rows`` is centred on, as the rule ``doubling`` sees it, in order.
+
+    Parameters
+    ----------
+    snap : Snapshot
+        The pass's read of the tables.
+    rows : mapping
+        The selected official L2 rows, by key.
+    pass_of : mapping
+        Each row's pass (:func:`row_passes`).
+    """
+    reference, by_tile = snap.settings["reference"], rows_by_tile(rows.items())
+
+    def tile(field: int, fid: int, mosaic: Mosaic) -> Tile:
+        candidates = coverage_candidates(by_tile, mosaic, fid)
+        passes = generations.passes_on_tile(((k, row["mjdobs"]) for k, row in candidates.items()), pass_of)
+
+        @functools.cache
+        def choose(n: int) -> generations.Choice:
+            return choose_by_coverage(reference, mosaic, {k: candidates[k] for p in passes[:n] for k in p.keys})
+        return Tile(passes, snap.generations.get((field, fid), []), choose)
+    mosaics = {field: reference_mosaic(reference, field) for field in {row["field"] for row in rows.values()}}
+    return {(field, fid): tile(field, fid, mosaics[field])
+            for field, fid in sorted({(row["field"], k[2]) for k, row in rows.items()})}
 
 
 def psf_input(snap: Snapshot, fid: int, sca: int, kind: str = "science",
@@ -1249,8 +1365,16 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
     handed and no other, each from exactly its handed frames once all are official
     (:func:`handed_frames`), whatever intake is pending; a refused one again only when its handed
     frames are not the refused job's. ``None`` is a pass handed nothing, which chooses.
+    Under ``[reference.generations] rule = "doubling"`` the references, differences and packets are
+    planned by that rule (the module's text), at the snapshot's clock ``snap.at``; the cut keeps
+    :data:`DOUBLING_ORDER`; the counts' ``images`` is :func:`generations.tally` of the selected
+    images; and a pass handed frames is a ``ValueError``, since the rule chooses its own.
     """
     ids = ids or {}
+    doubling = generations.rule_of(snap.settings) == generations.DOUBLING
+    if doubling and given is not None:
+        raise ValueError(f"[reference.generations] rule {generations.DOUBLING!r} chooses its references' frames:"
+                         " a pass under it is handed none")
     d = snap.dataset
     # The selected filters' fids by pipeline name; every filter of the table when none is selected.
     names = selection.filters if selection.filters is not None else {"F" + n[1:] for n in snap.fids}
@@ -1355,6 +1479,9 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
     refused = {need: j["frames"] for need, j in latest.items()
                if mode == "coverage" and coverage_refused(j) and "frames" in j}
     held_refs = set(latest) - set(refused)
+    if doubling:        # one refused for its coverage is passed over by the rule itself and holds nothing
+        refused, held_refs = {}, {(int(j["scope"]["field"]), int(j["scope"]["fid"])) for j in taken["reference"]
+                                  if not coverage_refused(j)}
     scope_sca = {}                              # (field, fid) -> the first SCA of the rows it serves
     for (_, sca, fid), row in after.items():
         scope_sca[row["field"], fid] = min(sca, scope_sca.get((row["field"], fid), sca))
@@ -1363,9 +1490,30 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
     frames: dict[tuple[int, int], list] = {need: [] for need in scope_sca}
     held_why: dict[tuple[int, int], str] = {}
     ready = not intake_pending and (bound is None or all(s in snap.published_stems for s in admitted))
+    # (field, fid) -> what a generation's job adds to its scope.
+    built_as: dict[tuple[int, int], dict] = {}
+    tiles: dict[tuple[int, int], Tile] = {}
+    pass_of: dict[tuple, generations.PassId] = {}
     if given is not None:
         frames, held_why = handed_frames(snap, given)
         ready = True
+    elif doubling:
+        pass_of = row_passes(selected)
+        tiles = tiles_in_passes(snap, selected, pass_of)
+        no_psf = {(_fid(of["filter"], snap.fids), of["sca"]) for j in run_jobs["psf"] if j["state"] == "failed"
+                  if (of := stem_ids(j["scope"]["file"]))}
+        # A frame still to be taken in may be of a tile's first passes; one whose PSF failed never will be.
+        coming = set(new) - {s for s in new if (pair := (fids[admitted[s]["filter"]], admitted[s]["sca"])) in unready
+                             and pair in no_psf}
+        ready = not intake_pending and not coming
+        frames = {}
+        for need, tile in tiles.items() if ready else ():
+            if need in held_refs:
+                continue
+            n = generations.due_generation(tile.passes, tile.generations, snap.at, tile.choose)
+            if n is not None:
+                frames[need] = list(tile.choose(n)[0])
+                built_as[need] = generations.generation_scope(n, tile.passes[:n])
     elif mode == "nframes":
         for (expid, sca, fid), row in pool:
             for field in row["overlapfields"]:
@@ -1383,7 +1531,7 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
     held = []
     if ready:
         for (field, fid), rows in sorted(frames.items()):
-            if (field, fid) in snap.refs or (field, fid) in held_refs:
+            if (field, fid) in held_refs or (field, fid) in snap.refs and not doubling:
                 continue
             had, now = refused.get((field, fid)), {(e, s) for e, s, _ in rows}
             if had is not None and (now <= had if given is None else now == had):
@@ -1410,11 +1558,13 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
                                 "binding": snap.psfs.get((fid, s, "reference", stored), (None, None))[1]}
                                for s in range(1, 19)]
             held_refs.add((field, fid))
-            out.append({"stage": "reference", "scope": {"field": field, "fid": fid, "sca": sca},
+            out.append({"stage": "reference",
+                        "scope": {"field": field, "fid": fid, "sca": sca, **built_as.get((field, fid), {})},
                         "inputs": [*[{"product": "l2files", "key": key(e, s, fid), "source_job": j}
                                      for e, s, j in rows], *psf_inputs],
                         "expects": [{"product": "refimages",
-                                     "key": {"dataset": d, "field": field, "fid": fid}, "binding": None},
+                                     "key": {"dataset": d, "field": field, "fid": fid},
+                                     "binding": snap.ref_bindings.get((field, fid))},
                                     *psf_expects]})
 
     # Difference: per official L2 row with an official reference, after the bound when one is set,
@@ -1425,9 +1575,17 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
     room = in_flight_cap - len(pending["difference"])
     deferred_differences = 0
     held_diffs = {scope_l2(j) for j in taken["difference"]}
+    # Under doubling, what each image is searched against: by its search's own job once it has one.
+    made = {diff.key: generations.Search(generations.SEARCH, diff.n, diff.reference)
+            for _, diff in sorted(snap.differences.items())
+            if diff.purpose == generations.SEARCH and (diff.key in snap.diffs or diff.key in held_diffs)}
+    searches: dict[tuple, generations.Search] = {}
+    for k, row in after.items() if doubling else ():
+        tile = tiles[row["field"], k[2]]
+        searches[k] = made.get(k) or generations.search_of(pass_of[k], tile.passes, tile.generations, tile.choose)
     for k, row in sorted(after.items()):
         expid, sca, fid = k
-        ref = snap.refs.get((row["field"], fid))
+        ref = searches[k].job if doubling else snap.refs.get((row["field"], fid))
         if ref is None or k in snap.diffs or k in held_diffs:
             continue
         reference_psf = reference_psf_inputs(snap, fid, sca)
@@ -1435,7 +1593,8 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
             deferred_differences += 1
             continue
         room -= 1
-        out.append({"stage": "difference", "scope": {"expid": expid, "sca": sca, "fid": fid},
+        purpose = generations.difference_scope(generations.SEARCH, searches[k].n) if doubling else {}
+        out.append({"stage": "difference", "scope": {"expid": expid, "sca": sca, "fid": fid, **purpose},
                     "inputs": [{"product": "l2files", "key": key(*k), "source_job": row["job"]},
                                psf(fid, sca, "science"), *reference_psf,
                                {"product": "refimages", "key": {"dataset": d, "field": row["field"],
@@ -1443,23 +1602,33 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
                     "expects": [{"product": "diffimages", "key": key(*k), "binding": None},
                                 {"product": "sources", "key": key(*k), "binding": None}]})
 
-    # Packet: per official source set of a selected key, once; it reads the catalog as it stands.
+    # Packet: per official source set of a selected key, once; it reads the catalog as it stands. Under
+    # doubling, per search's alone, with that search's reference and not the field's of the moment.
     packet_keys = {scope_l2(j) for j in taken["packet"]}
     for k, row in sorted(after.items()):
         if k not in snap.sources or k in snap.packets or k in packet_keys:
             continue
+        if doubling:
+            of = snap.differences.get(snap.sources[k])
+            if of is None or of.purpose != generations.SEARCH:
+                continue
+            ref = of.reference
+        else:
+            ref = snap.refs[row["field"], k[2]]
         wanted = packet_catalogs(snap)
         expid, sca, fid = k
         out.append({"stage": "packet", "scope": {"expid": expid, "sca": sca, "fid": fid},
                     "inputs": [{"product": "refimages", "key": {"dataset": d, "field": row["field"],
                                                                 "fid": fid},
-                                "source_job": snap.refs[row["field"], fid]},
+                                "source_job": ref},
                                *[{"product": "catalogs", "key": snap.catalogs[n]["key"],
                                   "source_job": snap.catalogs[n]["job"]} for n in wanted],
                                psf(fid, sca, "science"),
                                {"product": "sources", "key": key(*k), "source_job": snap.sources[k]}],
                     "expects": [{"product": "packets", "key": key(*k), "binding": None}]})
 
+    if doubling:
+        out.sort(key=lambda item: DOUBLING_ORDER.index(item["stage"]))
     deferred = len(out) - max_submissions if max_submissions is not None and len(out) > max_submissions else 0
     if deferred:
         out = out[:max_submissions]
@@ -1472,6 +1641,8 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
               "failed": [{"job": j["id"], "stage": j["stage"], "scope": j["scope"],
                           "refusal": j.get("refusal")} for j in failed],
               "held": held}
+    if doubling:
+        counts["images"] = generations.tally(searches.values())
     unassigned = sorted({admitted[o["scope"]["file"]]["name"] for o in out
                          if o["stage"] == "intake" and o["scope"]["expid"] is None})
     if unassigned:
