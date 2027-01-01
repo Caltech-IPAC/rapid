@@ -13,7 +13,7 @@ import datetime
 import psycopg2
 import pytest
 
-from rapidpipe.foundation import Refused, create_dataset, create_job, create_run, list_datasets, publish_kafka
+from rapidpipe.foundation import Refused, create_dataset, create_job, create_run, layers, list_datasets, publish_kafka
 from rapidpipe.vpo import products
 from tests.db import test_products_stuck as stuck
 from tests.db.test_products_route import IMAGE, route  # noqa: F401 (route: a fixture)
@@ -64,8 +64,13 @@ def test_a_label_that_names_a_version_has_a_second_run_like_its_own_on_a_marked_
     ((one, other),) = route.sql("SELECT to_jsonb(a) - '{id,who,why,created,survey,dataset}'::text[], to_jsonb(b) -"
                                 " '{id,who,why,created,survey,dataset}'::text[] FROM runs a, runs b WHERE a.id = %s AND b.id = %s",
                                 (version["run"], side["run"]))
-    assert one == other and one["settings"]
-    assert all(side[k] == version[k] for k in ("label", "job_definition", "image_digest", "calibration", "settings"))
+    (differs,) = layers.differences(one["settings"], other["settings"])         # the one setting, and its layer on the record
+    assert one["settings"] and differs.startswith("kafka.send: ") and differs.endswith(" -> false")
+    assert other["layers"]["layers"] == [*(one["layers"] or {}).get("layers", []), other["layers"]["layers"][-1]]
+    assert other["layers"]["layers"][-1]["sets"] == [products.UNSENT]
+    assert all(one[k] == other[k] for k in {*one, *other} - {"settings", "layers"})
+    assert side["settings"] == other["settings"]
+    assert all(side[k] == version[k] for k in ("label", "job_definition", "image_digest", "calibration"))
 
 
 def test_no_label_and_no_other_dataset_can_have_an_injected_sides_name_and_no_candidate_a_marked_datasets(route):  # noqa: F811
@@ -145,6 +150,17 @@ def test_the_topic_is_the_delivered_runs_alone(route):  # noqa: F811
         for copy in (False, True):
             where = publish_kafka.route(conn, version["injected_run"], asked, copy)
             assert where["topic"] is None and "v2+injected, is injected (catalogue version 2)" in where["why"]
+
+
+def test_a_sender_that_does_not_read_the_mark_sends_nothing_of_the_injected_side(route):  # noqa: F811
+    """An image built before the refusal decides from the run alone, its label (none, for a second run) and its
+    ``[kafka] send``. The mark taken off the dataset stands in for such a reader."""
+    route.candidate("v2", injected="2")
+    run = route.record.candidate()["injected_run"]
+    route.sql("UPDATE datasets SET injected = NULL WHERE name = 'v2+injected'")
+    for copy in (False, True):
+        where = publish_kafka.route(route.duty.world.conn, run, "the-settings-topic", copy)
+        assert where["topic"] is None and f"run {run}'s [kafka] send is false" in where["why"]
 
 
 def test_a_dataset_marked_by_hand_is_sent_nowhere_and_one_not_marked_as_before(route):  # noqa: F811

@@ -238,11 +238,14 @@ A pass gives its figures under ``injected``, beside the label's own (``did["inje
 ``did["candidate"]["injected"]``): the same ones, but over the arrivals admitted at the label, so ``not admitted`` among the
 ``states`` and in the ``backlog`` are those whose copy is not recorded yet.
 
-- Its run is a copy of the label's: the revision, the settings body and so the calibration inputs.
+- Its run is a copy of the label's: the revision, the settings body and so the calibration inputs, but for
+  ``[kafka] send``, which is false (:data:`UNSENT`).
   Its jobs run on the label's own job definition, read from the one row, so an image replaced is replaced for both.
 - Its dataset is its own, the label's name with ``bookkeeping.INJECTED_SIDE`` after it, which no label can be named
   and no other dataset is given. The dataset carries the catalogue version (``datasets.injected``), the one authority for
   what is injected, and a run of a dataset so marked is sent to no topic (``publish_kafka.route``).
+  An image built before that refusal does not read the mark, and a label may be given such a one, so the run's
+  own ``[kafka] send`` is false as well: every image sends nothing of a run that says so.
   A candidate whose name is that of a dataset with a mark is refused.
 - Its store follows the label's (:data:`INJECTED_STORES`): ``other-kept`` for ``flight-kept``, with its expiring twin
   as the second root, and ``other-expiring`` for ``flight-expiring``. A label in an ``other`` store may name no version.
@@ -1205,13 +1208,16 @@ class Pipeline:
         return run
 
     def make_side(self, version: dict, who: str) -> int:
-        """The run of the injected side of the label ``version``, a copy of the label's own on a dataset of its own
-        marked with the catalogue version the label names: see the module's text, "The injected side"."""
+        """The run of the injected side of the label ``version``, a copy of the label's own but for :data:`UNSENT`, on a
+        dataset of its own marked with the catalogue version the label names: see the module's text, "The injected side"."""
+        from rapidpipe.foundation import layers
         from rapidpipe.foundation.bookkeeping import INJECTED_SIDE
         with self.connect() as conn:
             why = (f"{version['label']}: its injected side, a copy of run {version['run']}, from the arrivals' injected"
                    f" copies at catalogue version {version['injected']}")
-            return self._copy(conn, self._body(conn, version["run"]), version["label"] + INJECTED_SIDE, why, who, version["injected"])
+            revision, body, record = self._body(conn, version["run"])
+            body, record = layers.override(body, record, [UNSENT], _base())
+            return self._copy(conn, (revision, body, record), version["label"] + INJECTED_SIDE, why, who, version["injected"])
 
     def copy_version(self, version: dict, label: str, why: str, who: str, dry: bool, image: str | None = None,
                      sets: tuple | list = (), differs: tuple | list = ()) -> dict:
@@ -1963,6 +1969,10 @@ def _end(record: Any, planner: Any, version: dict, dry: bool) -> int:
         record.update(label, changed, datetime.datetime.now(datetime.timezone.utc), **({} if side is version else {"injected": True}))
     return jobs
 
+
+#: The one setting an injected side's run is given that its label's lacks: none of its packet sets is sent, whatever
+#: image works it (see the module's text, "The injected side").
+UNSENT = "kafka.send=false"
 
 #: What ``--topic`` takes for no topic, and ``--injected`` for no catalogue version.
 NO_TOPIC = NONE = "none"
