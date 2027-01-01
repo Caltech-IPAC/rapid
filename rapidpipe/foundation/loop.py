@@ -249,6 +249,26 @@ One pass, in order:
   ``diffimages`` and ``sources`` bindings and makes no packets. Waiting for the
   packets keeps a packet job from meeting two differences of its own image. The
   order is another: psf, intake, search, packet, reference, history.
+- The replay: with ``[reference.generations] replay_step_days`` above 0, such a
+  pass plans its references, differences and packets from the selected rows
+  taken before the run's clock and no others, and at that clock in place of the
+  time now. The clock stands at the end of a step, the steps being spans of
+  that many days from the run's earliest row. It moves to the end of the next
+  step that holds a row, in the same pass and as often as it can, when there is
+  nothing to plan where it stands, no job of the run is in work and no file of
+  the selection is still to be taken in; with no later row, or where the next
+  step has not ended yet, it moves to the time now, and stays from the first
+  reference or difference it plans there. Behind the time
+  now no reference is planned while a search or a packet is to be made or in
+  work, as an arrival's are made before its pass can close. A failed job
+  holds its own work and not the clock. Until the first intakes are all in
+  there is no clock and nothing but ``psf`` and ``intake`` jobs is planned,
+  since a file's time is known only once it is taken in. The clock is kept in
+  the jobs: each one planned behind the time now carries it in its scope, and a
+  pass starts from the latest the run's jobs carry
+  (:func:`rapidpipe.foundation.generations.recorded_clock`). The pass's
+  ``replay`` says where it stands. A label's injected side, which follows its
+  delivered side, keeps no clock.
 - ``packet``: a job per official source set of a selected key with no
   official packet set and no packet job of this run pending or failed,
   naming the reference, the dataset's catalogs whose ``[packet] <name>_match``
@@ -1483,11 +1503,59 @@ def handed_frames(snap: Snapshot, given: Given) -> tuple[dict[tuple[int, int], l
     return frames, waits
 
 
+def _selected(snap: Snapshot, selection: Selection) -> dict[tuple[int, int, int], dict]:
+    """The official L2 rows the selection admits, by key."""
+    names = selection.filters if selection.filters is not None else {"F" + n[1:] for n in snap.fids}
+    fids = {_fid(name, snap.fids) for name in names}
+    return {k: row for k, row in snap.l2.items()
+            if selection.admits_row(row.get("stem"), k[1], k[2], fids, row["program"], row["mjdobs"])}
+
+
 def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
          max_intake: int = 100, max_submissions: int | None = None,
          ids: Mapping[str, int | None] | None = None,
          given: Given | generations.Handed | None = None) -> tuple[list[dict], dict]:
-    """Every submission one pass makes, and the pass's counts; reads nothing but its arguments.
+    """Every submission one pass makes, and the pass's counts: :func:`_plan_at` the time the snapshot was
+    read, or for a run that replays its data at the replay's clock (the module's text, "The replay").
+
+    A replaying pass's counts have ``replay``: its ``clock`` [MJD], the snapshot's own time once it has reached
+    the ``present`` and ``None`` before its first step is fixed, and ``rows_after``, how many selected official
+    L2 rows lie at or after it. Each reference, difference and packet it plans behind the present carries the
+    ``clock`` in its scope.
+    """
+    how = max_intake, max_submissions, ids, given
+    step = generations.replay_step(snap.settings)
+    if not step or isinstance(given, generations.Handed):
+        return _plan_at(snap, stems, selection, *how)[:2]
+    stems, rows = list(stems), _selected(snap, selection)
+    times = sorted(row["mjdobs"] for row in rows.values())
+    clock = generations.recorded_clock(j["scope"] for j in snap.jobs)
+    while True:
+        present = clock is not None and clock >= snap.at
+        seen = rows if present else {k: row for k, row in rows.items() if clock is not None and row["mjdobs"] < clock}
+        at = snap.at if present or clock is None else clock
+        out, counts, taking_in = _plan_at(dataclasses.replace(snap, l2=seen, at=at), stems, selection, *how,
+                                           behind=not present)
+        left = out or counts["deferred"] or counts["deferred_differences"] or any(counts["pending"].values())
+        if present or left or taking_in:
+            break
+        later = next((t for t in times if clock is None or t >= clock), None)
+        clock = generations.PRESENT if later is None else generations.step_end(times[0], step, later)
+    if clock is not None and not present:
+        for item in out:
+            if item["stage"] in ("reference", "difference", "packet"):
+                item["scope"]["clock"] = clock
+    counts["replay"] = {"clock": None if clock is None else at, "present": present, "rows_after": len(rows) - len(seen)}
+    return out, counts
+
+
+def _plan_at(snap: Snapshot, stems: Iterable[str], selection: Selection,
+             max_intake: int = 100, max_submissions: int | None = None,
+             ids: Mapping[str, int | None] | None = None,
+             given: Given | generations.Handed | None = None,
+             behind: bool = False) -> tuple[list[dict], dict, bool]:
+    """Every submission one pass makes at the snapshot's clock, the pass's counts, and whether a file of the
+    selection is in its intake or still to be taken in; reads nothing but its arguments.
 
     A submission is ``{"stage", "scope", "inputs", "expects"}``, ``job submit``'s arguments.
     ``ids`` is the ``expid`` of every new admitted stem's exposure name (:func:`exposure_ids`,
@@ -1523,7 +1591,8 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
     images and ``history_owed`` how many are still to have a history difference, those in work or
     failed included, on the tiles that have caught up. What such a pass is ``given``, a label's injected
     side's, is its delivered side (:func:`hand_over`), which it then follows; frames alone are a
-    ``ValueError`` there, and a delivered side under any other rule.
+    ``ValueError`` there, and a delivered side under any other rule. A replay's pass ``behind`` the time now
+    plans no reference while a search or a packet is planned, put off or in work.
     """
     ids = ids or {}
     doubling = generations.rule_of(snap.settings) == generations.DOUBLING
@@ -1600,10 +1669,10 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
         out.append({"stage": "intake", "scope": {"dataset": d, "file": stem, "expid": expid},
                     "inputs": inputs, "expects": expects})
 
-    selected = {k: v for k, v in snap.l2.items()
-                if selection.admits_row(v.get("stem"), k[1], k[2], set(fids.values()), v["program"], v["mjdobs"])}
+    selected = _selected(snap, selection)
     owed = {j["scope"]["file"] for j in snap.jobs if j["stage"] == "intake" and never_submitted(j)}.intersection(new)
     intake_pending = bool(pending["intake"] or owed)
+    taking_in = intake_pending or bool(new)
     bound = snap.settings["reference"]["selection"].get("before_mjd")
     after = {k: v for k, v in selected.items() if bound is None or v["mjdobs"] >= float(bound)}
 
@@ -1668,7 +1737,8 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
         # A frame still to be taken in may be of a tile's first passes; one whose PSF failed never will be.
         coming = set(new) - {s for s in new if (pair := (fids[admitted[s]["filter"]], admitted[s]["sca"])) in unready
                              and pair in no_psf}
-        ready = not intake_pending and not coming
+        taking_in = intake_pending or bool(coming)
+        ready = not taking_in
         frames = {}
         for need, tile in tiles.items() if ready else ():
             if need in held_refs:
@@ -1807,6 +1877,11 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
                                {"product": "sources", "key": key(*k), "source_job": snap.sources[k]}],
                     "expects": [{"product": "packets", "key": key(*k), "binding": None}]})
 
+    if behind:          # an arrival is searched, and its alerts made, before its own pass can close and be built in
+        history = {j["id"] for j in pending["difference"] if j["scope"].get("purpose") == generations.HISTORY}
+        if (pending["packet"] or len(history) < len(pending["difference"]) or deferred_differences
+                or any(s["stage"] == "packet" or s["scope"].get("purpose") == generations.SEARCH for s in out)):
+            out = [s for s in out if s["stage"] != "reference"]
     if doubling:
         out.sort(key=lambda item: DOUBLING_ORDER.index(item["scope"].get("purpose", item["stage"])))
     deferred = len(out) - max_submissions if max_submissions is not None and len(out) > max_submissions else 0
@@ -1827,7 +1902,7 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
                          if o["stage"] == "intake" and o["scope"]["expid"] is None})
     if unassigned:
         counts["unassigned"] = unassigned
-    return out, counts
+    return out, counts, taking_in
 
 
 def _in_flight(snap: Snapshot, jobs: Iterable[int]) -> None:

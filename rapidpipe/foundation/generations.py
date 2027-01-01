@@ -18,6 +18,11 @@ A label's injected side takes none of these decisions: it builds the generations
 (:class:`Handed`, :func:`due_handed`) and searches each image against the one its delivered twin is
 searched against (:func:`search_handed`), so the two sides of a pair are searched against the same frames.
 
+With ``[reference.generations] replay_step_days`` a run works its frames in the order they were taken, in
+steps of that length from its earliest (:func:`step_end`): its planner plans as it would have at the end of
+a step, from the frames taken before then. Each job it makes carries that clock in its scope, which is how
+the clock is kept (:func:`recorded_clock`).
+
 Everything here is a decision from its arguments: no database, no clock and no settings are read.
 Times are MJD (UTC), as ``l2files.mjdobs``. The planner that calls them is
 :mod:`rapidpipe.foundation.loop`.
@@ -26,6 +31,7 @@ Times are MJD (UTC), as ``l2files.mjdobs``. The planner that calls them is
 from __future__ import annotations
 
 import dataclasses
+import math
 from typing import Any, Callable, Collection, Iterable, Mapping, Sequence
 
 #: ``[reference.generations] rule``'s values.
@@ -35,6 +41,9 @@ RULES = (ONCE, DOUBLING)
 #: How long after its newest frame a pass is taken to have ended [days]: 12 hours. It closes a pass
 #: before the next of the one field observed daily begins, 18 hours after the last.
 QUIET_DAYS = 0.5
+
+#: :func:`recorded_clock`'s answer for a run whose replay has reached the time now.
+PRESENT = math.inf
 
 #: A survey pass: program, execution plan and pass number, as the SOC's file name gives them.
 PassId = tuple[int, int, int]
@@ -144,6 +153,36 @@ class Handed:
 def rule_of(settings: Mapping[str, Any]) -> str:
     """A run's ``[reference.generations] rule``; :data:`ONCE` for a body stored without it."""
     return ((settings.get("reference") or {}).get("generations") or {}).get("rule", ONCE)
+
+
+def replay_step(settings: Mapping[str, Any]) -> float:
+    """A run's ``[reference.generations] replay_step_days``; 0, no replay, for a body stored without it."""
+    return float(((settings.get("reference") or {}).get("generations") or {}).get("replay_step_days", 0.0))
+
+
+def step_end(first: float, step: float, mjdobs: float) -> float:
+    """The end of the step that holds a frame taken at ``mjdobs``: the steps are consecutive spans of ``step``
+    days from ``first``, each holding its start and not its end."""
+    n = math.floor((mjdobs - first) / step) + 1
+    while first + n * step <= mjdobs:           # the division rounded down across a boundary
+        n += 1
+    return first + n * step
+
+
+def recorded_clock(scopes: Iterable[Mapping[str, Any]]) -> float | None:
+    """Where a run's replay clock stood when it last made a job, from its jobs' ``scopes``.
+
+    A job planned behind the time now carries the ``clock`` [MJD] it was planned at. A reference or a
+    difference made under the rule without one was planned at the time now, which the clock does not leave:
+    :data:`PRESENT`. ``None`` when the run has made no such job.
+    """
+    clocks = []
+    for scope in scopes:
+        if "clock" in scope:
+            clocks.append(float(scope["clock"]))
+        elif "generation" in scope or "purpose" in scope:
+            return PRESENT
+    return max(clocks, default=None)
 
 
 def generation_scope(n: int, passes: Iterable[PassId]) -> dict:
