@@ -884,8 +884,10 @@ CREATE UNIQUE INDEX processing_versions_one_candidate ON processing_versions ((t
 -- What the duty products admitted at a label (rapidpipe.vpo.products): one row
 -- per arrival and label, with when it was admitted and its image's state as
 -- the duty's last pass found it (admitted, waiting on a reference, working,
--- finished, failed) with the reason, and when its products were finished (its
--- packet job's end). First sight is the arrival's first_seen, so the time from
+-- finished, not searched, failed) with the reason, and when its products were
+-- finished (its packet job's end). "not searched" is an end: under the
+-- reference rule "doubling" the image has no reference of earlier passes to be
+-- searched against. First sight is the arrival's first_seen, so the time from
 -- first sight to finished products is a join. The injected_ columns say the
 -- same of the arrival's image on the label's injected side, null where it was
 -- not taken in there. Written by the duty alone. No
@@ -896,12 +898,12 @@ CREATE TABLE admissions (
     file_set text NOT NULL,
     delivered timestamp NOT NULL,
     admitted_at timestamp with time zone NOT NULL,
-    state text NOT NULL CHECK (state IN ('admitted', 'waiting', 'working', 'finished', 'failed')),
+    state text NOT NULL CHECK (state IN ('admitted', 'waiting', 'working', 'finished', 'not searched', 'failed')),
     reason text,
     finished_at timestamp with time zone,
     changed_at timestamp with time zone NOT NULL,
     injected_admitted_at timestamp with time zone,   -- the same five of the arrival's image on the label's injected side; null: not taken there
-    injected_state text CHECK (injected_state IN ('admitted', 'waiting', 'working', 'finished', 'failed')),
+    injected_state text CHECK (injected_state IN ('admitted', 'waiting', 'working', 'finished', 'not searched', 'failed')),
     injected_reason text,
     injected_finished_at timestamp with time zone,
     injected_changed_at timestamp with time zone,

@@ -108,7 +108,8 @@ One pass
    (a job of its chain in work, or its next job not yet submitted), ``waiting`` (no reference for
    its field and filter, with the reason: not yet planned, in work, held by the planner, or
    refused for its coverage, the job and its count of frames named), ``finished`` (its packet set made: published, sent or held) with ``finished_at``, the packet job's end, or ``failed`` with the refusal of its own job or
-   of its field's reference (one failed for any cause but coverage, which no later frame cures). A
+   of its field's reference (one failed for any cause but coverage, which no later frame cures); or
+   ``not searched`` ("Under the rule doubling"). A
    row is written only when its state, reason or end changed.
 
 The pipeline's rule for a reference (``rapidpipe.foundation.loop``): with no
@@ -122,6 +123,26 @@ reference waits and is not failed. A reference once official is never rebuilt by
 A reference refused for its coverage (the coadd measured short of what the estimate allowed) is
 planned again once the rule gives it a frame the refused job did not have, and not before.
 
+Under the rule doubling
+-----------------------
+A label whose run says ``[reference.generations] rule = "doubling"`` has its references built in
+generations, each image searched against one of them or not at all, and its settled images differenced
+again against the newest (:mod:`rapidpipe.foundation.generations`). The planner decides all of it; the
+pass asks it what each image is searched against (``loop.image_searches``) and records the answer:
+
+- an image it does not search is ``not searched``, with the planner's reason: an end, like ``finished``,
+  so it is in no backlog and waits for nothing. It is what the planner says now: an earlier pass taken in
+  later can give such an image a search, and its state then goes on from there;
+- an image whose generation is not built yet is ``waiting``, and ``failed`` when a reference job of its
+  tile failed for any cause but coverage, since none is built after it. A generation refused for its
+  coverage is passed over by the rule and is no image's wait;
+- a history difference changes no image's state. They are counted apart, under ``history``;
+- a failed history difference, and a failed reference no image waits for, hold history alone. They are
+  tried again by the one rule for a failed job, the images whose history they hold waiting on them.
+
+A label at ``once``, or whose run was stored without the key, has none of this, and its figures are as they
+were.
+
 A failed job
 ------------
 A job that failed for a passing cause is submitted once more, by the
@@ -129,7 +150,7 @@ pass or by a person's ``rapidpipe vpo retry RUN`` (:func:`retry`), whichever com
 the label's own job definition, its output a new attempt's. A passing cause (:data:`PASSING`) is one that
 has been seen to pass: a read from S3 that broke off, or a container that died without recording why.
 Every other cause is a person's to read first, and is not retried. One rule serves both
-(:func:`_retry`): the job is what an admitted, unfinished image waits on, whatever that image's mark
+(:func:`_retry`): the job is what an admitted, unfinished image, or an image's history, waits on, whatever that image's mark
 has become since (an arrival admitted to a label finishes there, and a hold stops only admissions);
 its run is not stopped; it has had no try beyond its first
 (``attempts.tries``: one Batch took, one it refused and one that cannot be told count alike, whoever
@@ -385,13 +406,17 @@ label's alerts: "The topic"),
 ``retried``, ``refused`` (resubmissions Batch refused, when there are any), ``failed_on`` (failed images, by whether their own job or their reference failed),
 ``not_retried`` (failed images nothing will retry),
 ``failing`` (the failed images by reason, :mod:`rapidpipe.vpo.failing`; each one's full reason is its admissions row's),
-``references`` (official, held, refused, failed), ``hours`` (first sight to
+``references`` (official, held, refused, failed), and for a label at ``doubling`` ``images`` (the planner's
+count: ``searched``, those given a search whether or not it has ended, ``waiting`` for their generation, and ``not_searched`` by reason) and ``history``
+(``owed``, the planner's count of history differences still to be made, those in work or failed among them;
+``in_work``; ``failed``), the planner's counts left out of a pass that gave it only a part of the lane (a candidate's, while intakes are
+in work) or nothing, ``hours`` (first sight to
 finished products, admission to finished products and first sight to admission, each as
 ``n``, ``p50``, ``p90`` and ``max`` over finished images), ``backlog`` and ``oldest_hours``.
 
 The backlog figure
 ------------------
-``backlog`` is the number of arrivals eligible at the current label, not finished and still to be
+``backlog`` is the number of arrivals eligible at the current label, neither finished nor ``not searched`` and still to be
 worked: admitted or not, waiting, working, or failed and owed another try. A failed image nothing
 will retry is in ``not_retried`` instead, a person's to read. ``oldest_hours`` is the age of the
 backlog's oldest from its first sight. With no current label, every arrival marked process.
@@ -409,6 +434,7 @@ import tomllib
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+from rapidpipe.foundation import generations
 from rapidpipe.products import parameters, storage
 from rapidpipe.products.storage import BROKEN_READ_NAMES
 from rapidpipe.science import inputs, references
@@ -417,7 +443,11 @@ from rapidpipe.vpo import settings as environments
 from rapidpipe.vpo.store import Store
 
 SETTINGS = Path(__file__).resolve().parents[1] / "settings" / "vpo-products.toml"
-STATES = ("admitted", "waiting", "working", "finished", "failed")
+#: An image the reference rule does not search: see "Under the rule doubling".
+NOT_SEARCHED = "not searched"
+STATES = ("admitted", "waiting", "working", "finished", NOT_SEARCHED, "failed")
+#: The states an image ends in, its work done.
+DONE = ("finished", NOT_SEARCHED)
 #: What an ``admissions`` row says of an image, and with ``injected_`` before it, of it on the label's injected side.
 ADMISSION = ("admitted_at", "state", "reason", "finished_at")
 WHO = "rapidpipe-vpo-products"
@@ -516,6 +546,11 @@ def _runs(version: dict) -> dict[str, int]:
     return {k: version[k] for k in ("run", "injected_run") if k == "run" or version.get(k) is not None}
 
 
+def doubling(version: dict) -> bool:
+    """Whether the label ``version``'s run builds its references in generations: "Under the rule doubling"."""
+    return generations.rule_of(version.get("settings") or {}) == generations.DOUBLING
+
+
 def load_settings(name: str | None = None) -> dict:
     """The duty's settings with the first label of the environment's settings file, or of the one named;
     refused when a bound is missing or under 1."""
@@ -574,7 +609,8 @@ def one_delivery(rows: list[dict], label: str, carrying: str | None = None) -> l
 
 
 def states(admitted: list[str], jobs: list[dict], l2: dict, refs: dict, held: dict,
-           unplanned: str = "planned once no intake of the run is pending") -> dict[str, tuple]:
+           unplanned: str = "planned once no intake of the run is pending",
+           searches: dict | None = None) -> dict[str, tuple]:
     """Each admitted file set's ``(state, reason, finished_at, job)``, ``job`` the failed job a
     ``failed`` one waits on, else None.
 
@@ -582,8 +618,10 @@ def states(admitted: list[str], jobs: list[dict], l2: dict, refs: dict, held: di
     ``l2`` the dataset's official L2 rows by the stem their intake read, each ``(key, field)``
     with ``key`` ``(expid, sca, fid)``; ``refs`` the official references by ``(field, fid)``;
     ``held`` the planner's reasons for references it holds, by ``(field, fid)``; ``unplanned`` when one
-    neither held nor planned will be. A job never
-    submitted (``loop.never_submitted``) is no job of its image's chain."""
+    neither held nor planned will be; ``searches``, for a run at ``doubling``, what each official L2 row is
+    searched against by its key (``loop.image_searches``), which then says what ``refs`` says at ``once``:
+    whether the image has a reference. A job never submitted (``loop.never_submitted``) is no job of its
+    image's chain, nor is a history difference."""
     from rapidpipe.foundation.loop import coverage_refused, never_submitted
     latest: dict[tuple, dict] = {}
     for job in sorted((j for j in jobs if not never_submitted(j)), key=lambda j: j["id"]):
@@ -591,6 +629,8 @@ def states(admitted: list[str], jobs: list[dict], l2: dict, refs: dict, held: di
         if job["stage"] == "intake":
             latest["intake", scope["file"]] = job
         elif job["stage"] in ("difference", "packet"):
+            if scope.get("purpose") == generations.HISTORY:
+                continue
             latest[job["stage"], (int(scope["expid"]), int(scope["sca"]), int(scope["fid"]))] = job
         elif job["stage"] == "reference":
             latest["reference", (int(scope["field"]), int(scope["fid"]))] = job
@@ -615,6 +655,7 @@ def states(admitted: list[str], jobs: list[dict], l2: dict, refs: dict, held: di
             continue
         key, field = l2[stem]
         packet, difference = latest.get(("packet", key)), latest.get(("difference", key))
+        search = None if searches is None else searches[key]
         if packet is not None and packet["state"] == "published" and not packet.get("refusal"):
             out[stem] = ("finished", None, packet["ended"], None)
         elif packet is not None and bad(packet):
@@ -626,10 +667,17 @@ def states(admitted: list[str], jobs: list[dict], l2: dict, refs: dict, held: di
         elif difference is not None:
             out[stem] = ("working", f"difference job {difference['id']} {difference['state']}"
                          + ("; its packet job next" if difference["state"] == "published" else ""), None, None)
-        elif (field, key[2]) in refs:
+        elif search is not None and search.state == generations.NOT_SEARCHED:
+            out[stem] = (NOT_SEARCHED, search.reason, None, None)
+        elif search is not None and search.state == generations.SEARCH:
+            out[stem] = ("working", f"generation {search.n} of field {field} built; its difference job next", None, None)
+        elif search is None and (field, key[2]) in refs:
             out[stem] = ("working", f"reference of field {field} official; its difference job next", None, None)
         else:
             reference = latest.get(("reference", (field, key[2])))
+            if search is not None and reference is not None and (
+                    coverage_refused(reference) or (reference["state"] == "published" and not bad(reference))):
+                reference = None        # an earlier generation, built or passed over: not what the image waits for
             if reference is not None and coverage_refused(reference):
                 why = (f"reference job {reference['id']} refused with {len(reference['frames'])} frames"
                        f" ({reference['refusal']}): planned again once the reference rule gives it a frame it did not have")
@@ -642,8 +690,47 @@ def states(admitted: list[str], jobs: list[dict], l2: dict, refs: dict, held: di
             elif reference is not None:
                 why = f"reference job {reference['id']} {reference['state']}"
             else:
-                why = f"no reference yet: {unplanned}"
+                why = f"{'no reference' if search is None else f'generation {search.n} not built'} yet: {unplanned}"
             out[stem] = ("waiting", f"field {field} filter {key[2]}: {why}", None, None)
+    return out
+
+
+def history(jobs: list[dict], l2: dict, refs: dict, differences: dict) -> dict:
+    """What a run at ``doubling`` has of history: how many history differences are ``in_work`` and have
+    ``failed``, and ``waits``, the failed jobs that hold any, each with the file sets whose history it holds.
+
+    ``jobs``, ``l2`` and ``refs`` are :func:`states`'s and ``differences`` the snapshot's. A failed history
+    difference counts while it is its image's latest difference and against its tile's official reference,
+    since the planner makes another against a newer one; a failed reference, for any cause but coverage,
+    while it is its tile's latest."""
+    from rapidpipe.foundation.loop import coverage_refused, never_submitted
+    stems = {key: (stem, field) for stem, (key, field) in l2.items()}
+    on_tile: dict[tuple, set[str]] = {}
+    for key, (stem, field) in stems.items():
+        on_tile.setdefault((field, key[2]), set()).add(stem)
+    latest: dict[tuple, dict] = {}
+    for job in sorted((j for j in jobs if not never_submitted(j)), key=lambda j: j["id"]):
+        scope = job["scope"]
+        if job["stage"] == "difference":
+            latest["difference", (int(scope["expid"]), int(scope["sca"]), int(scope["fid"]))] = job
+        elif job["stage"] == "reference":
+            latest["reference", (int(scope["field"]), int(scope["fid"]))] = job
+    out: dict[str, Any] = {"in_work": 0, "failed": 0, "waits": {}}
+    for (stage, key), job in latest.items():
+        ended_badly = job["state"] == "failed" or (job["state"] == "published" and bool(job.get("refusal")))
+        if stage == "reference":
+            if ended_badly and not coverage_refused(job):
+                out["waits"][job["id"]] = on_tile.get(key, set())
+            continue
+        made = differences.get(job["id"])
+        if made is None or made.purpose != generations.HISTORY:
+            continue
+        stem, field = stems[key]
+        if job["state"] in PENDING:
+            out["in_work"] += 1
+        elif ended_badly and made.reference == refs.get((field, key[2])):
+            out["failed"] += 1
+            out["waits"][job["id"]] = {stem}
     return out
 
 
@@ -670,8 +757,10 @@ def figures(rows: list[dict], now: datetime.datetime, owed: frozenset[str] = fro
     done = [r for r in rows if r.get("state") == "finished" and r.get("finished_at")]
     def lost(row):
         return row.get("state") == "failed" and row["file_set"] not in owed
-    left = [r for r in rows if r.get("state") != "finished" and not lost(r)]
+    left = [r for r in rows if r.get("state") not in DONE and not lost(r)]
     counts = {s: sum(1 for r in rows if r.get("state") == s) for s in STATES}
+    if not counts[NOT_SEARCHED]:            # a label at "once" never has one, and is not told of it
+        del counts[NOT_SEARCHED]
     counts["not admitted"] = sum(1 for r in rows if r.get("state") is None)
     on_reference = sum(1 for r in rows if r.get("state") == "failed" and (r.get("reason") or "").startswith(ON_REFERENCE))
     waits = [r.get("reason") for r in rows if r.get("state") == "waiting"]
@@ -821,8 +910,9 @@ def _lane(record: Any, planner: Any, version: dict, bounds: dict, dry: bool, now
         found = planner.states(version, stems, counts.get("held", []))
         return {f: ("waiting", barred[f], None, None) if f in unread and v[0] == "admitted" else v for f, v in found.items()}
     found = look()
+    past = planner.history(version) if doubling(version) else None
     did["retried"], left = _retry(planner, version, found, room - sum(did["submitted"].values()), dry,
-                                  barred=barred, refused=refused)
+                                  barred=barred, refused=refused, waits=past and past["waits"])
     if refused[before:]:
         did["refused"] = refused[before:]
     did["outstanding"] += len(did["retried"])
@@ -830,18 +920,23 @@ def _lane(record: Any, planner: Any, version: dict, bounds: dict, dry: bool, now
     if not dry:
         if did["retried"] or refused[before:]:
             found = look()
+            past = past and planner.history(version)
         record.update(key, {f: v[:3] for f, v in found.items()}, now, **({"injected": True} if injected else {}))
         rows = eligible()
         did["references"] = planner.references(version, counts.get("held", []))
     else:
         for r in new:
             r["admitted_at"], r["state"] = now, "admitted"
+    if past is not None:
+        whole = asked == ready and "images" in counts        # else the planner was given a part of the lane, or nothing
+        did.update({"images": counts["images"]} if whole else {})
+        did["history"] = {**({"owed": counts["history_owed"]} if whole else {}), "in_work": past["in_work"], "failed": past["failed"]}
     return {**did, **figures(rows, now, owed)}
 
 
 def _retry(planner: Any, version: dict, found: dict[str, tuple], room: int, dry: bool,
            named: list[int] | None = None, barred: dict[str, str] | None = None,
-           refused: list[dict] | None = None) -> tuple[list[dict], dict]:
+           refused: list[dict] | None = None, waits: dict[int, set[str]] | None = None) -> tuple[list[dict], dict]:
     """Submit again the failed jobs of ``version``'s run that are owed it, at most ``room``, or
     those of ``named``: see the module's text, "A failed job". ``found`` are the states of the lane's
     admitted arrivals and ``barred`` those whose intake is never repeated, with the reason
@@ -850,8 +945,9 @@ def _retry(planner: Any, version: dict, found: dict[str, tuple], room: int, dry:
     Batch refuses (:class:`Refused`) is added to ``refused`` where a list is given, the duty's, and
     while that list holds any, from this lane or an earlier one of the pass, nothing more is
     resubmitted: the jobs left are still owed, their try unspent. Without a list, a person's
-    command, the refusal is raised."""
-    waiting: dict[int, set[str]] = {}
+    command, the refusal is raised. ``waits`` are the failed jobs an image's history waits on, each with
+    the images (:func:`history`), for a run that has any."""
+    waiting: dict[int, set[str]] = {job: set(stems) for job, stems in (waits or {}).items()}
     for stem, state in found.items():
         if state[3] is not None:
             waiting.setdefault(state[3], set()).add(stem)
@@ -1727,6 +1823,7 @@ class Pipeline:
         return given
 
     def states(self, version: dict, stems: list[str], held: list[dict]) -> dict:
+        from rapidpipe.foundation import loop
         snap = self._snapshot(version)
         with self.connect() as conn, conn.cursor() as cur:
             cur.execute("SELECT id, ended FROM jobs WHERE run = %s AND stage = 'packet'", (version["run"],))
@@ -1735,16 +1832,23 @@ class Pipeline:
         jobs = [{**j, "ended": ended.get(j["id"])} for j in snap.jobs]
         l2 = {v["stem"]: (k, v["field"]) for k, v in snap.l2.items() if v.get("stem")}
         return states(stems, jobs, l2, snap.refs, {(h["field"], h["fid"]): h["reason"] for h in held},
+                      searches=loop.image_searches(snap) if doubling(version) else None,
                       **({"unplanned": "planned once the label's delivered side has its own"} if version.get("side") == "injected" else {}))
+
+    def history(self, version: dict) -> dict:
+        """:func:`history` of the run, at ``doubling``."""
+        snap = self._snapshot(version)
+        return history(snap.jobs, {v["stem"]: (k, v["field"]) for k, v in snap.l2.items()}, snap.refs, snap.differences)
 
     def references(self, version: dict, held: list[dict]) -> dict:
         """The dataset's references: ``official``, ``held`` by the planner, and of the fields with none
-        official, those whose latest job was ``refused`` for its coverage or ``failed`` otherwise."""
+        official, those whose latest job was ``refused`` for its coverage or ``failed`` otherwise; at
+        ``doubling`` of every field, whose next generation may be either while an earlier one is official."""
         from rapidpipe.foundation.loop import coverage_refused, never_submitted
         snap = self._snapshot(version)
         latest = {(int(j["scope"]["field"]), int(j["scope"]["fid"])): j for j in sorted(snap.jobs, key=lambda j: j["id"])
                   if j["stage"] == "reference" and not never_submitted(j)}
-        left = [j for need, j in latest.items() if need not in snap.refs]
+        left = [j for need, j in latest.items() if need not in snap.refs or doubling(version)]
         refused = sum(coverage_refused(j) for j in left)
         return {"official": len(snap.refs), "held": len(held), "refused": refused,
                 "failed": sum(j["state"] == "failed" or bool(j["state"] == "published" and j["refusal"]) for j in left) - refused}
@@ -2067,7 +2171,8 @@ def retry_run(record: Any, planner: Any, settings: dict, run: int, named: list[i
     found = planner.states(version, stems, [])
     room = int(bounds["max_outstanding"]) - sum(map(planner.outstanding, sides(label)))
     done, left = _retry(planner, version, found, room, dry, named,
-                        unreadable(record, version, rows, stems))
+                        unreadable(record, version, rows, stems),
+                        waits=planner.history(version)["waits"] if doubling(version) else None)
     reasons = list(left["why"].values())
     return {"run": run, "dry": dry, "retried": done, "left": (
         [{"job": n, "why": w} for n, w in left["why"].items()] if named else {w: reasons.count(w) for w in sorted(set(reasons))})}
