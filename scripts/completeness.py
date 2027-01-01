@@ -183,10 +183,14 @@ def main(argv: list[str] | None = None) -> int:
     images.to_parquet(out_dir / "images.parquet")
 
     pd.set_option("display.width", 250, "display.max_rows", 500, "display.max_columns", 50)
+    unsearched = images["outcome_not_searched"] > 0
     print(f"run {a.run} ({run['dataset']}), revision {run['revision']}: {len(rows)} opportunities on {len(images)}"
-          f" images, {int((images['difference_job'].isna()).sum())} without a difference; {int(rows['control'].sum())}"
+          f" images, {int((images['difference_job'].isna() & ~unsearched).sum())} without a difference; {int(rows['control'].sum())}"
           f" controls; {images['alerts'].mean():.1f} alerts an image, {images['alerts_elsewhere'].mean():.1f} of them"
           " on no truth position")
+    if unsearched.any():
+        print(f"{int(unsearched.sum())} images with {int((rows['outcome'] == 'not_searched').sum())} opportunities were not"
+              " searched, by the run's reference rule: they are in no rate")
     if twin:
         print(f"twin {a.twin}: {images['twin_alerts'].mean():.1f} alerts an image; {int(images['paired'].sum())} images"
               " with the same reference frames; cuts "

@@ -187,6 +187,26 @@ LEFT JOIN official o ON o.closed_at IS NULL AND o.job = j.id
 GROUP BY j.id, j.stage, j.run, j.state
 ORDER BY j.id;
 
+-- name: reference_frames_of_difference
+-- returns: purpose, generation, rfid, rid, expid, sca, mjdobs, position_angle
+-- What the reference of one difference held: each of its frames with its time
+-- and roll. purpose and generation (how many of the tile's passes the reference
+-- was made from) are null for a difference and a reference made under
+-- [reference.generations] rule "once". position_angle: of the frame's +y axis,
+-- degrees east of north, from its CD matrix; each detector has its own offset
+-- from the telescope's roll, so compare frames of one detector.
+SELECT j.scope ->> 'purpose' AS purpose, (rj.scope ->> 'generation')::integer AS generation, r.rfid,
+       l.rid, l.expid, l.sca, l.mjdobs,
+       degrees(atan2(l.cd12, l.cd22)) + CASE WHEN atan2(l.cd12, l.cd22) < 0 THEN 360 ELSE 0 END AS position_angle
+FROM diffimages d
+JOIN jobs j ON j.id = d.job
+JOIN refimages r ON r.rfid = d.rfid
+JOIN jobs rj ON rj.id = r.job
+JOIN refimimages m ON m.job = r.job AND m.rfid = r.rfid
+JOIN l2files l ON l.rid = m.rid
+WHERE d.job = %(difference_job)s
+ORDER BY l.mjdobs, l.expid, l.sca;
+
 -- name: failed_and_unbound_jobs
 -- returns: job, run, stage, state, exit_code, refusal, was_bound, expects
 -- Jobs that failed, and published jobs holding no open binding: refused

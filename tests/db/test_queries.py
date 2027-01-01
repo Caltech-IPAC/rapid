@@ -145,6 +145,16 @@ def world(connect, tmp_path):
             w.job(run, "import", {"epoch": epoch, "sca": sca}, outputs, inputs=ref_input,
                   expects=expects)
     made = w.recipe(run)
+    members = [rid for rid, in w.rows("SELECT rid FROM l2files WHERE dataset = %s AND sca = %s AND expid IN (1, 2)",
+                                      (DATASET, SCAS[0]))]
+    w.job(run, "reference", {"field": FIELD + 2, "fid": FID, "generation": 2}, {
+        "refimages": [{"rfid": 900000, "dataset": DATASET, "field": FIELD + 2, "fid": FID, "filename": "gen-2.fits",
+                       "checksum": "0" * 32, "status": 1, "nframes": 2, "cov5percent": 50.0}],
+        "refimimages": [{"rfid": 900000, "rid": rid} for rid in members]})
+    ra, dec = position(SCAS[0], 0)
+    search = w.job(run, "difference", {**image_key(3, SCAS[0]), "purpose": "search", "generation": 2}, {"diffimages": [{
+        **image_key(3, SCAS[0]), "pid": 900000, "rfid": 900000, "field": FIELD + 2, "infobitssci": 0, "infobitsref": 0,
+        "status": 1, "filename": "d.fits", **{f"{c}{n}": v for n in range(5) for c, v in (("ra", ra), ("dec", dec))}}]})
     failed = w.job(run, "packet", {"epoch": 2, "sca": 1}, {}, published=False)
     w.rows("UPDATE jobs SET state = 'failed', exit_code = 70 WHERE id = %s RETURNING id", (failed,))
     # Autovacuum analyses the tables on a running database. Here, at once, so
@@ -160,7 +170,7 @@ def world(connect, tmp_path):
         "dataset": DATASET, "field": FIELD, "fid": FID, "expid": 1,
         "sca": SCAS[0], "object_job": made["differences"][(1, SCAS[0])], "aid": new_object_id(ra, dec),
         "source_job": made["differences"][(1, SCAS[0])], "sid": 0,
-        "packet_job": made["packets"][(2, SCAS[0])],
+        "packet_job": made["packets"][(2, SCAS[0])], "difference_job": search,
         "rfid": w.rows("SELECT rfid FROM refimages WHERE job = %s", (reference,))[0][0],
         "group": w.rows("SELECT max(opened_group) FROM official")[0][0],
         "ra": ra, "dec": dec, "radius": 0.1, "mjd_min": 59999.0, "mjd_max": 60010.0,
@@ -211,6 +221,16 @@ def test_each_plain_statement_returns_its_documented_columns(world):
     for name, (columns, statement) in queries.items():
         if name not in Q3C:
             _assert_shape(w, params, name, columns, statement)
+
+
+def test_a_differences_reference_is_read_with_its_generation_and_each_frames_time_and_roll(world):
+    w, params = world
+    _, statement = load_queries()["reference_frames_of_difference"]
+    rows = w.rows(statement, params)
+    assert [(r[0], r[1], r[4], r[6]) for r in rows] == [("search", 2, 1, 60001.0), ("search", 2, 2, 60002.0)]
+    assert {r[7] for r in rows} == {0.0}                                # +y is north
+    w.rows("UPDATE l2files SET cd11 = 0, cd12 = -1e-5, cd21 = 1e-5, cd22 = 0 WHERE rid = %s RETURNING rid", (rows[0][3],))
+    assert [r[7] for r in w.rows(statement, params)] == [270.0, 0.0]    # +y is west
 
 
 def test_overlapfields_containment_reaches_the_gin_index(world):

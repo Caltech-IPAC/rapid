@@ -264,7 +264,7 @@ import functools
 import re
 import time
 from collections import defaultdict
-from typing import Any, Callable, Iterable, Mapping
+from typing import Any, Callable, Collection, Iterable, Mapping
 
 import psycopg2.extras
 
@@ -1207,6 +1207,43 @@ def tiles_in_passes(snap: Snapshot, rows: Mapping[tuple, dict],
             for field, fid in sorted({(row["field"], k[2]) for k, row in rows.items()})}
 
 
+def _holding(job: Mapping[str, Any]) -> bool:
+    """Whether a job keeps another of its stage and key from being planned: in work, failed or refused its binding."""
+    return job["state"] in ("launched", "running", "failed") or job["state"] == "published" and bool(job.get("refusal"))
+
+
+def _searches(snap: Snapshot, images: Iterable[tuple], pass_of: Mapping[tuple, generations.PassId],
+              tiles: Mapping[tuple[int, int], Tile], held: Collection[tuple]) -> dict[tuple, generations.Search]:
+    """What each of ``images`` is searched against under the rule ``doubling``: by its search's own job once
+    it has one, official or among the ``held`` keys, else as :func:`generations.search_of` says."""
+    made = {diff.key: generations.Search(generations.SEARCH, diff.n, diff.reference)
+            for _, diff in sorted(snap.differences.items())
+            if diff.purpose == generations.SEARCH and (diff.key in snap.diffs or diff.key in held)}
+    remade = {diff.key for diff in snap.differences.values() if diff.purpose == generations.HISTORY}
+    found = {}
+    for k in images:
+        tile = tiles[snap.l2[k]["field"], k[2]]
+        found[k] = made.get(k) or generations.search_of(pass_of[k], tile.passes, tile.generations, tile.choose)
+        if k in remade and k not in made and found[k].state != generations.NOT_SEARCHED:
+            found[k] = generations.Search(generations.NOT_SEARCHED, reason=generations.ALREADY_HISTORY)
+    return found
+
+
+def image_searches(snap: Snapshot) -> dict[tuple[int, int, int], generations.Search]:
+    """What every official image of the snapshot's dataset is searched against, as a pass that selects them all
+    decides it; empty but under ``[reference.generations] rule = "doubling"``.
+
+    For a reader of a run and not its planner: a row whose stem names no pass, which a pass refuses, is left out.
+    """
+    if generations.rule_of(snap.settings) != generations.DOUBLING:
+        return {}
+    rows = {k: row for k, row in snap.l2.items() if (stem_ids(row.get("stem") or "") or {}).get("pass") is not None}
+    pass_of = row_passes(rows)
+    held = {_l2key(j["scope"]) for j in snap.jobs
+            if j["stage"] == "difference" and not never_submitted(j) and _holding(j)}
+    return _searches(snap, rows, pass_of, tiles_in_passes(snap, rows, pass_of), held)
+
+
 def psf_input(snap: Snapshot, fid: int, sca: int, kind: str = "science",
               psf_set: str | None = None) -> dict:
     """The official PSF of a filter and SCA as a job's input row, with the binding it was read through.
@@ -1406,8 +1443,7 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
         run_jobs[job["stage"]].append(job)
     pending = {s: [j for j in run_jobs[s] if j["state"] in PENDING] for s in STAGES}
     failed = [j for j in jobs if j["state"] == "failed" or (j["state"] == "published" and j.get("refusal"))]
-    taken = {s: [j for j in run_jobs[s] if j["state"] in ("launched", "running", "failed")
-                 or (j["state"] == "published" and j.get("refusal"))] for s in STAGES}
+    taken = {s: [j for j in run_jobs[s] if _holding(j)] for s in STAGES}
 
     def key(expid, sca, fid):
         return {"dataset": d, "expid": expid, "sca": sca, "fid": fid}
@@ -1596,17 +1632,7 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
     room = in_flight_cap - len(pending["difference"])
     deferred_differences = 0
     held_diffs = {scope_l2(j) for j in taken["difference"]}
-    # Under doubling, what each image is searched against: by its search's own job once it has one.
-    made = {diff.key: generations.Search(generations.SEARCH, diff.n, diff.reference)
-            for _, diff in sorted(snap.differences.items())
-            if diff.purpose == generations.SEARCH and (diff.key in snap.diffs or diff.key in held_diffs)}
-    searches: dict[tuple, generations.Search] = {}
-    remade = {diff.key for diff in snap.differences.values() if diff.purpose == generations.HISTORY}
-    for k, row in after.items() if doubling else ():
-        tile = tiles[row["field"], k[2]]
-        searches[k] = made.get(k) or generations.search_of(pass_of[k], tile.passes, tile.generations, tile.choose)
-        if k in remade and k not in made and searches[k].state != generations.NOT_SEARCHED:
-            searches[k] = generations.Search(generations.NOT_SEARCHED, reason=generations.ALREADY_HISTORY)
+    searches = _searches(snap, after, pass_of, tiles, held_diffs) if doubling else {}
 
     def plan_difference(k, ref, purpose, replaces):
         """Plan image ``k``'s difference against reference job ``ref``, if the cap has room, expecting the

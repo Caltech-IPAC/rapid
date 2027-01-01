@@ -27,6 +27,10 @@ divided by sky, a file, the topic or Batch.
   whose official difference is the run's, counted by what its packet set
   became (:data:`DIFFERENCE_OUTCOMES`). Each has up to :data:`EXAMPLES` keys
   of ``unaccounted``.
+- ``generations``, only under ``[reference.generations] rule = "doubling"`` (:func:`by_generation`): ``images``, how
+  many of the run's L2 files are searched, waiting for their generation, and not searched by reason; and how many
+  ``tiles`` its dataset has, how many of them had generation n ``built``, have it as their ``newest``, or had it
+  ``refused`` by the reference stage for its coverage.
 - ``delivery``: the run's official packet sets, those ``sent`` (stamped), of
   them ``sent_by_sweep`` (``publish_kafka.late_sets``), and of the unstamped
   ones those ``held`` by the gate (``gate.decide_all``, inside the send
@@ -71,18 +75,25 @@ difference always has a source set bound with it (``empty_ok``), and every
 official source set of the selection gets a packet job whose empty set is
 valid, so a run difference with no packet set and nothing pending is
 ``unaccounted``.
+
+Under the rule ``doubling`` (:mod:`rapidpipe.foundation.generations`) an image the rule does not search is
+``not_searched``, whether or not it has its history difference, and that difference is ``history_only``: no packet
+set is ever made of it. Every other key is counted as above, a searched image's history difference by the packet
+set of its search. An image waiting for a generation is ``reference_outstanding`` or ``reference_failed`` by its
+tile's reference jobs, though the tile has an earlier reference.
 """
 
 from __future__ import annotations
 
 import re
 from collections import Counter, defaultdict
+from collections.abc import Mapping
 from typing import Any
 
 import psycopg2.extras
 
 from rapidpipe.exitcodes import ExitCode
-from rapidpipe.foundation import gate, loop, publish_kafka
+from rapidpipe.foundation import gate, generations, loop, publish_kafka
 from rapidpipe.foundation.publish import NOT_LIVE
 
 #: The most examples a category lists.
@@ -94,11 +105,11 @@ EARLIER_RUNS = 5
 #: What an L2 key the run took in became, in the order the account reports them.
 INPUT_OUTCOMES = ("difference_published", "difference_by_another_run", "difference_outstanding",
                   "difference_failed", "reference_epoch", "reference_outstanding", "reference_failed",
-                  "reference_unbound", "no_reference", "not_yet_planned", "no_difference", "difference_unbound",
+                  "reference_unbound", "no_reference", "not_yet_planned", "no_difference", "difference_unbound", "not_searched",
                   "intake_unbound", "intake_refused", "unaccounted")
 #: What a run's published difference's packet set became.
 DIFFERENCE_OUTCOMES = ("packet_set_published", "packet_set_by_another_run", "packet_outstanding",
-                       "packet_failed", "packet_unbound", "not_yet_planned", "unaccounted")
+                       "packet_failed", "packet_unbound", "history_only", "not_yet_planned", "unaccounted")
 #: The manifest fields of an intake job that record its file's origin.
 ORIGIN = {"romancal": ("provenance", "romancal"), "pixel_area_map": ("pixel_area_map", "name"),
           "distortion": ("wcs", "distortion")}
@@ -178,7 +189,8 @@ def _outcome(jobs: list[dict], unbound: str | None) -> str | None:
     return "failed" if jobs else None
 
 
-def completeness(jobs: list[dict], l2rows: list[dict], snap: Any, unbound: str | None = None) -> dict:
+def completeness(jobs: list[dict], l2rows: list[dict], snap: Any, unbound: str | None = None,
+                 searches: Mapping[tuple, generations.Search] | None = None) -> dict:
     """What each L2 key the run took in became, and each of its published differences' packet set.
 
     Pure: reads only its arguments.
@@ -196,6 +208,9 @@ def completeness(jobs: list[dict], l2rows: list[dict], snap: Any, unbound: str |
         As for :func:`jobs_summary`: under a run that is not live, a job published unbound for
         that alone makes its key ``intake_unbound``, ``reference_unbound``, ``difference_unbound``
         or ``packet_unbound``, not a failure.
+    searches : mapping or None
+        What each image is searched against (:func:`rapidpipe.foundation.loop.image_searches`); none but under
+        the rule ``doubling``.
 
     Returns
     -------
@@ -214,6 +229,7 @@ def completeness(jobs: list[dict], l2rows: list[dict], snap: Any, unbound: str |
         elif j["stage"] == "reference" and {"field", "fid"} <= s.keys():
             at["reference", int(s["field"]), int(s["fid"])].append(j)
     bound = (snap.settings.get("reference") or {}).get("selection", {}).get("before_mjd")
+    states = {k: s.state for k, s in (searches or {}).items()}
 
     rows: dict[tuple[int, int, int], list[dict]] = defaultdict(list)
     for r in l2rows:
@@ -225,6 +241,8 @@ def completeness(jobs: list[dict], l2rows: list[dict], snap: Any, unbound: str |
                 return "intake_unbound"
             refused = all(mine.get(r["job"], {}).get("refusal") for r in written)
             return "intake_refused" if refused else "unaccounted"
+        if states.get(key) == generations.NOT_SEARCHED:
+            return "not_searched"
         official = snap.diffs.get(key)
         if official is not None:
             return "difference_published" if official in mine else "difference_by_another_run"
@@ -237,8 +255,11 @@ def completeness(jobs: list[dict], l2rows: list[dict], snap: Any, unbound: str |
         if bound is not None and row["mjdobs"] < float(bound):
             return "reference_epoch"
         field, fid = row["field"], key[2]
-        if (field, fid) not in snap.refs:
-            made = _outcome(at["reference", field, fid], unbound)
+        waits = states.get(key) == generations.WAITS
+        if waits or (field, fid) not in snap.refs:
+            # An earlier generation's job, or one passed over for its coverage, says nothing of the one waited for.
+            made = _outcome([j for j in at["reference", field, fid] if not waits or not (
+                loop.coverage_refused(j) or j["state"] == "published" and not j.get("refusal"))], unbound)
             if made in ("outstanding", "failed", "unbound"):
                 return f"reference_{made}"
             return "not_yet_planned" if pending else "no_reference"
@@ -251,6 +272,8 @@ def completeness(jobs: list[dict], l2rows: list[dict], snap: Any, unbound: str |
         done = _outcome(at["packet", *key], unbound)
         if done in ("outstanding", "failed", "unbound"):
             return f"packet_{done}"
+        if states.get(key) == generations.NOT_SEARCHED and done is None:
+            return "history_only"
         return "not_yet_planned" if pending and done is None else "unaccounted"
 
     def tally(outcomes: tuple[str, ...], keyed: dict) -> dict:
@@ -262,6 +285,23 @@ def completeness(jobs: list[dict], l2rows: list[dict], snap: Any, unbound: str |
     inputs = {key: input_outcome(key, written) for key, written in rows.items()}
     differences = {key: difference_outcome(key) for key, job in snap.diffs.items() if job in mine}
     return {"inputs": tally(INPUT_OUTCOMES, inputs), "differences": tally(DIFFERENCE_OUTCOMES, differences)}
+
+
+def by_generation(l2rows: list[dict], snap: Any, searches: Mapping[tuple, generations.Search]) -> dict:
+    """The run's L2 files by what the rule ``doubling`` does with them, and its dataset's tiles by generation.
+
+    Pure. ``searches`` and ``l2rows`` are :func:`completeness`'s. A file with no official row is in no count.
+    """
+    mine = {(int(r["expid"]), int(r["sca"]), int(r["fid"])) for r in l2rows}
+    tiles = {(snap.l2[k]["field"], k[2]) for k in searches}
+    counts: dict[str, Counter] = {"built": Counter(), "newest": Counter(), "refused": Counter()}
+    for tile in tiles:
+        made = snap.generations.get(tile, [])
+        counts["built"].update({g.n for g in made if not g.refused})
+        counts["newest"].update({g.n for g in made if g.official})
+        counts["refused"].update({g.n for g in made if g.refused})
+    return {"images": generations.tally(s for k, s in searches.items() if k in mine), "tiles": len(tiles),
+            **{what: dict(sorted(of.items())) for what, of in counts.items()}}
 
 
 def attention(report: dict) -> list[str]:
@@ -419,11 +459,14 @@ def account(conn, run: int) -> dict:
         live = _live(cur, run)
     conn.commit()
     unbound = None if live else NOT_LIVE.format(run=run)
+    searches = loop.image_searches(snap)
     report = {"run": run, "dataset": snap.dataset, "survey": snap.survey, "live": live,
-              "jobs": jobs_summary(jobs, unbound), "completeness": completeness(jobs, l2rows, snap, unbound),
+              "jobs": jobs_summary(jobs, unbound), "completeness": completeness(jobs, l2rows, snap, unbound, searches),
               "delivery": delivery(conn, run, snap.settings), "matches_not_run": not_run,
               "compared_with": earlier, "quality": metrics,
               "inputs_seen": seen}
+    if generations.rule_of(snap.settings) == generations.DOUBLING:
+        report["generations"] = by_generation(l2rows, snap, searches)
     report["attention"] = attention(report)
     report["outstanding"] = outstanding(report)
     return report
