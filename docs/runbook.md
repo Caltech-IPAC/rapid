@@ -266,6 +266,37 @@ vpo image v2 --image production --dry \
 - **Read `--dry` first**: the image, its commit and the image it would
   replace. Promoting an image changes the duties' code and no label.
 
+### A label that builds its references in generations
+
+```sh
+vpo candidate LABEL --store STORE --injected 2 --image production \
+    --set 'reference.generations.rule="doubling"' --why "..." --dry
+```
+
+- **The rule.** A tile's reference is rebuilt from its first 1, 2, 4, 8
+  passes in turn, and an image is searched only against passes that ended
+  before its own began (`rapidpipe/foundation/generations.py`). A label
+  made without the `--set` copies the current label's value, which is
+  `once` where its settings lack the key.
+- **The image.** Give `--image production`: a candidate otherwise takes
+  the current label's image, which may be older than the rule.
+- **An image can end `not searched`,** with the reason: no earlier pass, or
+  the reference made of its earlier passes is short of coverage. It has no
+  packets and is not in the backlog. An earlier pass taken in later can
+  still give it a search, until its history is made.
+- **`vpo status`** adds `images` (searched, waiting, not searched by
+  reason) and `history` (owed, in work, failed). History differences remake
+  each image against the tile's newest reference; they make no alerts and
+  change no image's state. The label has no work left when `admitted`,
+  `waiting` and `working` are 0 and `owed` equals `failed`, on both sides.
+- **The injected side** builds the delivered side's generations from the
+  same frames, and searches each image against the one its delivered twin
+  is searched against.
+- **Reading `vpo score`.** A pair not searched on either side is in no
+  rate. The total does count sources on the part of an image its reference
+  does not cover (the row `change not known`), so it is not comparable with
+  a label's at `once` unless those are left out.
+
 ## Injected copies
 
 A label may name a version of the synthetic catalogue: `vpo candidate
