@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 from datetime import datetime
 
 import fastavro
@@ -517,6 +518,48 @@ def test_the_coverage_count_is_the_official_l2_files_holding_the_object_up_to_th
     assert result["published"] and result["refusal"] is None
     (record,) = _records(conn, job).values()
     assert record["diaObject"]["nCoverage"] == 2 and record["diaObject"]["nDiaSources"] == 1
+
+
+def test_an_earlier_images_history_difference_gives_its_detection_and_its_forced_photometry(connect, tmp_path):
+    """One object on two images. The earlier image's search is replaced by its history difference
+    (``[reference.generations] rule = "doubling"``, rapidpipe.foundation.loop); the later image's packet
+    then lists the earlier detection once, with the history's flux, and measures the history's files:
+    nothing of the search is read."""
+    conn = connect()
+    job, founder, *_ = packet_job(conn, tmp_path)
+    live = query(conn, "SELECT run FROM jobs WHERE id = %s", (job,))[0][0]
+    image_key = {"dataset": DATASET, "expid": 2, "sca": 9, "fid": 8}
+    moved = {"expid": 2, "sca": 9, "mjdobs": MJD[1] - 1.0}
+
+    def difference(name: str, pid: int, flux: float, **more) -> int:
+        write_epoch(tmp_path / name, [(50, 50, flux)], l2_stem="l2")
+        rows = image_rows(tmp_path / name)
+        open_now = dict(query(conn, "SELECT product, id FROM official WHERE closed_at IS NULL AND key = %s::jsonb",
+                              (json.dumps(image_key),)))
+        made = create_job(conn, live, "import", {}, expects=[
+            {"product": p, "key": image_key, "binding": open_now.get(p)} for p in ("diffimages", "sources", *more)])
+        detection = {**xsource(1, 50, 50, fluxfit=flux, snrfit=flux / 10, flagsfit=0), **moved, "pid": pid}
+        result = publish(conn, made, 1, write_attempt(tmp_path / f"{name}-out", {
+            **more, "diffimages": [{**rows["diffimages"][0], "expid": 2, "sca": 9, "pid": pid, "rid": 502}],
+            "sources": [{**rows["sources"][0], **moved, "pid": pid}], "xsources": [detection],
+            "xmemberships": [{"object_job": founder, "xaid": 201, "field": FIELD, "source_job": made,
+                              "xsid": 1, "dra": 0.0, "ddec": 0.0, "flux": detection["fluxap"]}]}))
+        assert result["refusal"] is None
+        return made
+
+    l2 = image_rows(tmp_path / "e1")["l2files"][0]
+    search = difference("search", 602, 300.0, l2files=[{**l2, **moved, "rid": 502}])
+    history = difference("history", 603, 200.0)
+    assert query(conn, "SELECT job FROM diffimages_official WHERE expid = 2") == [(history,)]
+
+    result = run_job(lambda: contextlib.closing(connect()), job, tmp_path.as_uri(), packet.run)
+    assert result["published"] and result["refusal"] is None
+    (record,) = _records(conn, job).values()
+    assert [(dia_source_pair(s["diaSourceId"]), s["psfFlux"]) for s in record["prvDiaSources"]] == [((history, 1), 200.0)]
+    assert record["diaObject"]["nDiaSources"] == 2
+    forced = dict(query(conn, "SELECT pid, psf_flux FROM forced WHERE job = %s", (job,)))
+    assert set(forced) == {601, 603} and forced[603] == pytest.approx(200.0, abs=40.0)
+    assert search not in {r["source_job"] for r in reads_of(conn, job) if r["product"] in ("sources", "diffimages")}
 
 
 def test_a_detection_carries_the_dates_of_its_own_references_frames_that_hold_it(connect, tmp_path):

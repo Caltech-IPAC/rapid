@@ -49,6 +49,8 @@ HISTORY = "history"
 NO_EARLIER_PASS = "no earlier pass"
 SHORT_OF_COVERAGE = "the generation of its earlier passes is short of coverage"
 NO_SUCH_GENERATION = "no generation was built from exactly its earlier passes"
+#: The planner's own, of an image :func:`search_of` would now search: it had none when its history was made.
+ALREADY_HISTORY = "an earlier pass arrived after its history difference was made"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -276,7 +278,8 @@ def history_owed(searches: Mapping[L2Key, Search], packets: Collection[L2Key], a
     reference : int or None
         The job of the tile's official reference.
     building : bool
-        Whether the tile has a generation due, in work or failed: then none is owed yet.
+        Whether the tile has a generation due, in work or failed, or may have one due once the files
+        still to be taken in are: then none is owed yet.
 
     Returns
     -------

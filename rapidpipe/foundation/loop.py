@@ -235,8 +235,14 @@ One pass, in order:
   made from the passes before its own (``purpose`` ``search`` in the job's
   scope), waits for it, or is not searched; the pass's ``images`` counts each,
   the last by reason. A packet is planned from a search alone and names that
-  search's own reference, whatever has become of it since. The stages keep
-  another order: psf, intake, difference, packet, reference.
+  search's own reference, whatever has become of it since. Once a tile has no
+  generation in work or left to build and no file is still to be taken in, each
+  of its images whose search has its packets, or that is not searched, and whose
+  official difference is against another reference than the tile's, gets a
+  difference against that one (``purpose`` ``history``), which replaces its
+  ``diffimages`` and ``sources`` bindings and makes no packets. Waiting for the
+  packets keeps a packet job from meeting two differences of its own image. The
+  order is another: psf, intake, search, packet, reference, history.
 - ``packet``: a job per official source set of a selected key with no
   official packet set and no packet job of this run pending or failed,
   naming the reference, the dataset's catalogs whose ``[packet] <name>_match``
@@ -300,9 +306,10 @@ DIFFERENCES_IN_FLIGHT = 500
 #: Batch's job states before it ends one (``SUCCEEDED`` and ``FAILED`` end it).
 BATCH_ACTIVE = ("SUBMITTED", "PENDING", "RUNNABLE", "STARTING", "RUNNING")
 STAGES = ("psf", "intake", "reference", "difference", "packet")
-#: The order a pass submits in under ``[reference.generations] rule = "doubling"``, and so what a cap
-#: leaves out first: a search and its packets before the next generation.
-DOUBLING_ORDER = ("psf", "intake", "difference", "packet", "reference")
+#: The order a pass submits in under ``[reference.generations] rule = "doubling"``, a difference by its
+#: purpose, and so what a cap leaves out first: a search and its packets go before the next generation,
+#: and the history after everything.
+DOUBLING_ORDER = ("psf", "intake", generations.SEARCH, "packet", "reference", generations.HISTORY)
 #: The start of the ``refusal`` of a job shown never to have run: its row was made and its launcher
 #: died before anything was started (``rapidpipe.vpo.products`` finds and marks them). Nothing ran, so
 #: :func:`plan` plans its work again.
@@ -762,7 +769,8 @@ class Snapshot:
     unpublished intake's has ``claims``, whether it expects its exposure's
     ``exposures`` row, and a reference refused for its coverage
     (:func:`coverage_refused`) has ``frames``, the ``(expid, sca)`` it was given.
-    ``generations`` and ``differences`` are empty but under ``[reference.generations] rule = "doubling"``.
+    ``generations``, ``differences`` and ``against`` are empty but under ``[reference.generations] rule =
+    "doubling"``.
     """
 
     dataset: str
@@ -784,7 +792,11 @@ class Snapshot:
     generations: dict[tuple[int, int], list[generations.Generation]] = dataclasses.field(default_factory=dict)
     # job -> what it was made for and against: the dataset's official differences and every one of this run's.
     differences: dict[int, generations.Difference] = dataclasses.field(default_factory=dict)
+    # key -> the reference job its official difference was given, whatever made it; none for an imported one.
+    against: dict[tuple[int, int, int], int] = dataclasses.field(default_factory=dict)
     ref_bindings: dict[tuple[int, int], int] = dataclasses.field(default_factory=dict)  # (field, fid) -> refs' binding
+    # key -> the open binding of its diffimages and of its sources, by product.
+    diff_bindings: dict[tuple[int, int, int], dict[str, int]] = dataclasses.field(default_factory=dict)
     at: float = 0.0                                              # when it was read [MJD]: the planner's clock
 
 
@@ -817,12 +829,14 @@ def _generations(cur, dataset: str, refused: Iterable[dict]) -> dict[tuple[int, 
     return dict(found)
 
 
-def _differences(cur, jobs: Iterable[int]) -> dict[int, generations.Difference]:
-    """Those of the difference ``jobs`` made under the reference rule, with the reference each was given."""
+def _differences(cur, jobs: Iterable[int]) -> tuple[dict[int, generations.Difference], dict[int, int]]:
+    """Those of the difference ``jobs`` made under the reference rule, and the reference job each of all of
+    them was given."""
     rows = _rows(cur, "SELECT j.id, j.scope, i.source_job FROM jobs j JOIN job_inputs i ON i.job = j.id"
                       " AND i.kind = 'input' AND i.product = 'refimages'"
                       " WHERE j.id = ANY(%s) AND j.stage = 'difference'", (sorted(set(jobs)),))
-    return {r["id"]: d for r in rows if (d := generations.scope_difference(r["scope"], r["source_job"])) is not None}
+    return ({r["id"]: d for r in rows if (d := generations.scope_difference(r["scope"], r["source_job"])) is not None},
+            {r["id"]: r["source_job"] for r in rows})
 
 
 def snapshot(conn, run: int) -> Snapshot:
@@ -854,9 +868,9 @@ def snapshot(conn, run: int) -> Snapshot:
         built = _generations(cur, d, refused.values()) if doubling else {}
         bound = _rows(cur, "SELECT id, product, key, job FROM official WHERE closed_at IS NULL"
                            " AND job IS NOT NULL AND key->>'dataset' = %s", (d,))
-        differences = _differences(cur, [*(j["id"] for j in jobs if j["stage"] == "difference"),
-                                         *(b["job"] for b in bound if b["product"] in ("diffimages", "sources"))]
-                                   ) if doubling else {}
+        differences, given_to = _differences(
+            cur, [*(j["id"] for j in jobs if j["stage"] == "difference"),
+                  *(b["job"] for b in bound if b["product"] in ("diffimages", "sources"))]) if doubling else ({}, {})
         # A row's stem is the file its intake job read (null for an imported row), which the selection
         # reads; its program is its exposure's official exposures row's, null while none is bound.
         l2 = {_l2key(r): {"field": r["field"], "overlapfields": r["overlapfields"], "mjdobs": r["mjdobs"],
@@ -879,6 +893,9 @@ def snapshot(conn, run: int) -> Snapshot:
         if name in catalogs:
             raise NotFound(f"dataset {d} has two official catalogs named {name!r}; the loop names one per name")
         catalogs[name] = {"key": b["key"], "job": b["job"]}
+    diff_bindings: dict[tuple[int, int, int], dict[str, int]] = defaultdict(dict)
+    for b in (*by["diffimages"], *by["sources"]):
+        diff_bindings[_l2key(b["key"])][b["product"]] = b["id"]
     return Snapshot(
         dataset=d, survey=meta[0]["survey"], settings=meta[0]["settings"], fids=fids,
         published_stems=stems, jobs=jobs,
@@ -891,7 +908,9 @@ def snapshot(conn, run: int) -> Snapshot:
         sources={_l2key(b["key"]): b["job"] for b in by["sources"]},
         packets={_l2key(b["key"]): b["job"] for b in by["packets"]},
         catalogs=catalogs, generations=built, differences=differences,
+        against={_l2key(b["key"]): given_to[b["job"]] for b in by["diffimages"] if b["job"] in given_to},
         ref_bindings={(int(b["key"]["field"]), int(b["key"]["fid"])): b["id"] for b in by["refimages"]},
+        diff_bindings=dict(diff_bindings),
         at=time.time() / 86400 + 40587)                          # the Unix epoch is MJD 40587
 
 
@@ -1368,7 +1387,9 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
     Under ``[reference.generations] rule = "doubling"`` the references, differences and packets are
     planned by that rule (the module's text), at the snapshot's clock ``snap.at``; the cut keeps
     :data:`DOUBLING_ORDER`; the counts' ``images`` is :func:`generations.tally` of the selected
-    images; and a pass handed frames is a ``ValueError``, since the rule chooses its own.
+    images and ``history_owed`` how many are still to have a history difference, those in work or
+    failed included, on the tiles that have caught up; and a pass handed frames is a ``ValueError``,
+    since the rule chooses its own.
     """
     ids = ids or {}
     doubling = generations.rule_of(snap.settings) == generations.DOUBLING
@@ -1580,27 +1601,53 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
             for _, diff in sorted(snap.differences.items())
             if diff.purpose == generations.SEARCH and (diff.key in snap.diffs or diff.key in held_diffs)}
     searches: dict[tuple, generations.Search] = {}
+    remade = {diff.key for diff in snap.differences.values() if diff.purpose == generations.HISTORY}
     for k, row in after.items() if doubling else ():
         tile = tiles[row["field"], k[2]]
         searches[k] = made.get(k) or generations.search_of(pass_of[k], tile.passes, tile.generations, tile.choose)
-    for k, row in sorted(after.items()):
-        expid, sca, fid = k
-        ref = searches[k].job if doubling else snap.refs.get((row["field"], fid))
-        if ref is None or k in snap.diffs or k in held_diffs:
-            continue
+        if k in remade and k not in made and searches[k].state != generations.NOT_SEARCHED:
+            searches[k] = generations.Search(generations.NOT_SEARCHED, reason=generations.ALREADY_HISTORY)
+
+    def plan_difference(k, ref, purpose, replaces):
+        """Plan image ``k``'s difference against reference job ``ref``, if the cap has room, expecting the
+        bindings it ``replaces``, by product."""
+        nonlocal room, deferred_differences
+        (expid, sca, fid), row = k, after[k]
         reference_psf = reference_psf_inputs(snap, fid, sca)
         if room <= 0:
             deferred_differences += 1
-            continue
+            return
         room -= 1
-        purpose = generations.difference_scope(generations.SEARCH, searches[k].n) if doubling else {}
         out.append({"stage": "difference", "scope": {"expid": expid, "sca": sca, "fid": fid, **purpose},
                     "inputs": [{"product": "l2files", "key": key(*k), "source_job": row["job"]},
                                psf(fid, sca, "science"), *reference_psf,
                                {"product": "refimages", "key": {"dataset": d, "field": row["field"],
                                                                 "fid": fid}, "source_job": ref}],
-                    "expects": [{"product": "diffimages", "key": key(*k), "binding": None},
-                                {"product": "sources", "key": key(*k), "binding": None}]})
+                    "expects": [{"product": p, "key": key(*k), "binding": replaces.get(p)}
+                                for p in ("diffimages", "sources")]})
+
+    for k, row in sorted(after.items()):
+        ref = searches[k].job if doubling else snap.refs.get((row["field"], k[2]))
+        if ref is None or k in snap.diffs or k in held_diffs:
+            continue
+        plan_difference(k, ref, generations.difference_scope(generations.SEARCH, searches[k].n) if doubling else {}, {})
+
+    # History, under doubling: the settled images of each tile that has caught up, in the room searches left.
+    owed_history = 0
+    in_work = {scope_l2(j) for j in pending["difference"]}
+    tried = {(diff.key, diff.reference) for j in taken["difference"]
+             if (diff := snap.differences.get(j["id"])) is not None and diff.purpose == generations.HISTORY}
+    on_tile: dict[tuple[int, int], dict] = defaultdict(dict)
+    for k, search in searches.items():
+        on_tile[after[k]["field"], k[2]][k] = search
+    for need, images in sorted(on_tile.items()):
+        newest = generations.official_generation(tiles[need].generations)
+        building = not ready or need in held_refs or need in frames
+        for k in generations.history_owed(images, snap.packets, snap.against, newest and newest.job, building):
+            owed_history += 1
+            if k not in in_work and (k, newest.job) not in tried:   # one against an earlier reference ends first
+                plan_difference(k, newest.job, generations.difference_scope(generations.HISTORY, newest.n),
+                                snap.diff_bindings.get(k, {}))
 
     # Packet: per official source set of a selected key, once; it reads the catalog as it stands. Under
     # doubling, per search's alone, with that search's reference and not the field's of the moment.
@@ -1628,7 +1675,7 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
                     "expects": [{"product": "packets", "key": key(*k), "binding": None}]})
 
     if doubling:
-        out.sort(key=lambda item: DOUBLING_ORDER.index(item["stage"]))
+        out.sort(key=lambda item: DOUBLING_ORDER.index(item["scope"].get("purpose", item["stage"])))
     deferred = len(out) - max_submissions if max_submissions is not None and len(out) > max_submissions else 0
     if deferred:
         out = out[:max_submissions]
@@ -1642,7 +1689,7 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
                           "refusal": j.get("refusal")} for j in failed],
               "held": held}
     if doubling:
-        counts["images"] = generations.tally(searches.values())
+        counts.update(images=generations.tally(searches.values()), history_owed=owed_history)
     unassigned = sorted({admitted[o["scope"]["file"]]["name"] for o in out
                          if o["stage"] == "intake" and o["scope"]["expid"] is None})
     if unassigned:
