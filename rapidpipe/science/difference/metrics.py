@@ -26,10 +26,11 @@ it (the difference stage's ``_catalog_stars``). All positions are on the science
   :data:`APERTURE_PX` less the :data:`SKY_ANNULUS_PX` median), each the
   median over the brightest :data:`TOP_STARS` of the
   :data:`LIST_STARS` brightest finder stars that have no other within
-  :data:`ISOLATION_PX` and lie :data:`MARGIN_PX` from an edge, a star whose
-  own second-moment sigma is below :data:`DEFECT_SIGMA_PX` set aside as a
-  defect pixel; ``n_residual_stars`` beside them. With the science PSF
-  given to ZOGY for both images: +0.030, -0.027 over 26 stars.
+  :data:`ISOLATION_PX`, lie :data:`MARGIN_PX` from an edge and have no hole
+  in the core (:func:`residual_stars`), a star whose own second-moment
+  sigma is below :data:`DEFECT_SIGMA_PX` set aside as a defect pixel;
+  ``n_residual_stars`` beside them. With the science PSF given to ZOGY for
+  both images: +0.030, -0.027 over 26 stars.
 - :func:`registration`: ``registration_dx_px`` and ``registration_dy_px``,
   the median centroid of the science image minus the reference's at the
   reference PSF's stars, ``n_registration_stars`` beside them:
@@ -117,8 +118,18 @@ RING_TOP_STARS, RING_PX = 100, (6.0, 20.0)
 _STAMP_HALF = 15
 
 
-def residual_stars(found: np.ndarray, shape: tuple[int, int], reference: np.ndarray) -> list[tuple[float, float]]:
-    """The residual stars' positions: ``found`` rows are ``(x, y, flux)``."""
+def residual_stars(found: np.ndarray, shape: tuple[int, int], reference: np.ndarray, holes: np.ndarray,
+                   other: np.ndarray | None = None) -> list[tuple[float, float]]:
+    """The residual stars' positions: ``found`` rows are ``(x, y, flux)``.
+
+    ``holes`` is true at the pixels without a measurement in either image
+    (:func:`core_holes`). A star with one within :data:`CORE_RADIUS_PX` of its
+    centroid is passed over and the next one down is asked: a saturated core is
+    masked at intake, so what is left of it centres and subtracts nowhere. The
+    centroid is the one the measure takes: ``reference``'s for
+    :func:`residuals`, and for :func:`registration` the science image's too,
+    given as ``other``.
+    """
     if len(found) == 0:
         return []
     found = found[np.argsort(-found[:, 2])][:LIST_STARS]
@@ -134,8 +145,26 @@ def residual_stars(found: np.ndarray, shape: tuple[int, int], reference: np.ndar
             continue
         if len(tree.query_ball_point([x, y], ISOLATION_PX)) > 1:
             continue
+        if any(_has_hole(holes, *centroid(image, x, y)) for image in (reference, other) if image is not None):
+            continue
         chosen.append((float(x), float(y)))
     return [(x, y) for x, y in chosen if _sigma(_stamp(reference, x, y)) >= DEFECT_SIGMA_PX]
+
+
+def core_holes(science: np.ndarray, coverage: np.ndarray) -> np.ndarray:
+    """True where ``science`` is masked (not finite) or the reference's ``coverage`` is not above 0."""
+    return ~np.isfinite(science) | ~(coverage > 0)
+
+
+def _has_hole(holes: np.ndarray, x: float, y: float) -> bool:
+    """Whether a pixel of ``holes`` lies within the core of ``(x, y)``; a centroid that failed has no core."""
+    if not (np.isfinite(x) and np.isfinite(y)):
+        return False
+    h = int(np.ceil(CORE_RADIUS_PX)) + 1
+    ix, iy = int(round(x)), int(round(y))
+    rows, cols = np.mgrid[iy - h:iy + h + 1, ix - h:ix + h + 1]
+    core = np.hypot(cols - x, rows - y) < CORE_RADIUS_PX
+    return bool(holes[iy - h:iy + h + 1, ix - h:ix + h + 1][core].any())
 
 
 def residuals(reference: np.ndarray, difference: np.ndarray,

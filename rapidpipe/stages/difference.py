@@ -995,10 +995,13 @@ def run(job: JobContext) -> None:
             w(staged["catalog"]), cfg_path + "/rapidSexParamsRefImage.inp", REFERENCE_CATALOG_COLUMNS)
         science_pixels = fits.getdata(w(filename_bkg_subbed_science_image), 0).astype(float)
         reference_pixels = fits.getdata(w(output_resampled_reference_image), 0).astype(float)
+        # Read here, before the science image's masked pixels become 0.0 for the differencers.
+        holes = quality.core_holes(science_pixels, fits.getdata(w(output_resampled_reference_cov_map), 0))
         found, stars_xy = measured_psf.found, measured_psf.stars_xy
         if refpsf_record["mode"] != "measured" or refpsf_record.get("fallback"):
             found, stars_xy = _catalog_stars(
-                reference_sky, fits.getheader(w(filename_bkg_subbed_science_image), 0), reference_pixels)
+                reference_sky, fits.getheader(w(filename_bkg_subbed_science_image), 0), reference_pixels,
+                science_pixels, holes)
         # Registration, before the subpixel offset corrects it; the science stars' own width beside
         # the ePSF's.
         metrics.update(quality.registration(science_pixels, reference_pixels, stars_xy))
@@ -1263,7 +1266,7 @@ def run(job: JobContext) -> None:
     # The metrics read the products before the trim gzips them, so the grade is in the image's header.
     with step("quality_metrics"):
         residual_stars = _quality_metrics(
-            metrics, found, thresh=thresh, candidates=candidates, sources=sources,
+            metrics, found, holes, thresh=thresh, candidates=candidates, sources=sources,
             catalog=catalog, in_footprint=in_footprint,
             gainmatched_reference=w(output_resampled_gainmatched_reference_image),
             difference=w(published_image),
@@ -2003,7 +2006,8 @@ def flag_bright_footprint(sources: pa.Table, reference_xy: np.ndarray, reference
     return sources.set_column(index, sources.schema.field(index), flagged), inside
 
 
-def _catalog_stars(reference_sky: list, header, reference: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def _catalog_stars(reference_sky: list, header, reference: np.ndarray, science: np.ndarray,
+                   holes: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """The metrics' star rows when no reference PSF was measured, from the reference mosaic's catalog.
 
     ``reference_sky`` rows are :data:`REFERENCE_CATALOG_COLUMNS`, mapped onto
@@ -2012,7 +2016,8 @@ def _catalog_stars(reference_sky: list, header, reference: np.ndarray) -> tuple[
     :class:`~rapidpipe.science.difference.refpsf.ReferencePsf` has them:
     ``(x, y, FLUX_AUTO)`` rows, and the registration stars, the ones
     :func:`~rapidpipe.science.difference.metrics.residual_stars` chooses on
-    ``reference``, the resampled reference. The refpsf finder gives a
+    ``reference``, the resampled reference, and ``science``, past any with one
+    of ``holes`` in its core in either. The refpsf finder gives a
     confusion-limited field no stars (the GBTDS overlay's comment); its
     catalog still has them. Both empty when no row maps.
     """
@@ -2020,11 +2025,11 @@ def _catalog_stars(reference_sky: list, header, reference: np.ndarray) -> tuple[
     ny, nx = reference.shape
     on = (xy[:, 0] >= 0) & (xy[:, 0] < nx) & (xy[:, 1] >= 0) & (xy[:, 1] < ny)
     found = np.column_stack([xy[on], rows[on, 2]])
-    stars = quality.residual_stars(found, reference.shape, reference)
+    stars = quality.residual_stars(found, reference.shape, reference, holes, science)
     return found, np.asarray(stars, dtype=float).reshape(-1, 2)
 
 
-def _quality_metrics(metrics: dict, found: np.ndarray, *, thresh: float,
+def _quality_metrics(metrics: dict, found: np.ndarray, holes: np.ndarray, *, thresh: float,
                      candidates: int, sources: pa.Table, catalog: pa.Table, in_footprint: np.ndarray,
                      gainmatched_reference: Path, difference: Path, coverage: Path,
                      reference_xy: np.ndarray) -> list[dict]:
@@ -2033,7 +2038,8 @@ def _quality_metrics(metrics: dict, found: np.ndarray, *, thresh: float,
     Reads the job's own published files back from its work directory, all
     on the science grid; ``found`` the star rows ``(x, y, flux)`` the
     residual stars and the ring count read (the reference PSF measurement's
-    finder stars, or :func:`_catalog_stars`'), ``reference_xy`` the reference
+    finder stars, or :func:`_catalog_stars`'), ``holes`` the pixels no residual
+    star may have in its core, ``reference_xy`` the reference
     mosaic catalog mapped onto it, ``catalog`` the uncapped PSF-fit catalog and
     ``in_footprint`` the kept sources' bright-footprint mask. Returns the
     residual stars with their positions, which the manifest records beside
@@ -2044,7 +2050,7 @@ def _quality_metrics(metrics: dict, found: np.ndarray, *, thresh: float,
     gainmatched = fits.getdata(gainmatched_reference, 0).astype(float)
     metrics["usable_fraction"] = quality.usable_fraction(diff, cov, thresh)
     metrics["n_candidates"] = int(candidates)
-    stars = quality.residual_stars(found, diff.shape, gainmatched)
+    stars = quality.residual_stars(found, diff.shape, gainmatched, holes)
     residual = quality.residuals(gainmatched, diff, stars)
     metrics.update(residual)
     columns = sources.to_pydict()

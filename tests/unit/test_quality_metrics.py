@@ -3,7 +3,8 @@
 The difference job's: a difference with no residual has core and ring 0
 and a mismatched PSF leaves a positive core inside a negative ring; a
 known shift is the registration offset; a defect pixel is not a residual
-star; the usable fraction counts finite covered pixels; a source within 3
+star, nor is one with a hole in its core, whose place the next one down
+takes; the usable fraction counts finite covered pixels; a source within 3
 px of a catalog position is on a reference star; the xsource counts are
 the positive catalog's rows read and its kept positive xsources above S/N 20,
 a NaN S/N uncounted. The reference job's: the
@@ -33,6 +34,7 @@ def gaussians(positions, sigma, flux=1000.0, shape=(N, N)):
 
 
 STARS = [(60.3 + 70 * i, 80.6 + 60 * j) for i in range(4) for j in range(4)]
+NO_HOLES = np.zeros((N, N), dtype=bool)
 
 
 def found(positions):
@@ -41,7 +43,7 @@ def found(positions):
 
 def test_no_residual_gives_zero_core_and_ring():
     reference = gaussians(STARS, 1.1)
-    stars = metrics.residual_stars(found(STARS), reference.shape, reference)
+    stars = metrics.residual_stars(found(STARS), reference.shape, reference, NO_HOLES)
     out = metrics.residuals(reference, np.zeros_like(reference), stars)
     assert out["n_residual_stars"] == len(STARS)
     assert out["core_fraction"] == pytest.approx(0, abs=1e-9)
@@ -51,15 +53,54 @@ def test_no_residual_gives_zero_core_and_ring():
 def test_a_narrower_science_psf_leaves_a_positive_core_in_a_negative_ring():
     reference = gaussians(STARS, 1.1)
     out = metrics.residuals(reference, gaussians(STARS, 0.95) - reference,
-                            metrics.residual_stars(found(STARS), reference.shape, reference))
+                            metrics.residual_stars(found(STARS), reference.shape, reference, NO_HOLES))
     assert out["core_fraction"] > 0.01 and out["ring_fraction"] < -0.01
 
 
 def test_a_defect_pixel_is_not_a_residual_star():
     reference = gaussians(STARS, 1.1)
     reference[200, 300] = 5000.0
-    stars = metrics.residual_stars(found([(300.0, 200.0), *STARS]), reference.shape, reference)
+    stars = metrics.residual_stars(found([(300.0, 200.0), *STARS]), reference.shape, reference, NO_HOLES)
     assert (300.0, 200.0) not in stars and len(stars) == len(STARS)
+
+
+def holes(*, masked=(), uncovered=()):
+    science, coverage = np.ones((N, N)), np.ones((N, N))
+    for x, y in masked:
+        science[round(y), round(x)] = np.nan
+    for x, y in uncovered:
+        coverage[round(y), round(x)] = 0.0
+    return metrics.core_holes(science, coverage)
+
+
+@pytest.mark.parametrize("hole", ["masked", "uncovered"])
+def test_a_star_with_a_hole_in_its_core_gives_its_place_to_the_next_one_down(monkeypatch, hole):
+    monkeypatch.setattr(metrics, "TOP_STARS", 3)
+    reference = gaussians(STARS, 1.1)
+    stars = metrics.residual_stars(found(STARS), reference.shape, reference, holes(**{hole: [STARS[1]]}))
+    assert stars == [STARS[0], STARS[2], STARS[3]]
+
+
+def test_a_catalog_that_ends_early_gives_the_stars_it_has():
+    reference = gaussians(STARS, 1.1)
+    stars = metrics.residual_stars(found(STARS), reference.shape, reference, holes(masked=STARS[2:]))
+    assert stars == STARS[:2]
+
+
+def test_a_hole_outside_every_core_changes_no_list():
+    reference = gaussians(STARS, 1.1)
+    beside = [(x + metrics.CORE_RADIUS_PX + 1, y) for x, y in STARS]
+    assert metrics.residual_stars(found(STARS), reference.shape, reference, holes(masked=beside)) == STARS
+
+
+@pytest.mark.parametrize("image", ["reference", "other"])
+def test_the_core_is_about_the_measured_centre_and_not_the_listed_position(image):
+    x, y = STARS[0]
+    moved = gaussians([(x + 2.0, y), *STARS[1:]], 1.1)
+    images = {"reference": gaussians(STARS, 1.1), "other": gaussians(STARS, 1.1), image: moved}
+    hole = holes(masked=[(x + 4.0, y)])                   # 2 px from the centre, 4 from the position
+    args = found(STARS), (N, N), images["reference"], hole
+    assert metrics.residual_stars(*args, images["other"]) == STARS[1:]
 
 
 def test_a_known_shift_is_the_registration_offset():
