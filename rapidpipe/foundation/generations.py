@@ -14,6 +14,10 @@ generation made from the earlier passes that count for it, and no other, or is n
 difference is against another reference is owed a history difference against the newest
 (:func:`history_owed`).
 
+A label's injected side takes none of these decisions: it builds the generations its delivered side built
+(:class:`Handed`, :func:`due_handed`) and searches each image against the one its delivered twin is
+searched against (:func:`search_handed`), so the two sides of a pair are searched against the same frames.
+
 Everything here is a decision from its arguments: no database, no clock and no settings are read.
 Times are MJD (UTC), as ``l2files.mjdobs``. The planner that calls them is
 :mod:`rapidpipe.foundation.loop`.
@@ -51,6 +55,10 @@ SHORT_OF_COVERAGE = "the generation of its earlier passes is short of coverage"
 NO_SUCH_GENERATION = "no generation was built from exactly its earlier passes"
 #: The planner's own, of an image :func:`search_of` would now search: it had none when its history was made.
 ALREADY_HISTORY = "an earlier pass arrived after its history difference was made"
+#: An injected image's, beside its delivered twin's own reason: why it cannot follow the twin.
+TWIN_NOT_TAKEN_IN = "its delivered twin failed its intake"
+TWINS_REFERENCE_FAILED = "the reference its delivered twin waited for failed"
+FRAME_LOST = "a frame of its generation failed its intake"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -103,14 +111,44 @@ class Difference:
     reference: int
 
 
+@dataclasses.dataclass(frozen=True)
+class HandedGeneration:
+    """A generation the delivered side built: its allowed ``passes`` and its ``frames``, each the exposure's
+    name and the detector, since the two sides number their exposures apart."""
+
+    passes: frozenset[PassId]
+    frames: frozenset[tuple[str, int]]
+
+
+@dataclasses.dataclass(frozen=True)
+class Handed:
+    """What a label's injected side is handed of its delivered side, to follow it.
+
+    Parameters
+    ----------
+    generations : mapping
+        ``(field, fid)`` to the tile's generations that are or were official, by n.
+    searches : mapping
+        What each delivered image is searched against, by exposure name, detector and filter id. No entry
+        for one still to be taken in; not searched for one that never will be, and for one waiting on a
+        reference that failed.
+    building : frozenset
+        The tiles the delivered side may still build a generation of.
+    """
+
+    generations: Mapping[tuple[int, int], Mapping[int, HandedGeneration]]
+    searches: Mapping[tuple[str, int, int], Search]
+    building: frozenset[tuple[int, int]]
+
+
 def rule_of(settings: Mapping[str, Any]) -> str:
     """A run's ``[reference.generations] rule``; :data:`ONCE` for a body stored without it."""
     return ((settings.get("reference") or {}).get("generations") or {}).get("rule", ONCE)
 
 
-def generation_scope(n: int, passes: Iterable[Pass]) -> dict:
+def generation_scope(n: int, passes: Iterable[PassId]) -> dict:
     """What a generation's reference job adds to its scope: its ``generation``, n, and its allowed ``passes``."""
-    return {"generation": n, "passes": sorted(list(p.id) for p in passes)}
+    return {"generation": n, "passes": sorted(list(p) for p in passes)}
 
 
 def scope_generation(scope: Mapping[str, Any]) -> tuple[int, frozenset[PassId]] | None:
@@ -250,6 +288,33 @@ def search_of(own: PassId, passes: Sequence[Pass], generations: Collection[Gener
     if gone_past:
         return Search(NOT_SEARCHED, n, reason=NO_SUCH_GENERATION)
     return Search(WAITS, n)
+
+
+def due_handed(handed: Collection[int], generations: Collection[Generation],
+               passed_over: Callable[[int], str | None]) -> int | None:
+    """The ``handed`` generation an injected side builds next: the lowest above its official one's n that is not
+    ``passed_over``, which says of an n why it cannot be built there; ``None`` when none is left."""
+    official = official_generation(generations)
+    return next((n for n in sorted(handed) if (official is None or n > official.n) and passed_over(n) is None), None)
+
+
+def search_handed(twin: Search | None, generations: Collection[Generation],
+                  passed_over: Callable[[int], str | None]) -> Search:
+    """What an injected image is searched against: its own side's generation of the n its delivered ``twin`` is
+    searched against.
+
+    Waiting while that is still to be built, or while the twin waits or is still to be taken in (``None``);
+    not searched when the twin is not, when the generation is ``passed_over``, or when the tile has gone past it.
+    """
+    if twin is None:
+        return Search(WAITS)
+    if twin.state != SEARCH:
+        return twin
+    if built := [g.job for g in generations if g.n == twin.n and not g.refused]:
+        return Search(SEARCH, twin.n, job=max(built))
+    official = official_generation(generations)
+    why = passed_over(twin.n) or (NO_SUCH_GENERATION if official is not None and official.n > twin.n else None)
+    return Search(NOT_SEARCHED, twin.n, reason=why) if why else Search(WAITS, twin.n)
 
 
 def tally(searches: Iterable[Search]) -> dict:

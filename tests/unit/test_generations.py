@@ -204,7 +204,7 @@ def test_an_image_whose_search_used_the_newest_generation_is_owed_no_history():
 
 def test_a_generations_scope_reads_back_as_written_and_any_other_reference_is_none():
     passes = Tile(days(0, 3)).passes
-    assert g.scope_generation({"field": 7, **g.generation_scope(2, passes)}) == (2, {pid(1), pid(2)})
+    assert g.scope_generation({"field": 7, **g.generation_scope(2, [p.id for p in passes])}) == (2, {pid(1), pid(2)})
     assert g.scope_generation({"field": 7, "fid": 5, "sca": 1}) is None
 
 
