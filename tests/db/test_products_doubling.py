@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from rapidpipe.foundation import publish
+from rapidpipe.foundation.generations import FRAME_NOT_COVERED
 from tests.db.test_products_stuck import FID, SCA, SEEN, Duty, duty  # noqa: F401 (duty: a fixture)
 
 BROKEN = "IncompleteReadError: a broken read"
@@ -180,3 +181,18 @@ def test_the_dated_file_widens_the_two_checks_to_schema_sqls(conn):
         assert checks(cur) != fresh
         cur.execute(SCRIPT.read_text().replace("BEGIN;", "").replace("COMMIT;", ""))
         assert checks(cur) == fresh
+
+
+def test_an_image_whose_search_is_refused_for_its_coverage_is_not_searched_with_that_reason(passes):
+    passes.taken_in(1, 2)
+    passes.end_well(passes.in_work("reference")[1])
+    passes.one_pass()
+    passes.duty.end(passes.in_work("difference", "search")[2],
+                    "CommandExit: measured coverage 0.400000 < 0.5 of the frame, by the resampled reference")
+    did = passes.one_pass()
+    assert passes.duty.states()[stem(2)][:2] == ("not searched", FRAME_NOT_COVERED)
+    assert did["retried"] == [] and did["states"]["failed"] == did["backlog"] == 0
+    assert did["images"]["not_searched"] == {NO_EARLIER: 1, FRAME_NOT_COVERED: 1}
+    passes.end_well(passes.in_work("reference")[2])
+    passes.one_pass()
+    assert sorted(passes.in_work("difference", "history")) == [1, 2]      # against the later generation

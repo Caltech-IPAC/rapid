@@ -217,3 +217,12 @@ def test_the_setting_is_once_by_default_and_doubling_is_refused_where_it_cannot_
                         ([doubling], "selection_type"), (['reference.generations.rule="thrice"'], "thrice")):
         with pytest.raises(layers.LayerError, match=named):
             layers.resolve(SHIPPED, None, sets)
+
+
+def test_with_another_pass_needed_an_image_is_owed_history_only_against_frames_of_a_pass_not_its_own():
+    images = {key(p): g.Search(g.NOT_SEARCHED, reason=g.NO_EARLIER_PASS) for p in (1, 2)}
+    pass_of = {key(p): pid(p) for p in (1, 2)}
+
+    def owed(*built_from):
+        return g.history_owed(images, set(), {}, 50, False, pass_of, {pid(p) for p in built_from})
+    assert owed(1) == [key(2)] and owed(2) == [key(1)] and owed(1, 2) == [key(1), key(2)]

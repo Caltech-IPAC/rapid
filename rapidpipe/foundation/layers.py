@@ -226,7 +226,9 @@ def check_values(body: dict[str, Any]) -> None:
         ``[reference.generations] rule`` is none of its values, or is ``"doubling"`` with a
         ``before_mjd``, which also says which frames a reference takes, or without coverage
         selection, whose candidates and refusals it is stated in; its ``replay_step_days`` is no
-        number of days, or is set without ``"doubling"``, whose order of work it replays.
+        number of days, or is set without ``"doubling"``, whose order of work it replays;
+        its ``history_needs_another_pass`` is no boolean or ``[difference]
+        reference_covered_fraction_min`` no fraction, or either is set without ``"doubling"``.
     """
     rule = generations.rule_of(body)
     if rule not in generations.RULES:
@@ -236,6 +238,18 @@ def check_values(body: dict[str, Any]) -> None:
         raise LayerError(f"[reference.generations] replay_step_days {step!r} is not a number of days, 0 or more")
     if step and rule != generations.DOUBLING:
         raise LayerError(f'[reference.generations] replay_step_days needs rule = "doubling", not {rule!r}')
+    another = body.get("reference", {}).get("generations", {}).get("history_needs_another_pass", False)
+    if not isinstance(another, bool):
+        raise LayerError(f"[reference.generations] history_needs_another_pass {another!r} is not true or false")
+    if another and rule != generations.DOUBLING:
+        raise LayerError(f'[reference.generations] history_needs_another_pass needs rule = "doubling", not {rule!r}')
+    table = body.get("difference")
+    floor = table.get("reference_covered_fraction_min", 0.0) if isinstance(table, dict) else 0.0
+    if isinstance(floor, bool) or not isinstance(floor, (int, float)) or not 0 <= floor <= 1:
+        raise LayerError(f"[difference] reference_covered_fraction_min {floor!r} is not a fraction, 0 to 1")
+    if floor and rule != generations.DOUBLING:
+        raise LayerError('[difference] reference_covered_fraction_min needs [reference.generations] rule = "doubling",'
+                         f" not {rule!r}")
     if rule == generations.DOUBLING:
         selection = body["reference"].get("selection", {})
         if "before_mjd" in selection:

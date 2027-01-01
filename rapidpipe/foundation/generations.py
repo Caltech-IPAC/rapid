@@ -12,7 +12,9 @@ as the tile's official reference (:func:`due_generation`). An image is searched 
 generation made from the earlier passes that count for it, and no other, or is not searched
 (:func:`search_of`). Once a tile has no generation left to build, each settled image whose official
 difference is against another reference is owed a history difference against the newest
-(:func:`history_owed`).
+(:func:`history_owed`); with ``history_needs_another_pass``, only where that one holds a frame of a pass
+other than the image's own. A search the difference stage refused, its reference covering too little of the
+frame, leaves its image not searched (:data:`FRAME_NOT_COVERED`).
 
 A label's injected side takes none of these decisions: it builds the generations its delivered side built
 (:class:`Handed`, :func:`due_handed`) and searches each image against the one its delivered twin is
@@ -64,6 +66,8 @@ SHORT_OF_COVERAGE = "the generation of its earlier passes is short of coverage"
 NO_SUCH_GENERATION = "no generation was built from exactly its earlier passes"
 #: The planner's own, of an image :func:`search_of` would now search: it had none when its history was made.
 ALREADY_HISTORY = "an earlier pass arrived after its history difference was made"
+#: The planner's, of an image whose search the difference stage refused (``[difference] reference_covered_fraction_min``).
+FRAME_NOT_COVERED = "its reference covers too little of its frame"
 #: An injected image's, beside its delivered twin's own reason: why it cannot follow the twin.
 TWIN_NOT_TAKEN_IN = "its delivered twin failed its intake"
 TWINS_REFERENCE_FAILED = "the reference its delivered twin waited for failed"
@@ -158,6 +162,11 @@ def rule_of(settings: Mapping[str, Any]) -> str:
 def replay_step(settings: Mapping[str, Any]) -> float:
     """A run's ``[reference.generations] replay_step_days``; 0, no replay, for a body stored without it."""
     return float(((settings.get("reference") or {}).get("generations") or {}).get("replay_step_days", 0.0))
+
+
+def history_needs_another_pass(settings: Mapping[str, Any]) -> bool:
+    """A run's ``[reference.generations] history_needs_another_pass``; false for a body stored without it."""
+    return bool(((settings.get("reference") or {}).get("generations") or {}).get("history_needs_another_pass", False))
 
 
 def step_end(first: float, step: float, mjdobs: float) -> float:
@@ -368,7 +377,8 @@ def tally(searches: Iterable[Search]) -> dict:
 
 
 def history_owed(searches: Mapping[L2Key, Search], packets: Collection[L2Key], against: Mapping[L2Key, int],
-                 reference: int | None, building: bool) -> list[L2Key]:
+                 reference: int | None, building: bool, pass_of: Mapping[L2Key, PassId] | None = None,
+                 built_from: Collection[PassId] = ()) -> list[L2Key]:
     """The images on a tile owed a history difference against its official reference, in key order.
 
     Parameters
@@ -384,14 +394,20 @@ def history_owed(searches: Mapping[L2Key, Search], packets: Collection[L2Key], a
     building : bool
         Whether the tile has a generation due, in work or failed, or may have one due once the files
         still to be taken in are: then none is owed yet.
+    pass_of : mapping or None
+        Each image's pass, under ``history_needs_another_pass``; ``None`` without it.
+    built_from : collection of PassId
+        The passes of the frames ``reference`` was built from, read with ``pass_of`` alone.
 
     Returns
     -------
     list of L2Key
         The settled images, not searched or with their search's packets official, whose official
-        difference is not against ``reference``.
+        difference is not against ``reference``; with ``pass_of``, only those of which ``reference``
+        holds a frame of another pass.
     """
     if building or reference is None:
         return []
     return sorted(k for k, s in searches.items()
-                  if (s.state == NOT_SEARCHED or k in packets) and against.get(k) != reference)
+                  if (s.state == NOT_SEARCHED or k in packets) and against.get(k) != reference
+                  and (pass_of is None or any(p != pass_of.get(k) for p in built_from)))

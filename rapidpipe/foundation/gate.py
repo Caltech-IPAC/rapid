@@ -14,7 +14,11 @@ the catalogs' outcomes, which the difference job sets itself); the shipped
 mask, 253952, is bits 13 to 17:
 
 - 13: ``usable_fraction`` below ``usable_fraction_min`` (lost sky: a
-  reference that covers part of the SCA, non-finite difference pixels);
+  reference that covers part of the SCA, non-finite difference pixels). Where
+  the job recorded ``reference_covered_fraction``, the share of the frame its
+  reference covers (``[difference] reference_covered_fraction_min``), below
+  ``usable_fraction_min`` times that share: sky the reference never covered is
+  not counted as lost;
 - 14: ``registration_px``, ``hypot(registration_dx_px,
   registration_dy_px)``, above ``registration_max_px`` (a WCS offset, such as
   the 1 px of the HLWAS simulation that its overlay's ``crpix_shift`` removes);
@@ -88,7 +92,8 @@ def grade(measured: dict[str, Any], settings: dict[str, Any] | None = None) -> i
         The difference's numbers: ``sciimage_gmedian``, ``sciimage_gdatascale``
         [DN/s], ``sciimage_percentpixsat`` [per cent], ``sciimage_fwhm``
         [arcsec], ``sciimage_maglim`` [mag], ``sfft_n_pos_sxcat_sources``,
-        ``refpsf_failed`` (bool), ``usable_fraction``, ``registration_px``
+        ``refpsf_failed`` (bool), ``usable_fraction``, ``reference_covered_fraction``
+        (recorded under a floor on it alone), ``registration_px``
         [pixels], ``n_xsources_read_positive``, ``n_xsources_snr_gt20``,
         ``core_fraction``, ``ring_fraction``, ``refpsf_stars``,
         ``ref_sci_added_variance_px2`` [pixels^2] and ``psf_centroid_offset_radial_px``
@@ -120,7 +125,8 @@ def grade(measured: dict[str, Any], settings: dict[str, Any] | None = None) -> i
         10: below("sciimage_maglim", "maglim_min"),
         11: below("sfft_n_pos_sxcat_sources", "sfft_n_pos_sxcat_sources_min"),
         12: bool(m.get("refpsf_failed")),
-        13: below("usable_fraction", "usable_fraction_min"),
+        13: ("usable_fraction" in m and m["usable_fraction"]
+             < float(t["usable_fraction_min"]) * m.get("reference_covered_fraction", 1.0)),
         14: above("registration_px", "registration_max_px"),
         15: (read is not None and count is not None and read >= float(t["snr_gt20_min_read"])
              and count > float(t["snr_gt20_fraction_max"]) * read),

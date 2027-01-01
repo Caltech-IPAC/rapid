@@ -440,7 +440,9 @@ sfft_n_pos_sxcat_sources_min = 1000
 # known residual 0.031 to 0.037 beyond it; ring within 0.015 (F213 0.022 beyond
 # it).
 #
-# Bit 13 when usable_fraction is below usable_fraction_min, bit 14 when the
+# Bit 13 when usable_fraction is below usable_fraction_min (times the share of
+# the frame the reference covers, under a [difference]
+# reference_covered_fraction_min), bit 14 when the
 # registration offset hypot(registration_dx_px, registration_dy_px) is above
 # registration_max_px, both read on every difference of the simulations
 # recorded by 2026-10-24. Usable fraction: healthy 0.9385 (HLWAS SCA 16) to
@@ -576,6 +578,11 @@ rule = "once"
 # now, where the loop plans as it does without this key
 # (rapidpipe.foundation.loop, "The replay").
 replay_step_days = 0.0
+# true: an image is differenced again for history only against a reference that
+# holds a frame of a pass other than its own, by the frames it was built from.
+# An image on a tile seen once then has no difference until a second pass is
+# built in. Needs "doubling".
+history_needs_another_pass = false
 
 [reference.instrument]
 # The SOC simulations' values, as [difference.instrument].
@@ -790,6 +797,16 @@ max_sources = -1
 # xobjects and xmemberships and the epoch's packets come from them. The quality
 # metrics are still those of the set computed.
 skip_loading_sources_records = false
+# The least share of the frame the resampled reference must cover (coverage
+# above 0) for the difference to be made; 0 is no floor and measures nothing,
+# and any other value needs [reference.generations] rule = "doubling". Below it
+# the job ends before anything is subtracted, exit 65, which the loop reads as a
+# refusal: that difference is not made again against that reference, and an
+# image whose search it was is not searched. At or above it the share is
+# recorded, and [gate] usable_fraction_min is of the covered part. bkgest itself
+# fails on an image with under half its pixels: all 46 of label v3's such
+# failures, read 2027-01-01, had a share below 0.5.
+reference_covered_fraction_min = 0.0
 # The fit-position bounds [pixels], as [import] has them.
 xy_fit_min = -0.5
 xy_fit_max_offset = 0.5

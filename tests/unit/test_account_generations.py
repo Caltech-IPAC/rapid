@@ -12,8 +12,9 @@ from __future__ import annotations
 import pytest
 
 from rapidpipe.foundation import account, loop
+from rapidpipe.foundation import generations as g
 from tests.unit.test_loop import stages
-from tests.unit.test_loop_generations import NO_PASS, SHORT, Field, differences, key
+from tests.unit.test_loop_generations import NO_PASS, SHORT, Field, differences, key, other_pass, refuse
 
 COVERAGE = "ReferenceCoverage: short of coverage"
 
@@ -86,3 +87,18 @@ def test_what_an_image_is_searched_against_reads_the_same_outside_a_pass_as_in_o
         assert counts["images"] is not None
         assert told(field)[2]["images"] == field.plan()[1]["images"]
     assert loop.image_searches(field.snap)[key(6)].n == 4
+
+
+@pytest.mark.parametrize("purpose, passed", [("search", 2), ("history", 1)])
+def test_a_difference_refused_for_its_coverage_is_no_failure_and_a_search_so_refused_is_not_searched(purpose, passed):
+    field = other_pass(Field(days=(0.0, 3.0)))
+    refuse(field, purpose, passed)
+    field.drain()
+    inputs, differences_, of = told(field)
+    searched = purpose == "history"
+    assert inputs == ({"difference_published": 1, "not_searched": 1} if searched else {"not_searched": 2})
+    assert differences_ == ({"packet_set_published": 1} if searched else {"history_only": 2})
+    assert of["images"]["not_searched"] == ({NO_PASS: 1} if searched else {NO_PASS: 1, g.FRAME_NOT_COVERED: 1})
+    summary = account.jobs_summary(field.snap.jobs)
+    assert summary["failures"] == [] and summary["stages"]["difference"]["short_of_coverage"] == 1
+    assert summary["stages"]["difference"]["failed"] == 0 and "short_of_coverage" not in summary["stages"]["reference"]

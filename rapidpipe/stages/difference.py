@@ -79,6 +79,13 @@ fetched with :func:`rapidpipe.foundation.prefix.get`:
   named, the run's set's reference PSF of that filter and SCA (key
   ``{dataset, psf_set, fid, sca, kind: "reference"}``, :func:`psf_kinds`).
 
+With ``[difference] reference_covered_fraction_min`` above 0 the job measures the
+share of the frame where the resampled reference's coverage is above 0, before
+anything is subtracted. Below the floor it ends there, exit 65, its reason the
+share and the floor, which the loop reads as a refusal and no failure
+(:func:`rapidpipe.foundation.loop.coverage_refused`); else the share is the
+metric ``reference_covered_fraction``, which the gate's bit 13 reads.
+
 ``[difference] reference_psf`` chooses the reference PSF the differencers
 get, written as ``refimage_psf.fits``. ``"measured"`` (the base): ZOGY needs
 the PSF of the image it is given, the reference after the per-epoch SWarp
@@ -477,6 +484,19 @@ def check_settings(settings: dict[str, Any]) -> None:
         raise ValueError(f"[difference] reference_psf_set must be a set's name, got {psf_set!r}")
     if mode == "precomputed" and not psf_set:
         raise ValueError('[difference] reference_psf = "precomputed" names no reference_psf_set')
+
+
+def covered_share(coverage_map: Path, settings: dict[str, Any]) -> dict[str, float]:
+    """The metric ``reference_covered_fraction`` of the resampled ``coverage_map``, exit 65 when it is below
+    ``[difference] reference_covered_fraction_min``; nothing measured without that floor."""
+    floor = float(settings.get("reference_covered_fraction_min", 0.0))
+    if not floor:
+        return {}
+    share = background.covered_fraction(coverage_map)
+    if share < floor:
+        # Worded as the reference stage's: loop.COVERAGE_REFUSAL reads it.
+        raise _rejected(f"measured coverage {share:.6f} < {floor} of the frame, by the resampled reference")
+    return {"reference_covered_fraction": share}
 
 
 def psf_kinds(settings: dict[str, Any]) -> list[str]:
@@ -951,6 +971,7 @@ def run(job: JobContext) -> None:
         w(output.replace(".fits", ".head")).unlink(missing_ok=True)
         # No GAIN in a reference image's header (rapidpipe.science.effective_gain).
         effective_gain.update_fits_keywords(w(output))
+    covered = covered_share(w(output_resampled_reference_cov_map), settings)
 
     # Normalise the science PSF (the reference PSF is measured below).
     filename_sciimage_psf_normalized = staged["science_psf"].replace(".fits", "_normalized.fits")
@@ -987,6 +1008,7 @@ def run(job: JobContext) -> None:
             w(filename_sciimage_psf_normalized), w(REFERENCE_PSF_NAME), settings["reference_psf"],
             inputs.reference_psf)
     metrics["refpsf_s"] = refpsf_record["seconds"]
+    metrics.update(covered)
     metrics.update({k: v for k, v in science.items() if v is not None})
     # The reference catalog's sky positions; the metrics' stars, the measurement's finder stars
     # or, when nothing was measured, the catalog's own (_catalog_stars).
@@ -1280,8 +1302,8 @@ def run(job: JobContext) -> None:
         **science, "sfft_n_pos_sxcat_sources": published_catalogs.sextractor.get("positive"),
         "refpsf_failed": refpsf_record.get("measure_error") is not None, **refpsf_record["measurement"],
         **{name: metrics.get(name) for name in (
-            "usable_fraction", "registration_px", "n_xsources_read_positive", "n_xsources_snr_gt20",
-            "core_fraction", "ring_fraction")}}, job.settings.get("gate"))
+            "usable_fraction", "reference_covered_fraction", "registration_px", "n_xsources_read_positive",
+            "n_xsources_snr_gt20", "core_fraction", "ring_fraction")}}, job.settings.get("gate"))
     metrics["infobitssci"] = infobits
     stamp_infobits(w(published_image), infobits, inputs.pid, job.job, gate.thresholds(job.settings.get("gate")),
                    Path(cfg_path) / DEFINITIONS_FILE)

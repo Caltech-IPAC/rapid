@@ -136,6 +136,9 @@ pass asks it what each image is searched against (``loop.image_searches``) and r
 - an image whose generation is not built yet is ``waiting``, and ``failed`` when a reference job of its
   tile failed for any cause but coverage, since none is built after it. A generation refused for its
   coverage is passed over by the rule and is no image's wait;
+- an image whose search was refused, its reference covering too little of the frame (``[difference]
+  reference_covered_fraction_min``), is ``not searched`` with that reason, and a history difference so refused
+  is no failure and is not owed again against that reference;
 - a history difference changes no image's state. They are counted apart, under ``history``;
 - a failed history difference, and a failed reference no image waits for, hold history alone. They are
   tried again by the one rule for a failed job, the images whose history they hold waiting on them.
@@ -635,7 +638,8 @@ def states(admitted: list[str], jobs: list[dict], l2: dict, refs: dict, held: di
     neither held nor planned will be; ``searches``, for a run at ``doubling``, what each official L2 row is
     searched against by its key (``loop.image_searches``), which then says what ``refs`` says at ``once``:
     whether the image has a reference. A job never submitted (``loop.never_submitted``) is no job of its
-    image's chain, nor is a history difference."""
+    image's chain, nor is a history difference, nor one refused because its reference covers too little of the
+    frame (``loop.coverage_refused``): the image is then what ``searches`` says, not searched."""
     from rapidpipe.foundation.loop import coverage_refused, never_submitted
     latest: dict[tuple, dict] = {}
     for job in sorted((j for j in jobs if not never_submitted(j)), key=lambda j: j["id"]):
@@ -643,7 +647,7 @@ def states(admitted: list[str], jobs: list[dict], l2: dict, refs: dict, held: di
         if job["stage"] == "intake":
             latest["intake", scope["file"]] = job
         elif job["stage"] in ("difference", "packet"):
-            if scope.get("purpose") == generations.HISTORY:
+            if scope.get("purpose") == generations.HISTORY or coverage_refused(job, "difference"):
                 continue
             latest[job["stage"], (int(scope["expid"]), int(scope["sca"]), int(scope["fid"]))] = job
         elif job["stage"] == "reference":
@@ -717,7 +721,7 @@ def history(jobs: list[dict], l2: dict, refs: dict, differences: dict) -> dict:
 
     ``jobs``, ``l2`` and ``refs`` are :func:`states`'s and ``differences`` the snapshot's. A failed history
     difference counts while it is its image's latest difference and against its tile's official reference,
-    since the planner makes another against a newer one; a failed reference, for any cause but coverage,
+    since the planner makes another against a newer one, and not when it was refused for its coverage; a failed reference, for any cause but coverage,
     while it is its tile's latest."""
     from rapidpipe.foundation.loop import coverage_refused, never_submitted
     stems = {key: (stem, field) for stem, (key, field) in l2.items()}
@@ -744,7 +748,7 @@ def history(jobs: list[dict], l2: dict, refs: dict, differences: dict) -> dict:
         stem, field = stems[key]
         if job["state"] in PENDING:
             out["in_work"] += 1
-        elif ended_badly and made.reference == refs.get((field, key[2])):
+        elif ended_badly and not coverage_refused(job, "difference") and made.reference == refs.get((field, key[2])):
             out["failed"] += 1
             out["waits"][job["id"]] = {stem}
     return out

@@ -8,7 +8,7 @@ import datetime
 import pytest
 
 from rapidpipe import vpo
-from rapidpipe.foundation.generations import NO_EARLIER_PASS, NOT_SEARCHED, SEARCH, WAITS, Search
+from rapidpipe.foundation.generations import FRAME_NOT_COVERED, NO_EARLIER_PASS, NOT_SEARCHED, SEARCH, WAITS, Difference, Search
 from rapidpipe.vpo import arrivals, products
 from rapidpipe.vpo.store import Store
 
@@ -206,6 +206,20 @@ def test_under_the_rule_an_image_without_a_search_job_is_what_the_planner_says_w
                "scope": {**dict(zip(("expid", "sca", "fid"), key)), "purpose": "history", "generation": 1}}
     said = products.states(["a"], [INTAKE, built, history], L2, refs={(9, 2): 2}, held={}, searches={key: search})["a"]
     assert said[0] == state and (search.reason is None or said[1] == search.reason)
+
+
+def test_a_search_refused_for_its_coverage_is_not_searched_and_a_history_so_refused_is_no_failure():
+    key = next(iter(L2.values()))[0]
+    refusal = "CommandExit: measured coverage 0.400000 < 0.5 of the frame, by the resampled reference"
+
+    def refused(purpose):
+        return {"id": 3, "stage": "difference", "state": "failed", "refusal": refusal, "ended": NOW,
+                "scope": {**dict(zip(("expid", "sca", "fid"), key)), "purpose": purpose, "generation": 1}}
+    said = products.states(["a"], [INTAKE, refused("search")], L2, refs={(9, 2): 2}, held={},
+                           searches={key: Search(NOT_SEARCHED, 1, reason=FRAME_NOT_COVERED)})["a"]
+    assert said == ("not searched", FRAME_NOT_COVERED, None, None)
+    past = products.history([INTAKE, refused("history")], L2, {(9, 2): 2}, {3: Difference(key, "history", 1, 2)})
+    assert past == {"in_work": 0, "failed": 0, "waits": {}}
 
 
 def test_an_image_not_searched_is_in_no_backlog_and_a_label_without_one_is_not_told_of_the_state():

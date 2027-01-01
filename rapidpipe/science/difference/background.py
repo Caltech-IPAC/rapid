@@ -69,6 +69,11 @@ def uncovered_pixels(cov_map_file: Path) -> np.ndarray:
     return ~(np.isfinite(cov) & (cov > 0))
 
 
+def covered_fraction(cov_map_file: Path) -> float:
+    """The share of the frame where the resampled reference coverage map is positive."""
+    return float(1.0 - uncovered_pixels(cov_map_file).mean())
+
+
 def subtract_reference_background(
     runner: ToolRunner,
     work_dir: Path,

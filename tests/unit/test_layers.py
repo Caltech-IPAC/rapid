@@ -338,11 +338,28 @@ DOUBLING = 'reference.generations.rule="doubling"'
 
 
 def test_a_replay_step_is_a_number_of_days_and_needs_the_rule_doubling():
-    assert resolve(SHIPPED)[0]["reference"]["generations"] == {"rule": "once", "replay_step_days": 0.0}
+    assert resolve(SHIPPED)[0]["reference"]["generations"] == {"rule": "once", "replay_step_days": 0.0,
+                                                                  "history_needs_another_pass": False}
     body, _ = resolve(SHIPPED, None, [COVERAGE, DOUBLING, "reference.generations.replay_step_days=1.0"])
-    assert body["reference"]["generations"] == {"rule": "doubling", "replay_step_days": 1.0}
+    assert body["reference"]["generations"] == {"rule": "doubling", "replay_step_days": 1.0, "history_needs_another_pass": False}
     with pytest.raises(LayerError, match="replay_step_days needs rule"):
         resolve(SHIPPED, None, ["reference.generations.replay_step_days=1.0"])
     for bad in ("-1.0", '"1"', "true", "inf", "nan"):
         with pytest.raises(LayerError, match="not a number of days"):
             resolve(SHIPPED, None, [COVERAGE, DOUBLING, f"reference.generations.replay_step_days={bad}"])
+
+
+def test_the_history_rule_and_the_coverage_floor_are_off_and_need_the_rule_doubling():
+    another, floor = "reference.generations.history_needs_another_pass", "difference.reference_covered_fraction_min"
+    shipped, _ = resolve(SHIPPED)
+    assert shipped["reference"]["generations"]["history_needs_another_pass"] is False
+    assert shipped["difference"]["reference_covered_fraction_min"] == 0.0
+    body, _ = resolve(SHIPPED, None, [COVERAGE, DOUBLING, f"{another}=true", f"{floor}=0.5"])
+    assert body["reference"]["generations"]["history_needs_another_pass"] is True
+    assert body["difference"]["reference_covered_fraction_min"] == 0.5
+    for text in (f"{another}=true", f"{floor}=0.5"):
+        with pytest.raises(LayerError, match="needs .*rule = .doubling"):
+            resolve(SHIPPED, None, [text])
+    for text, what in ((f"{another}=1", "not true or false"), (f"{floor}=1.5", "not a fraction"), (f"{floor}=true", "not a fraction")):
+        with pytest.raises(LayerError, match=what):
+            resolve(SHIPPED, None, [COVERAGE, DOUBLING, text])
