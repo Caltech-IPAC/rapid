@@ -205,3 +205,12 @@ def test_decide_all_reads_any_number_of_sets_in_two_statements_and_judges_each_o
 def test_a_runs_first_set_is_judged():
     conn = Cursor([[(1, 11)], [(11, 1 << 13)]])
     assert not gate.decide_all(conn, [1])[1]["send"]
+
+
+@pytest.mark.parametrize("share, usable, lost", [
+    (1.0, 0.9, False), (1.0, 0.8999, True),           # a whole frame: as without a share
+    (0.6, 0.59, False), (0.6, 0.541, False),          # all, or nearly all, of the covered part
+    (0.6, 0.5, True)])                                # a sixth of the covered part lost
+def test_with_the_references_share_recorded_bit_13_judges_the_covered_part(share, usable, lost):
+    assert gate.grade({**HEALTHY, "usable_fraction": usable, "reference_covered_fraction": share}) == lost << 13
+    assert gate.grade({**HEALTHY, "usable_fraction": usable}) == (usable < 0.9) << 13

@@ -76,7 +76,8 @@ from rapidpipe.science.difference.tools import ToolFailed
 from rapidpipe.science.difference import xsources
 from rapidpipe.science.load.catalogs import source_set, sources_prefilter
 from rapidpipe.science.spatial import field_center, healpix_indexes, tessellation_field
-from rapidpipe.foundation.local import JobContext
+from rapidpipe.foundation import loop
+from rapidpipe.foundation.local import JobContext, failure_reason
 from tests.support.fakedifftools import (
     EXPTIME,
     GAIN_EFF,
@@ -1653,3 +1654,39 @@ def test_no_published_image_carries_gain_or_rdnoise(tmp_path, fakes, err):
         with fits.open(path) as hdul:
             for hdu in hdul:
                 assert "GAIN" not in hdu.header and "RDNOISE" not in hdu.header, path.name
+
+
+# ----------------------------------------------------------------------
+# The floor on the reference's share of the frame
+# ----------------------------------------------------------------------
+
+@pytest.mark.parametrize("rows", [4, 5, 6])
+def test_a_frame_under_the_floor_is_refused_with_its_share_and_one_on_it_or_above_has_it_recorded(tmp_path, rows):
+    coverage = np.zeros((10, 10), dtype="float32")
+    coverage[:rows] = 0.1                                  # above 0, and below the difference's own threshold
+    coverage[rows:, 0] = np.nan
+    fits.PrimaryHDU(coverage).writeto(tmp_path / "cov.fits")
+    assert difference.covered_share(tmp_path / "cov.fits", {}) == {}
+    if rows < 5:
+        with pytest.raises(CommandExit, match=r"measured coverage 0\.400000 < 0\.5 ") as refused:
+            difference.covered_share(tmp_path / "cov.fits", {"reference_covered_fraction_min": 0.5})
+        row = {"stage": "difference", "state": "failed", "refusal": failure_reason(refused.value)}
+        assert refused.value.code == 65 and loop.coverage_refused(row, "difference") and not loop.coverage_refused(row)
+    else:
+        assert difference.covered_share(tmp_path / "cov.fits", {"reference_covered_fraction_min": 0.5}) == {
+            "reference_covered_fraction": pytest.approx(rows / 10)}
+
+
+def test_the_floor_ends_the_job_before_anything_is_subtracted_and_the_share_is_the_gates(tmp_path, files, fakes, monkeypatch):
+    runner, _ = fakes
+    graded = []
+    monkeypatch.setattr(difference.gate, "grade", lambda m, s=None, _grade=difference.gate.grade: graded.append(m) or _grade(m, s))
+    share = manifest(run_difference(tmp_path, files, body=settings(reference_covered_fraction_min=0.5)))["metrics"][
+        "reference_covered_fraction"]
+    assert 0.5 < share < 1 and graded[0]["reference_covered_fraction"] == share      # the fake's strip has no coverage
+    before = len(runner.calls)
+    (tmp_path / "again").mkdir()
+    with pytest.raises(CommandExit, match="measured coverage"):
+        run_difference(tmp_path / "again", files, body=settings(reference_covered_fraction_min=1.0))
+    assert not any("bkgest" in str(call) for call in runner.calls[before:])
+    assert not (tmp_path / "again" / "prefix" / "manifest.json").exists()

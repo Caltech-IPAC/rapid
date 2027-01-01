@@ -280,8 +280,10 @@ vpo candidate LABEL --store STORE --injected 2 --image production \
   `once` where its settings lack the key.
 - **The image.** Give `--image production`: a candidate otherwise takes
   the current label's image, which may be older than the rule.
-- **An image can end `not searched`,** with the reason: no earlier pass, or
-  the reference made of its earlier passes is short of coverage. It has no
+- **An image can end `not searched`,** with the reason: no earlier pass,
+  the reference made of its earlier passes is short of coverage, or, at a
+  label made with `difference.reference_covered_fraction_min`, its reference
+  covers too little of its frame. It has no
   packets and is not in the backlog. An earlier pass taken in later can
   still give it a search, until its history is made.
 - **`vpo status`** adds `images` (searched, waiting, not searched by

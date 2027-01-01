@@ -246,8 +246,14 @@ One pass, in order:
   of its images whose search has its packets, or that is not searched, and whose
   official difference is against another reference than the tile's, gets a
   difference against that one (``purpose`` ``history``), which replaces its
-  ``diffimages`` and ``sources`` bindings and makes no packets. Waiting for the
-  packets keeps a packet job from meeting two differences of its own image. The
+  ``diffimages`` and ``sources`` bindings and makes no packets; with
+  ``history_needs_another_pass``, only where that reference holds a frame of a
+  pass other than the image's own. A difference the stage refused because its
+  reference covers too little of the frame (:func:`coverage_refused`) is no
+  failure and holds nothing: it is not planned again against that reference, a
+  search so refused leaves its image not searched, and a history so refused
+  leaves the image as it was. Waiting for the packets keeps a packet job from
+  meeting two differences of its own image. The
   order is another: psf, intake, search, packet, reference, history.
 - The replay: with ``[reference.generations] replay_step_days`` above 0, such a
   pass plans its references, differences and packets from the selected rows
@@ -341,7 +347,7 @@ DOUBLING_ORDER = ("psf", "intake", generations.SEARCH, "packet", "reference", ge
 #: :func:`plan` plans its work again.
 NEVER_SUBMITTED = "NeverSubmitted: "
 #: A reference job's refusal for want of coverage, as the reference stage raises it and the job's row
-#: records it: the one failure more frames can cure.
+#: records it, the one failure more frames can cure; and a difference's, as the difference stage raises it.
 COVERAGE_REFUSAL = re.compile(r"CommandExit: (?:estimated|measured) coverage [\d.]+ < ")
 
 
@@ -350,9 +356,10 @@ def never_submitted(job: Mapping[str, Any]) -> bool:
     return job["state"] == "failed" and (job.get("refusal") or "").startswith(NEVER_SUBMITTED)
 
 
-def coverage_refused(job: Mapping[str, Any]) -> bool:
-    """Whether a job is a reference that failed for want of coverage (:data:`COVERAGE_REFUSAL`)."""
-    return (job["stage"] == "reference" and job["state"] == "failed"
+def coverage_refused(job: Mapping[str, Any], stage: str = "reference") -> bool:
+    """Whether a job is a reference that failed for want of coverage (:data:`COVERAGE_REFUSAL`), or with ``stage``
+    ``"difference"`` a difference whose reference covers too little of its frame."""
+    return (job["stage"] == stage and job["state"] == "failed"
             and COVERAGE_REFUSAL.match(job.get("refusal") or "") is not None)
 
 
@@ -1289,10 +1296,13 @@ def _passed_over(snap: Snapshot, handed: generations.Handed) -> Callable[[tuple[
 def _searches(snap: Snapshot, images: Iterable[tuple], held: Collection[tuple],
               search: Callable[[tuple], generations.Search]) -> dict[tuple, generations.Search]:
     """What each of ``images`` is searched against under the rule ``doubling``: by its search's own job once
-    it has one, official or among the ``held`` keys, else as ``search`` says."""
-    made = {diff.key: generations.Search(generations.SEARCH, diff.n, diff.reference)
-            for _, diff in sorted(snap.differences.items())
-            if diff.purpose == generations.SEARCH and (diff.key in snap.diffs or diff.key in held)}
+    it has one, official or among the ``held`` keys, else as ``search`` says; not searched when that job was
+    refused for its coverage."""
+    refused = _refused_differences(snap)
+    made = {diff.key: (generations.Search(generations.NOT_SEARCHED, diff.n, reason=generations.FRAME_NOT_COVERED)
+                       if job in refused else generations.Search(generations.SEARCH, diff.n, diff.reference))
+            for job, diff in sorted(snap.differences.items())
+            if diff.purpose == generations.SEARCH and (job in refused or diff.key in snap.diffs or diff.key in held)}
     remade = {diff.key for diff in snap.differences.values() if diff.purpose == generations.HISTORY}
     found = {}
     for k in images:
@@ -1325,9 +1335,14 @@ def _rows_with_passes(snap: Snapshot) -> dict[tuple, dict]:
     return {k: row for k, row in snap.l2.items() if (stem_ids(row.get("stem") or "") or {}).get("pass") is not None}
 
 
+def _refused_differences(snap: Snapshot) -> set[int]:
+    """The run's difference jobs refused for their coverage."""
+    return {j["id"] for j in snap.jobs if coverage_refused(j, "difference")}
+
+
 def _held_differences(snap: Snapshot) -> set[tuple[int, int, int]]:
-    return {_l2key(j["scope"]) for j in snap.jobs
-            if j["stage"] == "difference" and not never_submitted(j) and _holding(j)}
+    return {_l2key(j["scope"]) for j in snap.jobs if j["stage"] == "difference" and not never_submitted(j)
+            and _holding(j) and not coverage_refused(j, "difference")}
 
 
 def hand_over(snap: Snapshot) -> generations.Handed:
@@ -1589,7 +1604,8 @@ def _plan_at(snap: Snapshot, stems: Iterable[str], selection: Selection,
     planned by that rule (the module's text), at the snapshot's clock ``snap.at``; the cut keeps
     :data:`DOUBLING_ORDER`; the counts' ``images`` is :func:`generations.tally` of the selected
     images and ``history_owed`` how many are still to have a history difference, those in work or
-    failed included, on the tiles that have caught up. What such a pass is ``given``, a label's injected
+    failed included and those refused for their coverage not, on the tiles that have caught up. What such a
+    pass is ``given``, a label's injected
     side's, is its delivered side (:func:`hand_over`), which it then follows; frames alone are a
     ``ValueError`` there, and a delivered side under any other rule. A replay's pass ``behind`` the time now
     plans no reference while a search or a packet is planned, put off or in work.
@@ -1609,7 +1625,8 @@ def _plan_at(snap: Snapshot, stems: Iterable[str], selection: Selection,
     for job in jobs:
         run_jobs[job["stage"]].append(job)
     pending = {s: [j for j in run_jobs[s] if j["state"] in PENDING] for s in STAGES}
-    failed = [j for j in jobs if j["state"] == "failed" or (j["state"] == "published" and j.get("refusal"))]
+    failed = [j for j in jobs if (j["state"] == "failed" and not coverage_refused(j, "difference"))
+              or (j["state"] == "published" and j.get("refusal"))]
     taken = {s: [j for j in run_jobs[s] if _holding(j)] for s in STAGES}
 
     def key(expid, sca, fid):
@@ -1807,7 +1824,7 @@ def _plan_at(snap: Snapshot, stems: Iterable[str], selection: Selection,
         raise ValueError(f"[batch] max_differences_in_flight {in_flight_cap!r} is under 1: no difference would run")
     room = in_flight_cap - len(pending["difference"])
     deferred_differences = 0
-    held_diffs = {scope_l2(j) for j in taken["difference"]}
+    held_diffs = _held_differences(snap)
     searches = _searches(snap, after, held_diffs, searched_by) if doubling else {}
 
     def plan_difference(k, ref, purpose, replaces):
@@ -1839,6 +1856,10 @@ def _plan_at(snap: Snapshot, stems: Iterable[str], selection: Selection,
     in_work = {scope_l2(j) for j in pending["difference"]}
     tried = {(diff.key, diff.reference) for j in taken["difference"]
              if (diff := snap.differences.get(j["id"])) is not None and diff.purpose == generations.HISTORY}
+    refused_diffs = _refused_differences(snap)
+    too_little = {(diff.key, diff.reference) for job, diff in snap.differences.items() if job in refused_diffs}
+    passes = (row_passes(_rows_with_passes(snap)) if doubling and generations.history_needs_another_pass(snap.settings)
+              else None)
     on_tile: dict[tuple[int, int], dict] = defaultdict(dict)
     for k, search in searches.items():
         on_tile[after[k]["field"], k[2]][k] = search
@@ -1846,7 +1867,12 @@ def _plan_at(snap: Snapshot, stems: Iterable[str], selection: Selection,
         newest = generations.official_generation(snap.generations.get(need, []))
         building = (not ready or need in held_refs or need in frames
                     or following is not None and need in following.building)
-        for k in generations.history_owed(images, snap.packets, snap.against, newest and newest.job, building):
+        frames_of = {(e, s, need[1]) for e, s in newest.frames} if newest and passes else set()
+        built_from = {passes[f] for f in frames_of if f in passes}
+        for k in generations.history_owed(images, snap.packets, snap.against, newest and newest.job, building,
+                                          passes, built_from):
+            if (k, newest.job) in too_little:
+                continue
             owed_history += 1
             if k not in in_work and (k, newest.job) not in tried:   # one against an earlier reference ends first
                 plan_difference(k, newest.job, generations.difference_scope(generations.HISTORY, newest.n),

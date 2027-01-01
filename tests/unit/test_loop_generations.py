@@ -336,3 +336,93 @@ def test_an_injected_image_whose_tile_has_gone_past_its_generation_is_not_search
     assert g.due_handed([1, 2], [two], lambda n: None) is None and g.due_handed([1, 2, 4], [two], lambda n: None) == 4
     assert g.search_handed(twin, [two], lambda n: None) == g.Search(g.NOT_SEARCHED, 1, reason=g.NO_SUCH_GENERATION)
     assert g.search_handed(twin, [], lambda n: None) == g.Search(g.WAITS, 1)
+
+
+# The history rule ``history_needs_another_pass``, and a difference refused for its coverage.
+
+TOO_LITTLE = "CommandExit: measured coverage 0.400000 < 0.5 of the frame, by the resampled reference"
+
+
+def other_pass(field: Field) -> Field:
+    reference = DOUBLING["reference"]
+    field.snap.settings = {**DOUBLING, "reference": {
+        **reference, "generations": {**reference["generations"], "history_needs_another_pass": True}}}
+    return field
+
+
+def history(made: list[list[dict]]) -> list[tuple[int, int]]:
+    """Each history difference made: its image's pass and its reference's generation."""
+    return [(s["scope"]["expid"] // 100, s["scope"]["generation"]) for subs in made for s in differences(subs, "history")]
+
+
+def test_a_tile_seen_once_owes_no_history_once_generation_one_is_official():
+    field = other_pass(Field(days=DAYS[:1]))
+    assert history(field.drain()) == [] and built(field.plan()[0]) == [] and field.snap.refs
+    assert field.plan()[1]["history_owed"] == 0
+
+
+def test_a_second_pass_owes_both_passes_images_history_against_generation_two_alone():
+    field = other_pass(Field(days=DAYS[:1]))
+    made = field.drain()
+    field.take_in(2, 3.0)
+    assert history([*made, *field.drain()]) == [(1, 2), (2, 2)]
+
+
+def test_a_generation_allowed_two_passes_with_frames_of_the_first_alone_owes_the_first_nothing():
+    field = other_pass(Field(days=DAYS[:2]))
+    made = []
+    while subs := field.plan()[0]:
+        for sub in subs:
+            if sub["stage"] == "reference" and sub["scope"]["generation"] == 2:
+                sub["inputs"] = [i for i in sub["inputs"] if i["product"] != "l2files" or i["key"]["expid"] == 100]
+            field.publish(sub)
+        made.append(subs)
+    assert field.snap.generations[FIELD, 8][-1].frames == {(100, 8)} and history(made) == [(2, 2)]
+
+
+def refuse(field: Field, purpose: str, passed: int) -> None:
+    """Passes, all published, until that image's difference of that purpose, which is refused for its coverage."""
+    for _ in range(20):
+        for sub in field.plan()[0]:
+            if sub["scope"].get("purpose") == purpose and sub["scope"]["expid"] == 100 * passed:
+                field.publish(sub, "failed", TOO_LITTLE)
+                return
+            field.publish(sub)
+    raise AssertionError("never planned")
+
+
+def test_a_refused_search_leaves_its_image_not_searched_and_still_owed_its_history_against_a_later_generation():
+    field = other_pass(Field(days=DAYS[:2]))
+    refuse(field, "search", 2)
+    _, counts = field.plan()
+    assert counts["images"]["not_searched"] == {NO_PASS: 1, g.FRAME_NOT_COVERED: 1} and counts["failed"] == []
+    made = field.drain()
+    assert [s for subs in made for s in differences(subs, "search") + stages(subs, "packet")] == []
+    assert history(made) == [(1, 2), (2, 2)]
+    assert loop.image_searches(field.snap)[key(2)] == g.Search(g.NOT_SEARCHED, 1, reason=g.FRAME_NOT_COVERED)
+    twin = loop.hand_over(field.snap).searches[loop._named(stem(2), 8)]
+    assert twin.reason == g.FRAME_NOT_COVERED
+
+
+def test_a_refused_search_is_not_made_again_as_history_against_the_same_reference():
+    field = Field(days=DAYS[:2])                    # without the other rule: generation 1 would be tried
+    field.step()
+    (search,) = differences(field.plan()[0], "search")
+    field.publish(search, "failed", TOO_LITTLE)
+    field.snap.at = 3.4                             # pass 2 has not ended: generation 1 is the newest
+    subs, counts = field.plan()
+    assert history([subs]) == [(1, 1)] and differences(subs, "search") == [] and counts["history_owed"] == 1
+
+
+def test_a_refused_history_is_not_planned_again_until_a_later_generation_and_leaves_the_image_as_it_was():
+    field = other_pass(Field(days=DAYS[:3]))
+    refuse(field, "history", 2)
+    field.drain()
+    searched = field.snap.packets[key(2)], field.snap.diffs[key(2)], field.snap.against[key(2)]
+    subs, counts = field.plan()
+    assert subs == [] and counts["failed"] == [] and counts["history_owed"] == 0
+    assert loop.image_searches(field.snap)[key(2)].state == g.SEARCH and field.snap.differences[searched[1]].purpose == g.SEARCH
+    for p, day in ((4, 6.0), (5, 9.0)):
+        field.take_in(p, day)
+    made = field.drain()
+    assert (2, 4) in history(made) and field.snap.packets[key(2)] == searched[0]

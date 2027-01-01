@@ -79,7 +79,9 @@ valid, so a run difference with no packet set and nothing pending is
 Under the rule ``doubling`` (:mod:`rapidpipe.foundation.generations`) an image the rule does not search is
 ``not_searched``, whether or not it has its history difference, and that difference is ``history_only``: no packet
 set is ever made of it. Every other key is counted as above, a searched image's history difference by the packet
-set of its search. An image waiting for a generation is ``reference_outstanding`` or ``reference_failed`` by its
+set of its search. A difference refused because its reference covers too little of the frame
+(``loop.coverage_refused``) is no failure: it is in its stage's ``short_of_coverage`` and not its ``failed``, a search
+so refused leaves its image ``not_searched``, and a history so refused changes nothing. An image waiting for a generation is ``reference_outstanding`` or ``reference_failed`` by its
 tile's reference jobs, though the tile has an earlier reference.
 """
 
@@ -159,7 +161,8 @@ def jobs_summary(jobs: list[dict], unbound: str | None = None) -> dict:
     -------
     dict
         ``{"stages": {stage: {launched, running, published, failed, refused, unbound}}, "failures":
-        [{"stage", "refusal", "jobs", "example"}]}``, the groups largest first.
+        [{"stage", "refusal", "jobs", "example"}]}``, the groups largest first. A stage with differences
+        refused for their coverage (``loop.coverage_refused``) has them as ``short_of_coverage``, no failure.
     """
     stages: dict[str, Counter] = defaultdict(Counter)
     groups: dict[tuple[str, str], list[int]] = defaultdict(list)
@@ -167,12 +170,15 @@ def jobs_summary(jobs: list[dict], unbound: str | None = None) -> dict:
         if _unbound(job, unbound):
             stages[job["stage"]]["unbound"] += 1
             continue
+        if loop.coverage_refused(job, "difference"):
+            stages[job["stage"]]["short_of_coverage"] += 1
+            continue
         refused = job["state"] == "published" and bool(job.get("refusal"))
         stages[job["stage"]]["refused" if refused else job["state"]] += 1
         if failed(job, unbound):
             groups[job["stage"], refusal_group(job.get("refusal"))].append(job["id"])
     states = ("launched", "running", "published", "failed", "refused", "unbound")
-    return {"stages": {stage: {s: counts[s] for s in states} for stage, counts in sorted(stages.items())},
+    return {"stages": {stage: {**dict.fromkeys(states, 0), **counts} for stage, counts in sorted(stages.items())},
             "failures": [{"stage": stage, "refusal": text, "jobs": len(ids), "example": min(ids)}
                          for (stage, text), ids in sorted(groups.items(), key=lambda kv: (-len(kv[1]), kv[0]))]}
 
