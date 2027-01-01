@@ -4,6 +4,9 @@ The two settings are made once, by ``import rapidpipe``
 (``rapidpipe/__init__.py``): astropy's automatic downloads off, and
 onnxruntime's telemetry off. Each entry is launched as its own process, as
 it is in a job, because the test process has imported the package already.
+
+The same import makes botocore's retry mode the one the pipeline was
+measured under, for a client that names none; the last two tests hold that.
 """
 
 from __future__ import annotations
@@ -35,10 +38,13 @@ LAUNCH = ("import os, runpy, sys\n"
           "print('settings', iers.conf.auto_download, os.environ.get('ORT_DISABLE_TELEMETRY'))\n")
 
 
-def launch(code: str, *args: str, home: Path | None = None) -> subprocess.CompletedProcess:
-    """``code`` in a fresh interpreter on this checkout, with neither setting made for it beforehand."""
-    env = {k: v for k, v in os.environ.items() if k not in ("ORT_DISABLE_TELEMETRY", "XDG_CACHE_HOME")}
+def launch(code: str, *args: str, home: Path | None = None,
+           environment: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    """``code`` in a fresh interpreter on this checkout, with no setting made for it beforehand but ``environment``'s."""
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("ORT_DISABLE_TELEMETRY", "XDG_CACHE_HOME", "AWS_RETRY_MODE", "AWS_MAX_ATTEMPTS")}
     env["PYTHONPATH"] = str(ROOT)
+    env.update(environment or {})
     if home is not None:
         env["HOME"] = str(home)
     return subprocess.run([sys.executable, "-c", code, *args], capture_output=True, text=True, cwd=ROOT, env=env)
@@ -60,3 +66,25 @@ def test_a_process_that_loads_onnxruntime_after_the_package_keeps_no_telemetry_s
                   home=tmp_path)
     assert done.returncode == 0 and "loaded" in done.stdout, done.stderr
     assert [p.name for p in tmp_path.rglob("*") if p.name in ("deviceid", "onnxruntime.db")] == []
+
+
+
+#: A client made as the pipeline makes most of its own: no retry setting named.
+RETRY_MODE = ("import rapidpipe, boto3\n"
+              "print('mode', boto3.client('s3', region_name='us-east-1').meta.config.retries['mode'])\n")
+
+
+def test_a_client_that_names_no_retry_setting_retries_in_the_legacy_mode():
+    """The pipeline's figures were measured under botocore's legacy retries, and botocore 1.44.0
+    changed the default: a client the pipeline makes must not follow the library's default."""
+    if importlib.util.find_spec("boto3") is None:
+        pytest.skip("boto3 is not installed")
+    done = launch(RETRY_MODE)
+    assert done.stdout.splitlines()[-1:] == ["mode legacy"], done.stderr
+
+
+def test_a_retry_mode_the_environment_sets_is_kept():
+    if importlib.util.find_spec("boto3") is None:
+        pytest.skip("boto3 is not installed")
+    done = launch(RETRY_MODE, environment={"AWS_RETRY_MODE": "standard"})
+    assert done.stdout.splitlines()[-1:] == ["mode standard"], done.stderr

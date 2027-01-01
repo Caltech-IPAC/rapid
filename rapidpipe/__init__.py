@@ -17,9 +17,10 @@ strictly below it: the leaves < ``products`` < ``db``, ``science`` and
 ``foundation`` (which do not import each other) < ``stages`` < ``launch``
 < ``vpo`` < ``cli``. Stage modules never import each other. ``tests/unit/test_dependency_direction.py`` enforces all of it.
 
-Importing the package makes the two process-wide settings that keep a
-pipeline process from contacting an outside host on a library's own
-initiative. They are made here because every way a pipeline process
+Importing the package makes the process-wide settings that must hold
+before any other library acts. Two keep a pipeline process from contacting
+an outside host on a library's own initiative. They are made here because
+every way a pipeline process
 starts imports this package before any other library can act: the command
 line (``rapidpipe job run`` in a Batch container, ``job local``,
 ``loop``), the catalog store's commands (``python -m
@@ -44,6 +45,25 @@ started from any of them.
   ``onnxruntime.disable_telemetry_events()`` comes after the import has
   queued its first event, and the same trace showed the upload attempts
   unchanged under it.
+
+A third setting is made here for the same reason of order, and for another
+purpose: an AWS client that names no retry setting of its own retries as
+every run so far has.
+
+- botocore's retry mode is ``legacy`` (``AWS_RETRY_MODE`` in the
+  environment, unless the environment already sets it). botocore 1.44.0
+  made ``standard`` the default mode, which gives a call three attempts
+  where ``legacy`` gives five and backs off and classifies errors
+  differently (read on botocore 1.44.23, 2027-01-01: a client made with
+  no setting reports ``standard``; ``DEFAULT_MAX_ATTEMPTS`` is 3 and the
+  legacy table's is 5). The pipeline's S3, Batch, Secrets Manager and most
+  of its SSM clients name no retry setting, so a new botocore would have
+  changed how each behaves under throttling with nothing to show it, and
+  every throughput and failure figure to date was measured under
+  ``legacy``. A client that passes its own ``retries``, as the parameter
+  read in ``rapidpipe.db.connection`` does, is unaffected, and a process
+  started with ``AWS_RETRY_MODE`` set keeps its value. Moving to
+  ``standard`` is then a measured change, not a side effect of a relock.
 """
 
 import os as _os
@@ -54,3 +74,4 @@ __version__ = "0.1.0"
 
 _iers.conf.auto_download = False
 _os.environ["ORT_DISABLE_TELEMETRY"] = "1"
+_os.environ.setdefault("AWS_RETRY_MODE", "legacy")
