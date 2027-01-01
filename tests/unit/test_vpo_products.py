@@ -8,6 +8,7 @@ import datetime
 import pytest
 
 from rapidpipe import vpo
+from rapidpipe.foundation.generations import NO_EARLIER_PASS, NOT_SEARCHED, SEARCH, WAITS, Search
 from rapidpipe.vpo import arrivals, products
 from rapidpipe.vpo.store import Store
 
@@ -191,6 +192,45 @@ def test_frames_of_a_reference_failed_for_any_other_cause_are_failed_with_its_re
     rows = [{**arrival(n), "admitted_at": NOW, "state": s, "reason": r} for n, s, r in (("a", state, reason), ("b", own, why))]
     did = products.figures(rows, NOW)
     assert did["states"]["failed"] == 2 and did["failed_on"] == {"own job": 1, "reference": 1}
+
+
+DOUBLING = {"reference": {"generations": {"rule": "doubling"}}}
+
+
+@pytest.mark.parametrize("search, state", [(Search(NOT_SEARCHED, reason=NO_EARLIER_PASS), "not searched"),
+                                           (Search(WAITS, 2), "waiting"), (Search(SEARCH, 1, job=2), "working")])
+def test_under_the_rule_an_image_without_a_search_job_is_what_the_planner_says_whatever_reference_is_official(search, state):
+    key = next(iter(L2.values()))[0]
+    built = {**reference(""), "state": "published", "refusal": None}
+    history = {"id": 3, "stage": "difference", "state": "launched", "refusal": None, "ended": None,
+               "scope": {**dict(zip(("expid", "sca", "fid"), key)), "purpose": "history", "generation": 1}}
+    said = products.states(["a"], [INTAKE, built, history], L2, refs={(9, 2): 2}, held={}, searches={key: search})["a"]
+    assert said[0] == state and (search.reason is None or said[1] == search.reason)
+
+
+def test_an_image_not_searched_is_in_no_backlog_and_a_label_without_one_is_not_told_of_the_state():
+    rows = [{**arrival("a"), "admitted_at": NOW, "state": "not searched", "reason": NO_EARLIER_PASS}]
+    did = products.figures(rows, NOW)
+    assert did["states"]["not searched"] == 1 and did["backlog"] == 0 and did["oldest_hours"] is None
+    assert "not searched" not in products.figures([], NOW)["states"]
+
+
+def test_the_planners_counts_are_given_only_of_a_lane_it_was_given_whole():
+    class Planner(FakePlanner):
+        def submit(self, *given, **how):
+            return {**super().submit(*given, **how), "images": {"searched": 1}, "history_owed": 4}
+
+        def history(self, version):
+            return {"in_work": 3, "failed": 0, "waits": {}}
+    record, planner = FakeRecord([arrival(n, "hold", approved=("v2",)) for n in "ab"], {"label": "v1", "run": 7}), Planner()
+    planner.taken_in = {"b"}
+    record.next = {"label": "v2", "run": 17, "settings": DOUBLING}
+    did = products.run(record, planner, SETTINGS, dry=False, now=NOW)
+    assert "images" not in did and "history" not in did                     # the current label is at "once"
+    assert "images" not in did["candidate"] and did["candidate"]["history"] == {"in_work": 3, "failed": 0}   # given the stem awaiting its intake alone
+    planner.taken_in = {"a", "b"}
+    did = products.run(record, planner, SETTINGS, dry=False, now=NOW)["candidate"]
+    assert did["images"] == {"searched": 1} and did["history"] == {"owed": 4, "in_work": 3, "failed": 0}
 
 
 def test_an_empty_record_is_given_its_current_version_by_the_pass_which_goes_on():
