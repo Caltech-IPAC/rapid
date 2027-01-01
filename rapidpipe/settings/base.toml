@@ -556,6 +556,16 @@ max_coverage_depth = 4
 max_coverage_fraction = 1.0
 coverage_estimate_tolerance = 0.05
 
+[reference.generations]
+# When a tile's reference is built and what each image is differenced against
+# (rapidpipe.foundation.generations). "once": one reference a tile and filter,
+# never rebuilt, every image differenced against it. "doubling": a reference
+# from the tile's first 1, 2, 4, 8, ... passes in turn, each replacing the
+# last; an image is searched only against the one made from passes that ended
+# before its own began, and not at all when there is none. "doubling" needs
+# selection_type = "coverage" and refuses a before_mjd.
+rule = "once"
+
 [reference.instrument]
 # The SOC simulations' values, as [difference.instrument].
 sca_gain = 2.0

@@ -249,14 +249,14 @@ from typing import Any, Callable, Iterable, Mapping
 
 import psycopg2.extras
 
-from rapidpipe.foundation import attempts
+from rapidpipe.foundation import attempts, generations
 from rapidpipe.foundation.official import NotFound
 from rapidpipe.products import coverage
 from rapidpipe.products.filters import RAPID_TO_ROMAN_FILTER_NAMES, rapid_filter_name, refimage_psf_set
 from rapidpipe.products.storage import split_source_root
 
 #: A SOC L2 stem, the fields the selection reads (the intake stage parses all of them).
-STEM = re.compile(r"r(?P<program>\d{5})\d{2}(?P<pass>\d{3})\d{3}(?P<observation>\d{3})(?P<visit>\d{3})"
+STEM = re.compile(r"r(?P<program>\d{5})(?P<plan>\d{2})(?P<pass>\d{3})\d{3}(?P<observation>\d{3})(?P<visit>\d{3})"
                   r"_(?P<exposure>\d{4})_wfi(?P<sca>\d{2})_(?P<filter>f\d{3})$")
 #: Any key under the source root that begins with a stem.
 KEY = re.compile(STEM.pattern.removesuffix("$"))
@@ -534,8 +534,8 @@ class Selection:
 
 def stem_ids(stem: str) -> dict | None:
     """A SOC, OpenUniverse or RimTimSim stem's ``reader``, ``sca``, ``filter`` (the pipeline's name,
-    ``F158``), ``name``, ``pointing``, ``pass`` and ``program`` (both ``None`` but for the SOC's);
-    ``None`` for any other name.
+    ``F158``), ``name``, ``pointing``, ``pass``, execution ``plan`` and ``program`` (all three
+    ``None`` but for the SOC's); ``None`` for any other name.
 
     The ``name`` is the producer's own name for the exposure: the stem with its detector and its
     file-kind suffix removed, the same for every SCA of an exposure and different for any two
@@ -550,17 +550,41 @@ def stem_ids(stem: str) -> dict | None:
     if m := STEM.match(stem):
         return {"reader": "soc-l2", "sca": int(m["sca"]), "filter": m["filter"].upper(),
                 "name": stem[: m.end("exposure")], "pointing": (int(m["visit"]), int(m["exposure"])),
-                "pass": int(m["pass"]), "program": int(m["program"])}
+                "pass": int(m["pass"]), "plan": int(m["plan"]), "program": int(m["program"])}
     if m := OU_STEM.match(stem):
         return {"reader": OPENUNIVERSE, "sca": int(m["sca"]),
                 "filter": RAPID_TO_ROMAN_FILTER_NAMES.get(m["filter"], m["filter"]),
                 "name": stem[: m.end("pointing")], "pointing": int(m["pointing"]), "pass": None,
-                "program": None}
+                "plan": None, "program": None}
     if m := RTS_STEM.match(stem):
         return {"reader": RIMTIMSIM, "sca": int(m["sca"]), "filter": m["filter"],
                 "name": f"rimtimsim_WFI_{m['filter']}_{m['exposure']}", "pointing": int(m["exposure"]),
-                "pass": None, "program": None}
+                "pass": None, "plan": None, "program": None}
     return None
+
+
+def row_passes(rows: Mapping[tuple[int, int, int], Mapping[str, Any]]) -> dict[tuple[int, int, int], generations.PassId]:
+    """Each official L2 row's survey pass, by the stem its intake read.
+
+    Parameters
+    ----------
+    rows : mapping
+        L2 key to the snapshot's row.
+
+    Returns
+    -------
+    dict
+        L2 key to ``(program, plan, pass)``, the stem's own; ``ValueError`` names a row whose stem
+        has no pass, or that has no stem (an import's).
+    """
+    found = {}
+    for key, row in rows.items():
+        ids = stem_ids(row.get("stem") or "")
+        if ids is None or ids["pass"] is None:
+            raise ValueError(f"L2 row expid {key[0]} sca {key[1]} fid {key[2]} (stem {row.get('stem')!r}) names no"
+                             f" pass, which [reference.generations] rule {generations.DOUBLING!r} needs")
+        found[key] = (ids["program"], ids["plan"], ids["pass"])
+    return found
 
 
 def exposure_ids(conn, dataset: str, names: Iterable[str]) -> dict[str, int]:
@@ -722,6 +746,7 @@ class Snapshot:
     unpublished intake's has ``claims``, whether it expects its exposure's
     ``exposures`` row, and a reference refused for its coverage
     (:func:`coverage_refused`) has ``frames``, the ``(expid, sca)`` it was given.
+    ``generations`` is empty but under ``[reference.generations] rule = "doubling"``.
     """
 
     dataset: str
@@ -738,6 +763,9 @@ class Snapshot:
     sources: dict[tuple[int, int, int], int]                     # key -> source set job
     packets: dict[tuple[int, int, int], int]                     # key -> packet set job
     catalogs: dict[str, dict]                                    # name -> the dataset's {"key", "job"}
+    # (field, fid) -> its generations in job order: every reference of the dataset built as one that is or
+    # was official, and this run's refused for their coverage.
+    generations: dict[tuple[int, int], list[generations.Generation]] = dataclasses.field(default_factory=dict)
 
 
 def _rows(cur, sql: str, params=()) -> list[dict]:
@@ -747,6 +775,26 @@ def _rows(cur, sql: str, params=()) -> list[dict]:
 
 def _l2key(key: dict) -> tuple[int, int, int]:
     return int(key["expid"]), int(key["sca"]), int(key["fid"])
+
+
+def _generations(cur, dataset: str, refused: Iterable[dict]) -> dict[tuple[int, int], list[generations.Generation]]:
+    """The dataset's references built as generations that hold or held a ``refimages`` binding, with
+    the run's ``refused`` reference jobs, by ``(field, fid)``, in job order."""
+    rows = _rows(cur, "SELECT j.id, j.scope, bool_or(o.closed_at IS NULL) AS official FROM official o"
+                      " JOIN jobs j ON j.id = o.job WHERE o.product = 'refimages' AND o.key->>'dataset' = %s"
+                      " AND j.scope ? 'generation' GROUP BY j.id", (dataset,))
+    frames = defaultdict(set)
+    for r in (_rows(cur, "SELECT job, key FROM job_inputs WHERE job = ANY(%s) AND kind = 'input'"
+                         " AND product = 'l2files'", ([r["id"] for r in rows],)) if rows else ()):
+        frames[r["job"]].add((int(r["key"]["expid"]), int(r["key"]["sca"])))
+    rows = [{**r, "frames": frames[r["id"]], "refused": False} for r in rows]
+    rows += [{**j, "official": False, "refused": True} for j in refused]
+    found = defaultdict(list)
+    for r in sorted(rows, key=lambda r: r["id"]):
+        if (of := generations.scope_generation(r["scope"])) is not None:
+            found[int(r["scope"]["field"]), int(r["scope"]["fid"])].append(generations.Generation(
+                r["id"], *of, frozenset(r["frames"]), official=r["official"], refused=r["refused"]))
+    return dict(found)
 
 
 def snapshot(conn, run: int) -> Snapshot:
@@ -774,6 +822,8 @@ def snapshot(conn, run: int) -> Snapshot:
         for r in (_rows(cur, "SELECT job, key FROM job_inputs WHERE job = ANY(%s) AND kind = 'input'"
                              " AND product = 'l2files'", (list(refused),)) if refused else ()):
             refused[r["job"]]["frames"].add((int(r["key"]["expid"]), int(r["key"]["sca"])))
+        built = (_generations(cur, d, refused.values())
+                 if generations.rule_of(meta[0]["settings"]) == generations.DOUBLING else {})
         bound = _rows(cur, "SELECT id, product, key, job FROM official WHERE closed_at IS NULL"
                            " AND job IS NOT NULL AND key->>'dataset' = %s", (d,))
         # A row's stem is the file its intake job read (null for an imported row), which the selection
@@ -809,7 +859,7 @@ def snapshot(conn, run: int) -> Snapshot:
         diffs={_l2key(b["key"]): b["job"] for b in by["diffimages"]},
         sources={_l2key(b["key"]): b["job"] for b in by["sources"]},
         packets={_l2key(b["key"]): b["job"] for b in by["packets"]},
-        catalogs=catalogs)
+        catalogs=catalogs, generations=built)
 
 
 #: The Batch job name's suffix of the loop's one automatic rerun of a job (``launch.submit``'s
