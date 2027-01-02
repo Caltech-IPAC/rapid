@@ -120,13 +120,46 @@ applies one: `database/README.md`).
 
 ## Tests and CI
 
-Every code change ships with tests; a change to database behaviour gets
-a `tests/db` test, not only a mocked `tests/unit` one.
+A change to behaviour ships with a test of the contract it adds or
+changes. A change to database behaviour gets that test in `tests/db`,
+not only a mocked `tests/unit` one.
+
+The database suite is the longest wait on every pull request, and it
+grew from 66 tests to 415 in two months while the code doubled. A test
+is added to `tests/db` or `tests/cli` only when it is worth that wait:
+
+- **What only a database can show.** A constraint, a lock, a race, a
+  statement's plan, the rows a duty leaves. Logic that can be handed its
+  inputs as values is tested in `tests/unit`, where a test costs under
+  0.1 s against 0.35 s here.
+- **One contract, by the fields it names.** A test asserts what its
+  contract says. It does not compare a whole report dictionary or a line
+  of printed text unless that dictionary or line is the contract, as a
+  command's output is.
+- **A variant only where the code branches.** The same contract on the
+  other side, another setting or another lane gets a test of its own
+  only where the code takes a different path for it, and the pull
+  request names that path.
+- **The dearest tests need the most reason.** A test that builds a label
+  with both its sides runs real duty passes to do it and costs 1.5 s or
+  more (the helper classes `Pairs`, `Sides`, `Scored` and `Tiles`, each
+  built on `Lanes`). A new one there, or a new class on top of them,
+  says why no cheaper test shows the same thing.
+- **A test goes with its contract.** When a contract is removed or
+  folded into a broader one, its tests are deleted in the same pull
+  request.
+
+A pull request that adds database tests says how many and what they add
+to the suite's time, which `--durations` prints. The suite's pytest step
+takes about 100 s on the hosted runner (83 s and 114 s in its first two
+runs on two workers, 2027-01-02). That figure is a reference, not a
+limit: a pull request that moves it by more than ten seconds says so and
+why.
 
 | Suite | Workflow | Runs against |
 |---|---|---|
-| `tests/unit` | `unit-tests.yml` | No database; `rapidpipe.db`/`rapidpipe.foundation` import `psycopg2` but tests never connect. Run locally: `python -m pytest tests/unit -q` in any interpreter that has `pip install -r requirements.txt pytest`; requirements.txt names what the code needs, as floors (pyproject.toml reads it), and `python-lock/` decides the versions: both test workflows install requirements.txt under its pip lock, the fleet's, on its Python minor, and fail before the tests on any package installed at another version (`.github/actions/locked-python`). To test on those versions locally, add `-c python-lock/requirements-pip-rapid.txt` on that Python. No per-checkout venv is needed or assumed. |
-| `tests/db` | `database-tests.yml` | Real PostgreSQL 18 + Q3C service container, `schema.sql` applied first: the schema, the publisher, change groups and the procedure proof (`tests/db/proof/`). Fails, never skips, when `PGHOST` is unset, and refuses, before it connects, a database that is not on a loopback address or a socket (`tests/support/localdb.py`): the tests empty tables. Any throwaway PostgreSQL 18 serves locally. |
+| `tests/unit` | `unit-tests.yml` | No database; `rapidpipe.db`/`rapidpipe.foundation` import `psycopg2` but tests never connect. Run locally: `python -m pytest tests/unit -q` in any interpreter that has `pip install -r requirements.txt pytest`; requirements.txt names what the code needs, as floors (pyproject.toml reads it), and `python-lock/` decides the versions: both test workflows install requirements.txt under its pip lock, the fleet's, on its Python minor, and fail before the tests on any package installed at another version (`.github/actions/locked-python`). To test on those versions locally, add `-c python-lock/requirements-pip-rapid.txt` on that Python. No per-checkout venv is needed or assumed. The workflow runs it on four workers (`-n 4 --dist loadfile`; pytest-xdist, in the lock). |
+| `tests/db` | `database-tests.yml` | Real PostgreSQL 18 + Q3C service container, reached by its socket, `schema.sql` applied first: the schema, the publisher, change groups and the procedure proof (`tests/db/proof/`). The workflow runs it on two workers (`-n 2 --dist loadfile`), each in its own copy of the database (`tests/db/conftest.py`, `a_database_for_each_worker`); without `-n` it is one process on the database as it is. Fails, never skips, when `PGHOST` is unset, and refuses, before it connects, a database that is not on a loopback address or a socket (`tests/support/localdb.py`): the tests empty tables. Any throwaway PostgreSQL 18 serves locally. |
 | `tests/cli` | `database-tests.yml` | The verbs against the same database: argv in, exit code/stdout/stderr/database state out. |
 | none | `container.yml` | Builds `containers/rapid-pipeline` against a public stand-in base image and smoke-tests `--version`, `--help`, the imports of the kept helpers outside `rapidpipe/` and the presence of the `/code` script and config files. Proves the build recipe only, not the production science environment, and is the one build that skips the consumer gate. |
 | none | `relock-python.yml` | Weekly or by hand: the Python lock solved again, a changed one proposed as a pull request and merged once `unit-tests` and `database-tests`, dispatched on it, pass (`python-lock/README.md`, "The relock"). |
