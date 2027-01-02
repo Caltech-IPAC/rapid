@@ -134,6 +134,9 @@ def noise_variance(args, science, reference, difference):
     # A pixel with no usable variance is left out of the score, and carries nothing through the kernel.
     for var in (science_var, reference_var):
         var[~np.isfinite(var) | (var <= 0)] = np.nan
+    if getattr(args, "no_reference_variance", False):
+        # For a reference whose own noise is not known: the score then counts the science frame's alone.
+        reference_var = np.zeros_like(reference_var)
     ny, nx = science_var.shape
     science, reference, difference = science[:ny, :nx], reference[:ny, :nx], difference[:ny, :nx]
     if args.kind == "direct":
@@ -211,7 +214,8 @@ def score(args):
     good = ~mask
     zs = z[good]
     centre = np.median(zs)
-    row = {"label": args.label, "kind": args.kind, "hole_margin": args.hole_margin, "difference": str(args.difference), "area": args.area,
+    row = {"label": args.label, "kind": args.kind, "hole_margin": args.hole_margin,
+           "reference_variance_counted": not args.no_reference_variance, "difference": str(args.difference), "area": args.area,
            "dx": args.offset[0], "dy": args.offset[1], **facts,
            "good_pixels": int(good.sum()),
            "z_scatter": float(1.4826 * np.median(np.abs(zs - centre))), "z_rms": float(np.sqrt(np.mean((zs - centre) ** 2))),
@@ -258,6 +262,8 @@ def main():
                    help="edges of the star bins, by the science frame's peak pixel [DN/s]")
     p.add_argument("--offset", type=float, nargs=2, default=[np.nan, np.nan], help="the pair's pointing offset, for the row")
     p.add_argument("--hole-margin", type=float, default=3.0, help="pixels round a hole left out of the score")
+    p.add_argument("--no-reference-variance", action="store_true",
+                   help="count the science frame's noise alone (for a reference with no variance of its own)")
     p.add_argument("--label", default="")
     p.add_argument("difference", type=Path)
     p.set_defaults(run=score)
