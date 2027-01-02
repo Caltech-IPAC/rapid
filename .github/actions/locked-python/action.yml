@@ -1,6 +1,6 @@
 # The Python a test workflow runs in: the minor python-lock/environment-rapid.yml
 # names, rapidpipe from the checkout, and what requirements.txt names (and
-# pytest) at the versions python-lock/requirements-pip-rapid.txt pins, which are
+# pytest, with pytest-xdist for its workers) at the versions python-lock/requirements-pip-rapid.txt pins, which are
 # the fleet's. The last step fails unless they are what is installed.
 #
 # uv does the install: pip took 50 to 60 s of every run on these two dozen
@@ -24,12 +24,12 @@ runs:
       with:
         python-version: ${{ steps.minor.outputs.python }}
 
-    - name: install rapidpipe, requirements.txt and pytest under the lock
+    - name: install rapidpipe, requirements.txt, pytest and pytest-xdist under the lock
       shell: bash
       run: |
         pip install uv
         uv pip install --system -e . --no-deps
-        uv pip install --system -r requirements.txt pytest -c python-lock/requirements-pip-rapid.txt
+        uv pip install --system -r requirements.txt pytest pytest-xdist -c python-lock/requirements-pip-rapid.txt
 
     - name: compare the installed versions with the lock
       shell: bash

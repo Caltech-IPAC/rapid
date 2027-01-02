@@ -14,6 +14,7 @@ scikit-image
 fitsio
 reproject
 pytest
+pytest-xdist
 # -- the Roman Research Nexus packages the team expects (Ben, 2026-10-08) --
 sncosmo
 healsparse
