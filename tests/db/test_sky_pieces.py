@@ -472,8 +472,8 @@ def test_each_read_of_a_stage_opens_only_the_pieces_of_the_cells_it_names(connec
             assert len(opened) <= 4 * len({re.sub(r"_\d+$", "", r) for r in opened}), statement
     conn.commit()
     tables = {t for s in reading for t in re.findall(r"\b(?:FROM|JOIN) (\w+)", s)} & DIVIDED
-    assert tables == {"xsources", "xmemberships", "xobjects", "objects", "forced"}    # every stage read was seen
-    assert len(reading) == 11
+    assert tables == {"xsources", "xsource_scores", "xmemberships", "xobjects", "objects", "forced"}    # every read seen
+    assert len(reading) == 12
 
 
 def test_jobs_publishing_at_once_found_each_object_once(connect, tmp_path):
