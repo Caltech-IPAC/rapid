@@ -28,6 +28,16 @@ queue = "{env}-queue-prompt"
 admit_per_pass = 400
 max_outstanding = 500
 
+# Spot for bulk work, at every label whose run names no [batch.spot] of its own (rapidpipe.vpo.products, "Spot"): a
+# stage's jobs go to this queue while more than `backlog` of them are still to submit, and the rest to `queue` above.
+# 100 is a first value, between a commissioning visit's tens of images and the 1,728 to 8,280 images a day of the
+# survey days in v3: of a day's work nearly all is on Spot, an arrival of a few exposures (18 images each) is on
+# demand, and so are the last 100 jobs of any stage, at most 400 vCPU. The commissioning days in v3, 36 to 432 images,
+# fall on both sides of it. Without this table every job is on demand.
+[batch.spot]
+queue = "{env}-queue-bulk"
+backlog = 100
+
 # A label's own topic (rapidpipe.vpo.products, "The topic"): where its alerts go unless `vpo current
 # --topic` names another, so each label's stream is whole. The marker's move makes it where the
 # cluster lacks it, with this many partitions (two per SCA) and this cap on a partition's bytes
@@ -40,13 +50,16 @@ partition_bytes = 8589934592
 
 # A candidate's own work (vpo candidate, vpo approve; rapidpipe.vpo.products, "The candidate") has bounds of
 # its own, counted apart from the current label's. admit_per_pass takes a whole approved batch in one pass:
-# the largest worked was 14,073 frames (2026-12-21). max_outstanding, 2,000 jobs, takes at most 8,000 vCPU at
-# the largest stage's 4 (reference), of the account's on-demand quota of 20,000 (read 2026-12-21). It stands
-# in place of the run's own max_submissions_per_pass, which at 500 a pass holds such a batch to about 80
-# submissions a minute and never more than 1,565 jobs outstanding (2026-12-21).
+# the largest worked was 24,246 images (v3, 2027-01-01), in two passes. max_outstanding, 4,000 jobs, asks at most
+# 16,000 vCPU at the largest stage's 4 (reference): under the on-demand lane's ceiling of 20,000 and the Spot lane's
+# 50,000, each its compute environment's and the account's quota (read 2027-01-02). Beside a current label's own full
+# room of 2,000 jobs (vpo/rapid.toml), all of them references on demand, it would ask 24,000, and Batch would hold
+# what is over the 20,000 in its queue. At 2,000 jobs the room held v3's references back, with at most 7,728 vCPU in
+# use. It stands in place of the run's own max_submissions_per_pass, which at 500 a pass holds such a batch to never
+# more than 1,565 jobs outstanding (2026-12-21).
 [candidate]
 admit_per_pass = 15000
-max_outstanding = 2000
+max_outstanding = 4000
 
 # The calibration inputs the first label names when it is made, and a candidate names where it has
 # none to copy; nothing else reads psf_set, gaia, ned or lvs here. From then on a label's imports

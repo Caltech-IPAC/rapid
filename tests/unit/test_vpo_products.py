@@ -102,7 +102,7 @@ class FakePlanner:
     def outstanding(self, version):
         return {7: self.pending, 17: self.candidate_pending}.get(version["run"], 0)
 
-    def submit(self, version, stems, room, max_intake, dry, own_bound=False, sources=None, owed=None):
+    def submit(self, version, stems, room, max_intake, dry, own_bound=False, sources=None, owed=None, refused=None):
         self.rooms.append(room)
         self.bounds[version["run"]] = (room, own_bound)
         self.asked[version["run"]] = list(stems)

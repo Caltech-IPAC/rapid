@@ -394,14 +394,16 @@ reference = 4
 difference = 2
 packet = 1
 
-# [batch.spot] (a table, absent by default): Spot as a probe, never production.
-# `queue` names the Spot job queue; a stage's submission goes there while a
-# pass has more than `backlog` (an integer) of that stage's jobs still to
-# submit, else to the prompt queue, one attempt each; a Spot job that ends
-# unpublished is rerun on the prompt queue, and one past `hedge_factor` (a
+# [batch.spot] (a table, absent by default): Spot for bulk work.
+# `queue` names the Spot job queue; a stage's submission goes there while
+# more than `backlog` (an integer) of that stage's jobs are still to submit,
+# those a pass puts off included, else to the prompt queue, one attempt each;
+# a Spot job that ends unpublished, unless refused for its coverage, is rerun
+# on the prompt queue, and one past `hedge_factor` (a
 # float) times its stage's median container time is terminated and rerun there
 # (rapidpipe.foundation.loop). Absent, every submission goes to the prompt
-# queue.
+# queue, but for the products duty's, which has a table of its own for a run
+# without one (vpo-products.toml).
 
 [gate]
 # The difference job grades its difference into diffimages.infobitssci, each

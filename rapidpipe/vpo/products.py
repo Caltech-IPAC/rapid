@@ -3,7 +3,7 @@ version of the processing, with nobody asking, and the time it took recorded.
 
 The duty
 --------
-``products``, group ``plan``, due every 300 s: ``rapidpipe vpo run products``, the command a person runs and
+``products``, group ``plan``, due at every question of the timer (60 s), the next after it ends where a pass is longer: ``rapidpipe vpo run products``, the command a person runs and
 the one the timer runs. It reads the arrivals record (``arrivals``, the ``arrivals`` duty's table),
 the version labels (``processing_versions``) and the current version's run, and works off the
 difference with the pipeline's own planner, :func:`rapidpipe.foundation.loop.run_pass`: no second
@@ -103,7 +103,8 @@ One pass
    ``max_outstanding`` jobs of the run are launched or running after the pass: the planner's own
    per-pass limit (``[batch] max_submissions_per_pass``, ``plan``'s ``max_submissions``) is
    lowered to the remainder, every stage counted, the next stages of earlier admissions included.
-   The planner's ``max_intake`` is ``admit_per_pass``, so one pass takes in all it admits.
+   The planner's ``max_intake`` is ``admit_per_pass``, so one pass takes in all it admits. Bulk work
+   goes to Spot ("Spot").
 4. Record each admitted image's state (:func:`states`): ``admitted`` (no job yet), ``working``
    (a job of its chain in work, or its next job not yet submitted), ``waiting`` (no reference for
    its field and filter, with the reason: not yet planned, in work, held by the planner, or
@@ -205,6 +206,26 @@ Three things hold across a retry:
   one: the other jobs owed a try keep it and stay in the backlog for
   the next pass, so one spell of refusals costs one job its try. The pass's other work, admission,
   new submissions and the record, goes on in every lane.
+
+Spot
+----
+Every lane, the current label's among them, sends its bulk work to the Spot queue by the planner's own rule
+(``loop.assign_queues``): while more than ``backlog`` of a stage's jobs are still to submit, those put off for want of
+room included, each goes to Spot, and the rest to the prompt queue. So a lane far behind runs on Spot but for
+each stage's last ``backlog`` jobs, and one that has caught up runs on demand. The ``queue`` and the ``backlog``
+are the run's ``[batch.spot]`` where it has one, else the duty's own (``vpo-products.toml``); with neither,
+every job goes to the prompt queue.
+
+A Spot submission is one attempt. A job whose Spot submission ended unpublished, reclaimed or failed for any cause
+but a refusal for coverage, is submitted once more on the prompt queue by the planner's pass, before it plans, so that
+no reference is planned and no replay's clock moves without it. It is that job's other try ("A failed job"): it
+is reported under ``retried``, its ``cause`` a reclaim's ``Batch FAILED: Host EC2 (instance ...) terminated.``, and
+what it fails of then is the image's failure. It takes the place of a job that was in work, so it does not wait for
+room. After a resubmission Batch refused, in this lane or an earlier one, the rest wait for the next pass.
+
+The figures have ``spot``: ``submitted``, this pass's first submissions to the Spot queue; ``reclaims``, the Spot
+jobs this pass found reclaimed; and ``run``, the run's totals so far: ``submissions`` by queue, ``reclaims`` and
+``lost_job_hours``, the hours of every submission that did not publish.
 
 A pass that was cut off
 -----------------------
@@ -436,6 +457,7 @@ pass), ``submitted`` (by stage), ``outstanding`` (jobs launched or running after
 read, ``kept asdf`` or ``several copies``, which only a label with a newer image ends, or, where there are any, the
 replay's ``clock``), ``replay`` (at a label that replays its data: "Under the rule doubling"), ``sends`` (the current
 label's alerts: "The topic"),
+``spot`` (of a pass that asked the planner, where a Spot queue is named: "Spot"),
 ``retried``, ``refused`` (resubmissions Batch refused, when there are any), ``failed_on`` (failed images, by whether their own job or their reference failed),
 ``not_retried`` (failed images nothing will retry),
 ``failing`` (the failed images by reason, :mod:`rapidpipe.vpo.failing`; each one's full reason is its admissions row's),
@@ -968,11 +990,14 @@ def _lane(record: Any, planner: Any, version: dict, bounds: dict, dry: bool, now
 
     def to_retry(jobs: list[dict]) -> set[int]:
         return planner.owed(version, jobs, again)
-    counts = (planner.submit(version, asked, room, int(bounds["admit_per_pass"]), dry, batch, sources, to_retry)
+    counts = (planner.submit(version, asked, room, int(bounds["admit_per_pass"]), dry, batch, sources, to_retry, refused)
               if asked and not did["setup"] else {})
+    again_from_spot = counts.get("retried", [])
     did["submitted"] = counts.get("submitted", {})
     did["outstanding"] = outstanding + sum(did["submitted"].values())
     did["room"] = room
+    if "spot" in counts:
+        did["spot"] = counts["spot"]
     replay = (replay or counts.get("replay") or planner.replay(version)) if replaying(version) else None
 
     def look() -> dict[str, tuple]:
@@ -980,14 +1005,15 @@ def _lane(record: Any, planner: Any, version: dict, bounds: dict, dry: bool, now
         return {f: ("waiting", barred[f], None, None) if f in unread and v[0] == "admitted" else v for f, v in found.items()}
     found = look()
     past = planner.history(version) if doubling(version) else None
-    did["retried"], left = _retry(planner, version, found, room - sum(did["submitted"].values()), dry,
-                                  barred=barred, refused=refused, waits=past and past["waits"])
+    retried, left = _retry(planner, version, found, room - sum(did["submitted"].values()) - len(again_from_spot), dry,
+                           barred=barred, refused=refused, waits=past and past["waits"])
+    did["retried"] = again_from_spot + retried
     if refused[before:]:
         did["refused"] = refused[before:]
     did["outstanding"] += len(did["retried"])
     owed = frozenset(f for f, v in found.items() if v[3] in left["owed"])
     if not dry:
-        if did["retried"] or refused[before:]:
+        if retried or refused[before:]:
             found = look()
             past = past and planner.history(version)
         record.update(key, {f: v[:3] for f, v in found.items()}, now, **({"injected": True} if injected else {}))
@@ -1328,6 +1354,12 @@ class Pipeline:
     def _name(self, template: str) -> str:
         return template.format(env=self.env)
 
+    def spot(self, version: dict) -> dict | None:
+        """The ``[batch.spot]`` the label's work goes by: its run's, else the duty's; None with neither. See "Spot"."""
+        from rapidpipe import launch
+        shipped = launch.spot(self.settings)
+        return launch.spot(version["settings"]) or (shipped and {**shipped, "queue": self._name(shipped["queue"])})
+
     def _bucket(self, parameter: str) -> str:
         import boto3
         return boto3.client("ssm").get_parameter(Name=parameters.full_name(parameter))["Parameter"]["Value"]
@@ -1531,7 +1563,7 @@ class Pipeline:
         """The Batch job of a row that names none (:func:`rapidpipe.launch.find`)."""
         from rapidpipe import launch
         given = launch.job_environment(version["settings"])
-        spot = launch.spot(version["settings"])
+        spot = self.spot(version)
         queues = [self._name(self.settings["queue"]), *([spot["queue"]] if spot else [])]
         return launch.find(job, stage, launched, queues=queues, database=given.get("PGDATABASE"), client=self.batch)
 
@@ -1578,8 +1610,8 @@ class Pipeline:
                  if stem in stems and j["state"] == "failed" and PASSING.match(j.get("refusal") or "")]
         return {r["job"] for r in self.job_rows(version, asked) if r["tries"] < EXTRA_TRIES} if asked else set()
 
-    def resubmit(self, version: dict, job: int, stage: str) -> bool:
-        """Submit a failed job's own row once more (``attempts.claim``, then ``launch.submit``); False
+    def resubmit(self, version: dict, job: int, stage: str, connect: Callable[[], Any] | None = None) -> bool:
+        """Submit a failed job's own row once more, on the prompt queue (``attempts.claim``, then ``launch.submit``); False
         when the row is no longer failed. An intake first gives up its exposure's claim where another
         holds it (``loop.yield_claim``). :class:`Refused` when Batch does not take it, the row
         failed again by ``launch.submit`` and its try spent."""
@@ -1587,7 +1619,7 @@ class Pipeline:
         from rapidpipe.foundation.local import failure_reason
         settings = self.settings
         roots = self.roots(version)
-        with self.connect() as conn:
+        with (connect or self.connect)() as conn:
             with conn.cursor() as cur:
                 claimed = attempts.claim(cur, job)
                 if claimed and stage == "intake":
@@ -1864,9 +1896,12 @@ class Pipeline:
 
     def submit(self, version: dict, stems: list[str], room: int, max_intake: int, dry: bool,
                own_bound: bool = False, sources: dict[str, str] | None = None,
-               owed: Callable[[list[dict]], set[int]] | None = None) -> dict:
+               owed: Callable[[list[dict]], set[int]] | None = None, refused: list[dict] | None = None) -> dict:
         """The planner's pass over ``stems``, at most ``room`` submissions (in place of the run's
-        per-pass limit with ``own_bound``, else under it), nothing rerun; its counts. An intake's scope
+        per-pass limit with ``own_bound``, else under it); its counts. Where a Spot queue is named (:meth:`spot`) it is
+        given to the planner, which has the jobs that ended on it unpublished submitted again (:meth:`resubmit`): they are
+        the counts' ``retried``, as :func:`_retry` gives its own, and one Batch does not take is added to ``refused``, after
+        which none is. Without one, or for a stopped run, nothing is rerun. An intake's scope
         names the copy ``sources`` gives for its stem. ``owed`` is ``loop.run_pass``'s: the failed
         jobs the pass will itself submit again, planned around as pending. An injected side's pass is
         handed its references (:meth:`given`), none included; at ``doubling``, its delivered side."""
@@ -1885,10 +1920,28 @@ class Pipeline:
             source = (sources or {}).get(item["scope"]["file"]) if item["stage"] == "intake" else None
             return self._submit(version, settings, roots, {**item, "scope": {**item["scope"], "source": source}} if source else item,
                                 own)
+        spot, again = self.spot(version), set()
+        refused = [] if refused is None else refused
+
+        def rerun(job: int, stage: str) -> None:
+            if refused:
+                return
+            try:
+                if self.resubmit(version, job, stage, own):
+                    again.add(job)
+            except Refused as exc:
+                refused.append({"job": job, "stage": stage, "refusal": str(exc)})
         with loop.own_connections(self.connect) as own:
-            return loop.run_pass(self.connect, version["run"], selection, stems, submit, max_intake, self.batch,
-                                 rerun=None, max_submissions=room, own_bound=own_bound, owed=owed, given=given,
-                                 at_once=loop.submissions_at_once(version["settings"]))
+            counts = loop.run_pass(self.connect, version["run"], selection, stems, submit, max_intake, self.batch,
+                                   rerun=rerun if spot and not version.get("stopped") else None, spot=spot,
+                                   max_submissions=room, own_bound=own_bound, owed=owed, given=given,
+                                   at_once=loop.submissions_at_once(version["settings"]))
+        if spot:
+            counts["retried"] = [{"job": r["job"], "stage": r["stage"], "cause": r["reason"], "tries": 0}
+                                 for r in counts["batch"]["rerun"] if r["job"] in again]
+            counts["spot"] = {"submitted": len(counts["queues"].get(spot["queue"], [])), "reclaims": counts["batch"]["reclaims"],
+                              "run": {k: counts["attempts"][k] for k in ("submissions", "reclaims", "lost_job_hours")}}
+        return counts
 
     def given(self, side: dict) -> dict[tuple[int, int], list[tuple[str, int]]] | generations.Handed:
         """The frames of each official reference of the label's delivered side, by ``(field, fid)``, as that
