@@ -281,8 +281,10 @@ refused while a pass runs (:func:`only_pass`); who, when and why are added to th
    from the current label's work:
 
    - while any admitted stem awaits its intake (none yet, or one in Batch), the planner is given only
-     those stems, so no reference or difference is planned from part of the batch while a ceiling
-     cuts its intakes across passes;
+     those stems and makes their intakes and nothing else, so no reference or difference is planned
+     from part of the batch, neither while a ceiling cuts its intakes across passes nor where the
+     last of them end between the duty's read of them and the planner's; where the label replays
+     its data, such a pass's line reads the clock from the run's jobs;
    - its bounds replace its run's own per-pass limit (``[batch] max_submissions_per_pass``) instead of
      only lowering it, so a pass submits up to the room under ``max_outstanding``.
 3. ``rapidpipe vpo current LABEL`` moves the current marker to it (:func:`move_current`), the old label
@@ -955,7 +957,8 @@ def _lane(record: Any, planner: Any, version: dict, bounds: dict, dry: bool, now
     that of the injected side of either: the arrivals eligible at ``version``'s label, admitted at its run within ``bounds``
     (``admit_per_pass``, ``max_outstanding``). With ``batch``, a candidate's work, only the approved
     are taken, the planner is given only the admitted stems that await their intake while any does,
-    and the room under ``max_outstanding`` replaces the run's per-pass limit. ``refused`` is
+    of which it then makes the intakes alone, and the room under ``max_outstanding`` replaces the
+    run's per-pass limit. ``refused`` is
     the pass's list of resubmissions Batch refused, the earlier lane's in it and this lane's added:
     after the first no lane resubmits anything more ("A failed job"). For an injected side ``spare`` is the
     room its delivered side left in this pass, and its arrivals are those admitted at the label, each
@@ -992,6 +995,7 @@ def _lane(record: Any, planner: Any, version: dict, bounds: dict, dry: bool, now
     ready = [s for s in stems if s not in unread]
     # an injected side's references are given, so none can be planned from part of a batch
     asked = (planner.awaiting_intake(version, ready) or ready) if batch and ready and not injected else ready
+    part = asked != ready               # the stems that awaited their intake at this read: the planner reads again, later
     sources = {r["file_set"]: r["kept_url"] for r in [*(r for r in rows if r.get("admitted_at")), *new]
                if r.get("kept_url")} if names_copy(version) else {}
     outstanding = planner.outstanding(version)
@@ -1001,7 +1005,8 @@ def _lane(record: Any, planner: Any, version: dict, bounds: dict, dry: bool, now
 
     def to_retry(jobs: list[dict]) -> set[int]:
         return planner.owed(version, jobs, again)
-    counts = (planner.submit(version, asked, room, int(bounds["admit_per_pass"]), dry, batch, sources, to_retry, refused)
+    counts = (planner.submit(version, asked, room, int(bounds["admit_per_pass"]), dry, batch, sources, to_retry, refused,
+                             intakes_only=part)
               if asked and not did["setup"] else {})
     again_from_spot = counts.get("retried", [])
     did["submitted"] = counts.get("submitted", {})
@@ -1010,10 +1015,10 @@ def _lane(record: Any, planner: Any, version: dict, bounds: dict, dry: bool, now
     if "spot" in counts:
         did["spot"] = counts["spot"]
     if replaying(version) and replay is None:
-        replay = counts.get("replay")
-        if "clocks" in counts and asked == ready:
+        replay = None if part else counts.get("replay")       # a pass given a part of the lane knows a part of the sky
+        if replay is not None and "clocks" in counts:
             replay = {**replay, "clocks": counts["clocks"]}
-        elif replay is None or generations.replay_areas(version["settings"]):    # a pass given a part of the lane knows a part of the sky
+        elif replay is None or generations.replay_areas(version["settings"]):
             replay = planner.replay(version)
 
     def look() -> dict[str, tuple]:
@@ -1044,7 +1049,7 @@ def _lane(record: Any, planner: Any, version: dict, bounds: dict, dry: bool, now
         if not injected and "clocks" in replay:
             did["clocks"] = replay["clocks"]
     if past is not None:
-        whole = asked == ready and "images" in counts        # else the planner was given a part of the lane, or nothing
+        whole = not part and "images" in counts              # else the planner was given a part of the lane, or nothing
         did.update({"images": counts["images"]} if whole else {})
         if whole and not dry and injected_side(version) and counts.get("injected_side"):
             record.owe_copies(key, counts["injected_side"])
@@ -1914,9 +1919,12 @@ class Pipeline:
 
     def submit(self, version: dict, stems: list[str], room: int, max_intake: int, dry: bool,
                own_bound: bool = False, sources: dict[str, str] | None = None,
-               owed: Callable[[list[dict]], set[int]] | None = None, refused: list[dict] | None = None) -> dict:
+               owed: Callable[[list[dict]], set[int]] | None = None, refused: list[dict] | None = None,
+               intakes_only: bool = False) -> dict:
         """The planner's pass over ``stems``, at most ``room`` submissions (in place of the run's
-        per-pass limit with ``own_bound``, else under it); its counts. Where a Spot queue is named (:meth:`spot`) it is
+        per-pass limit with ``own_bound``, else under it); its counts. With ``intakes_only`` it makes the intakes it plans
+        and nothing else (``loop.cut_to_stage``): ``stems`` are a part of a lane, and no other job is planned from a part.
+        Where a Spot queue is named (:meth:`spot`) it is
         given to the planner, which has the jobs that ended on it unpublished submitted again (:meth:`resubmit`): they are
         the counts' ``retried``, as :func:`_retry` gives its own, and one Batch does not take is added to ``refused``, after
         which none is. Without one, or for a stopped run, nothing is rerun. An intake's scope
@@ -1927,8 +1935,9 @@ class Pipeline:
         settings = self.settings
         selection = loop.Selection.parse(reader="kept", stems=stems)
         given = self.given(version) if version.get("side") == "injected" else None
+        stage = "intake" if intakes_only else None
         if dry:
-            plan = loop.dry_run(self.connect, version["run"], selection, stems, max_intake,
+            plan = loop.dry_run(self.connect, version["run"], selection, stems, max_intake, stage=stage,
                                 max_submissions=room, own_bound=own_bound, owed=owed, given=given)
             plan["submitted"] = dict(zip(plan["submitted"], _cut(list(plan["submitted"].values()), room)))
             return plan
@@ -1952,7 +1961,7 @@ class Pipeline:
         with loop.own_connections(self.connect) as own:
             counts = loop.run_pass(self.connect, version["run"], selection, stems, submit, max_intake, self.batch,
                                    rerun=rerun if spot and not version.get("stopped") else None, spot=spot,
-                                   max_submissions=room, own_bound=own_bound, owed=owed, given=given,
+                                   stage=stage, max_submissions=room, own_bound=own_bound, owed=owed, given=given,
                                    at_once=loop.submissions_at_once(version["settings"]))
         if spot:
             counts["retried"] = [{"job": r["job"], "stage": r["stage"], "cause": r["reason"], "tries": 0}

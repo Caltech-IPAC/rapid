@@ -18,6 +18,7 @@ from rapidpipe.vpo.store import Store
 from tests.support.fakekafka import Admin
 from tests.db import test_products_stuck as stuck
 from tests.db.proof.fixture import CURRENT
+from tests.db.test_products_doubling import stem as of_pass
 from tests.db.test_products_stuck import BOUNDS, FID, SCA, duty, stem  # noqa: F401 (duty: a fixture)
 
 IMAGE = ("d:2", "sha256:" + "b" * 64, "new-revision")
@@ -257,6 +258,43 @@ def test_an_approved_arrival_is_admitted_at_the_candidates_run_and_an_unapproved
     assert stuck.submitted(again) == again["admitted"] == 0
     assert stuck.submitted(again["candidate"]) == again["candidate"]["admitted"] == 0
     assert route.approve(1)["already"] == 1
+
+
+def test_a_pass_given_a_part_of_a_candidates_batch_makes_intakes_alone_and_says_no_clock_of_its_own(route, monkeypatch):
+    """The batch's last intake ends between the duty's read of those awaited and the planner's: nothing is planned from
+    that image alone, and the pass after plans the whole batch from the replay's first step."""
+    passes = {p: of_pass(p) for p in (1, 2, 3)}                 # three passes of one tile, a day apart
+    for name in passes.values():
+        route.sql("INSERT INTO arrivals (file_set, delivered, catalogue_rows, filter, program, first_seen, baseline, kept_url, mark,"
+                  " rule, rule_date, marked_at) VALUES (%s, '2026-12-14', 1, 'F184', 1, %s, false, %s, 'process', 'process',"
+                  " '2026-12-20', now())", (name, stuck.SEEN, f"s3://kept/{name}.fits.gz"))
+    route.candidate()
+    run = route.record.candidate()["run"]
+    route.sql("UPDATE runs SET settings = jsonb_set(settings, '{reference,generations}', %s) WHERE id = %s",
+              (json.dumps({"rule": "doubling", "replay_step_days": 1.0}), run))
+    products.approve_arrivals(route.record, "v2", "a test", "ben", False, file_sets=list(passes.values()))
+    route.one_pass()
+    intakes = {scope["file"]: job for job, scope in route.intakes("v2")}
+
+    def take(p: int) -> None:
+        route.duty.take_in(intakes[passes[p]])
+        route.sql("UPDATE l2files SET mjdobs = %s WHERE job = %s", (61000 + p, intakes[passes[p]]))
+
+    def planned() -> list[tuple]:
+        return route.sql("SELECT stage, (scope->>'clock')::float8 FROM jobs WHERE run = %s AND stage NOT IN ('intake', 'import')", (run,))
+    take(1), take(2)
+    read = type(route.planner).awaiting_intake
+
+    def read_then_ended(self, version, stems):
+        awaited = read(self, version, stems)
+        if awaited and version["label"] == "v2":
+            take(3)
+        return awaited
+    monkeypatch.setattr(type(route.planner), "awaiting_intake", read_then_ended)
+    did = route.one_pass()["candidate"]
+    assert planned() == [] and did["replay"]["clock"] is None and not did["replay"]["present"]
+    route.one_pass()
+    assert planned() == [("reference", 61002.0)]                # of pass 1, at the end of the first step
 
 
 def test_approval_is_by_rule_program_and_file_set_together_and_leaves_what_a_rule_holds(route):
