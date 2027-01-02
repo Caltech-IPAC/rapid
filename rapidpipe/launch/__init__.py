@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import datetime
 import os
+import threading
 from typing import Any
 
 from rapidpipe.db.connection import parameter_tree_environment
@@ -44,10 +45,17 @@ class LaunchError(Exception):
     """A job that could not be started: a missing or unusable setting."""
 
 
+#: Batch takes 50 submissions a second from an account (its quota, not adjustable, read 2027-01-02), which a pass
+#: submitting several at a time can reach. Adaptive retries slow the client to what Batch takes, where the
+#: default gives up after four and the submission's job is failed. The pool is the connections kept open.
+BATCH_CLIENT = {"retries": {"mode": "adaptive", "max_attempts": 10}, "max_pool_connections": 32}
+
+
 def batch_client() -> Any:
     import boto3
+    from botocore.config import Config
 
-    return boto3.client("batch")
+    return boto3.client("batch", config=Config(**BATCH_CLIENT))
 
 
 def _name(stage: str, job_id: int) -> str:
@@ -181,6 +189,7 @@ def submit(job_id: int, stage: str, *, job_definition: str, conn: Any = None, cl
 
 
 _environments: dict[tuple, dict[str, str]] = {}
+_reading = threading.Lock()         # submissions made at a time read the environment once between them
 
 
 def job_environment(settings: dict, ssm: Any = None) -> dict[str, str]:
@@ -215,13 +224,14 @@ def job_environment(settings: dict, ssm: Any = None) -> dict[str, str]:
            if host and os.environ.get(name)}
     # path: the [kafka] names are under its environment
     key = (tree, tuple(sorted(own.items())), path, tuple(sorted((kafka or {}).items())))
-    if key not in _environments:
-        found = parameter_tree_environment(tree, ssm_client=ssm) if tree else {}
-        found.update(own)
-        if kafka and kafka.get("send", True):       # a run that sends nothing is given no endpoint
-            found.update(publish_kafka.environment(kafka, ssm))
-        _environments[key] = found
-    return _environments[key]
+    with _reading:
+        if key not in _environments:
+            found = parameter_tree_environment(tree, ssm_client=ssm) if tree else {}
+            found.update(own)
+            if kafka and kafka.get("send", True):       # a run that sends nothing is given no endpoint
+                found.update(publish_kafka.environment(kafka, ssm))
+            _environments[key] = found
+        return _environments[key]
 
 
 def spot(settings: dict) -> dict | None:

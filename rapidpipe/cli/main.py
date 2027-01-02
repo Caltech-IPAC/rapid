@@ -1033,16 +1033,10 @@ def _loop(args: argparse.Namespace) -> int:
         return int(ExitCode.SUCCESS)
     batch = None if args.local else launch.batch_client()
     spot = None if args.local else launch.spot(settings)
+    at_once = loop.submissions_at_once(settings)
 
     def submit(item: dict) -> int:
-        return _submit_item(connect_submit, args.run, settings, item, args.job_definition, args.job_queue, batch)
-
-    held = []
-
-    def connect_submit():   # a pass's submissions share one connection: opened at its first, closed with the pass
-        if not held:
-            held.append(passing.enter_context(connect_loop()))
-        return contextlib.nullcontext(held[0])
+        return _submit_item(own, args.run, settings, item, args.job_definition, args.job_queue, batch)
 
     def submit_local(item: dict) -> int:      # job local's path: record, run here, publish
         return _run_item_here(connect_loop, args.run, root, item, expiring)
@@ -1075,11 +1069,10 @@ def _loop(args: argparse.Namespace) -> int:
                                     args.max_intake, unsent_sets=unsent_sets, stage=args.stage, queue="local",
                                     draining=asked.is_set)
         else:
-            with contextlib.ExitStack() as passing:
-                held.clear()
+            with loop.own_connections(connect_loop) as own:     # a connection for each submission made at a time
                 summary = loop.run_pass(connect_loop, args.run, selection, stems, submit,
                                         args.max_intake, batch, rerun, spot=spot, stage=args.stage,
-                                        draining=asked.is_set)
+                                        draining=asked.is_set, at_once=at_once)
         summary["seconds"] = round(time.monotonic() - started, 1)
         summary["at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         print(json.dumps(summary, sort_keys=True), flush=True)

@@ -1777,9 +1777,10 @@ class Pipeline:
                     return str(exc)
         return None
 
-    def _submit(self, version: dict, settings: dict, roots: tuple[str, str | None], item: dict) -> int:
+    def _submit(self, version: dict, settings: dict, roots: tuple[str, str | None], item: dict,
+                connect: Callable[[], Any] | None = None) -> int:
         from rapidpipe import foundation
-        with self.connect() as conn:
+        with (connect or self.connect)() as conn:
             job = foundation.create_job(conn, version["run"], item["stage"], item["scope"], item["inputs"], item["expects"])
             self._launch(conn, version, settings, roots, job, item["stage"], item.get("queue"))
         return job
@@ -1882,9 +1883,12 @@ class Pipeline:
 
         def submit(item: dict) -> int:
             source = (sources or {}).get(item["scope"]["file"]) if item["stage"] == "intake" else None
-            return self._submit(version, settings, roots, {**item, "scope": {**item["scope"], "source": source}} if source else item)
-        return loop.run_pass(self.connect, version["run"], selection, stems, submit, max_intake, self.batch,
-                             rerun=None, max_submissions=room, own_bound=own_bound, owed=owed, given=given)
+            return self._submit(version, settings, roots, {**item, "scope": {**item["scope"], "source": source}} if source else item,
+                                own)
+        with loop.own_connections(self.connect) as own:
+            return loop.run_pass(self.connect, version["run"], selection, stems, submit, max_intake, self.batch,
+                                 rerun=None, max_submissions=room, own_bound=own_bound, owed=owed, given=given,
+                                 at_once=loop.submissions_at_once(version["settings"]))
 
     def given(self, side: dict) -> dict[tuple[int, int], list[tuple[str, int]]] | generations.Handed:
         """The frames of each official reference of the label's delivered side, by ``(field, fid)``, as that

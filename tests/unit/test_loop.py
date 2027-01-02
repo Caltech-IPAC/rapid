@@ -111,6 +111,11 @@ and ``--dry-run`` take no drain, and no loop touches SIGTERM or SIGINT;
 the help describes the drain and no send. A loop whose pass drains prints
 the run's account last and keeps its own exit code, also when the account
 cannot be read; a ``--once`` pass that does not drain prints none.
+
+Several submissions at a time, with ``[batch] submissions_at_once``: they are
+made together and returned in the plan's order, one that fails leaves the
+others to be made and its error ends the pass, a pass whose every submission
+fails begins no more, and a drain stops those not begun.
 """
 
 from __future__ import annotations
@@ -120,7 +125,10 @@ import dataclasses
 import json
 import os
 import signal
+import threading
+import time
 import tomllib
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -1037,6 +1045,108 @@ def test_a_passs_submissions_share_one_connection_and_the_loops_batch_client(mon
     cli.main(["loop", "--run", "12", "--filters", "F146", "--scas", "8", "--job-definition", "jd", "--once"])
     assert len(conns) == 6 and len({id(c) for c in conns}) == 1
     assert clients == [batch] * 3
+
+
+
+# --- several submissions at a time ---
+
+def _eight(monkeypatch) -> list[str]:
+    """A pass of eight intakes, its stems returned in the plan's order."""
+    stems = [stem(p, 1, 1) for p in range(1, 9)]
+    monkeypatch.setattr(loop, "snapshot", lambda conn, run: snap())
+    monkeypatch.setattr(loop, "exposure_ids", lambda conn, dataset, names: resolved(*stems))
+    return stems
+
+
+def _pass(stems: list[str], submit, **how) -> dict:
+    return loop.run_pass(lambda: contextlib.nullcontext(None), 12, SEL, stems, submit, **how)
+
+
+def test_four_at_a_time_eight_submissions_take_two_answers_and_are_returned_in_the_plans_order(monkeypatch):
+    stems = _eight(monkeypatch)
+    four = threading.Barrier(4, timeout=10)         # Batch answers only once four submissions wait on it
+
+    def submit(item: dict) -> int:
+        n = stems.index(item["scope"]["file"])
+        four.wait()
+        time.sleep(0.02 * (3 - n % 4))              # the first planned of each four is answered last
+        return 500 + n
+    summary = _pass(stems, submit, at_once=4)
+    assert summary["queues"] == {"prompt": list(range(500, 508))} and summary["submitted"]["intake"] == 8
+
+
+def test_a_submission_that_fails_leaves_the_others_to_be_made_and_its_error_ends_the_pass(monkeypatch):
+    stems, made = _eight(monkeypatch), []
+
+    def submit(item: dict) -> int:
+        if item["scope"]["file"] == stems[2]:
+            raise RuntimeError("Batch: no")
+        made.append(item["scope"]["file"])
+        return 0
+    with pytest.raises(RuntimeError, match="Batch: no"):
+        _pass(stems, submit, at_once=4)
+    assert sorted(made) == sorted(s for s in stems if s != stems[2])
+
+
+@pytest.mark.parametrize("at_once", [1, 2])
+def test_a_pass_whose_every_submission_fails_begins_no_more_once_as_many_as_it_makes_at_a_time_have(monkeypatch, at_once):
+    stems, asked = _eight(monkeypatch), []
+
+    def submit(item: dict) -> int:
+        asked.append(item)
+        raise RuntimeError("Batch: no")
+    with pytest.raises(RuntimeError, match="Batch: no"):
+        _pass(stems, submit, at_once=at_once)
+    assert at_once <= len(asked) <= 2 * at_once - 1         # those in flight when the last of them failed
+
+
+def test_a_drain_raised_midway_stops_the_submissions_not_begun(monkeypatch):
+    stems, asked, made = _eight(monkeypatch), threading.Event(), []
+    two = threading.Barrier(2, action=asked.set, timeout=10)        # the request comes with two in flight
+
+    def submit(item: dict) -> int:
+        two.wait()
+        made.append(item)
+        return len(made)
+    summary = _pass(stems, submit, at_once=2, draining=asked.is_set)
+    assert len(made) == 2 and summary["submitted"]["intake"] == 2 and summary["left"]["intake"] == 6
+
+
+def test_one_at_a_time_a_pass_submits_in_its_own_thread_in_the_plans_order(monkeypatch):
+    stems, seen = _eight(monkeypatch), []
+    _pass(stems, lambda item: seen.append((threading.current_thread(), item["scope"]["file"])))
+    assert seen == [(threading.current_thread(), s) for s in stems]
+
+
+def test_each_thread_has_a_connection_of_its_own_kept_until_an_error_and_all_are_closed():
+    opened, closed = [], []
+
+    @contextlib.contextmanager
+    def connect():
+        opened.append(object())
+        mine = opened[-1]
+        yield mine
+        closed.append(mine)
+    with loop.own_connections(connect) as own:
+        def use() -> object:
+            with own() as conn:
+                return conn
+        here = use()
+        assert use() is here
+        with ThreadPoolExecutor(1) as other:
+            assert other.submit(use).result() is not here
+        with pytest.raises(RuntimeError), own():
+            raise RuntimeError("the connection was lost")
+        assert use() is not here and not closed
+    assert len(opened) == 3 and set(closed) == set(opened)
+
+
+def test_a_run_makes_one_submission_at_a_time_unless_it_says_otherwise():
+    shipped = tomllib.loads(cli._SHIPPED_SETTINGS.read_text())
+    assert loop.submissions_at_once({}) == loop.submissions_at_once(shipped) == 1
+    assert loop.submissions_at_once({"batch": {"submissions_at_once": 8}}) == 8
+    with pytest.raises(ValueError, match="submissions_at_once"):
+        loop.submissions_at_once({"batch": {"submissions_at_once": 0}})
 
 
 OU = "openuniverse"
