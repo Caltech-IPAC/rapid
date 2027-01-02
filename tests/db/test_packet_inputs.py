@@ -99,7 +99,8 @@ def image_rows(directory) -> dict[str, list[dict]]:
 
 def packet_job(conn, tmp_path, refcat_row: bool = True, program_id: int = -1,
                max_alerts: int | None = None, second_source: bool = False,
-               xsources: list[dict] | None = None,
+               xsources: list[dict] | None = None, scores: list[dict] | None = None,
+               scorers: list[dict] | None = None, injected: str | None = None,
                ss: bool = False, without: tuple[str, ...] = (), host: str | None = None):
     """A live run's packet job over one imported epoch, and the import, stray and exposure jobs.
 
@@ -108,6 +109,8 @@ def packet_job(conn, tmp_path, refcat_row: bool = True, program_id: int = -1,
     (xsid 2, S/N 4) founding xobject 202; ``xsources`` replaces the list. Each row with
     ``"member": True`` founds xobject ``200 + xsid`` holding it, and the stray set's xmembership
     joins xobject 201. ``max_alerts`` overrides the run's ``[packet] max_alerts``.
+    ``scores`` are rows of ``xsource_scores`` but ``job`` and ``field``, published with the set,
+    ``scorers`` the run's ``[difference] scorers`` and ``injected`` its dataset's mark.
     ``ss`` switches the solar-system match on: an ``ss`` catalog registered at a root holding the day of the epoch
     with one known object 0.3" from the first xsource, and the epoch's L2 file carrying the
     ephemeris cards (the match runs on tests/support/fakekete.py). ``without`` names
@@ -121,6 +124,8 @@ def packet_job(conn, tmp_path, refcat_row: bool = True, program_id: int = -1,
         settings = {**settings, "packet": {**settings["packet"], "ss_match": True}}
     if host:
         settings = {**settings, "packet": {**settings["packet"], "ned_match": True, "lvs_match": True}}
+    if scorers is not None:
+        settings = {**settings, "difference": {**settings["difference"], "scorers": scorers}}
     if max_alerts is not None:
         settings = {**settings, "packet": {**settings["packet"], "max_alerts": max_alerts}}
     if xsources is None:
@@ -128,6 +133,8 @@ def packet_job(conn, tmp_path, refcat_row: bool = True, program_id: int = -1,
         if second_source:
             xsources.append(xsource(2, 20, 80, member=True, fluxfit=40.0, snrfit=4.0, flagsfit=0))
     register_datasets(conn, DATASET)
+    with conn, conn.cursor() as cur:
+        cur.execute("UPDATE datasets SET injected = %s WHERE name = %s", (injected, DATASET))
     live = create_run(conn, "tester", "live", "abc123", settings, SURVEY, DATASET)
     other = create_run(conn, "tester", "a recipe that is not live", "def456",
                        settings, SURVEY, DATASET)
@@ -184,6 +191,8 @@ def packet_job(conn, tmp_path, refcat_row: bool = True, program_id: int = -1,
     # rows stay published as the import stage still writes them; the packet stage reads none.)
     members = [x for x in xsources if x.get("member")]
     tables["xsources"] = [{k: v for k, v in x.items() if k != "member"} for x in xsources]
+    if scores:
+        tables["xsource_scores"] = [{**s, "field": FIELD} for s in scores]
     tables["xobjects"] = [{"xaid": 200 + x["xsid"], "dataset": DATASET,
                            "field": FIELD, "ra0": x["ra"], "dec0": x["dec"], "flux0": x["fluxap"]}
                           for x in members]
@@ -295,6 +304,26 @@ def test_a_packet_job_reads_the_catalog_as_it_stands_and_records_the_read(connec
     assert (source["program"], source["survey"]) == (-1, "SOCSIMS GBTDS")
     assert (source["reliability"], source["reliabilityThreshold"], source["reliabilityVersion"]) \
         == (None, None, None)
+    assert source["reliabilityScores"] is None and record["injectionVersion"] is None
+
+
+def test_the_alerts_state_the_datasets_injection_and_list_each_triggers_scores(connect, tmp_path):
+    """Two triggers of an injected dataset, one scored by RuBR-AT and a named scorer, one by that
+    scorer alone: each lists its own, the threshold the run's setting, the mark ``datasets.injected``."""
+    conn = connect()
+    fitted = {"member": True, "fluxfit": 400.0, "snrfit": 40.0, "flagsfit": 0}
+    job, *_ = packet_job(
+        conn, tmp_path, injected="inj-1", scorers=[{"name": "stand-in", "version": "v1", "threshold": 0.5}],
+        xsources=[xsource(1, 50, 50, **{**fitted, "rb": 0.75, "rblabel": 1}), xsource(2, 20, 80, **fitted)],
+        scores=[{"xsid": i, "scorer": "stand-in", "version": "v1", "score": 0.25 * i} for i in (1, 2)])
+    result = run_job(lambda: contextlib.closing(connect()), job, tmp_path.as_uri(), packet.run)
+    assert result["published"] and result["refusal"] is None
+    records = _records(conn, job)
+    assert {r["injectionVersion"] for r in records.values()} == {"inj-1"}
+    assert {xsid: [(s["scorer"], s["version"], s["score"], s["threshold"])
+                   for s in r["diaSource"]["reliabilityScores"]] for xsid, r in records.items()} == {
+        1: [("RuBR-AT", "m-1", 0.75, pytest.approx(0.5134)), ("stand-in", "v1", 0.25, 0.5)],
+        2: [("stand-in", "v1", 0.5, 0.5)]}
 
 
 def test_a_program_with_no_surveys_row_gives_survey_null(connect, tmp_path):

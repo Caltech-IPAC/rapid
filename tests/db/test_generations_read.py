@@ -62,7 +62,7 @@ def _publish(w: World, run: int, sub: dict, alerted: bool = True) -> int:
                   "trigger_mjd": DAYS[p], "filename": "p.avro", "byte_offset": 0, "byte_length": 1}]
         return w.job(run, "packet", scope, lambda url: {
             "packets": [{**_key(p), "source_job": source, "trigger_mjd": DAYS[p], "band": "F184",
-                         "schema_version": "00.12", "npackets": 1, "filename": "p.avro",
+                         "schema_version": "00.13", "npackets": 1, "filename": "p.avro",
                          "index_filename": f"{url}/packets.parquet"}], "packet_index": index}, **given)
     sky = {k: v for k, v in _sky(p).items() if k != "overlapfields"}
     here = {**_key(p), "pid": 10 * p + (scope["purpose"] == "history"), "field": sky["field"], "mjdobs": DAYS[p]}

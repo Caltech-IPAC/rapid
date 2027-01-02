@@ -55,7 +55,7 @@ def _publish(w: World, run: int, sub: dict) -> int:
     p = sub["scope"].get("expid")
     if sub["stage"] == "packet":
         outputs = {"packets": [{**_key(p), "source_job": _given(sub, "sources"), "trigger_mjd": DAYS[p], "band": "F184",
-                                "schema_version": "00.12", "npackets": 0, "filename": f"packets-{p}.avro",
+                                "schema_version": "00.13", "npackets": 0, "filename": f"packets-{p}.avro",
                                 "index_filename": f"packets-{p}.parquet"}]}
     elif sub["stage"] == "reference":
         outputs = {"refimages": [{"dataset": DATASET, "field": sub["scope"]["field"], "fid": FID,

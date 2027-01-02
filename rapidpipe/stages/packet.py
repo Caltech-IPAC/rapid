@@ -1,4 +1,4 @@
-"""``packet``: one difference image's alert packets, schema 00.12, from named inputs.
+"""``packet``: one difference image's alert packets, schema 00.13, from named inputs.
 
 It runs as ``rapidpipe job local --stage packet`` under
 :class:`rapidpipe.foundation.local.JobContext`: it reads what its job's
@@ -128,6 +128,13 @@ Per trigger, the packet
   score, SFFT only), and on a scored trigger ``reliabilityThreshold`` and
   ``reliabilityVersion`` from ``[packet] rb_threshold`` and ``rb_version``
   (:func:`reliability`); all three null on an unscored source.
+- ``reliabilityScores``: every score the trigger has, that one first, then
+  its rows of ``xsource_scores``, the scorers a difference run names
+  beside RuBR-AT (:data:`SCORES_SQL`), each with the threshold this run's
+  ``[difference] scorers`` gives it; null on a trigger with no score and on
+  every ``prvDiaSources`` entry.
+- ``injectionVersion``: ``datasets.injected`` of the run's dataset, the
+  version of the synthetic sources added to its images; null as delivered.
 - three cutouts, ``(2 stamp_half_width + 1)`` pixels square from the
   difference image, the background-subtracted science image and the
   resampled gain-matched reference beside it, off-chip pixels zero.
@@ -267,7 +274,8 @@ from rapidpipe.science.alerts.kona import (
 from rapidpipe.science.catalogs.readers import CATALOG_KINDS, catalog_reader, cone_of_corners
 from rapidpipe.science.alerts.cutouts import CUTOUT_FILES, extract_stamp, load_fits_image
 from rapidpipe.science.alerts.param_registry import midpoint_mjd
-from rapidpipe.science.alerts.records import Cutouts, ForcedPhot, ObjectRecord, Source
+from rapidpipe.science.alerts.records import Cutouts, ForcedPhot, ObjectRecord, ReliabilityScore, Source
+from rapidpipe.science.difference import scorers
 from rapidpipe.science.difference.realbogus import version_of
 from rapidpipe.science.spatial import field_neighbours, sky_cell, sky_cells
 from rapidpipe.science.statistics.sums import Sums
@@ -375,6 +383,10 @@ MEMBER_ROWS_SQL = (
 OWN_ROWS_SQL = ("SELECT {columns} FROM {parent} s" + SOURCE_JOINS
                 + " WHERE s.cell = ANY(%(cells)s::integer[]) AND s.job = %(own)s AND {alertable}"
                 " ORDER BY s.{sid}")
+
+#: The set's scores by the scorers beside RuBR-AT, each xsource's in the order of their names.
+SCORES_SQL = ("SELECT xsid, scorer, version, score FROM xsource_scores"
+              " WHERE cell = ANY(%(cells)s::integer[]) AND job = %(own)s ORDER BY xsid, scorer, version")
 
 #: An xsource row as it is read: the columns :func:`xsource_fields` maps to a :class:`Source`.
 XSOURCE_COLUMNS = (
@@ -687,6 +699,8 @@ class Read:
     reads: list[dict] = dataclasses.field(default_factory=list)  # what was read at execution
     capped: int = 0                              # triggers dropped by [packet] max_alerts
     revision: str = ""                           # runs.revision of the job's run
+    scores: dict[int, list[ReliabilityScore]] = dataclasses.field(default_factory=dict)  # sid -> beside RuBR-AT's
+    injected: str | None = None                  # datasets.injected of the run's dataset; None: as delivered
 
 
 def forced_in_database(packet: dict) -> bool:
@@ -822,6 +836,12 @@ def _read(job: JobContext) -> Read:
         rows = cur.fetchall()
         alertable = [as_source(r) for r in rows]
         exposures = {(r["dataset"], r["expid"]): r["exposure_job"] for r in rows}
+        thresholds = {(s["name"], s["version"]): s.get("threshold") for s in scorers.named(job.settings["difference"])}
+        cur.execute(SCORES_SQL, own_set)
+        scores: dict[int, list[ReliabilityScore]] = {}
+        for r in cur.fetchall():
+            scores.setdefault(r["xsid"], []).append(ReliabilityScore(
+                r["scorer"], r["version"], r["score"], thresholds.get((r["scorer"], r["version"]))))
 
         cur.execute(catalog.sql(TRIGGER_SQL), own_set)
         aid_of, object_job, field_of = {}, {}, {}
@@ -962,8 +982,9 @@ def _read(job: JobContext) -> Read:
                     + _key_where(ref_in["key"], "r")[0] + " ORDER BY c.rfcatid DESC LIMIT 1",
                     (ref_in["source_job"], REFCAT_CATTYPE, *_key_where(ref_in["key"], "r")[1]))
         ref = cur.fetchone()
-        cur.execute("SELECT revision FROM runs WHERE id = %s", (job.run,))
-        revision = cur.fetchone()["revision"]     # NOT NULL; run create refuses an empty one
+        cur.execute("SELECT r.revision, d.injected FROM runs r JOIN datasets d ON d.name = r.dataset"
+                    " WHERE r.id = %s", (job.run,))
+        run_row = cur.fetchone()                  # revision NOT NULL; run create refuses an empty one
         conn.rollback()
     if ref is None:  # the reference stage always writes its catalog's row
         raise ValueError(f"job {job.job}: reference {ref_in['key']} of job {ref_in['source_job']}"
@@ -979,7 +1000,8 @@ def _read(job: JobContext) -> Read:
                 trigger_image=trigger_image[0], reuse=reuse, coverage=coverage,
                 catalogs={name: _open_catalog(name, catalog_job, location)
                           for name, (catalog_job, location) in locations.items()},
-                refcat_path=get(ref["filename"]), reads=reads, revision=revision)
+                refcat_path=get(ref["filename"]), reads=reads, revision=run_row["revision"],
+                scores=scores, injected=run_row["injected"])
 
 
 def reuse_rows(cur, fields: list[int], aids: list[int], pids: list[int],
@@ -2181,9 +2203,9 @@ def write_set(read: Read, settings: dict, path: Path, prefix: str, dataset: str,
                                        ned_matches=ned_matches, lvs_matches=lvs_matches,
                                        gaia_matches=gaia_matches,
                                        cutouts=cutouts, forced=forced, time_proc=time_proc,
-                                       reliability=reliability,
+                                       reliability=reliability, scores=read.scores.get(source.sid, ()),
                                        detections=detections_of((read.source_job, source), members),
-                                       pipeline_version=version)
+                                       pipeline_version=version, injection_version=read.injected)
                 container.write(alert)
                 container.flush()  # one record per block: the index's locator is exact
                 order.append((source, aid))

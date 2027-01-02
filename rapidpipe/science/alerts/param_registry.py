@@ -38,7 +38,7 @@ from typing import Any, Callable, TypeAlias
 
 from rapidpipe.products.filters import RAPID_TO_ROMAN_FILTER_NAMES
 
-VERSION = "00.12"
+VERSION = "00.13"
 
 # Keep for type checking and function hints
 AvroType: TypeAlias = str | list["AvroType"] | dict[str, Any]
@@ -151,6 +151,22 @@ NOT_USED = Status.NOT_USED
 # xsource_flags = 0), not on these PSF-fit flags, so a detection whose fit
 # failed is alerted (161 of 1,620 alerts read from the alert topic,
 # 2026-12-04, had a failed-flux bit set).
+
+
+# ---------------------------------------------------------------------------
+# reliabilityScore -- built from records.ReliabilityScore
+# ---------------------------------------------------------------------------
+
+RELIABILITY_SCORE_PARAMS = (
+    Param("scorer",        "string",            "Name of the real/bogus scorer",
+                    IMPLEMENTED, "records.OFFICIAL_SCORER, or xsource_scores.scorer"),
+    Param("version",       "string",            "Version of the scorer's model",
+                    IMPLEMENTED, "reliabilityVersion, or xsource_scores.version"),
+    Param("score",         "float",             "The scorer's score of the source (0=bogus, 1=real)",
+                    IMPLEMENTED, "xsources.rb, or xsource_scores.score"),
+    Param("threshold",     ["null", "float"],   "Score at or above which a classification is real (null=the scorer has none)",
+                    IMPLEMENTED, "reliabilityThreshold, or the scorer's in [difference] scorers"),
+)
 
 
 # ---------------------------------------------------------------------------
@@ -376,6 +392,12 @@ DIA_SOURCE_PARAMS = (
     Param("reliabilityVersion", ["null", "string"],  "Identifier of the real/bogus model that produced the score",
                     IMPLEMENTED, "[packet] rb_version, else the last path component of the "
                                  "[difference.rubrat] model's location", attr="rb_version"),
+    # On the trigger alone: a previous detection's scores are not read.
+    Param("reliabilityScores", ["null", {"type": "array", "items": "@reliabilityScore"}],
+                    "Every real/bogus score of the source, the one in reliability first "
+                    "(null=unscored, or a previous detection)",
+                    IMPLEMENTED, "assemble.assemble_alert(): reliability's three values, then the "
+                                 "source's rows of xsource_scores", attr="scores"),
 
     # --- Trailed-source fit (all stubs) --------------------------------------
     # Unsure if we will have these in v1
@@ -996,6 +1018,9 @@ ALERT_PARAMS = (
                                      "else of the run's runs.revision"),
     Param("timeProcessedMjd", "double",       "Time the alert was assembled (UTC scale) [MJD]",
                         IMPLEMENTED, "set at assembly time; the same value as diaSource.timeProcessedMjd"),
+    Param("injectionVersion", ["null", "string"], "Version of the catalogue of synthetic sources added to "
+                                 "the science image before processing (null=none added, the image is as delivered)",
+                        IMPLEMENTED, "datasets.injected of the run's dataset"),
 
     # --- Triggering source detection --------------------------------------------
     # The source set's job and the source's id within the set, packed as
@@ -1099,6 +1124,7 @@ ALERT_PARAMS = (
 # ---------------------------------------------------------------------------
 
 RECORDS = (
+    Record("reliabilityScore", "One real/bogus score of a source",                       RELIABILITY_SCORE_PARAMS),
     Record("diaSource",       "Individual source detection on a difference image",       DIA_SOURCE_PARAMS),
     Record("diaForcedSource", "Forced photometry measurement at a diaObject position",   DIA_FORCED_SOURCE_PARAMS),
     Record("diaObject",       "Astronomical object derived from DIASources",             DIA_OBJECT_PARAMS),

@@ -89,7 +89,7 @@ class Pairs(Lanes):
         index = [{"source_job": job, "sid": r["xsid"], "object_job": job, "aid": r["xsid"], "expid": key["expid"], "sca": SCA,
                   "trigger_mjd": 61000.0, "filename": "p.avro", "byte_offset": 0, "byte_length": 1} for r in rows]
         self._publish(packet, 1, {
-            "packets": [{**key, "source_job": job, "trigger_mjd": 61000.0, "band": "F184", "schema_version": "00.12",
+            "packets": [{**key, "source_job": job, "trigger_mjd": 61000.0, "band": "F184", "schema_version": "00.13",
                          "npackets": len(index), "filename": "p.avro", "index_filename": f"{url}/packets.parquet"}],
             **({"packet_index": index} if index else {})})
 

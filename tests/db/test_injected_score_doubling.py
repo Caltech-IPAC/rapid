@@ -78,7 +78,7 @@ class Scored(Sides):
                               "fluxfit": NJY[round(mjd - 61000)] * (0.67 if scope["purpose"] == "history" else 1.0)}]}
         elif stage == "packet":
             source = next(r for p, r in inputs if p == "sources")
-            outputs = {"packets": [{**key, "source_job": source, "trigger_mjd": mjd, "band": "F184", "schema_version": "00.12",
+            outputs = {"packets": [{**key, "source_job": source, "trigger_mjd": mjd, "band": "F184", "schema_version": "00.13",
                                     "npackets": 1, "filename": "p.avro",
                                     "index_filename": f"{self.duty.world.prefix(job, 1)}/packets.parquet"}],
                        "packet_index": [{"source_job": source, "sid": 1, "object_job": source, "aid": 1, "expid": key["expid"],

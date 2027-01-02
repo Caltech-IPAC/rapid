@@ -14,13 +14,14 @@ import numpy as np
 import pytest
 from astropy.io import fits
 
+import rapid_alert_packet
 from rapid_alert_packet import read_cutout
 
 from rapidpipe.science.alerts import assemble, crossmatch, cutouts, gen_schema
 from rapidpipe.science.alerts.param_registry import (
     ALERT_PARAMS, DIA_SOURCE_JOB_BITS, DIA_SOURCE_XSID_BITS, NOT_USED, VERSION, dia_source_id,
     dia_source_pair)
-from rapidpipe.science.alerts.records import Cutouts, ObjectRecord, Source
+from rapidpipe.science.alerts.records import Cutouts, ObjectRecord, ReliabilityScore, Source
 
 
 #: An exposures row's Roman observation identifiers, as the packet stage selects them.
@@ -63,9 +64,9 @@ def _object_row(object_id, sid, **overrides):
 
 def test_packaged_schema_matches_the_registry():
     assert assemble.schema_problems() == []
-    assert assemble.SCHEMA_VERSION == VERSION == "00.12"
+    assert assemble.SCHEMA_VERSION == VERSION == "00.13"
     schema = assemble.load_schema()
-    assert schema["name"] == "rapid.v00_12.alert"
+    assert schema["name"] == "rapid.v00_13.alert"
 
 
 def test_schema_problems_names_a_drifted_file(tmp_path):
@@ -74,7 +75,7 @@ def test_schema_problems_names_a_drifted_file(tmp_path):
         target = root / path.relative_to(assemble.SCHEMA_ROOT)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(path.read_text())
-    alert = root / "00" / "12" / "rapid.v00_12.alert.avsc"
+    alert = root / "00" / "13" / "rapid.v00_13.alert.avsc"
     data = json.loads(alert.read_text())
     data["fields"] = data["fields"][:-1]
     alert.write_text(json.dumps(data))
@@ -91,7 +92,7 @@ def _copy_packaged_schema(root):
 
 
 def test_gen_schema_reproduces_the_packaged_files_byte_for_byte(tmp_path):
-    """The checked-in 00.12 files are exactly what the writer makes from the registry."""
+    """The checked-in 00.13 files are exactly what the writer makes from the registry."""
     assert gen_schema.generate(schema_root=tmp_path, out=io.StringIO()) is True
     for path in assemble.schema_paths():
         written = tmp_path / path.relative_to(assemble.SCHEMA_ROOT)
@@ -103,15 +104,15 @@ def test_gen_schema_check_flags_a_type_change(tmp_path):
     root = tmp_path / "schema"
     _copy_packaged_schema(root)
     assert gen_schema.main(["--check", "--schema-root", str(root)]) == 0
-    source = root / "00" / "12" / "rapid.v00_12.diaSource.avsc"
+    source = root / "00" / "13" / "rapid.v00_13.diaSource.avsc"
     data = json.loads(source.read_text())
     field = next(f for f in data["fields"] if f["name"] == "ra")
     field["type"] = "float"
     source.write_text(json.dumps(data))
-    assert assemble.schema_problems(root) == ["rapid.v00_12.diaSource.avsc differs from the registry"]
+    assert assemble.schema_problems(root) == ["rapid.v00_13.diaSource.avsc differs from the registry"]
     out = io.StringIO()
     assert gen_schema.generate(schema_root=root, check=True, out=out) is False
-    assert "DIFFERS  rapid.v00_12.diaSource.avsc" in out.getvalue()
+    assert "DIFFERS  rapid.v00_13.diaSource.avsc" in out.getvalue()
     assert '-      "type": "float"' in out.getvalue()
     assert gen_schema.main(["--check", "--schema-root", str(root)]) == 1
 
@@ -199,22 +200,23 @@ def test_load_fits_image_reads_the_first_image_hdu(tmp_path):
     assert cutouts.load_fits_image(tmp_path / "missing.fits") == (None, None)
 
 
-def _alert(sid=1, *, prv=(), cutout=None, source=None, reliability=(None, None)):
+def _alert(sid=1, *, prv=(), cutout=None, source=None, reliability=(None, None), scores=(),
+           injection_version=None):
     source = source or _source(sid)
     obj = ObjectRecord.from_row(_object_row(900, sid), strict=True)
     ss = None                                        # the solar-system match did not run
     source.is_ss_candidate = crossmatch.ss_candidate(ss)
     return assemble.assemble_alert(source, obj, list(prv), ss_matches=ss, ref_matches=None,
                                    ned_matches=None, cutouts=Cutouts(difference=cutout),
-                                   time_proc=61274.0, reliability=reliability,
-                                   pipeline_version=PIPELINE_VERSION)
+                                   time_proc=61274.0, reliability=reliability, scores=scores,
+                                   pipeline_version=PIPELINE_VERSION, injection_version=injection_version)
 
 
 def test_assemble_alert_is_devs_packet():
     earlier = _source(2, mjdobs=61200.0, aid=900)
     alert = _alert(prv=[earlier], cutout=b"FITS")
     assert set(alert) == {p.name for p in ALERT_PARAMS if p.status is not NOT_USED}
-    assert alert["schemaVersion"] == "00.12"
+    assert alert["schemaVersion"] == "00.13"
     assert alert["diaObject"]["diaObjectId"] == 900 and "diaObjectId" not in alert["diaSource"]
     assert alert["diaSource"]["isNegative"] is False
     assert alert["diaSource"]["isSSCandidate"] is None
@@ -275,7 +277,8 @@ def test_an_object_without_a_mean_position_is_refused_not_sent_null():
     obj = ObjectRecord.from_row(_object_row(900, 1, meanra=None, meandec=None), strict=True)
     with pytest.raises(ValueError, match="'ra'"):
         assemble.assemble_alert(source, obj, [], ss_matches=None, ref_matches=None, ned_matches=None,
-                                cutouts=Cutouts(), time_proc=61274.0, pipeline_version=PIPELINE_VERSION)
+                                cutouts=Cutouts(), time_proc=61274.0, pipeline_version=PIPELINE_VERSION,
+                                injection_version=None)
 
 
 def test_the_statistics_are_over_the_detections_given_not_the_windowed_history():
@@ -284,7 +287,7 @@ def test_the_statistics_are_over_the_detections_given_not_the_windowed_history()
     obj = ObjectRecord.from_row(_object_row(900, 1, meanra=269.4501, meandec=-28.7701), strict=True)
     alert = assemble.assemble_alert(source, obj, [], ss_matches=None, ref_matches=None, ned_matches=None,
                                     cutouts=Cutouts(), time_proc=61274.0, detections=[source, old],
-                                    pipeline_version=PIPELINE_VERSION)
+                                    pipeline_version=PIPELINE_VERSION, injection_version=None)
     assert alert["diaObject"]["F184PsfFluxNdata"] == 2 and alert["diaObject"]["F184PsfFluxMean"] == 200.0
     # the real first, outside prv's window; each the detection's midpoint
     assert alert["diaObject"]["firstDiaSourceMjd"] == pytest.approx(60000.0 + HALF_EXPOSURE_DAYS)
@@ -319,7 +322,8 @@ def test_a_forced_measurement_carries_its_fit_flags():
 def test_the_alert_carries_the_pipeline_version_it_is_given_and_requires_one():
     source, obj = _source(1, aid=900), ObjectRecord.from_row(_object_row(900, 1), strict=True)
     alert = assemble.assemble_alert(source, obj, [], ss_matches=None, ref_matches=None, ned_matches=None,
-                                    cutouts=Cutouts(), time_proc=61274.0, pipeline_version="8ac9aa58")
+                                    cutouts=Cutouts(), time_proc=61274.0, pipeline_version="8ac9aa58",
+                                    injection_version=None)
     assert alert["pipelineVersion"] == "8ac9aa58"
     assert "observationReason" not in alert and "targetName" not in alert
     with pytest.raises(TypeError, match="pipeline_version"):
@@ -343,7 +347,7 @@ def test_a_catalogs_unknown_flags_are_sent_null_not_false_or_0():
     source, obj = _source(1, aid=900), ObjectRecord.from_row(_object_row(900, 1), strict=True)
     alert = assemble.assemble_alert(
         source, obj, [], ss_matches=None, ref_matches=None, ned_matches=None, cutouts=Cutouts(),
-        time_proc=61274.0, pipeline_version=PIPELINE_VERSION,
+        time_proc=61274.0, pipeline_version=PIPELINE_VERSION, injection_version=None,
         gaia_matches=[GaiaMatch(source_id=42, ra=269.45, dec=-28.77, sep=0.1, pa=10.0)],
         lvs_matches=[LvsMatch(prefname="G1", ra=269.45, dec=-28.77, sep=3.0, pa=20.0)])
     fastavro.validation.validate(alert, assemble.load_schema(), raise_errors=True)
@@ -358,7 +362,8 @@ def test_the_alert_carries_the_time_it_was_assembled_as_its_diasource_does():
     assert alert["timeProcessedMjd"] == alert["diaSource"]["timeProcessedMjd"]
     source, obj = _source(1, aid=900), ObjectRecord.from_row(_object_row(900, 1), strict=True)
     alert = assemble.assemble_alert(source, obj, [], ss_matches=None, ref_matches=None, ned_matches=None,
-                                    cutouts=Cutouts(), time_proc=61274.5, pipeline_version=PIPELINE_VERSION)
+                                    cutouts=Cutouts(), time_proc=61274.5, pipeline_version=PIPELINE_VERSION,
+                                    injection_version=None)
     assert alert["timeProcessedMjd"] == alert["diaSource"]["timeProcessedMjd"] == 61274.5
 
 
@@ -399,6 +404,57 @@ def test_a_scored_trigger_carries_its_score_and_the_runs_threshold_and_model():
 def test_an_unscored_trigger_carries_none_of_the_three():
     alert = _alert(source=_source(1, rb=None, rblabel=-1), reliability=(0.5134, "model-a"))
     assert _reliability(alert["diaSource"]) == (None, None, None)
+    assert alert["diaSource"]["reliabilityScores"] is None
+
+
+STAND_IN = ReliabilityScore("stand-in", "v1", 0.25)
+
+
+def _wire(alert):
+    """The alert as a reader of the newest schema gets it from a Kafka message."""
+    registry = rapid_alert_packet.SchemaRegistry.from_filesystem()
+    value = rapid_alert_packet.serialize_alert(alert, registry.get_by_version("00.13"))
+    return rapid_alert_packet.deserialize_alert(value, registry)
+
+
+def test_a_scored_trigger_lists_the_official_score_first_then_the_other_scorers():
+    earlier = _source(2, mjdobs=61200.0, aid=900, rb=0.2, rblabel=0)
+    read = _wire(_alert(source=_source(1, rb=0.9, rblabel=1), prv=[earlier],
+                        reliability=(0.5134, "model-a"), scores=[STAND_IN]))
+    source = read["diaSource"]
+    official, other = source["reliabilityScores"]
+    assert official == {"scorer": "RuBR-AT", "version": source["reliabilityVersion"],
+                        "score": source["reliability"], "threshold": source["reliabilityThreshold"]}
+    assert other == {"scorer": "stand-in", "version": "v1", "score": 0.25, "threshold": None}
+    assert read["prvDiaSources"][0]["reliabilityScores"] is None
+    assert read["injectionVersion"] is None
+
+
+def test_a_trigger_only_the_stand_in_scored_lists_it_alone():
+    source = _wire(_alert(reliability=(0.5134, "model-a"), scores=[STAND_IN]))["diaSource"]
+    assert source["reliability"] is None
+    assert [s["scorer"] for s in source["reliabilityScores"]] == ["stand-in"]
+
+
+def test_a_trigger_of_a_run_that_names_no_scorer_lists_the_official_score_alone():
+    source = _wire(_alert(source=_source(1, rb=0.9, rblabel=1), reliability=(0.5134, "model-a")))["diaSource"]
+    assert [s["scorer"] for s in source["reliabilityScores"]] == ["RuBR-AT"]
+
+
+def test_an_injected_images_alert_carries_the_catalogues_version_and_none_is_assumed():
+    assert _wire(_alert(injection_version="inj-1"))["injectionVersion"] == "inj-1"
+    source, obj = _source(1, aid=900), ObjectRecord.from_row(_object_row(900, 1), strict=True)
+    with pytest.raises(TypeError, match="injection_version"):
+        assemble.assemble_alert(source, obj, [], ss_matches=None, ref_matches=None,  # type: ignore[call-arg]
+                                ned_matches=None, cutouts=Cutouts(), pipeline_version=PIPELINE_VERSION)
+
+
+def test_a_reader_that_holds_only_00_12_refuses_a_00_13_alert_by_name():
+    packaged, older = rapid_alert_packet.SchemaRegistry.from_filesystem(), rapid_alert_packet.SchemaRegistry()
+    older.register_schema(packaged.get_by_version("00.12"))
+    value = rapid_alert_packet.serialize_alert(_alert(), packaged.get_by_version("00.13"))
+    with pytest.raises(LookupError, match=r"version 00\.13.*upgrade rapid_alert_packet"):
+        rapid_alert_packet.deserialize_alert(value, older)
 
 
 def _container(sids, cutout_bytes, marker=b"0123456789abcdef"):
