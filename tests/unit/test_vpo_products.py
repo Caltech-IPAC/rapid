@@ -283,6 +283,31 @@ def test_a_lanes_line_says_where_its_replay_stands_by_the_planners_pass_or_where
     assert "replay" not in line(0.0)
 
 
+@pytest.mark.parametrize("whole", [True, False])
+def test_at_a_clock_for_each_area_a_lane_is_read_by_its_whole_passs_clocks_else_by_its_jobs_and_says_neither(whole):
+    passes = {"clock": 61002.0, "present": False, "rows_after": 2}
+    jobs, read = {"clock": 61001.0, "present": False, "clocks": {5: 61001.0}}, []
+
+    class Planner(FakePlanner):
+        def submit(self, *given, **how):
+            return {**super().submit(*given, **how), "replay": passes, **({"clocks": {5: 61002.0}} if whole else {})}
+
+        def replay(self, version):
+            return jobs
+
+        def states(self, version, stems, held, replay=None):
+            read.append(replay)
+            return super().states(version, stems, held)
+
+        def history(self, version):
+            return {"in_work": 0, "failed": 0, "waits": {}}
+    settings = {"reference": {"generations": {"rule": "doubling", "replay_step_days": 1.0, "replay_areas": True}}}
+    record = FakeRecord([arrival(n) for n in "abc"], {"label": "v1", "run": 7, "settings": settings})
+    did = products.run(record, Planner(), SETTINGS, dry=False, now=NOW)
+    assert read[0] == ({**passes, "clocks": {5: 61002.0}} if whole else jobs)
+    assert did["replay"] == {"clock": 61002.0 if whole else 61001.0, "present": False, "after": 0} and "clocks" not in did
+
+
 def test_an_empty_record_is_given_its_current_version_by_the_pass_which_goes_on():
     record, planner = FakeRecord([arrival("a")]), FakePlanner()
     did = products.run(record, planner, SETTINGS, dry=False, now=NOW)

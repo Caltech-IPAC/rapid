@@ -5,7 +5,8 @@ injected copy until the replay's clock reaches a second pass on its tile, and th
 that reaches it; an arrival on a tile seen once is counted as ``no injected side`` by the products line, the copies
 duty's figure and the score, is in no backlog and is not taken in even where its copy exists; the same label without the
 setting owes a copy of every arrival at its admission. While the replay runs, an image taken after its clock waits for
-it, on both sides, and each lane's line says where the clock stands and how many images lie after it.
+it, on both sides, and each lane's line says where the clock stands and how many images lie after it. At
+``replay_areas`` both are by the clock of the image's own sky area, whatever another area's says.
 
 The label, its copies, its containers and its scores are :mod:`tests.db.test_injected_score_doubling`'s. Passes 1 and 2
 are on one tile, a day apart, and pass 3 alone on another.
@@ -33,8 +34,9 @@ LATER = ("waiting", products.AFTER_CLOCK)
 class Tiles(Scored):
     """The label, no copy made yet and its delivered images taken in."""
 
-    def __init__(self, route, tmp_path, late: bool):  # noqa: F811
-        self.generations = {"rule": "doubling", "replay_step_days": 1.0, **({"injected_at_second_pass": True} if late else {})}
+    def __init__(self, route, tmp_path, late: bool, areas: bool = False):  # noqa: F811
+        self.generations = {"rule": "doubling", "replay_step_days": 1.0, **({"injected_at_second_pass": True} if late else {}),
+                            **({"replay_areas": True} if areas else {})}
         super().__init__(route, tmp_path)
         self.truths = dict(self.sql("SELECT file_set, truth_url FROM injected_copies"))
         self.record = copies.Record(self.duty.world.conn)
@@ -73,8 +75,8 @@ class Tiles(Scored):
         self.to_the_end(history=True)
 
 
-def tiles(route, tmp_path, late: bool) -> Tiles:  # noqa: F811
-    made = Tiles(route, tmp_path, late)
+def tiles(route, tmp_path, late: bool, areas: bool = False) -> Tiles:  # noqa: F811
+    made = Tiles(route, tmp_path, late, areas)
     made.sql("DELETE FROM injected_copies")
     return made
 
@@ -159,6 +161,41 @@ def test_each_sides_line_says_where_the_replays_clock_stands_and_the_images_afte
     for side in (did, did["injected"]):
         assert side["replay"]["present"] and side["replay"]["after"] == 0 and "clock" not in side["waiting_on"]
     assert sides.ends(False) == {1: ("not searched", NO_EARLIER_PASS), 2: ("finished", None), 3: ("not searched", NO_EARLIER_PASS)}
+
+
+def test_with_a_clock_for_each_area_an_image_waits_for_its_own_areas_alone_on_both_sides(route, tmp_path):  # noqa: F811
+    sides = Tiles(route, tmp_path, late=False, areas=True)
+    sides.take(1, 2, 3, injected=False)
+    sides.take(1, 2, 3, injected=True)
+    did = sides.one_pass()                                        # pass 3, the latest, is the first of its area
+    for side, injected in ((did, False), (did["injected"], True)):
+        assert side["replay"] == {"clock": 61002.0, "present": False, "after": 1} and "clocks" not in side
+        assert sides.ends(injected)[2] == LATER and sides.ends(injected)[3] == ("not searched", NO_EARLIER_PASS)
+    version = sides.duty.record.current()
+    for side in products.sides(version):                          # a command, which makes no planner's pass, reads the same
+        found = route.planner.states(side, [stem(2), stem(3)], [])
+        assert found[stem(2)][:2] == LATER and found[stem(3)][:2] == ("not searched", NO_EARLIER_PASS)
+
+    sides.to_the_end(history=True)
+    did = sides.one_pass()
+    for side in (did, did["injected"]):
+        assert side["replay"]["present"] and side["replay"]["after"] == 0
+
+
+def test_with_a_clock_for_each_area_a_copy_is_owed_when_the_tiles_own_clock_reaches_its_second_pass(route, tmp_path):  # noqa: F811
+    sides = tiles(route, tmp_path, late=True, areas=True)
+    sides.take(1, 2, 3, injected=False)
+    sides.one_pass()
+    assert sides.clock() == 61004.0 and sides.owing() == []       # another area's clock is past pass 2's time
+    for _ in range(10):
+        for job in sides.in_work(False):
+            sides.publish(job)
+        sides.one_pass()
+        if sides.owing():
+            break
+    assert sides.owing() == [1, 2]
+    ((own,),) = sides.sql("SELECT max((scope->>'clock')::float8) FROM jobs WHERE (scope->>'clock')::float8 < 61004")
+    assert own == 61003.0
 
 
 def test_a_label_without_a_step_length_says_nothing_of_a_clock(route, tmp_path):  # noqa: F811

@@ -310,6 +310,17 @@ vpo candidate LABEL --store STORE --injected 2 --image production \
     is under `clock` in `waiting_on`, not under `reference`. An image not
     taken in yet has no time and is not among them.
 
+  With `--set reference.generations.replay_areas=true` as well, the label keeps
+  a clock for each sky area, so that sky which shares nothing is worked at the
+  same time. The three figures keep their names:
+  - `clock`: the earliest clock still behind the time now. Other areas may be
+    far past it.
+  - `present`: true only once every area's clock has reached the time now, so
+    it still says that the replay is over.
+  - `after`: how many of the side's images wait for the clock of their own
+    area. An image can be past its own while `clock` is earlier than the image,
+    so no image's state can be told from `clock`.
+
   While `after` falls from one reading to the next the replay is going on.
   While it stands still, what holds the clock is before it: `working`, an
   intake still to come, or `history` in work.
@@ -317,10 +328,10 @@ vpo candidate LABEL --store STORE --injected 2 --image production \
   `--set reference.generations.injected_at_second_pass=true`. A synthetic
   source is scored only on a searched image, and a tile seen once has none,
   so nothing is copied there. Once the products pass finds a second pass on a
-  tile (at a replaying label, once its clock reaches it), every image of the
-  tile so far is owed an injected copy, and so is every frame of its
-  references, a neighbouring tile's included; later images of the tile follow
-  as they are taken in. Off, every admitted image is owed one.
+  tile (at a replaying label, once the clock of its own area reaches it),
+  every image of the tile so far is owed an injected copy, and so is every
+  frame of its references, a neighbouring tile's included; later images of the
+  tile follow as they are taken in. Off, every admitted image is owed one.
 - **`no injected side`** counts the admitted images that have none, in three
   places, each only when there are any. They are in no backlog and no
   injected work or score waits for them. The count falls as second passes
