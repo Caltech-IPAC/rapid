@@ -33,6 +33,8 @@ jobs:
           POSTGRES_HOST_AUTH_METHOD: trust
         ports:
           - 5432:5432
+        volumes:
+          - /tmp/pgsock:/var/run/postgresql
         options: >-
           --health-cmd "pg_isready -U postgres"
           --health-interval 5s
@@ -40,7 +42,7 @@ jobs:
           --health-retries 20
 
     env:
-      PGHOST: 127.0.0.1
+      PGHOST: /tmp/pgsock
       PGPORT: "5432"
       PGUSER: postgres
       # Throwaway password, this job's service container only, never a
