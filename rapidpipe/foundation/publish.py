@@ -139,8 +139,8 @@ from rapidpipe.products.spatial import sky_cell
 #: The tables a manifest may declare outputs for.
 PRODUCT_TABLES = frozenset({
     "exposures", "l2files", "refimages", "refimimages", "refimcatalogs", "refimmeta", "diffimages",
-    "diffimmeta", "psfs", "sources", "xsources", "objects", "memberships", "xobjects", "xmemberships", "packets",
-    "forced", "catalogs",
+    "diffimmeta", "psfs", "sources", "xsources", "xsource_scores", "objects", "memberships", "xobjects",
+    "xmemberships", "packets", "forced", "catalogs",
 })
 
 #: The products a stage may keep only as a file (``"loaded": false``): a packet set's catalog
@@ -160,7 +160,7 @@ DERIVED_READS = frozenset({"objects", "xobjects", "l2files", "refimages", "expos
 FIELD_LOCKED = frozenset({"objects", "memberships", "xobjects", "xmemberships", "forced"})
 
 #: The product tables divided by sky, whose rows carry their field's ``cell``; loaded by ``COPY``.
-DIVIDED = FIELD_LOCKED | {"sources", "xsources"}
+DIVIDED = FIELD_LOCKED | {"sources", "xsources", "xsource_scores"}
 
 #: The refusal of a job published under a run that is not live: its rows published unbound, as such a
 #: run's are meant to be (``rapidpipe.foundation.account`` tells it from a failure by this text).

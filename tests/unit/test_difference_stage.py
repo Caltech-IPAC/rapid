@@ -73,7 +73,7 @@ from rapidpipe.science.alerts import forced
 from rapidpipe.science.alerts.cutouts import CUTOUT_FILES
 from rapidpipe.stages.packet import neighbour
 from rapidpipe.science.difference.tools import ToolFailed
-from rapidpipe.science.difference import xsources
+from rapidpipe.science.difference import scorers, xsources
 from rapidpipe.science.load.catalogs import source_set, sources_prefilter
 from rapidpipe.science.spatial import field_center, healpix_indexes, tessellation_field
 from rapidpipe.foundation import loop
@@ -240,6 +240,32 @@ def manifest(prefix: Path) -> dict:
 # ----------------------------------------------------------------------
 # The whole stage
 # ----------------------------------------------------------------------
+
+
+def test_a_scorer_the_run_names_scores_every_xsource_and_changes_no_other_value(tmp_path, files, fakes, monkeypatch):
+    """Each scorer is a column of the xsources' file and rows of xsource_scores, one for each xsource the
+    database takes; the run that names none has neither, and the same xsources."""
+    (tmp_path / "scored").mkdir()
+    without = run_difference(tmp_path, files)
+    assert not (without / "xsource_scores.parquet").exists()
+    weights = {"intercept": 0.0, "columns": [{"name": "nneg", "feature": "nneg", "indicator": False, "missing": 0.0,
+                                              "h": 1.0, "mean": 0.0, "sd": 1.0, "weight": 1.0}]}
+    kit = difference.toolkit()
+    kit.scorers = lambda settings: [scorers.Scorer(s["name"], s["version"], weights) for s in settings["scorers"]]
+    monkeypatch.setattr(difference, "toolkit", lambda: kit)
+    prefix = run_difference(tmp_path / "scored", files,
+                            body=settings(scorers=[{"name": "stand-in", "version": "v1"}]))
+    rows = read(prefix, "xsources")
+    scored = {x["xsid"]: x.pop("stand-in/v1") for x in rows}
+    assert rows and rows == read(without, "xsources")
+    assert all(0 <= s <= 1 for s in scored.values())
+    assert read(prefix, "xsource_scores") == [
+        {"xsid": x["xsid"], "field": x["field"], "scorer": "stand-in", "version": "v1", "score": scored[x["xsid"]]}
+        for x in rows if x["flags"] == 0]
+    assert set(pq.read_schema(prefix / "xsource_scores.parquet").names) == schema_columns("xsource_scores")
+    (declared,) = [o for o in manifest(prefix)["outputs"] if o["table"] == "xsources"]
+    assert set(declared["loaded"]["columns"]) == schema_columns("xsources")
+    assert manifest(prefix)["difference"]["xsources"]["scorers"] == [{"name": "stand-in", "version": "v1"}]
 
 
 def test_a_job_writes_its_difference_image_row_and_source_set(tmp_path, files, fakes):

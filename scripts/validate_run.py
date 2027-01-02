@@ -107,8 +107,8 @@ KEYS = {
     "catalogs": ("dataset", "name", "version"),
 }
 TABLES = ("exposures", "l2files", "refimages", "refimimages", "refimcatalogs", "refimmeta", "diffimages",
-          "diffimmeta", "psfs", "sources", "xsources", "objects", "memberships", "xobjects", "xmemberships",
-          "packets", "forced", "catalogs")
+          "diffimmeta", "psfs", "sources", "xsources", "xsource_scores", "objects", "memberships", "xobjects",
+          "xmemberships", "packets", "forced", "catalogs")
 #: the tables' other columns naming a job
 JOB_COLUMNS = {"memberships": ("source_job", "object_job"), "xmemberships": ("source_job", "object_job"),
                "packets": ("source_job",)}

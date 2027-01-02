@@ -40,7 +40,7 @@ STATIC = ["filters", "scas", "surveys", "fields"]
 GROUPS = {
     "refimages": ["refimages", "refimimages", "refimcatalogs", "refimmeta"],
     "diffimages": ["diffimages", "diffimmeta"],
-    "sources": ["sources", "xsources", "memberships", "objects", "xmemberships", "xobjects"],
+    "sources": ["sources", "xsources", "xsource_scores", "memberships", "objects", "xmemberships", "xobjects"],
     "packets": ["packets", "forced"],
 }
 #: References the code follows that the schema does not declare:
@@ -53,6 +53,7 @@ CONVENTION = [
     ("diffimages", "rfid", "refimages", "rfid"),
     ("sources", "pid", "diffimages", "pid"),
     ("xsources", "pid", "diffimages", "pid"),
+    ("xsource_scores", "xsid", "xsources", "xsid"),
     ("memberships", "aid", "objects", "aid"),
     ("memberships", "sid", "sources", "sid"),
     ("xmemberships", "xaid", "xobjects", "xaid"),

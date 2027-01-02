@@ -26,6 +26,7 @@ the pipeline imports.
   | Product | In the database | In files |
   |---|---|---|
   | `xsources` | the rows whose SExtractor `flags` equal `[associate] xsource_flags`, 40 columns | every row and column: `xsources.parquet`, same `xsid` |
+  | `xsource_scores` | of the same rows, one for each scorer `[difference] scorers` names | a column for each scorer on every row of `xsources.parquet` |
   | `packets` | one row a set: its files and its count | one row an alert: `packets.parquet` (`packets.index_filename`); the alerts: the Avro file |
   | `external` | nothing | `external.parquet` |
   | `forced` | nothing, unless `[packet] forced_in_database` | `forced.parquet` |
@@ -35,11 +36,12 @@ the pipeline imports.
   rows that stay (its source set's members and their strengths), so an
   object's and an observation's alert histories are answered without a file.
 
-  No statement of the running pipeline makes a table. Seven tables are each
+  No statement of the running pipeline makes a table. Eight tables are each
   divided by sky into 64 pieces, made once by `schema.sql`, where the number is
   one value with its reason: `sources`; `xsources`, of the SFFT difference
   image's SExtractor sources the rows that can trigger an alert or be matched to
-  an object; `objects` and `memberships`, the object catalog of the sources and
+  an object; `xsource_scores`, the scores of those made beside RuBR-AT's;
+  `objects` and `memberships`, the object catalog of the sources and
   which source belongs to which object; `xobjects` and `xmemberships`, the same
   for the xsources; and `forced`. They are PostgreSQL tables partitioned by hash
   of `cell`:

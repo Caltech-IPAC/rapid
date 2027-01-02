@@ -113,25 +113,30 @@ def model_prefix(rubrat: dict[str, Any], ssm: Any = None) -> str:
     return f"s3://{bucket}/{rubrat['model_key'].strip('/')}"
 
 
-def fetch_model(prefix: str, rubrat: dict[str, Any], get: Callable[[str], Path]) -> Model:
-    """The model's files through ``get`` (``rapidpipe.foundation.prefix.get``), each checked
-    against the prefix's ``SHA256SUMS``; a missing or mismatched file raises ``ValueError``."""
+def verified(prefix: str, names: Sequence[str], get: Callable[[str], Path]) -> dict[str, Path]:
+    """The files ``names`` of ``prefix`` through ``get`` (``rapidpipe.foundation.prefix.get``), by name, each
+    checked against the prefix's ``SHA256SUMS``; a missing or mismatched file raises ``ValueError``."""
     sums = {}
     for line in get(f"{prefix}/SHA256SUMS").read_text().splitlines():
         if line.strip():
             digest, name = line.split(maxsplit=1)
             sums[name.lstrip("*")] = digest
     files = {}
-    for key in MODEL_FILES:
-        name = rubrat[key]
+    for name in names:
         path = get(f"{prefix}/{name}")
         if name not in sums:
             raise ValueError(f"{prefix}/SHA256SUMS lists no {name}")
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
         if digest != sums[name]:
             raise ValueError(f"{prefix}/{name}: sha256 {digest}, SHA256SUMS says {sums[name]}")
-        files[key] = path
-    return Model(prefix, files)
+        files[name] = path
+    return files
+
+
+def fetch_model(prefix: str, rubrat: dict[str, Any], get: Callable[[str], Path]) -> Model:
+    """The model's files, read and checked by :func:`verified`."""
+    files = verified(prefix, [rubrat[key] for key in MODEL_FILES], get)
+    return Model(prefix, {key: files[rubrat[key]] for key in MODEL_FILES})
 
 
 def filter_of(l2_image: Path) -> str:
@@ -349,7 +354,7 @@ def main(argv: Sequence[str] | None = None, load: Callable = load_classifier) ->
 __all__: Sequence[str] = (
     "CATALOG_COLUMNS", "FILTER_ALIASES", "MODEL_FILES", "Model", "OnnxClassifier", "OnnxSession",
     "RB_COLUMNS", "add_rb_columns", "fetch_model", "job_vcpus", "load_classifier", "main",
-    "model_prefix", "score", "session_options", "summary_path", "version_of",
+    "model_prefix", "score", "session_options", "summary_path", "verified", "version_of",
 )
 
 

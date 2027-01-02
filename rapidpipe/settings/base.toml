@@ -827,6 +827,15 @@ reference_psf = "measured"
 # (scripts/import_psf_set.py); "measured" falls back to it on any measurement
 # error, and with none named to the science PSF.
 reference_psf_set = ""
+# The real/bogus scorers run on the xsources beside RuBR-AT, in order
+# (rapidpipe.science.difference.scorers): each a table of a name, a version and,
+# when it has one, a threshold, which nothing is cut by. [] runs none and writes
+# no score. The weights are read from <name>/<version>/ in the bucket RuBR-AT's
+# model is in ([difference.rubrat] model_bucket_parameter). The one there is:
+# [{name = "stand-in", version = "2027-01-01-science25"}], which has no
+# threshold: a logistic fit on 25 values of an xsource, at equal numbers of real
+# and bogus, to synthetic sources, so a score to compare and not a cut.
+scorers = []
 
 [difference.paths]
 # The tools' parameter, filter and classifier files. The pipeline image copies

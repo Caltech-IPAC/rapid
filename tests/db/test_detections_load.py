@@ -61,6 +61,20 @@ def test_copy_keeps_nulls_booleans_nan_and_every_digit(connect, tmp_path):
     assert {r[9] for r in got} == {job}
 
 
+def test_an_xsources_scores_load_beside_it_by_scorer_and_version(connect, tmp_path):
+    conn = connect()
+    job = new_job(conn, new_run(conn))
+    rows = [{**r, "field": f} for r, f in zip(xsource_rows(NOV4 + 0.7, 8), (800000, 900000))]
+    scores = [{"xsid": r["xsid"], "field": r["field"], "scorer": "stand-in", "version": v, "score": 0.25 * r["xsid"]}
+              for v in ("v1", "v2") for r in rows]
+    publish(conn, job, 1, write_attempt(tmp_path / "attempt", {
+        "sources": source_rows(NOV4 + 0.7, 8), "xsources": rows, "xsource_scores": scores}))
+
+    assert _one(conn, "SELECT s.xsid, s.version, s.score FROM xsource_scores s JOIN xsources x"
+                      " USING (job, xsid, cell) WHERE s.job = %s AND s.scorer = 'stand-in' ORDER BY 1, 2", (job,)) == [
+        (1, "v1", 0.25), (1, "v2", 0.25), (2, "v1", 0.5), (2, "v2", 0.5)]
+
+
 def test_a_sets_xsources_load_and_are_official_with_its_sources(connect, tmp_path):
     conn = connect()
     run = new_run(conn, live=True)
