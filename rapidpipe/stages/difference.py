@@ -332,6 +332,7 @@ from rapidpipe.science.difference import (
     realbogus,
     reformat,
     refpsf,
+    rendered,
     repair,
     resample,
     scorers,
@@ -509,6 +510,52 @@ def covered_share(coverage_map: Path, settings: dict[str, Any]) -> dict[str, flo
         # Worded as the reference stage's: loop.COVERAGE_REFUSAL reads it.
         raise _rejected(f"measured coverage {share:.6f} < {floor} of the frame, by the resampled reference")
     return {"reference_covered_fraction": share}
+
+
+def take_render(settings: dict[str, Any], work_dir: Path, science_image: str, science_reformatted: str,
+                reference: str, reference_resampled: str, coverage_resampled: str) -> dict[str, Any] | None:
+    """Put the science frame's render where the resampled reference is (:mod:`rapidpipe.science.difference.rendered`).
+
+    Parameters
+    ----------
+    settings : dict
+        The job's ``[difference]`` table; an empty ``rendered_reference_root`` does nothing.
+    work_dir : Path
+        The job's working directory; every name below is in it.
+    science_image, science_reformatted : str
+        The L2 science image, whose stem names the render, and its reformatted copy, whose header
+        has the science zero point.
+    reference : str
+        The reference mosaic, whose zero point gain matching uses.
+    reference_resampled, coverage_resampled : str
+        The resampled reference and its coverage map, rewritten in place.
+
+    Returns
+    -------
+    dict or None
+        The render's URL, unit factor and covered fraction for the manifest; None with no root.
+        A missing or misshapen render ends the job, exit 65: there is no fallback to the coadd.
+    """
+    root = settings.get("rendered_reference_root", "")
+    if not root:
+        return None
+    url = root.rstrip("/") + "/" + rendered.file_name(science_image)
+    try:
+        render = get(url)
+        if not render.is_file():            # a file:// URL is not looked at by get
+            raise FileNotFoundError(url)
+    except FileNotFoundError:
+        raise _rejected(f"rendered reference missing: {url}") from None
+    zero_point, _ = _resolve_zero_point(settings, work_dir / reference)
+    science_header = fits.getheader(work_dir / science_reformatted, 0)
+    try:
+        record = rendered.hand_on(
+            render, work_dir / reference_resampled, work_dir / coverage_resampled,
+            zero_point_science=float(science_header[settings["gainmatch"]["zero_point_sci_keyword"]]),
+            zero_point_reference=zero_point)
+    except ValueError as exc:
+        raise _rejected(f"rendered reference {url} is the wrong shape: {exc}") from None
+    return {"url": url, **record}
 
 
 def psf_kinds(settings: dict[str, Any]) -> list[str]:
@@ -984,6 +1031,10 @@ def run(job: JobContext) -> None:
         w(output.replace(".fits", ".head")).unlink(missing_ok=True)
         # No GAIN in a reference image's header (rapidpipe.science.effective_gain).
         effective_gain.update_fits_keywords(w(output))
+    # [difference] rendered_reference_root: from here on the reference is the frame's render.
+    render_record = take_render(settings, work_dir, science_image_filename, reformatted_science_image_filename,
+                                staged["reference"], output_resampled_reference_image,
+                                output_resampled_reference_cov_map)
     covered = covered_share(w(output_resampled_reference_cov_map), settings)
 
     # Normalise the science PSF (the reference PSF is measured below).
@@ -1439,7 +1490,8 @@ def run(job: JobContext) -> None:
                 "rb": sfft_catalogs.rb, "rb_negative": sfft_catalogs.rb_negative,
                 "xsources": xsources_record,
                 "infobits_science_l2": inputs.infobits_science,
-                "refpsf": refpsf_record, "residual_stars": residual_stars, "published": published},
+                "refpsf": refpsf_record, "residual_stars": residual_stars, "published": published,
+                **({"rendered_reference": render_record} if render_record else {})},
             metrics=metrics)
 
 

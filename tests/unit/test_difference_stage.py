@@ -1716,3 +1716,80 @@ def test_the_floor_ends_the_job_before_anything_is_subtracted_and_the_share_is_t
         run_difference(tmp_path / "again", files, body=settings(reference_covered_fraction_min=1.0))
     assert not any("bkgest" in str(call) for call in runner.calls[before:])
     assert not (tmp_path / "again" / "prefix" / "manifest.json").exists()
+
+
+# ----------------------------------------------------------------------
+# [difference] rendered_reference_root
+# ----------------------------------------------------------------------
+
+
+def write_render(directory: Path, data: np.ndarray) -> str:
+    """The science frame's render, as it is found under the root this returns."""
+    directory.mkdir()
+    fits.PrimaryHDU(data=data.astype(np.float32)).writeto(directory / "r0034001004001029016_0001_wfi07_f184_rendered.fits")
+    return directory.as_uri()
+
+
+def reference_given(monkeypatch) -> list[np.ndarray]:
+    """The reference on the science grid as the first step after the resample takes it, sky included."""
+    given = []
+    original = difference.background.subtract_reference_background
+
+    def look(runner, work_dir, code, include, reference, *args):
+        given.append(fits.getdata(work_dir / reference, memmap=False).astype(float))
+        return original(runner, work_dir, code, include, reference, *args)
+
+    monkeypatch.setattr(difference.background, "subtract_reference_background", look)
+    return given
+
+
+def test_with_no_rendered_reference_root_the_reference_is_the_resampled_coadd(tmp_path, files, fakes, monkeypatch):
+    """Empty, as shipped, runs the commands and leaves the files of a body without the key."""
+    runner, _ = fakes
+    assert THIN["difference"]["rendered_reference_root"] == ""
+    given, runs = reference_given(monkeypatch), []
+    without = settings()
+    del without["difference"]["rendered_reference_root"]
+    for name, body in (("empty", settings()), ("without", without)):
+        runner.calls.clear()
+        (tmp_path / name).mkdir()
+        prefix = run_difference(tmp_path / name, files, body=body)
+        assert "rendered_reference" not in manifest(prefix)["difference"]
+        runs.append((list(runner.calls), sorted(p.relative_to(prefix) for p in prefix.rglob("*"))))
+    assert runs[0] == runs[1]
+    for reference in given:
+        np.testing.assert_array_equal(reference, fits.getdata(files["reference"]).astype(float))
+
+
+def test_a_render_stands_where_the_resampled_reference_did_on_its_zero_point(tmp_path, fakes, monkeypatch):
+    """Every render pixel at its own place, scaled to the reference's zero point, sky in; its NaN, the padded
+    row and column and the coadd's own uncovered strip are uncovered, 0.0 as SWarp writes them."""
+    files = write_epoch(tmp_path / "inputs", magzp=ZPTMAG + 2.5)        # ten times the science image's DN/s
+    render = 3.0 + np.arange(NAXIS * NAXIS, dtype=float).reshape(NAXIS, NAXIS) / 1000.0
+    render[30, 41] = np.nan
+    root = write_render(tmp_path / "rendered", render)
+    given = reference_given(monkeypatch)
+    prefix = run_difference(tmp_path, files, body=settings(rendered_reference_root=root))
+    expected = np.zeros((NAXIS + 1, NAXIS + 1))
+    expected[:-1, :-1] = 10.0 * np.nan_to_num(render)
+    expected[:, :3] = 0.0                                               # write_epoch's uncovered strip
+    (reference,) = given
+    np.testing.assert_allclose(reference, expected, rtol=1e-6)
+    coverage = fits.getdata(prefix / "diff" / "awaicgen_output_mosaic_cov_map_resampled.fits.gz")
+    np.testing.assert_array_equal(coverage, np.where(expected == 0.0, 0.0, 5.0))
+    image = fits.getdata(prefix / "diff" / "sfftdiffimage_masked.fits")
+    np.testing.assert_array_equal(np.isnan(image), coverage == 0.0)
+    recorded = manifest(prefix)["difference"]["rendered_reference"]
+    assert recorded["url"].startswith(root) and recorded["unit_factor"] == pytest.approx(10.0)
+
+
+@pytest.mark.parametrize("shape, message", [(None, "rendered reference missing"),
+                                            ((NAXIS + 1, NAXIS + 1), "is the wrong shape")])
+def test_a_render_missing_or_misshapen_ends_the_job_by_name_and_the_coadd_is_not_used(
+        tmp_path, files, fakes, shape, message):
+    runner, _ = fakes
+    root = (tmp_path / "rendered").as_uri() if shape is None else write_render(tmp_path / "rendered", np.ones(shape))
+    with pytest.raises(CommandExit, match=message) as refused:
+        run_difference(tmp_path, files, body=settings(rendered_reference_root=root))
+    assert refused.value.code == 65
+    assert "bkgest" not in runner.tools_called() and not (tmp_path / "prefix" / "manifest.json").exists()

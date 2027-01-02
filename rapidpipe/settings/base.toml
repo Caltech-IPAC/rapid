@@ -827,6 +827,14 @@ skip_loading_sources_records = false
 # fails on an image with under half its pixels: all 46 of label v3's such
 # failures, read 2027-01-01, had a share below 0.5.
 reference_covered_fraction_min = 0.0
+# Where the reference on the science grid comes from: empty, the coadd
+# resampled onto it; a file:// or s3:// prefix, <prefix>/<science stem>_rendered.fits,
+# a model of that one frame on its own pixels in DN/s, sky included, NaN where
+# there is none (rapidpipe.science.difference.rendered). The coverage and the
+# uncertainty stay the coadd's, and a render missing or of another shape ends
+# the job, exit 65. It needs [difference.bkgest] subtract_from_reference, which
+# takes its sky out. An experiment's key: nothing ships with it set.
+rendered_reference_root = ""
 # The fit-position bounds [pixels], as [import] has them.
 xy_fit_min = -0.5
 xy_fit_max_offset = 0.5

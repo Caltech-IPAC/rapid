@@ -14,6 +14,7 @@ The step modules, in the order the stage runs them:
 - ``fwhm``: the point-source FWHM of a SExtractor catalog.
 - ``resample``: SIP to PV, and SWarp of the reference bundle onto the science grid.
 - ``psf``: PSF normalisation and transposition.
+- ``rendered``: a reference rendered for the frame, in place of the resampled coadd.
 - ``background``: bkgest background subtraction of the science image and the resampled reference.
 - ``refpsf``: the reference PSF, measured from the resampled reference's stars.
 - ``gainmatch``: gain matching and the reference-to-science offsets.
