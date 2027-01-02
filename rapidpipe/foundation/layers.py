@@ -227,8 +227,8 @@ def check_values(body: dict[str, Any]) -> None:
         ``before_mjd``, which also says which frames a reference takes, or without coverage
         selection, whose candidates and refusals it is stated in; its ``replay_step_days`` is no
         number of days, or is set without ``"doubling"``, whose order of work it replays;
-        its ``history_needs_another_pass`` is no boolean or ``[difference]
-        reference_covered_fraction_min`` no fraction, or either is set without ``"doubling"``.
+        its ``history_needs_another_pass`` or ``injected_at_second_pass`` is no boolean or ``[difference]
+        reference_covered_fraction_min`` no fraction, or any is set without ``"doubling"``.
     """
     rule = generations.rule_of(body)
     if rule not in generations.RULES:
@@ -238,11 +238,12 @@ def check_values(body: dict[str, Any]) -> None:
         raise LayerError(f"[reference.generations] replay_step_days {step!r} is not a number of days, 0 or more")
     if step and rule != generations.DOUBLING:
         raise LayerError(f'[reference.generations] replay_step_days needs rule = "doubling", not {rule!r}')
-    another = body.get("reference", {}).get("generations", {}).get("history_needs_another_pass", False)
-    if not isinstance(another, bool):
-        raise LayerError(f"[reference.generations] history_needs_another_pass {another!r} is not true or false")
-    if another and rule != generations.DOUBLING:
-        raise LayerError(f'[reference.generations] history_needs_another_pass needs rule = "doubling", not {rule!r}')
+    for key in ("history_needs_another_pass", "injected_at_second_pass"):
+        on = body.get("reference", {}).get("generations", {}).get(key, False)
+        if not isinstance(on, bool):
+            raise LayerError(f"[reference.generations] {key} {on!r} is not true or false")
+        if on and rule != generations.DOUBLING:
+            raise LayerError(f'[reference.generations] {key} needs rule = "doubling", not {rule!r}')
     table = body.get("difference")
     floor = table.get("reference_covered_fraction_min", 0.0) if isinstance(table, dict) else 0.0
     if isinstance(floor, bool) or not isinstance(floor, (int, float)) or not 0 <= floor <= 1:

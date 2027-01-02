@@ -155,6 +155,15 @@ The label's injected side follows its delivered side (``loop.hand_over``):
   fails its images, as on the delivered side;
 - history is by the same rule, from its own generations, and not while the delivered side may build another.
 
+With ``[reference.generations] injected_at_second_pass`` a tile's injected side begins at its second pass. Each
+pass of the planner over the whole of the delivered lane says which images have an injected side by then, at the
+replay's clock where the run has one (its counts' ``injected_side``): every image of a tile on which one has an
+earlier pass, and every frame of a generation such a tile hands over, a neighbouring tile's among them. The duty writes
+:data:`OWES_COPY` as the ``injected_reason`` of each one not taken in there yet, which is what the ``injected-copies``
+duty reads, and never takes it back. Any other admitted image has ``no injected side`` (:data:`NO_SIDE`): it is counted
+so among the injected side's ``states``, is in no backlog there, and is not taken in even where another label had its
+copy made. A delivered image that failed its intake is on no tile, so it is one of them.
+
 A label at ``once``, or whose run was stored without the key, has none of this, and its figures are as they
 were.
 
@@ -263,7 +272,8 @@ before the candidate's:
   pass the injected side submits at most what the delivered side left after its own submissions and retries.
 - *What it takes in*: the arrivals admitted at the label whose injected copy, at the label's catalogue version, is
   recorded (``injected_copies``, a row ``made``), each from that copy, which its intake's scope names as it names a kept
-  one. The others wait for theirs. It admits nothing itself, and has no bound of its own on what it takes in.
+  one. The others wait for theirs, but those with no injected side (``injected_at_second_pass``). It admits nothing
+  itself, and has no bound of its own on what it takes in.
 - *Its references are given, never chosen* (:meth:`Pipeline.given`, ``loop.run_pass``'s ``given``): for each field and filter
   the delivered side has an official reference of, the frames that one was built from. So each comes after its
   delivered twin, from the same frames, once those are all taken in here; until then an image that needs it waits.
@@ -463,6 +473,11 @@ SETTINGS = Path(__file__).resolve().parents[1] / "settings" / "vpo-products.toml
 #: An image the reference rule does not search: see "Under the rule doubling".
 NOT_SEARCHED = "not searched"
 STATES = ("admitted", "waiting", "working", "finished", NOT_SEARCHED, "failed")
+#: What an admitted image is on the injected side of a label at ``injected_at_second_pass`` while it has none: never
+#: written, but what its row's empty ``injected_`` columns say ("Under the rule doubling").
+NO_SIDE = "no injected side"
+#: The ``injected_reason`` of one that has, until it is taken in there.
+OWES_COPY = "its injected copy is not recorded yet"
 #: The states an image ends in, its work done.
 DONE = ("finished", NOT_SEARCHED)
 #: What an ``admissions`` row says of an image, and with ``injected_`` before it, of it on the label's injected side.
@@ -552,10 +567,24 @@ def sides(version: dict) -> list[dict]:
 
 def of_side(rows: list[dict], side: dict) -> list[dict]:
     """The arrivals ``rows`` of a label, each with its admission, as the label's ``side`` has them: as they are for the
-    delivered side, and with the ``injected_`` fields in the place of the delivered side's for the injected one."""
+    delivered side, and with the ``injected_`` fields in the place of the delivered side's for the injected one, the
+    ``state`` of an admitted one that has none there :data:`NO_SIDE`."""
     if side.get("side") != "injected":
         return rows
-    return [{**r, **{k: r.get(f"injected_{k}") for k in ADMISSION}} for r in rows]
+    late = generations.injected_at_second_pass(side.get("settings") or {})
+
+    def there(row: dict) -> dict:
+        said = {k: row.get(f"injected_{k}") for k in ADMISSION}
+        none = late and row.get("admitted_at") and said["state"] is None and said["reason"] is None
+        return {**row, **said, **({"state": NO_SIDE} if none else {})}
+    return [there(r) for r in rows]
+
+
+def has_side(admission: str, run: str) -> str:
+    """In SQL, whether the arrival of an ``admissions`` row has an injected side at its label, by the row's alias and
+    that of the label's ``runs`` row: what :func:`of_side` says of it with :data:`NO_SIDE`."""
+    return (f"({admission}.injected_state IS NOT NULL OR {admission}.injected_reason IS NOT NULL OR NOT"
+            f" coalesce(({run}.settings #>> '{{reference,generations,injected_at_second_pass}}')::boolean, false))")
 
 
 def _runs(version: dict) -> dict[str, int]:
@@ -777,10 +806,11 @@ def figures(rows: list[dict], now: datetime.datetime, owed: frozenset[str] = fro
     done = [r for r in rows if r.get("state") == "finished" and r.get("finished_at")]
     def lost(row):
         return row.get("state") == "failed" and row["file_set"] not in owed
-    left = [r for r in rows if r.get("state") not in DONE and not lost(r)]
-    counts = {s: sum(1 for r in rows if r.get("state") == s) for s in STATES}
-    if not counts[NOT_SEARCHED]:            # a label at "once" never has one, and is not told of it
-        del counts[NOT_SEARCHED]
+    left = [r for r in rows if r.get("state") not in (*DONE, NO_SIDE) and not lost(r)]
+    counts = {s: sum(1 for r in rows if r.get("state") == s) for s in (*STATES, NO_SIDE)}
+    for rare in (NOT_SEARCHED, NO_SIDE):    # a label whose rules give it none is not told of it
+        if not counts[rare]:
+            del counts[rare]
     counts["not admitted"] = sum(1 for r in rows if r.get("state") is None)
     on_reference = sum(1 for r in rows if r.get("state") == "failed" and (r.get("reason") or "").startswith(ON_REFERENCE))
     waits = [r.get("reason") for r in rows if r.get("state") == "waiting"]
@@ -900,7 +930,7 @@ def _lane(record: Any, planner: Any, version: dict, bounds: dict, dry: bool, now
     new = []
     if not did["setup"]:
         admitted = {(r["file_set"], r["delivered"]) for r in rows if r.get("admitted_at")}
-        new = ([r for r in rows if r["kept_url"] and not r.get("admitted_at")] if injected
+        new = ([r for r in rows if r["kept_url"] and not r.get("admitted_at") and r["state"] != NO_SIDE] if injected
                else choose(rows, admitted, key, int(bounds["admit_per_pass"])))
         if not dry and new:
             (record.take if injected else record.admit)(key, new, now)
@@ -950,6 +980,8 @@ def _lane(record: Any, planner: Any, version: dict, bounds: dict, dry: bool, now
     if past is not None:
         whole = asked == ready and "images" in counts        # else the planner was given a part of the lane, or nothing
         did.update({"images": counts["images"]} if whole else {})
+        if whole and not dry and injected_side(version) and counts.get("injected_side"):
+            record.owe_copies(key, counts["injected_side"])
         did["history"] = {**({"owed": counts["history_owed"]} if whole else {}), "in_work": past["in_work"], "failed": past["failed"]}
     return {**did, **figures(rows, now, owed)}
 
@@ -1191,6 +1223,13 @@ class Record:
         return {(r["file_set"], r["delivered"]): r["copy_url"] for r in self._rows(
             "SELECT c.file_set, c.delivered, c.copy_url FROM injected_copies c JOIN admissions m ON m.file_set = c.file_set"
             " AND m.delivered = c.delivered WHERE m.label = %s AND c.version = %s AND c.state = 'made'", (label, version))}
+
+    def owe_copies(self, label: str, file_sets: list[str]) -> None:
+        """Record that ``file_sets``, admitted at ``label``, have an injected side there, of those not known to."""
+        with self.conn.cursor() as cur:
+            cur.execute("UPDATE admissions SET injected_reason = %s WHERE label = %s AND file_set = ANY (%s)"
+                        " AND injected_state IS NULL AND injected_reason IS NULL", (OWES_COPY, label, file_sets))
+        self.conn.commit()
 
     def take(self, label: str, rows: list[dict], now: datetime.datetime) -> None:
         """Take the arrivals ``rows``, admitted at ``label``, in on its injected side."""

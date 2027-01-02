@@ -19,6 +19,8 @@ frame, leaves its image not searched (:data:`FRAME_NOT_COVERED`).
 A label's injected side takes none of these decisions: it builds the generations its delivered side built
 (:class:`Handed`, :func:`due_handed`) and searches each image against the one its delivered twin is
 searched against (:func:`search_handed`), so the two sides of a pair are searched against the same frames.
+With ``injected_at_second_pass`` the injected side of a tile begins at the tile's second pass
+(:func:`seen_again`): until then no generation of it is handed over.
 
 With ``[reference.generations] replay_step_days`` a run works its frames in the order they were taken, in
 steps of that length from its earliest (:func:`step_end`): its planner plans as it would have at the end of
@@ -140,7 +142,8 @@ class Handed:
     Parameters
     ----------
     generations : mapping
-        ``(field, fid)`` to the tile's generations that are or were official, by n.
+        ``(field, fid)`` to the tile's generations that are or were official, by n; with
+        ``injected_at_second_pass``, of the tiles seen again alone.
     searches : mapping
         What each delivered image is searched against, by exposure name, detector and filter id. No entry
         for one still to be taken in; not searched for one that never will be, and for one waiting on a
@@ -167,6 +170,11 @@ def replay_step(settings: Mapping[str, Any]) -> float:
 def history_needs_another_pass(settings: Mapping[str, Any]) -> bool:
     """A run's ``[reference.generations] history_needs_another_pass``; false for a body stored without it."""
     return bool(((settings.get("reference") or {}).get("generations") or {}).get("history_needs_another_pass", False))
+
+
+def injected_at_second_pass(settings: Mapping[str, Any]) -> bool:
+    """A run's ``[reference.generations] injected_at_second_pass``; false for a body stored without it."""
+    return bool(((settings.get("reference") or {}).get("generations") or {}).get("injected_at_second_pass", False))
 
 
 def step_end(first: float, step: float, mjdobs: float) -> float:
@@ -296,6 +304,19 @@ def due_generation(passes: Sequence[Pass], generations: Collection[Generation], 
     return None
 
 
+def earlier_passes(own: PassId, passes: Sequence[Pass]) -> int:
+    """How many of a tile's ``passes`` count as earlier than ``own``, one of them: those whose newest frame is at
+    least :data:`QUIET_DAYS` before its first."""
+    first = next(p.first for p in passes if p.id == own)
+    return sum(first - p.last >= QUIET_DAYS for p in passes)
+
+
+def seen_again(own: Iterable[PassId], passes: Sequence[Pass]) -> bool:
+    """Whether a tile has had its second pass: whether an image centred on it, of any of the passes ``own``, has an
+    earlier one among the tile's ``passes``."""
+    return any(earlier_passes(pid, passes) for pid in own)
+
+
 def search_of(own: PassId, passes: Sequence[Pass], generations: Collection[Generation],
               choose: Callable[[int], Choice]) -> Search:
     """What an image on the tile is searched against.
@@ -319,8 +340,7 @@ def search_of(own: PassId, passes: Sequence[Pass], generations: Collection[Gener
         the tile has gone past n with no generation of exactly those passes (an earlier pass arrived
         after it was built); waiting while its generation is still to be built.
     """
-    first = next(p.first for p in passes if p.id == own)
-    earlier = sum(first - p.last >= QUIET_DAYS for p in passes)
+    earlier = earlier_passes(own, passes)
     if not earlier:
         return Search(NOT_SEARCHED, reason=NO_EARLIER_PASS)
     n = 1 << (earlier.bit_length() - 1)

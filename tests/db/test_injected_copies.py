@@ -339,3 +339,16 @@ def test_one_pass_runs_at_a_time_and_the_other_says_what_is_outstanding(keeper, 
         said = copies.work(Store("/nonexistent"), dry=False)
         assert held and said["nothing_done"] and said["backlog"] == 1 and not keeper.batch.jobs
     assert copies.work(Store("/nonexistent"), dry=False)["submitted"] == 1
+
+
+def test_an_arrival_one_label_of_the_version_owes_is_owed_though_another_gives_it_no_injected_side(route, keeper):  # noqa: F811
+    keeper.label("v2")
+    route.move("v2")
+    keeper.label("v3")
+    keeper.sql("UPDATE runs r SET settings = jsonb_set(settings, '{reference,generations}', %s) FROM processing_versions v"
+               " WHERE v.label = 'v3' AND r.id = v.run", ('{"rule": "doubling", "injected_at_second_pass": true}',))
+    keeper.admit(1, label="v2")
+    keeper.admit(1, 2, label="v3")
+    assert [r["file_set"] for r in keeper.record.owed()] == [stem(1)]
+    did = keeper.one_pass(dry=True)
+    assert did[products.NO_SIDE] == did["backlog"] == did["would_submit"] == 1

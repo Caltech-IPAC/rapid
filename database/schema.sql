@@ -907,7 +907,9 @@ CREATE UNIQUE INDEX processing_versions_one_candidate ON processing_versions ((t
 -- searched against. First sight is the arrival's first_seen, so the time from
 -- first sight to finished products is a join. The injected_ columns say the
 -- same of the arrival's image on the label's injected side, null where it was
--- not taken in there. Written by the duty alone. No
+-- not taken in there; but at a label whose run says [reference.generations]
+-- injected_at_second_pass, injected_reason alone is set once the arrival is
+-- owed an injected copy, and null says it has no injected side. Written by the duty alone. No
 -- foreign key, as arrivals has none: the record is the VPO's, beside the runs,
 -- and scripts/delete_dataset.py reads only tables a key joins to a run.
 CREATE TABLE admissions (
