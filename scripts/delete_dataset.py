@@ -129,7 +129,8 @@ class Key:
 #: The references to jobs of the tables divided by sky, which declare no foreign key
 #: (database/schema.sql, "The pieces of the divided tables").
 UNDECLARED = [Key(table, column, "jobs", "id") for table, columns in (
-    ("sources", ("job",)), ("xsources", ("job",)), ("objects", ("job",)), ("xobjects", ("job",)),
+    ("sources", ("job",)), ("xsources", ("job",)), ("xsource_scores", ("job",)),
+    ("objects", ("job",)), ("xobjects", ("job",)),
     ("memberships", ("job", "object_job", "source_job")),
     ("xmemberships", ("job", "object_job", "source_job")), ("forced", ("job",))) for column in columns]
 

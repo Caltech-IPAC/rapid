@@ -82,7 +82,8 @@ def connect():
         connection = _connect()
         try:
             with connection, connection.cursor() as cur:
-                cur.execute("TRUNCATE runs, jobs, job_inputs, official, exposure_ids, sources, xsources, objects,"
+                cur.execute("TRUNCATE runs, jobs, job_inputs, official, exposure_ids, sources, xsources,"
+                            " xsource_scores, objects,"
                             " memberships, xobjects, xmemberships, forced, alert_sends, catalogue_l2, fetches,"
                             " injected_copies, pair_scores, opportunity_scores CASCADE")
                 cur.execute("DELETE FROM datasets WHERE name <> 'flight'")

@@ -189,6 +189,9 @@ those sources, both signs scored by RuBR-AT: :func:`xsources_set`,
 official with it; the database takes those that can trigger or be matched,
 :func:`~rapidpipe.science.difference.xsources.database_rows`, the file holds
 every one),
+``xsource_scores``, when ``[difference] scorers`` names any (one row for each
+xsource the database takes and each scorer, the same scores a column each of
+``xsources.parquet`` on every row: :mod:`rapidpipe.science.difference.scorers`),
 ``objects`` and ``memberships`` (the association, :func:`associate`:
 the job reads its dataset's objects of every run in its sources'
 fields and their neighbours as they stand, records that read in the manifest's
@@ -331,6 +334,7 @@ from rapidpipe.science.difference import (
     refpsf,
     repair,
     resample,
+    scorers,
     sextractor,
     sfft,
     statistics,
@@ -435,6 +439,11 @@ def _load_rb_classifier(model: realbogus.Model, rubrat: dict[str, Any]):
                                      rubrat["batch_size"])
 
 
+def _fetch_scorers(settings: dict[str, Any]) -> list[scorers.Scorer]:
+    """The scorers ``[difference] scorers`` names, their weights fetched and verified."""
+    return scorers.fetch(settings, get)
+
+
 @dataclass
 class Toolkit:
     """The stage's boundary with external software; a test replaces :func:`toolkit`.
@@ -446,7 +455,8 @@ class Toolkit:
     ``reference_psf`` measures the reference PSF
     (:func:`rapidpipe.science.difference.refpsf.measure`'s signature);
     ``rb_model`` fetches the real/bogus model (:func:`_fetch_rb_model`) and
-    ``rb_classifier`` loads its classifier (:func:`_load_rb_classifier`).
+    ``rb_classifier`` loads its classifier (:func:`_load_rb_classifier`);
+    ``scorers`` fetches the run's other scorers (:func:`_fetch_scorers`).
     """
 
     runner: Any = field(default_factory=ToolRunner)
@@ -455,6 +465,7 @@ class Toolkit:
     reference_psf: Callable = refpsf.measure
     rb_model: Callable = _fetch_rb_model
     rb_classifier: Callable = _load_rb_classifier
+    scorers: Callable = _fetch_scorers
 
 
 def toolkit() -> Toolkit:
@@ -470,6 +481,7 @@ def check_settings(settings: dict[str, Any]) -> None:
     """Validate the ``[difference]`` table; every problem is a ``ValueError``."""
     _zero_point_override(settings)
     sources_prefilter(settings)
+    scorers.named(settings)
     skip = settings.get("skip_loading_sources_records", False)
     if not isinstance(skip, bool):
         raise ValueError(f"[difference] skip_loading_sources_records must be true or false, got {skip!r}")
@@ -883,6 +895,7 @@ def run(job: JobContext) -> None:
     with step("rb_model_load"):
         rb_model = kit.rb_model(settings["rubrat"])
         rb_classifier = None if rb_model is None else kit.rb_classifier(rb_model, settings["rubrat"])
+        named_scorers = kit.scorers(settings)
 
     paths = settings["paths"]
     cfg_path = paths["cfg_path"]
@@ -1275,9 +1288,15 @@ def run(job: JobContext) -> None:
         with step("xsources_set"):
             xsources_rows, xsources_record = xsources_set(sfft_catalogs.xsources, settings, key,
                                                           inputs.pid, inputs.mjdobs)
+            xsource_flags = job.settings["associate"]["xsource_flags"]
+            if named_scorers:
+                xsources_rows, score_rows = scorers.score_rows(xsources_rows, named_scorers, xsource_flags)
+                xsources_record["scorers"] = [{"name": s.name, "version": s.version} for s in named_scorers]
         pq.write_table(xsources_rows, job.path / "xsources.parquet")
-        outputs.append(("xsources", "xsources.parquet",
-                        xsources.database_rows(xsources_rows, job.settings["associate"]["xsource_flags"])))
+        outputs.append(("xsources", "xsources.parquet", xsources.database_rows(xsources_rows, xsource_flags)))
+        if named_scorers:
+            pq.write_table(score_rows, job.path / "xsource_scores.parquet")
+            outputs.append(("xsource_scores", "xsource_scores.parquet"))
         metrics.update(n_xsources=xsources_rows.num_rows,
                        n_xsources_read=sum(xsources_record["read"].values()),
                        n_xsources_fitted=sum(xsources_record["fitted"].values()),

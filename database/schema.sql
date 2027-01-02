@@ -32,7 +32,7 @@
 -- their own id, and their views join through the set's open binding on
 -- (product, job).
 -- No statement of the running pipeline makes a table. The tables that grow with
--- the sky observed (sources, xsources, objects, memberships, xobjects,
+-- the sky observed (sources, xsources, xsource_scores, objects, memberships, xobjects,
 -- xmemberships, forced) are each divided by sky into a fixed number of pieces,
 -- made once, below: "The pieces of the divided tables".
 -- A row is here only if the pipeline or a named query (queries.sql) searches
@@ -654,6 +654,23 @@ CREATE TABLE xsources (
     UNIQUE (job, xsid, cell)
 ) PARTITION BY HASH (cell);
 
+-- The scores of the scorers a run names beside RuBR-AT ([difference] scorers;
+-- rapidpipe.science.difference.scorers): one row for each row of xsources they
+-- scored, each scorer and version. RuBR-AT's score is xsources.rb and is not
+-- here; a scorer's threshold is in its run's settings. Written by the
+-- difference job with its xsources, whose (job, xsid, cell) a row names, and
+-- official with them. Divided as xsources is.
+CREATE TABLE xsource_scores (
+    job bigint NOT NULL,                             -- the source set's job
+    xsid bigint NOT NULL,                            -- the xsource's id within its set
+    cell integer NOT NULL,                           -- the field's sky cell
+    field integer NOT NULL,
+    scorer text NOT NULL,                            -- its name, such as stand-in
+    version text NOT NULL,                           -- the version of its weights
+    score real NOT NULL,                             -- 0 to 1, 1 real
+    UNIQUE (job, xsid, scorer, version, cell)
+) PARTITION BY HASH (cell);
+
 -- The object catalog, per dataset and field, append-only: an object is founded
 -- by the difference job whose unmatched source it was; its id is the position
 -- hash of that source. The publisher
@@ -1130,7 +1147,7 @@ DECLARE
     pieces constant integer := 64;
     divided text;
 BEGIN
-    FOREACH divided IN ARRAY ARRAY['sources', 'xsources', 'objects', 'memberships',
+    FOREACH divided IN ARRAY ARRAY['sources', 'xsources', 'xsource_scores', 'objects', 'memberships',
                                    'xobjects', 'xmemberships', 'forced'] LOOP
         FOR piece IN 0 .. pieces - 1 LOOP
             EXECUTE format('CREATE TABLE %I PARTITION OF %I FOR VALUES WITH (MODULUS %s, REMAINDER %s)',
