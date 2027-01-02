@@ -66,6 +66,9 @@ jobs:
           for setting in fsync synchronous_commit full_page_writes; do
             docker exec "$cid" psql -U postgres -X -q -v ON_ERROR_STOP=1 -c "ALTER SYSTEM SET $setting = off"
           done
+          # Four workers run the tests: each has the server's default of 100 connections, as the one
+          # process had (four under the default met "too many clients", 2027-01-02).
+          docker exec "$cid" psql -U postgres -X -q -v ON_ERROR_STOP=1 -c "ALTER SYSTEM SET max_connections = 400"
           docker restart "$cid"
           for _ in $(seq 60); do
             docker exec "$cid" pg_isready -U postgres -q && break
@@ -73,7 +76,7 @@ jobs:
           done
           docker exec "$cid" pg_isready -U postgres
           docker exec "$cid" postgres --version
-          docker exec "$cid" psql -U postgres -X -At -c "SELECT name, setting FROM pg_settings WHERE name IN ('fsync', 'synchronous_commit', 'full_page_writes')"
+          docker exec "$cid" psql -U postgres -X -At -c "SELECT name, setting FROM pg_settings WHERE name IN ('fsync', 'synchronous_commit', 'full_page_writes', 'max_connections')"
 
       - name: install postgresql client and pgbouncer
         # pgbouncer: tests/db/test_publish_pool.py runs its own, a pool of three, in front of
@@ -98,5 +101,7 @@ jobs:
       - name: run tests/db and tests/cli against this database
         env:
           PGDATABASE: rapid
+        # Four workers, the hosted runner's four cores, each in its own copy of the database
+        # (tests/db/conftest.py, a_database_for_each_worker); a file's tests stay on one worker.
         run: |
-          python -m pytest tests/db tests/cli -q -rs --durations=25
+          python -m pytest tests/db tests/cli -q -rs --durations=25 -n 4 --dist loadfile

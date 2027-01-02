@@ -34,4 +34,5 @@ jobs:
         uses: ./.github/actions/locked-python
 
       - name: run rapidpipe unit tests
-        run: python -m pytest tests/unit -q --durations=25
+        # Four workers, the hosted runner's four cores; a file's tests stay on one worker.
+        run: python -m pytest tests/unit -q --durations=25 -n 4 --dist loadfile
