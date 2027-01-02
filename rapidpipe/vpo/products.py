@@ -164,6 +164,12 @@ duty reads, and never takes it back. Any other admitted image has ``no injected 
 so among the injected side's ``states``, is in no backlog there, and is not taken in even where another label had its
 copy made. A delivered image that failed its intake is on no tile, so it is one of them.
 
+With ``[reference.generations] replay_step_days`` the delivered run is a replay (``rapidpipe.foundation.loop``, "The
+replay"): an image taken at or after its clock is ``waiting`` with :data:`AFTER_CLOCK`, on either side and whatever it
+will be searched against, until the clock has passed it. The injected side keeps no clock and is read by the delivered
+side's. Each lane's figures then have ``replay``: the ``clock`` [MJD], null while the first intakes are not all in;
+``present``, whether it has reached the time now; and ``after``, how many of the lane's images wait for it.
+
 A label at ``once``, or whose run was stored without the key, has none of this, and its figures are as they
 were.
 
@@ -426,8 +432,9 @@ waits for), ``setup`` (what is awaited, empty when ready), ``admitted`` (this
 pass), ``submitted`` (by stage), ``outstanding`` (jobs launched or running after it) and
 ``room``, ``injected`` (the injected side's own figures, where the label has one), ``recovered``
 (when a cut-off pass left jobs), ``states`` (images by state),
-``waiting_on`` (the waiting images by what they wait for: ``reference``, or a copy the label's image cannot
-read, ``kept asdf`` or ``several copies``, which only a label with a newer image ends), ``sends`` (the current
+``waiting_on`` (the waiting images by what they wait for: ``reference``, a copy the label's image cannot
+read, ``kept asdf`` or ``several copies``, which only a label with a newer image ends, or, where there are any, the
+replay's ``clock``), ``replay`` (at a label that replays its data: "Under the rule doubling"), ``sends`` (the current
 label's alerts: "The topic"),
 ``retried``, ``refused`` (resubmissions Batch refused, when there are any), ``failed_on`` (failed images, by whether their own job or their reference failed),
 ``not_retried`` (failed images nothing will retry),
@@ -478,6 +485,8 @@ STATES = ("admitted", "waiting", "working", "finished", NOT_SEARCHED, "failed")
 NO_SIDE = "no injected side"
 #: The ``injected_reason`` of one that has, until it is taken in there.
 OWES_COPY = "its injected copy is not recorded yet"
+#: Why an image waits that was taken at or after the clock of its label's replay ("Under the rule doubling").
+AFTER_CLOCK = "taken after the replay's clock"
 #: The states an image ends in, its work done.
 DONE = ("finished", NOT_SEARCHED)
 #: What an ``admissions`` row says of an image, and with ``injected_`` before it, of it on the label's injected side.
@@ -597,6 +606,11 @@ def doubling(version: dict) -> bool:
     return generations.rule_of(version.get("settings") or {}) == generations.DOUBLING
 
 
+def replaying(version: dict) -> bool:
+    """Whether the label ``version``'s run replays its data in steps of observing time: "Under the rule doubling"."""
+    return generations.replay_step(version.get("settings") or {}) > 0
+
+
 def load_settings(name: str | None = None) -> dict:
     """The duty's settings with the first label of the environment's settings file, or of the one named;
     refused when a bound is missing or under 1."""
@@ -656,7 +670,7 @@ def one_delivery(rows: list[dict], label: str, carrying: str | None = None) -> l
 
 def states(admitted: list[str], jobs: list[dict], l2: dict, refs: dict, held: dict,
            unplanned: str = "planned once no intake of the run is pending",
-           searches: dict | None = None) -> dict[str, tuple]:
+           searches: dict | None = None, later: frozenset[str] = frozenset()) -> dict[str, tuple]:
     """Each admitted file set's ``(state, reason, finished_at, job)``, ``job`` the failed job a
     ``failed`` one waits on, else None.
 
@@ -668,7 +682,8 @@ def states(admitted: list[str], jobs: list[dict], l2: dict, refs: dict, held: di
     searched against by its key (``loop.image_searches``), which then says what ``refs`` says at ``once``:
     whether the image has a reference. A job never submitted (``loop.never_submitted``) is no job of its
     image's chain, nor is a history difference, nor one refused because its reference covers too little of the
-    frame (``loop.coverage_refused``): the image is then what ``searches`` says, not searched."""
+    frame (``loop.coverage_refused``): the image is then what ``searches`` says, not searched. ``later`` are the file
+    sets taken after the clock of the run's replay, which wait for it (:data:`AFTER_CLOCK`)."""
     from rapidpipe.foundation.loop import coverage_refused, never_submitted
     latest: dict[tuple, dict] = {}
     for job in sorted((j for j in jobs if not never_submitted(j)), key=lambda j: j["id"]):
@@ -714,6 +729,8 @@ def states(admitted: list[str], jobs: list[dict], l2: dict, refs: dict, held: di
         elif difference is not None:
             out[stem] = ("working", f"difference job {difference['id']} {difference['state']}"
                          + ("; its packet job next" if difference["state"] == "published" else ""), None, None)
+        elif stem in later:
+            out[stem] = ("waiting", AFTER_CLOCK, None, None)
         elif search is not None and search.state == generations.NOT_SEARCHED:
             out[stem] = (NOT_SEARCHED, search.reason, None, None)
         elif search is not None and search.state == generations.SEARCH:
@@ -795,8 +812,8 @@ def _spread(values: list[float]) -> dict:
 
 def figures(rows: list[dict], now: datetime.datetime, owed: frozenset[str] = frozenset()) -> dict:
     """``states``, ``waiting_on`` (the waiting ones by what for, read from each one's recorded reason:
-    a copy its label's image cannot read, :data:`ASDF_KEPT` or :data:`SEVERAL`, else its field's
-    reference), ``failed_on`` (the failed ones, by whose job failed), ``not_retried`` (the failed
+    a copy its label's image cannot read, :data:`ASDF_KEPT` or :data:`SEVERAL`, the replay's clock,
+    :data:`AFTER_CLOCK`, else its field's reference), ``failed_on`` (the failed ones, by whose job failed), ``not_retried`` (the failed
     ones not in ``owed``, the file sets whose failed job is still to be tried again), ``failing``
     (the failed ones by reason, the job and field that tell one from another left out), ``hours``,
     ``backlog`` and ``oldest_hours`` from the eligible arrivals, each with ``first_seen`` and, once
@@ -814,9 +831,10 @@ def figures(rows: list[dict], now: datetime.datetime, owed: frozenset[str] = fro
     counts["not admitted"] = sum(1 for r in rows if r.get("state") is None)
     on_reference = sum(1 for r in rows if r.get("state") == "failed" and (r.get("reason") or "").startswith(ON_REFERENCE))
     waits = [r.get("reason") for r in rows if r.get("state") == "waiting"]
+    named = {"kept asdf": waits.count(ASDF_KEPT), "several copies": waits.count(SEVERAL),
+             **({"clock": n} if (n := waits.count(AFTER_CLOCK)) else {})}
     return {"states": counts,
-            "waiting_on": {"kept asdf": waits.count(ASDF_KEPT), "several copies": waits.count(SEVERAL),
-                           "reference": len(waits) - waits.count(ASDF_KEPT) - waits.count(SEVERAL)},
+            "waiting_on": {**named, "reference": len(waits) - sum(named.values())},
             "failed_on": {"own job": counts["failed"] - on_reference, "reference": on_reference},
             "not_retried": sum(map(lost, rows)),
             "failing": failing.summary(_WHICH.sub(r"\1: ", r.get("reason") or "") for r in rows if r.get("state") == "failed"),
@@ -862,18 +880,18 @@ def run(record: Any, planner: Any, settings: dict, dry: bool, now: datetime.date
         side = injected_side(label)
         if side is not None:
             done["injected"] = _behind(record, planner, side, bounds, dry, now, refused, batch,
-                                       done["room"] - sum(done["submitted"].values()) - len(done["retried"]))
+                                       done["room"] - sum(done["submitted"].values()) - len(done["retried"]), done.get("replay"))
     return did
 
 
 def _behind(record: Any, planner: Any, side: dict, bounds: dict, dry: bool, now: datetime.datetime, refused: list[dict],
-            batch: bool, room: int) -> dict:
-    """The lane of a label's injected ``side``, in the ``room`` its delivered side left. An error in it ends this lane
+            batch: bool, room: int, replay: dict | None) -> dict:
+    """The lane of a label's injected ``side``, in the ``room`` its delivered side left and at its ``replay``. An error in it ends this lane
     alone, said under ``error``: the pass's other lanes and its line stand."""
     if side.get("stopped"):
         return {"stopped": str(side["stopped"])}
     try:
-        return _lane(record, planner, side, bounds, dry, now, refused, batch, room)
+        return _lane(record, planner, side, bounds, dry, now, refused, batch, room, replay)
     except Exception as exc:  # noqa: BLE001 - whatever it is, it is not the delivered side's
         return {"error": failing.cut(f"{type(exc).__name__}: {exc}", 300)}
 
@@ -899,7 +917,7 @@ def unreadable(record: Any, version: dict, rows: list[dict], stems: list[str]) -
 
 
 def _lane(record: Any, planner: Any, version: dict, bounds: dict, dry: bool, now: datetime.datetime,
-          refused: list[dict], batch: bool = False, spare: int | None = None) -> dict:
+          refused: list[dict], batch: bool = False, spare: int | None = None, replay: dict | None = None) -> dict:
     """Admit, submit and record one lane of a pass, the current label's work, the candidate's or
     that of the injected side of either: the arrivals eligible at ``version``'s label, admitted at its run within ``bounds``
     (``admit_per_pass``, ``max_outstanding``). With ``batch``, a candidate's work, only the approved
@@ -909,7 +927,7 @@ def _lane(record: Any, planner: Any, version: dict, bounds: dict, dry: bool, now
     after the first no lane resubmits anything more ("A failed job"). For an injected side ``spare`` is the
     room its delivered side left in this pass, and its arrivals are those admitted at the label, each
     with its injected copy in the place of its kept one: those that have one are taken in, all of them
-    ("The injected side")."""
+    ("The injected side"); ``replay`` is its delivered side's, whose clock it is read by."""
     key, injected = version["label"], version.get("side") == "injected"
     did: dict[str, Any] = {}
     before = len(refused)
@@ -955,9 +973,10 @@ def _lane(record: Any, planner: Any, version: dict, bounds: dict, dry: bool, now
     did["submitted"] = counts.get("submitted", {})
     did["outstanding"] = outstanding + sum(did["submitted"].values())
     did["room"] = room
+    replay = (replay or counts.get("replay") or planner.replay(version)) if replaying(version) else None
 
     def look() -> dict[str, tuple]:
-        found = planner.states(version, stems, counts.get("held", []))
+        found = planner.states(version, stems, counts.get("held", []), **({"replay": replay} if replay else {}))
         return {f: ("waiting", barred[f], None, None) if f in unread and v[0] == "admitted" else v for f, v in found.items()}
     found = look()
     past = planner.history(version) if doubling(version) else None
@@ -977,6 +996,9 @@ def _lane(record: Any, planner: Any, version: dict, bounds: dict, dry: bool, now
     else:
         for r in new:
             r["admitted_at"], r["state"] = now, "admitted"
+    if replay:
+        did["replay"] = {"clock": replay["clock"], "present": replay["present"],
+                         "after": sum(v[1] == AFTER_CLOCK for v in found.values())}
     if past is not None:
         whole = asked == ready and "images" in counts        # else the planner was given a part of the lane, or nothing
         did.update({"images": counts["images"]} if whole else {})
@@ -1895,8 +1917,21 @@ class Pipeline:
         jobs = [{**j, "state": "running"} if j["id"] in owed else j for j in snap.jobs]
         return loop.image_searches(dataclasses.replace(snap, jobs=jobs), self.given(version))
 
-    def states(self, version: dict, stems: list[str], held: list[dict]) -> dict:
+    def replay(self, version: dict) -> dict:
+        """Where the replay of the label's delivered run stood when it last made a job, as the planner's counts say it
+        (``loop.plan``), for what runs no planner's pass."""
+        snap = self._snapshot({"run": version.get("delivered_run", version["run"])})
+        clock = generations.recorded_clock(j["scope"] for j in snap.jobs)
+        present = clock is not None and clock >= snap.at
+        return {"clock": snap.at if present else clock, "present": present}
+
+    def states(self, version: dict, stems: list[str], held: list[dict], replay: dict | None = None) -> dict:
+        """:func:`states` of the run's ``stems``, at the clock of ``replay`` where the label replays its data."""
         snap = self._snapshot(version)
+        if replay is None and replaying(version):
+            replay = self.replay(version)
+        later = frozenset(v["stem"] for v in snap.l2.values() if replay and not replay["present"] and v.get("stem")
+                          and (replay["clock"] is None or v["mjdobs"] >= replay["clock"]))
         with self.connect() as conn, conn.cursor() as cur:
             cur.execute("SELECT id, ended FROM jobs WHERE run = %s AND stage = 'packet'", (version["run"],))
             ended = dict(cur.fetchall())
@@ -1904,7 +1939,7 @@ class Pipeline:
         jobs = [{**j, "ended": ended.get(j["id"])} for j in snap.jobs]
         l2 = {v["stem"]: (k, v["field"]) for k, v in snap.l2.items() if v.get("stem")}
         return states(stems, jobs, l2, snap.refs, {(h["field"], h["fid"]): h["reason"] for h in held},
-                      searches=self._searches(version, snap, stems) if doubling(version) else None,
+                      searches=self._searches(version, snap, stems) if doubling(version) else None, later=later,
                       **({"unplanned": "planned once the label's delivered side has its own"} if version.get("side") == "injected" else {}))
 
     def history(self, version: dict) -> dict:

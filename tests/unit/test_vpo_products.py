@@ -247,6 +247,42 @@ def test_the_planners_counts_are_given_only_of_a_lane_it_was_given_whole():
     assert did["images"] == {"searched": 1} and did["history"] == {"owed": 4, "in_work": 3, "failed": 0}
 
 
+def test_an_image_after_the_replays_clock_waits_for_it_whatever_it_is_searched_against_and_on_no_reference():
+    key = next(iter(L2.values()))[0]
+    for search in (Search(NOT_SEARCHED, reason=NO_EARLIER_PASS), Search(WAITS, 2), Search(SEARCH, 1, job=2)):
+        said = products.states(["a"], [INTAKE], L2, refs={}, held={}, searches={key: search}, later=frozenset("a"))["a"]
+        assert said == ("waiting", products.AFTER_CLOCK, None, None)
+    rows = [{**arrival(n), "admitted_at": NOW, "state": "waiting", "reason": r} for n, r in (("a", products.AFTER_CLOCK), ("b", "field 9"))]
+    did = products.figures(rows, NOW)
+    assert did["waiting_on"] == {"kept asdf": 0, "several copies": 0, "clock": 1, "reference": 1} and did["backlog"] == 2
+    assert "clock" not in products.figures(rows[1:], NOW)["waiting_on"]
+
+
+def test_a_lanes_line_says_where_its_replay_stands_by_the_planners_pass_or_where_none_was_made_by_its_jobs():
+    class Planner(FakePlanner):
+        def submit(self, *given, **how):
+            return {**super().submit(*given, **how), "replay": {"clock": 61002.0, "present": False, "rows_after": 2}}
+
+        def replay(self, version):
+            return {"clock": 61001.0, "present": False}
+
+        def states(self, version, stems, held, replay=None):
+            later = {s for s in stems if replay and s >= "b"}
+            return {s: ("waiting", products.AFTER_CLOCK, None, None) if s in later else ("working", "x", None, None) for s in stems}
+
+        def history(self, version):
+            return {"in_work": 0, "failed": 0, "waits": {}}
+
+    def line(step: float, **planner):
+        settings = {"reference": {"generations": {"rule": "doubling", "replay_step_days": step}}}
+        record = FakeRecord([arrival(n) for n in "abc"], {"label": "v1", "run": 7, "settings": settings})
+        products.run(record, Planner(), SETTINGS, dry=False, now=NOW)               # the three are admitted
+        return products.run(record, Planner(**planner), SETTINGS, dry=False, now=NOW)
+    assert line(1.0)["replay"] == {"clock": 61002.0, "present": False, "after": 2}
+    assert line(1.0, waits=["catalogs gaia"])["replay"] == {"clock": 61001.0, "present": False, "after": 2}
+    assert "replay" not in line(0.0)
+
+
 def test_an_empty_record_is_given_its_current_version_by_the_pass_which_goes_on():
     record, planner = FakeRecord([arrival("a")]), FakePlanner()
     did = products.run(record, planner, SETTINGS, dry=False, now=NOW)

@@ -4,7 +4,8 @@ Contracts (``rapidpipe.vpo.products``, "Under the rule doubling"): at ``injected
 injected copy until the replay's clock reaches a second pass on its tile, and then the tile's arrivals do, in the pass
 that reaches it; an arrival on a tile seen once is counted as ``no injected side`` by the products line, the copies
 duty's figure and the score, is in no backlog and is not taken in even where its copy exists; the same label without the
-setting owes a copy of every arrival at its admission.
+setting owes a copy of every arrival at its admission. While the replay runs, an image taken after its clock waits for
+it, on both sides, and each lane's line says where the clock stands and how many images lie after it.
 
 The label, its copies, its containers and its scores are :mod:`tests.db.test_injected_score_doubling`'s. Passes 1 and 2
 are on one tile, a day apart, and pass 3 alone on another.
@@ -26,6 +27,7 @@ from tests.db.test_products_route import route  # noqa: F401 (a fixture)
 from tests.db.test_products_stuck import SEEN, duty  # noqa: F401 (duty: a fixture)
 
 NONE = products.NO_SIDE
+LATER = ("waiting", products.AFTER_CLOCK)
 
 
 class Tiles(Scored):
@@ -135,3 +137,35 @@ def test_a_dry_pass_records_nothing_and_the_next_one_does(route, tmp_path):  # n
     assert sides.owing() == []
     sides.one_pass()
     assert sides.owing() == [1, 2]
+
+
+def test_each_sides_line_says_where_the_replays_clock_stands_and_the_images_after_it_wait_for_it(route, tmp_path):  # noqa: F811
+    sides = Tiles(route, tmp_path, late=False)                    # every image has its copy, and its intake is in work
+    did = sides.one_pass()
+    assert did["replay"] == did["injected"]["replay"] == {"clock": None, "present": False, "after": 0}    # no image's time is known
+    sides.take(1, 2, 3, injected=False)
+    sides.take(1, 2, 3, injected=True)
+    did = sides.one_pass()
+    for side, injected in ((did, False), (did["injected"], True)):
+        assert side["replay"] == {"clock": 61002.0, "present": False, "after": 2}       # the end of the first day
+        assert side["waiting_on"] == {"kept asdf": 0, "several copies": 0, "clock": 2, "reference": 0}
+        assert sides.ends(injected) == {1: ("not searched", NO_EARLIER_PASS), 2: LATER, 3: LATER}
+    version = sides.duty.record.current()
+    for side in products.sides(version):                          # a command, which makes no planner's pass, reads the same
+        assert route.planner.states(side, [stem(3)], [])[stem(3)][:2] == LATER
+
+    sides.to_the_end(history=True)
+    did = sides.one_pass()
+    for side in (did, did["injected"]):
+        assert side["replay"]["present"] and side["replay"]["after"] == 0 and "clock" not in side["waiting_on"]
+    assert sides.ends(False) == {1: ("not searched", NO_EARLIER_PASS), 2: ("finished", None), 3: ("not searched", NO_EARLIER_PASS)}
+
+
+def test_a_label_without_a_step_length_says_nothing_of_a_clock(route, tmp_path):  # noqa: F811
+    sides = Tiles(route, tmp_path, late=False)
+    sides.sql("UPDATE runs SET settings = settings #- '{reference,generations,replay_step_days}'")
+    sides.take(1, 2, 3, injected=False)
+    sides.take(1, 2, 3, injected=True)
+    did = sides.one_pass()
+    for side, injected in ((did, False), (did["injected"], True)):
+        assert "replay" not in side and "clock" not in side["waiting_on"] and sides.ends(injected)[2] != LATER
