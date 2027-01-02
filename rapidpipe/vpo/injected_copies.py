@@ -24,9 +24,10 @@ in this process, a frame at a time. It reads the tree of the kept copy (its WCS 
 frames recorded before it that reach the same fields and, only where some of its sky is still open, the SOC's
 source catalogue of the frame, ``<file set>_cat.parquet`` at the archive's door (:func:`rapidpipe.vpo.fetch.download`).
 
-A frame whose source catalogue is not to be had closes no sky and is not rendered: it is ``waiting``, and is asked
-for again an hour later. When the archive does not answer, the pass asks it for nothing more, and goes on with the
-frames that need nothing of it.
+A frame whose source catalogue is not to be had closes no sky and is not rendered, and is asked for again an hour
+later: it is ``waiting`` when the archive holds none, and ``failed`` when the archive refused or did not answer twice,
+the second time asked at once and from the door (:class:`Archive`). After :data:`SILENT` such frames in a row the pass
+asks the archive for nothing more, and goes on with the frames that need nothing of it.
 
 What must hold is that no copy lacks a source whose light reaches it. So one pass runs at a time
 (:func:`rapidpipe.vpo.products.only_pass`), a frame's outline is recorded before its sources are written, and a
@@ -53,8 +54,10 @@ One pass
 With no such label a pass reads the labels, does nothing and says so. The record is the table ``injected_copies``.
 
 ``did``: ``made`` (copies recorded by this pass), ``drawn`` (frames) and ``sources`` (their sources),
-``submitted``, ``rendering`` and ``waiting`` (after it), ``failing``, ``backlog`` and ``oldest_hours``, and, when there
-are any, ``no injected side``: the admitted arrivals that no label of their version owes a copy, in none of the others.
+``submitted``, ``rendering`` and ``waiting`` (after it: the archive holds no source catalogue, or was not asked),
+``failing``, ``backlog`` and ``oldest_hours``, and, when there are any, ``no injected side``: the admitted arrivals that
+no label of their version owes a copy, in none of the others; and ``requests_failed``: the pass's requests to the archive
+that it refused or did not answer, by reason, those whose second ask was answered included.
 
 The backlog is the arrivals owed a copy and not recorded ``made``: failing, waiting and rendering ones are in it.
 Its age is the oldest's from its admission, the first at any label of the version.
@@ -83,6 +86,8 @@ WHO = "rapidpipe-vpo-injected-copies"
 RENDERS = 500
 #: Seconds from a failure, or from a source catalogue found missing, to the next try.
 RETRY_AFTER = fetch.RETRY_AFTER
+#: Frames in a row the archive refused or did not answer, each asked for twice, after which a pass asks for no more.
+SILENT = 3
 #: What a render asks for: it uses about 2 GiB (measured 2026-12-30).
 MEMORY_MIB = 4096
 #: Under the copies' root: the copies, their truth (as ``rapidpipe inject`` writes both) and the drawn sources.
@@ -90,11 +95,12 @@ COPIES, TRUTH, SOURCES = "l2", "catalog/truth", "catalog/sources"
 
 
 class Waits(Exception):
-    """The frame's source catalogue is not to be had: the archive has none, or (``silent``) did not answer."""
+    """The frame's source catalogue is not to be had. ``state`` is what the frame is recorded as: ``waiting`` when the
+    archive holds none, ``failed`` when it refused or did not answer, None (nothing is recorded) when it was not asked."""
 
-    def __init__(self, why: str, silent: bool):
+    def __init__(self, why: str, state: str | None):
         super().__init__(f"no source catalogue: {failing.cut(why, 300)}")
-        self.silent = silent
+        self.state = state
 
 
 class Record:
@@ -227,6 +233,33 @@ class Supply:
         return {i: _how(held.get(i)) for i in ids if i not in held or held[i]["status"] not in BATCH_ACTIVE}
 
 
+class Archive:
+    """The archive in one pass: a frame's source catalogue, asked for once more when it is refused or not answered,
+    until :data:`SILENT` frames in a row failed both asks. ``failed`` has the reason of every request that failed."""
+
+    def __init__(self, supply: Any):
+        self.supply, self.silent, self.failed = supply, 0, []
+
+    def source_catalogue(self, file_set: str) -> Any:
+        """The source catalogue of a file set, or :class:`Waits`."""
+        if self.silent == SILENT:
+            raise Waits("the archive did not answer earlier in the pass", None)
+        for _ in range(2):
+            try:
+                known = self.supply.source_catalogue(file_set)
+            except fetch.Absent as exc:                         # an answer
+                self.silent = 0
+                raise Waits(str(exc), "waiting") from exc
+            except Exception as exc:  # noqa: BLE001 - whatever kept the file from being had
+                why = str(exc) or type(exc).__name__
+                self.failed.append(why)
+            else:
+                self.silent = 0
+                return known
+        self.silent += 1
+        raise Waits(why, "failed")
+
+
 def _how(job: dict | None) -> str:
     """How a Batch job ended, in a line."""
     if job is None:
@@ -247,31 +280,26 @@ def _count(body: bytes) -> int:
     return pq.read_metadata(io.BytesIO(body)).num_rows
 
 
-def _sources(row: dict, frame: dict, near: list[dict], supply: Any, ask: bool) -> list[dict]:
+def _sources(row: dict, frame: dict, near: list[dict], archive: Archive) -> list[dict]:
     """The sources the row's frame adds to those of the frames ``near`` it. :class:`Waits` without its source
-    catalogue, which is not asked for without ``ask``."""
+    catalogue, which is asked for only where some of its sky is open."""
     numbers = catalogue.load_version(row["version"])
     margin, earlier = numbers["positions"]["margin"], [n["outline"] for n in near]
     fields = [f for f in catalogue.fields_of(frame, margin) if catalogue.coverage(f, frame, margin, earlier) > 0]
     if not fields:
         return []
-    if not ask:
-        raise Waits("the archive did not answer earlier in the pass", True)
-    try:
-        known = supply.source_catalogue(row["file_set"])
-    except Exception as exc:
-        raise Waits(str(exc) or type(exc).__name__, not isinstance(exc, fetch.Absent)) from exc
+    known = archive.source_catalogue(row["file_set"])
     return [s for f in fields for s in catalogue.draw_field(f, frame, earlier, known, numbers)]
 
 
-def _draw(record: Any, supply: Any, store: Store, row: dict, ask: bool) -> tuple[bytes, dict]:
+def _draw(record: Any, supply: Any, store: Store, row: dict, archive: Archive) -> tuple[bytes, dict]:
     """What the row's frame adds, as its sources file, and what is recorded of the frame. Nothing is written."""
     frame = supply.frame(row["kept_url"])
     fields = catalogue.fields_of(frame, -(catalogue.EDGE + catalogue.SLACK))
     seen = {"kept_url": row["kept_url"], "outline": json.dumps(catalogue.outline(frame)), "fields": fields}
     if there := store.get(_key(SOURCES, row, ".parquet")):      # another arrival has the same kept copy
         return there, seen
-    rows = _sources(row, frame, record.near(row, fields), supply, ask)
+    rows = _sources(row, frame, record.near(row, fields), archive)
     with tempfile.TemporaryDirectory(prefix="vpo-injected-copies-") as scratch:
         path = Path(scratch) / "sources.parquet"
         catalogue.write_catalogue(rows, row["version"], path)
@@ -284,7 +312,7 @@ def _resting(row: dict, now: datetime.datetime) -> bool:
 
 def figure(rows: list[dict], now: datetime.datetime, sideless: int, unasked: int = 0) -> dict:
     """What a line says of the arrivals ``rows`` owed a copy, and of the ``sideless`` ones, owed none; ``unasked`` more
-    wait for the archive to answer."""
+    wait because the pass had stopped asking the archive."""
     states = [r["state"] for r in rows]
     return {"rendering": states.count("rendering"), "waiting": states.count("waiting") + unasked,
             "failing": failing.summary(r["reason"] for r in rows if r["state"] == "failed"),
@@ -308,7 +336,7 @@ def run(record: Any, supply: Any, dry: bool, now: datetime.datetime | None = Non
             record.write(row, sources=_count(body))
     rows = record.owed()
     did["made"] = _settle(record, supply, [r for r in rows if r["state"] == "rendering"])
-    ask, unasked = True, 0
+    archive, unasked = Archive(supply), 0
     for row in rows:
         if did["submitted"] == renders:
             break
@@ -317,12 +345,11 @@ def run(record: Any, supply: Any, dry: bool, now: datetime.datetime | None = Non
         store = Store(supply.root(row["version"]))
         if row["sources"] is None:
             try:
-                body, seen = _draw(record, supply, store, row, ask)
+                body, seen = _draw(record, supply, store, row, archive)
             except Waits as why:
-                if ask:
-                    record.write(row, state="waiting", reason=str(why))
-                    ask = not why.silent
-                else:
+                if why.state:
+                    record.write(row, state=why.state, reason=str(why))
+                elif row["state"] not in ("waiting", "failed"):   # else it is counted as its last try left it
                     unasked += 1
                 continue
             except Exception as exc:  # noqa: BLE001 - one frame's failure holds no other
@@ -344,7 +371,8 @@ def run(record: Any, supply: Any, dry: bool, now: datetime.datetime | None = Non
             break
         record.write(row, state="rendering", batch_job_id=batch_id, renders=row["renders"] + 1)
         did["submitted"] += 1
-    return {**did, **figure(record.owed(), now, record.sideless(), unasked)}
+    return {**did, **figure(record.owed(), now, record.sideless(), unasked),
+            **({"requests_failed": failing.summary(archive.failed)} if archive.failed else {})}
 
 
 def _settle(record: Any, supply: Any, rows: list[dict]) -> int:
