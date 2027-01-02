@@ -104,4 +104,4 @@ jobs:
         # Four workers, the hosted runner's four cores, each in its own copy of the database
         # (tests/db/conftest.py, a_database_for_each_worker); a file's tests stay on one worker.
         run: |
-          python -m pytest tests/db tests/cli -q -rs --durations=25 -n 4 --dist loadfile
+          python -m pytest tests/db tests/cli -q -rs --durations=25 -n 2 --dist loadfile
