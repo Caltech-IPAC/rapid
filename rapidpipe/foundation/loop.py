@@ -100,7 +100,11 @@ until its intake is made again no reference is planned. A reference refused for 
 coverage is planned again once the selection gives it a frame it did not have.
 
 A pass submits at most the run's ``[batch] max_submissions_per_pass``, in
-stage order; the rest are ``deferred`` to the next pass.
+stage order; the rest are ``deferred`` to the next pass. It makes the run's ``[batch]
+submissions_at_once`` of them at a time (:func:`submissions_at_once`), one without the key.
+A submission that fails fails its own job: with several at a time the pass goes on
+with the others, begins no more once that many have failed, since then the fault is
+not one job's, and ends by raising the first error.
 
 A pass submits a difference only while the run's differences in Batch
 (pending: submitted and not ended) number fewer than the run's ``[batch]
@@ -291,12 +295,15 @@ run beside the loop as its own process
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import functools
 import re
+import threading
 import time
 from collections import defaultdict
-from typing import Any, Callable, Collection, Iterable, Mapping
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, Callable, Collection, Iterable, Iterator, Mapping
 
 import psycopg2.extras
 
@@ -2044,6 +2051,35 @@ def dry_run(conn_factory: Callable[[], Any], run: int, selection: Selection, ste
     return {"run": run, "selection": selection.summary(), "submissions": submissions, **counts}
 
 
+def submissions_at_once(settings: dict) -> int:
+    """How many of a pass's submissions are made at a time: the run's ``[batch] submissions_at_once``, 1 without the key."""
+    given = settings.get("batch", {}).get("submissions_at_once", 1)
+    if given < 1:
+        raise ValueError(f"[batch] submissions_at_once {given!r} is under 1: nothing would be submitted")
+    return int(given)
+
+
+@contextlib.contextmanager
+def own_connections(connect: Callable[[], Any]) -> Iterator[Callable[[], Any]]:
+    """For a pass's submissions: ``own()``, a context manager giving the calling thread's connection, which no
+    other thread uses. It is opened by ``connect`` at the thread's first call and kept for its next, until a
+    call ends in an error (the connection may be lost, or its transaction broken); all are closed at the end.
+    Opening one for each submission (its login read from Parameter Store and Secrets Manager) took longer
+    than the submission."""
+    mine = threading.local()
+    with contextlib.ExitStack() as opened:
+        @contextlib.contextmanager
+        def own() -> Iterator[Any]:
+            if getattr(mine, "conn", None) is None:
+                mine.conn = opened.enter_context(connect())
+            try:
+                yield mine.conn
+            except BaseException:
+                mine.conn = None
+                raise
+        yield own
+
+
 def run_pass(conn_factory: Callable[[], Any], run: int, selection: Selection, stems: list[str],
              submit: Callable[[dict], Any],
              max_intake: int = 100, batch: Any = None,
@@ -2052,7 +2088,7 @@ def run_pass(conn_factory: Callable[[], Any], run: int, selection: Selection, st
              stage: str | None = None, queue: str = "prompt",
              draining: Callable[[], bool] = lambda: False, max_submissions: int | None = None,
              own_bound: bool = False, owed: Callable[[list[dict]], Iterable[int]] | None = None,
-             given: Given | generations.Handed | None = None) -> dict:
+             given: Given | generations.Handed | None = None, at_once: int = 1) -> dict:
     """One pass: reconcile with ``batch`` (a Batch client) when given, rerun once through ``rerun``
     (``(job, stage)``, on the prompt queue) each job whose container died for a reason not the
     code's, or whose Spot submission ended unpublished or was hedged (``spot``, the run's
@@ -2076,7 +2112,11 @@ def run_pass(conn_factory: Callable[[], Any], run: int, selection: Selection, st
     jobs, after the reconcile, and answers with the failed ones its caller will itself submit again
     (the products duty's retry): the plan counts each as pending, so an intake among them keeps its
     exposure's claim and holds the references until its frame is in. ``given`` hands the pass the
-    frames of each of the run's references, which it then does not choose (:func:`plan`)."""
+    frames of each of the run's references, which it then does not choose (:func:`plan`). ``at_once``
+    submissions are made at a time, each of several in a thread of its own, so ``submit`` then shares no
+    connection between threads (:func:`own_connections`); ``queues`` lists the jobs in the plan's order all
+    the same. A submission that raises leaves the others to be made, until ``at_once`` have raised;
+    the first error is then raised here."""
     with conn_factory() as conn:
         if batch is not None:
             medians = median_seconds(conn, run) if spot and spot.get("hedge_factor") else None
@@ -2103,11 +2143,27 @@ def run_pass(conn_factory: Callable[[], Any], run: int, selection: Selection, st
         submissions = [s for s in submissions if id(s) not in over]
         counts["deferred"] = len(over)
     queues, made = defaultdict(list), dict.fromkeys(STAGES, 0)
-    for item in submissions:
-        if item["stage"] != "packet" and draining():
-            continue
-        queues[item.get("queue") or queue].append(submit(item))
-        made[item["stage"]] += 1
+    errors: list[Exception] = []
+
+    def begin(item: dict) -> tuple | None:              # the job's id, or None for one not begun or failed
+        if len(errors) >= at_once or (item["stage"] != "packet" and draining()):
+            return None
+        try:
+            return (submit(item),)
+        except Exception as exc:  # noqa: BLE001 - raised below, once the others are made
+            errors.append(exc)
+            return None
+    if at_once == 1:                                    # in this thread, where the loop's --local runs its jobs
+        begun = [begin(item) for item in submissions]
+    else:
+        with ThreadPoolExecutor(at_once) as pool:
+            begun = list(pool.map(begin, submissions))
+    if errors:
+        raise errors[0]
+    for item, job in zip(submissions, begun):
+        if job is not None:
+            queues[item.get("queue") or queue].append(job[0])
+            made[item["stage"]] += 1
     counts["queues"] = dict(queues)
     if draining():
         left = {s: counts["submitted"][s] - made[s] for s in ("psf", "reference", "difference")}

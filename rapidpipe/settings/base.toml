@@ -327,6 +327,12 @@ rb_version = ""
 # database's values and the two buckets), so that limit no longer binds, and
 # the rate is to be re-derived from a large run.
 max_submissions_per_pass = 250
+# How many of a pass's submissions are made at a time, each on a database connection
+# of its own. One after another, an intake takes about 0.08 s and any other job 0.13
+# to 0.16 s (the products duty's passes of 2026-12-31 to 2027-01-02). Batch takes 50 a
+# second from an account, all its clients together, which about 4 intakes or 8 other
+# jobs at a time reach: more than 8 gains nothing.
+submissions_at_once = 1
 # The most differences a run has in Batch at once (submitted and not ended); a
 # pass submits a difference only under it and plans the rest again next pass
 # (`deferred_differences` in its summary). No other stage is capped. A guard
