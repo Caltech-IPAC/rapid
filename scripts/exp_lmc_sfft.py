@@ -28,7 +28,7 @@ COVERAGE = "awaicgen_output_mosaic_cov_map_resampled.fits.gz"
 CATALOG = "refimage_psfcat.parquet"
 MODULE = Path(__file__).resolve().parents[1] / "modules" / "sfft" / "sfft_rapid_crowded.py"
 # What the scored run gave the module (its [difference.sfft] settings), beside the ladder's arguments.
-MASKING = ["--bsmaskvalue", "20000.0", "--bsmaskradius", "30.0", "--zeromargin", "2"]
+MASKING = ["--bsmaskvalue", "20000.0", "--bsmaskradius", "30.0"]
 ZERO_MARGIN = 2.0
 COVERAGE_THRESHOLD = 0.5
 # Sky kept round a tile or a cut-out, so the transform's wrap-around stays out of the pixels that are used.
@@ -73,6 +73,7 @@ def solve_box(science, reference, header, box, workdir, args):
         fits.writeto(workdir / name, np.nan_to_num(image[py0:py1, px0:px1], nan=0.0).astype(np.float32),
                      header, overwrite=True)
     subprocess.run([sys.executable, str(MODULE), "./sci.fits", "./ref.fits", *MASKING,
+                    "--zeromargin", str(args.zero_margin),
                     "--forceconv", args.convolve, "--gkerhw", str(args.half_width),
                     "--bgpolyorder", str(args.background_order)], cwd=workdir, check=True)
     return read(workdir / "sfftdiffimage_masked.fits")[y0 - py0:y1 - py0, x0 - px0:x1 - px0]
@@ -161,6 +162,8 @@ def main():
     p.add_argument("--convolve", choices=["REF", "SCI"], default="REF")
     p.add_argument("--half-width", type=int, default=9)
     p.add_argument("--background-order", type=int, default=0)
+    p.add_argument("--zero-margin", type=float, default=ZERO_MARGIN,
+                   help="pixels round a hole in either image left out of the fit")
     p.add_argument("--tile", type=int, default=0, help="tile side in pixels; 0 is one solve")
     p.add_argument("--area", type=int, nargs=2, metavar=("X0", "Y0"), help="solve this 1,024 px square alone")
     p.add_argument("--workdir", type=Path, required=True)
