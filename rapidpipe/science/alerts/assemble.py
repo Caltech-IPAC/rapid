@@ -4,7 +4,8 @@
   registry-driven builders (``build_record`` and ``build_*``);
 - :func:`assemble_alert`: one alert from its source, object, history,
   matches and cutouts. The run's ``reliability`` (threshold and model
-  version) is stamped only on a scored trigger (``source.rb`` not null);
+  version) is stamped only on a scored trigger (``source.rb`` not null),
+  and ``reliabilityScores`` lists every score the trigger has;
 - :func:`load_schema`: the reader package's ``schema/<major>/<minor>/*.avsc``,
   checked against the registry first (:func:`schema_problems`);
 - :func:`serialize_alert`: one alert as schemaless Avro bytes;
@@ -55,11 +56,11 @@ from rapidpipe.science.alerts import gen_schema
 from rapidpipe.science.alerts.param_registry import (
     ALERT_PARAMS, DIA_FORCED_SOURCE_PARAMS, DIA_OBJECT_PARAMS, DIA_SOURCE_PARAMS,
     GAIA_MATCH_PARAMS, LVS_MATCH_PARAMS, NED_MATCH_PARAMS, NOT_USED, RECORDS,
-    REF_MATCH_PARAMS, SS_MATCH_PARAMS, VERSION, Param, Status, dia_source_id, is_nullable,
+    REF_MATCH_PARAMS, RELIABILITY_SCORE_PARAMS, SS_MATCH_PARAMS, VERSION, Param, Status, dia_source_id, is_nullable,
     midpoint_mjd)
 from rapidpipe.science.alerts.records import (
-    Cutouts, ForcedPhot, GaiaMatch, LvsMatch, NedMatch, ObjectRecord,
-    RefMatch, Source, SSMatch)
+    OFFICIAL_SCORER, Cutouts, ForcedPhot, GaiaMatch, LvsMatch, NedMatch, ObjectRecord,
+    RefMatch, ReliabilityScore, Source, SSMatch)
 from rapidpipe.science.statistics.lightcurve import flux_statistics
 
 logger = logging.getLogger(__name__)
@@ -80,6 +81,7 @@ DEFAULT_COMPRESSION_LEVEL = 6
 # Which normalized record each schema record is built from. The top-level
 # alert record is not listed because assemble_alert() fills it directly.
 BUILDER_DATA_CLASSES = {
+    "reliabilityScore": ReliabilityScore,
     "diaSource": Source,
     "diaForcedSource": ForcedPhot,
     "diaObject": ObjectRecord,
@@ -173,6 +175,10 @@ def build_record(param_list: Sequence[Param], data: Any) -> dict[str, Any]:
     return out
 
 
+def build_reliability_score(score: ReliabilityScore) -> dict[str, Any]:
+    return build_record(RELIABILITY_SCORE_PARAMS, score)
+
+
 def build_dia_source(source: Source) -> dict[str, Any]:
     return build_record(DIA_SOURCE_PARAMS, source)
 
@@ -219,8 +225,10 @@ def assemble_alert(source: Source, obj: ObjectRecord, prv: list[Source], *,
                    forced: list[ForcedPhot] | None = None,
                    time_proc: float | None = None,
                    reliability: tuple[float | None, str | None] = (None, None),
+                   scores: Sequence[ReliabilityScore] = (),
                    detections: list[Source] | None = None,
-                   pipeline_version: str) -> dict[str, Any]:
+                   pipeline_version: str,
+                   injection_version: str | None) -> dict[str, Any]:
     """One alert, as the dict the schema serializes, from its source, object, history and matches.
 
     ``ss_matches`` come from :func:`~rapidpipe.science.alerts.crossmatch.match_ss_predictions`,
@@ -229,7 +237,10 @@ def assemble_alert(source: Source, obj: ObjectRecord, prv: list[Source], *,
     ``time_proc`` defaults to now. Each match list is None when that
     cross-match did not run. ``reliability`` is the run's ``(rb_threshold,
     rb_version)``, stamped on the trigger when it was scored; prior
-    detections keep both null.
+    detections keep both null. ``scores`` are the trigger's by the scorers
+    the run names beside that one; ``reliabilityScores`` is the official score,
+    when there is one, then these, and null when there is none at all and on
+    prior detections.
 
     ``detections`` is every detection of the object up to and including
     the trigger, the set ``nDiaSources`` counts, over which the diaObject's
@@ -239,6 +250,9 @@ def assemble_alert(source: Source, obj: ObjectRecord, prv: list[Source], *,
 
     ``pipeline_version`` is the set's, given by the packet stage (its
     ``pipeline_version``); required, as the field is never null.
+    ``injection_version`` is ``datasets.injected`` of the set's dataset, the
+    synthetic catalogue's version, None for an image as delivered; required,
+    so that no caller calls an injected image delivered by leaving it out.
     """
     source.aid = obj.aid
     if time_proc is None:
@@ -246,6 +260,8 @@ def assemble_alert(source: Source, obj: ObjectRecord, prv: list[Source], *,
     source.time_proc = float(time_proc)
     if source.rb is not None:
         source.rb_threshold, source.rb_version = reliability
+        scores = [ReliabilityScore(OFFICIAL_SCORER, source.rb_version, source.rb, source.rb_threshold), *scores]
+    source.scores = [build_reliability_score(s) for s in scores] or None
 
     # Empty, not null, without earlier detections: the history read always runs
     prv_dia_sources = [build_dia_source(p) for p in prv]
@@ -279,6 +295,7 @@ def assemble_alert(source: Source, obj: ObjectRecord, prv: list[Source], *,
         "schemaVersion": VERSION,
         "pipelineVersion": pipeline_version,
         "timeProcessedMjd": float(time_proc),
+        "injectionVersion": injection_version,
         "diaSourceId": dia_source_id(source.source_job, source.sid),
         "diaSource": build_dia_source(source),
         "prvDiaSources": prv_dia_sources,

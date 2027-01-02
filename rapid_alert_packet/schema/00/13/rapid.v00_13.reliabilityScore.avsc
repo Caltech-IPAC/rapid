@@ -1,0 +1,33 @@
+{
+    "namespace": "rapid.v00_13",
+    "name": "reliabilityScore",
+    "doc": "One real/bogus score of a source",
+    "version": "00.13",
+    "type": "record",
+    "fields": [
+        {
+            "name": "scorer",
+            "type": "string",
+            "doc": "Name of the real/bogus scorer"
+        },
+        {
+            "name": "version",
+            "type": "string",
+            "doc": "Version of the scorer's model"
+        },
+        {
+            "name": "score",
+            "type": "float",
+            "doc": "The scorer's score of the source (0=bogus, 1=real)"
+        },
+        {
+            "name": "threshold",
+            "type": [
+                "null",
+                "float"
+            ],
+            "default": null,
+            "doc": "Score at or above which a classification is real (null=the scorer has none)"
+        }
+    ]
+}

@@ -49,7 +49,7 @@ def end_well(duty: Duty, job: int) -> None:
                                 "roundness1": 0.0, "roundness2": 0.0, "peak": 10.0}]}
     elif stage == "packet":
         ((source,),) = duty.sql("SELECT source_job FROM job_inputs WHERE job = %s AND product = 'sources'", (job,))
-        outputs = {"packets": [{**key, "source_job": source, "trigger_mjd": mjd, "band": "F184", "schema_version": "00.12",
+        outputs = {"packets": [{**key, "source_job": source, "trigger_mjd": mjd, "band": "F184", "schema_version": "00.13",
                                 "npackets": 0, "filename": "p.avro", "index_filename": "p.parquet"}]}
     world = duty.world
     world.write(job, 1, outputs)

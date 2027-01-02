@@ -15,6 +15,19 @@ from typing import Any
 # Normalized records
 # ---------------------------------------------------------------------------
 
+#: The name, among a source's scores, of the scorer whose score is ``reliability``.
+OFFICIAL_SCORER = "RuBR-AT"
+
+
+@dataclass
+class ReliabilityScore:
+    """One real/bogus score of a source: the scorer, its version, the score and its threshold, if any."""
+    scorer: str
+    version: str
+    score: float
+    threshold: float | None = None
+
+
 @dataclass
 class Source:
     """One difference-image source detection (DB ``sources`` row equivalent).
@@ -130,6 +143,9 @@ class Source:
     # on prior detections, whose scores may come from other model versions
     rb_threshold: float | None = None
     rb_version: str | None = None
+    # every score of the trigger as its alert carries them (reliabilityScores), set at assembly;
+    # None on a trigger no scorer scored and on prior detections
+    scores: list[dict[str, Any]] | None = None
 
     # fields filled after construction (association, assembly stamping,
     # KONA, the nJy calibration, the reference's dates, the trigger's forced
@@ -142,7 +158,7 @@ class Source:
         "ref_flux", "ref_fluxerr", "ref_psf_flags",
         "ref_apflux", "ref_apfluxerr", "ref_ap_flags"})
     FILLED_LATER = frozenset({"aid", "source_job", "time_proc", "is_ss_candidate",
-                              "rb_threshold", "rb_version", "pixel_area_factor",
+                              "rb_threshold", "rb_version", "scores", "pixel_area_factor",
                               "first_ref_mjd", "last_ref_mjd"}) | TRIGGER_PHOTOMETRY
 
     @property

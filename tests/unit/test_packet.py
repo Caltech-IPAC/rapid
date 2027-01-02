@@ -1,6 +1,6 @@
 """The packet stage's assembly (``write_set``) on a synthetic object set and two small images.
 
-Contracts: every record is valid 00.12; the trigger is measured on its
+Contracts: every record is valid 00.13; the trigger is measured on its
 difference, science and reference images at its x, y, its history entries
 carrying none of it; a member detected after the
 trigger is not a previous detection and is not counted in nDiaSources;
