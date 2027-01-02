@@ -150,11 +150,12 @@ is added to `tests/db` or `tests/cli` only when it is worth that wait:
   request.
 
 A pull request that adds database tests says how many and what they add
-to the suite's time, which `--durations` prints. The suite's pytest step
-takes about 100 s on the hosted runner (83 s and 114 s in its first two
-runs on two workers, 2027-01-02). That figure is a reference, not a
-limit: a pull request that moves it by more than ten seconds says so and
-why.
+to the suite's time: the new tests' seconds beside the total of the same
+run, which `--durations=0` prints. Figures from one run compare with
+each other; two runs' do not, since the suite's pytest step takes 80 to
+150 s on the hosted runner on two workers (81, 83, 114 and 149 s in its
+first four runs, 2027-01-02, the first and last on one tree). That range
+is a reference, not a limit.
 
 | Suite | Workflow | Runs against |
 |---|---|---|
