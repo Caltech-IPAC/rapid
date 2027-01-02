@@ -586,6 +586,11 @@ rule = "once"
 # now, where the loop plans as it does without this key
 # (rapidpipe.foundation.loop, "The replay").
 replay_step_days = 0.0
+# true: the replay keeps a clock for each sky area, tiles that share nothing any
+# job reads, so that one area does not wait for another's steps. false: one
+# clock for the run. The steps are the run's either way. Needs a
+# replay_step_days above 0.
+replay_areas = false
 # true: an image is differenced again for history only against a reference that
 # holds a frame of a pass other than its own, by the frames it was built from.
 # An image on a tile seen once then has no difference until a second pass is

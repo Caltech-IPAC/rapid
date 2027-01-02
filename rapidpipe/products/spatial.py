@@ -67,6 +67,17 @@ def sky_cells(fields: Iterable[int]) -> list[int]:
     return sorted({sky_cell(int(f)) for f in fields})
 
 
+def field_neighbours(rtid: int) -> list[int]:
+    """rtids of every tile sharing an edge or corner with ``rtid``.
+
+    Thin wrapper over ``RomanTessellationClosedForm.get_all_neighboring_rtids``;
+    that class's docstring says what its certification covers. The difference
+    and packet stages read a field's neighbours beside it, since an object or
+    a source near a tile's edge may be filed under the next tile.
+    """
+    return [int(n) for n in RomanTessellationClosedForm().get_all_neighboring_rtids(int(rtid))]
+
+
 def within(ra1: float, dec1: float, ra2: float, dec2: float, radius: float) -> bool:
     """q3c's ``q3c_join`` test: the separation is strictly less than ``radius`` degrees.
 

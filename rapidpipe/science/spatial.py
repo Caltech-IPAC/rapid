@@ -1,15 +1,14 @@
 """Spatial helpers over the Roman tessellation, for the stages and the crossmatch.
 
 The pure derivations ``rapidpipe.db`` needs too (``healpix_indexes``,
-``tessellation_field``, ``overlapping_fields``, ``sky_cell``) live in ``rapidpipe.products.spatial``, so
+``tessellation_field``, ``overlapping_fields``, ``sky_cell``, ``field_neighbours``) live in ``rapidpipe.products.spatial``, so
 ``rapidpipe.db`` can use them without importing this package
 (stage-contract.md §The package); they are re-exported here.
 
 Defined here are the object id's packing (``radec_index`` and its inverse
-``index_to_radec``), a tile's neighbours and centre
-(``field_neighbours``, ``field_center``) and an image's centre and corners
-(``image_centre_and_corners``). The two tile functions, like
-``tessellation_field``, go through ``RomanTessellationClosedForm``, which
+``index_to_radec``), a tile's centre (``field_center``) and an image's
+centre and corners (``image_centre_and_corners``). ``field_center``, like
+``tessellation_field``, goes through ``RomanTessellationClosedForm``, which
 computes its answers and so needs no tessellation database.
 """
 
@@ -21,6 +20,7 @@ import numpy as np
 from database.modules.utils.roman_tessellation_db import RomanTessellationClosedForm
 from rapidpipe.products.spatial import (  # noqa: F401 -- re-exported
     DEFAULT_MIN_OVERLAP_PIXELS,
+    field_neighbours,
     healpix_indexes,
     overlapping_fields,
     sky_cell,
@@ -39,24 +39,12 @@ def _closed_form() -> RomanTessellationClosedForm:
     or open file, and the method below that writes
     its answer onto instance attributes (`get_center_sky_position`) is
     read back before this module makes another call through the same
-    instance, so sharing it across calls to
-    :func:`field_neighbours`/:func:`field_center` costs nothing.
+    instance, so sharing it across calls to :func:`field_center` costs nothing.
     """
     global _closed_form_tessellation
     if _closed_form_tessellation is None:
         _closed_form_tessellation = RomanTessellationClosedForm()
     return _closed_form_tessellation
-
-
-def field_neighbours(rtid: int) -> list[int]:
-    """rtids of every tile sharing an edge or corner with ``rtid``.
-
-    Thin wrapper over ``RomanTessellationClosedForm.get_all_neighboring_rtids``;
-    that class's docstring says what its certification covers. The difference
-    and packet stages read a field's neighbours beside it, since an object or
-    a source near a tile's edge may be filed under the next tile.
-    """
-    return [int(n) for n in _closed_form().get_all_neighboring_rtids(int(rtid))]
 
 
 def field_center(rtid: int) -> tuple[float, float]:

@@ -280,6 +280,17 @@ One pass, in order:
   (:func:`rapidpipe.foundation.generations.recorded_clock`). The pass's
   ``replay`` says where it stands. A label's injected side, which follows its
   delivered side, keeps no clock.
+- With ``[reference.generations] replay_areas`` the replay keeps a clock for
+  each sky area (:func:`sky_areas`): tiles, of every filter together, of which
+  no job on one reads anything of another area. The rule above is then each
+  area's: it moves when nothing of the area is to plan, put off or in work,
+  whatever another area has, and its clock is read back from the jobs on its
+  tiles. The steps stay the run's, and a job on no area's tile (a ``psf`` or an
+  ``intake``) and a file still to be taken in hold every clock. The order holds
+  for a selection that is whole before the clocks start. A file taken in later
+  is not replayed in order, as under one clock; where it joins two areas, the
+  joined area stands at the later of their clocks, and the rows of the other
+  behind that are planned there together, in no order.
 - ``packet``: a job per official source set of a selected key with no
   official packet set and no packet job of this run pending or failed,
   naming the reference, the dataset's catalogs whose ``[packet] <name>_match``
@@ -312,6 +323,7 @@ from rapidpipe.foundation import attempts, generations
 from rapidpipe.foundation.official import NotFound
 from rapidpipe.products import coverage
 from rapidpipe.products.filters import RAPID_TO_ROMAN_FILTER_NAMES, rapid_filter_name, refimage_psf_set
+from rapidpipe.products.spatial import field_neighbours
 from rapidpipe.products.storage import split_source_root
 
 #: A SOC L2 stem, the fields the selection reads (the intake stage parses all of them).
@@ -1121,10 +1133,16 @@ Mosaic = tuple[tuple[float, float], Any, frozenset[int]]
 
 def reference_mosaic(reference: dict, field: int) -> Mosaic:
     """The mosaic of the run's ``[reference]`` table for ``field``."""
-    mosaic, center = reference["mosaic"], reference_center(reference, field)
-    naxis1, naxis2 = int(mosaic["naxis1"]), int(mosaic["naxis2"])
-    w = coverage.make_refimage_wcs(*center, naxis1, naxis2, float(mosaic["cdelt1"]), float(mosaic["cdelt2"]),
-                                   float(mosaic["rotation"]))
+    mosaic = reference["mosaic"]
+    return _mosaic(reference_center(reference, field), int(mosaic["naxis1"]), int(mosaic["naxis2"]),
+                   float(mosaic["cdelt1"]), float(mosaic["cdelt2"]), float(mosaic["rotation"]))
+
+
+@functools.lru_cache(maxsize=1 << 15)
+def _mosaic(center: tuple[float, float], naxis1: int, naxis2: int, cdelt1: float, cdelt2: float,
+            rotation: float) -> Mosaic:
+    """:func:`reference_mosaic`'s, kept: about 1 ms each, and the larger part of a plan over many tiles."""
+    w = coverage.make_refimage_wcs(*center, naxis1, naxis2, cdelt1, cdelt2, rotation)
     return center, w, frozenset(coverage.reference_tiles(w, naxis1, naxis2))
 
 
@@ -1250,6 +1268,22 @@ def tiles_in_passes(snap: Snapshot, rows: Mapping[tuple, dict],
     mosaics = {field: reference_mosaic(reference, field) for field in {row["field"] for row in rows.values()}}
     return {(field, fid): tile(field, fid, mosaics[field])
             for field, fid in sorted({(row["field"], k[2]) for k, row in rows.items()})}
+
+
+def sky_areas(reference: dict, rows: Mapping[tuple, dict]) -> dict[int, int]:
+    """The sky area of every tile the L2 ``rows`` overlap, named by its lowest tile, all filters together, under the
+    run's ``[reference]`` table.
+
+    Two tiles are in one area when a job on one can read what a job on the other made or was given: when an image
+    overlaps both; when one lies under the mosaic of the other's reference, which takes any frame that overlaps a
+    tile there (:func:`coverage_candidates`); and when they are neighbours, since a source is matched against the
+    objects of its own tile and the tiles beside it, of every filter.
+    """
+    groups = [{row["field"], *row["overlapfields"]} for row in rows.values()]
+    tiles = set().union(*groups)
+    groups += [{field, *(reference_mosaic(reference, field)[2] & tiles)} for field in {row["field"] for row in rows.values()}]
+    groups += [{tile, *tiles.intersection(field_neighbours(tile))} for tile in tiles]
+    return generations.connected(groups)
 
 
 def _holding(job: Mapping[str, Any]) -> bool:
@@ -1576,44 +1610,99 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
     """Every submission one pass makes, and the pass's counts: :func:`_plan_at` the time the snapshot was
     read, or for a run that replays its data at the replay's clock (the module's text, "The replay").
 
-    A replaying pass's counts have ``replay``: its ``clock`` [MJD], the snapshot's own time once it has reached
-    the ``present`` and ``None`` before its first step is fixed, and ``rows_after``, how many selected official
-    L2 rows lie at or after it. Each reference, difference and packet it plans behind the present carries the
-    ``clock`` in its scope.
+    A replaying pass's counts have ``replay``: its ``clock`` [MJD], the earliest still behind the time now of a run
+    that keeps several, the snapshot's own time once every one has reached it and ``None`` while none has its first
+    step; ``present``, whether every clock has reached the time now; and ``rows_after``, how many selected official
+    L2 rows lie at or after the clock of their own area. Each reference, difference and packet it plans behind the
+    present carries its area's ``clock`` in its scope.
     """
     how = max_intake, max_submissions, ids, given
     step = generations.replay_step(snap.settings)
     if not step or isinstance(given, generations.Handed):
         return _plan_at(snap, stems, selection, *how)[:2]
     stems, rows = list(stems), _selected(snap, selection)
-    times = sorted(row["mjdobs"] for row in rows.values())
-    clock = generations.recorded_clock(j["scope"] for j in snap.jobs)
+    area_of, clocks = replay_clocks(snap, rows)
+    times: dict[Any, list[float]] = defaultdict(list)
+    for row in rows.values():
+        times[area_of(row["field"])].append(row["mjdobs"])
+    first = min((min(t) for t in times.values()), default=0.0)
     while True:
-        present = clock is not None and clock >= snap.at
-        seen = rows if present else {k: row for k, row in rows.items() if clock is not None and row["mjdobs"] < clock}
-        at = snap.at if present or clock is None else clock
-        out, counts, taking_in = _plan_at(dataclasses.replace(snap, l2=seen, at=at), stems, selection, *how,
-                                           behind=not present)
-        left = out or counts["deferred"] or counts["deferred_differences"] or any(counts["pending"].values())
-        if present or left or taking_in:
+        behind = {area: clock for area, clock in clocks.items() if clock is None or clock < snap.at}
+        seen = {k: row for k, row in rows.items() if (area := area_of(row["field"])) not in behind
+                or behind[area] is not None and row["mjdobs"] < behind[area]}
+        out, counts, taking_in, at_work = _plan_at(dataclasses.replace(snap, l2=seen), stems, selection, *how,
+                                                   replay=Replay(area_of, behind, snap.l2))
+        idle = [area for area in behind if area not in at_work]
+        if taking_in or None in at_work or not idle:
             break
-        later = next((t for t in times if clock is None or t >= clock), None)
-        clock = generations.PRESENT if later is None else generations.step_end(times[0], step, later)
-    if clock is not None and not present:
-        for item in out:
-            if item["stage"] in ("reference", "difference", "packet"):
+        for area in idle:
+            later = min((t for t in times[area] if clocks[area] is None or t >= clocks[area]), default=None)
+            clocks[area] = generations.PRESENT if later is None else generations.step_end(first, step, later)
+    for item in out:
+        if item["stage"] in ("reference", "difference", "packet"):
+            clock = behind.get(area_of(_tile_of(item, snap.l2)))
+            if clock is not None:
                 item["scope"]["clock"] = clock
-    counts["replay"] = {"clock": None if clock is None else at, "present": present, "rows_after": len(rows) - len(seen)}
+    started = [clock for clock in behind.values() if clock is not None]
+    counts["replay"] = {"clock": min(started) if started else None if behind else snap.at, "present": not behind,
+                        "rows_after": len(rows) - len(seen)}
     return out, counts
+
+
+#: The one area of a run that keeps one clock.
+WHOLE = -1
+
+
+@dataclasses.dataclass(frozen=True)
+class Replay:
+    """Where a replaying pass stands: the area of a tile (``None`` for a tile of none), the clock [MJD] of each area
+    ``behind`` the time now (``None`` before its first step), and every ``l2`` row of the dataset, before the clock
+    and after."""
+
+    area_of: Callable[[int | None], int | None]
+    behind: Mapping[int, float | None]
+    l2: Mapping[tuple, dict]
+
+    def area(self, item: Mapping[str, Any]) -> int | None:
+        """The area a job or a submission is on, ``None`` for one on no area's tile."""
+        return self.area_of(_tile_of(item, self.l2))
+
+
+def _tile_of(item: Mapping[str, Any], l2: Mapping[tuple, dict]) -> int | None:
+    """The tile a job or a submission is on: a reference's own, the one the image of a difference or a packet is
+    centred on, and ``None`` for any other."""
+    if item["stage"] == "reference":
+        return int(item["scope"]["field"])
+    if item["stage"] in ("difference", "packet"):
+        return (l2.get(_l2key(item["scope"])) or {}).get("field")
+    return None
+
+
+def replay_clocks(snap: Snapshot, rows: Mapping[tuple, dict]
+                  ) -> tuple[Callable[[int | None], int | None], dict[int, float | None]]:
+    """The area of a tile, and where each area's replay clock stood when the run last made a job on it
+    (:func:`generations.recorded_clock`).
+
+    Without ``[reference.generations] replay_areas`` everything is in one area, :data:`WHOLE`, whose clock is the
+    run's. ``rows`` are the L2 rows the run works.
+    """
+    if not generations.replay_areas(snap.settings):
+        return lambda tile: WHOLE, {WHOLE: generations.recorded_clock(j["scope"] for j in snap.jobs)}
+    areas = sky_areas(snap.settings["reference"], rows)
+    scopes = defaultdict(list)
+    for job in snap.jobs:
+        scopes[areas.get(_tile_of(job, snap.l2))].append(job["scope"])
+    return areas.get, {area: generations.recorded_clock(scopes[area]) for area in set(areas.values()) or {WHOLE}}
 
 
 def _plan_at(snap: Snapshot, stems: Iterable[str], selection: Selection,
              max_intake: int = 100, max_submissions: int | None = None,
              ids: Mapping[str, int | None] | None = None,
              given: Given | generations.Handed | None = None,
-             behind: bool = False) -> tuple[list[dict], dict, bool]:
-    """Every submission one pass makes at the snapshot's clock, the pass's counts, and whether a file of the
-    selection is in its intake or still to be taken in; reads nothing but its arguments.
+             replay: Replay | None = None) -> tuple[list[dict], dict, bool, set[int | None]]:
+    """Every submission one pass makes at the snapshot's clock, the pass's counts, whether a file of the
+    selection is in its intake or still to be taken in, and the areas of a ``replay`` with something planned, put
+    off or in work (``None`` among them for a job on no area's tile); reads nothing but its arguments.
 
     A submission is ``{"stage", "scope", "inputs", "expects"}``, ``job submit``'s arguments.
     ``ids`` is the ``expid`` of every new admitted stem's exposure name (:func:`exposure_ids`,
@@ -1652,8 +1741,9 @@ def _plan_at(snap: Snapshot, stems: Iterable[str], selection: Selection,
     then, by stem (:func:`_with_injected_side`), for the products duty of a label. What such a
     pass is ``given``, a label's injected
     side's, is its delivered side (:func:`hand_over`), which it then follows; frames alone are a
-    ``ValueError`` there, and a delivered side under any other rule. A replay's pass ``behind`` the time now
-    plans no reference while a search or a packet is planned, put off or in work.
+    ``ValueError`` there, and a delivered side under any other rule. In a ``replay``'s pass each area behind the
+    time now is planned at its own clock, and no reference of it while a search or a packet of it is planned, put
+    off or in work; the snapshot's ``l2`` is then the rows before their area's clock.
     """
     ids = ids or {}
     doubling = generations.rule_of(snap.settings) == generations.DOUBLING
@@ -1808,7 +1898,8 @@ def _plan_at(snap: Snapshot, stems: Iterable[str], selection: Selection,
         for need, tile in tiles.items() if ready else ():
             if need in held_refs:
                 continue
-            n = generations.due_generation(tile.passes, tile.generations, snap.at, tile.choose)
+            clock = replay and replay.behind.get(replay.area_of(need[0]))
+            n = generations.due_generation(tile.passes, tile.generations, snap.at if clock is None else clock, tile.choose)
             if n is not None:
                 frames[need] = list(tile.choose(n)[0])
                 built_as[need] = generations.generation_scope(n, (p.id for p in tile.passes[:n]))
@@ -1872,6 +1963,7 @@ def _plan_at(snap: Snapshot, stems: Iterable[str], selection: Selection,
         raise ValueError(f"[batch] max_differences_in_flight {in_flight_cap!r} is under 1: no difference would run")
     room = in_flight_cap - len(pending["difference"])
     deferred_differences = 0
+    areas_put_off: set[int | None] = set()
     held_diffs = _held_differences(snap)
     searches = _searches(snap, after, held_diffs, searched_by) if doubling else {}
 
@@ -1883,6 +1975,8 @@ def _plan_at(snap: Snapshot, stems: Iterable[str], selection: Selection,
         reference_psf = reference_psf_inputs(snap, fid, sca)
         if room <= 0:
             deferred_differences += 1
+            if replay:
+                areas_put_off.add(replay.area_of(row["field"]))
             return
         room -= 1
         out.append({"stage": "difference", "scope": {"expid": expid, "sca": sca, "fid": fid, **purpose},
@@ -1951,11 +2045,14 @@ def _plan_at(snap: Snapshot, stems: Iterable[str], selection: Selection,
                                {"product": "sources", "key": key(*k), "source_job": snap.sources[k]}],
                     "expects": [{"product": "packets", "key": key(*k), "binding": None}]})
 
-    if behind:          # an arrival is searched, and its alerts made, before its own pass can close and be built in
-        history = {j["id"] for j in pending["difference"] if j["scope"].get("purpose") == generations.HISTORY}
-        if (pending["packet"] or len(history) < len(pending["difference"]) or deferred_differences
-                or any(s["stage"] == "packet" or s["scope"].get("purpose") == generations.SEARCH for s in out)):
-            out = [s for s in out if s["stage"] != "reference"]
+    at_work: set[int | None] = set()
+    if replay:          # an arrival is searched, and its alerts made, before its own pass can close and be built in
+        arriving = areas_put_off | {replay.area(s) for s in (*pending["packet"], *pending["difference"], *out)
+                                    if s["stage"] == "packet" or s["stage"] == "difference"
+                                    and s["scope"].get("purpose") != generations.HISTORY}
+        out = [s for s in out if s["stage"] != "reference" or (area := replay.area(s)) not in replay.behind
+               or area not in arriving]
+        at_work = areas_put_off | {replay.area(s) for s in (*out, *(j for s in STAGES for j in pending[s]))}
     if doubling:
         out.sort(key=lambda item: DOUBLING_ORDER.index(item["scope"].get("purpose", item["stage"])))
     deferred = len(out) - max_submissions if max_submissions is not None and len(out) > max_submissions else 0
@@ -1980,7 +2077,7 @@ def _plan_at(snap: Snapshot, stems: Iterable[str], selection: Selection,
                          if o["stage"] == "intake" and o["scope"]["expid"] is None})
     if unassigned:
         counts["unassigned"] = unassigned
-    return out, counts, taking_in
+    return out, counts, taking_in, at_work
 
 
 def _in_flight(snap: Snapshot, jobs: Iterable[int]) -> None:
