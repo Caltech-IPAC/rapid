@@ -1035,6 +1035,10 @@ def run(job: JobContext) -> None:
     render_record = take_render(settings, work_dir, science_image_filename, reformatted_science_image_filename,
                                 staged["reference"], output_resampled_reference_image,
                                 output_resampled_reference_cov_map)
+    if render_record and settings["sfft"].get("sfft_zero_margin", "") == "":
+        # A render has no model on the frame's masked star cores, so it is 0 there and the frame is not:
+        # SFFT's kernel fit leaves the uncovered pixels out, and no others.
+        settings = {**settings, "sfft": {**settings["sfft"], "sfft_zero_margin": "0"}}
     covered = covered_share(w(output_resampled_reference_cov_map), settings)
 
     # Normalise the science PSF (the reference PSF is measured below).

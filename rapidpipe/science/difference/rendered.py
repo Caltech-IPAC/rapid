@@ -19,7 +19,9 @@ zero point, sky included, NaN where there is no model.
   is 0.0, as SWarp writes one.
 
 The coverage map stays the resampled coadd's, 0 where the render has no
-model. The uncertainty image stays the coadd's too, and is not the render's:
+model. The stage leaves those pixels out of SFFT's kernel fit
+(``--zeromargin 0``, unless the run sets a margin): they are the frame's
+masked star cores, 0 in the reference and bright in the frame. The uncertainty image stays the coadd's too, and is not the render's:
 the render's own noise differs, and which way that errs has not been
 measured.
 """

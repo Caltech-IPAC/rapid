@@ -1793,3 +1793,16 @@ def test_a_render_missing_or_misshapen_ends_the_job_by_name_and_the_coadd_is_not
         run_difference(tmp_path, files, body=settings(rendered_reference_root=root))
     assert refused.value.code == 65
     assert "bkgest" not in runner.tools_called() and not (tmp_path / "prefix" / "manifest.json").exists()
+
+
+def test_the_kernel_fit_leaves_out_the_pixels_a_render_does_not_cover(tmp_path, files, fakes):
+    """A render is 0 on the star cores it has no model of, where the frame is not: SFFT is told to leave those
+    pixels out of its fit. A margin the run sets stands, and without a render the command is as it was."""
+    runner, _ = fakes
+    root = write_render(tmp_path / "rendered", np.ones((NAXIS, NAXIS)))
+    for name, body in (("render", settings(rendered_reference_root=root)), ("coadd", settings()),
+                       ("set", settings(rendered_reference_root=root, sfft={"sfft_zero_margin": "2"}))):
+        (tmp_path / name).mkdir()
+        run_difference(tmp_path / name, files, body=body)
+    render_cmd, coadd_cmd, set_cmd = runner.shell_calls
+    assert "--zeromargin 0 " in render_cmd and "--zeromargin" not in coadd_cmd and "--zeromargin 2 " in set_cmd
