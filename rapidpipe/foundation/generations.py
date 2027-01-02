@@ -25,7 +25,8 @@ With ``injected_at_second_pass`` the injected side of a tile begins at the tile'
 With ``[reference.generations] replay_step_days`` a run works its frames in the order they were taken, in
 steps of that length from its earliest (:func:`step_end`): its planner plans as it would have at the end of
 a step, from the frames taken before then. Each job it makes carries that clock in its scope, which is how
-the clock is kept (:func:`recorded_clock`).
+the clock is kept (:func:`recorded_clock`). With ``replay_areas`` too it keeps one for each connected piece of
+sky (:func:`connected`), all on the run's one grid of steps.
 
 Everything here is a decision from its arguments: no database, no clock and no settings are read.
 Times are MJD (UTC), as ``l2files.mjdobs``. The planner that calls them is
@@ -167,6 +168,11 @@ def replay_step(settings: Mapping[str, Any]) -> float:
     return float(((settings.get("reference") or {}).get("generations") or {}).get("replay_step_days", 0.0))
 
 
+def replay_areas(settings: Mapping[str, Any]) -> bool:
+    """A run's ``[reference.generations] replay_areas``; false, one clock, for a body stored without it."""
+    return bool(((settings.get("reference") or {}).get("generations") or {}).get("replay_areas", False))
+
+
 def history_needs_another_pass(settings: Mapping[str, Any]) -> bool:
     """A run's ``[reference.generations] history_needs_another_pass``; false for a body stored without it."""
     return bool(((settings.get("reference") or {}).get("generations") or {}).get("history_needs_another_pass", False))
@@ -186,12 +192,29 @@ def step_end(first: float, step: float, mjdobs: float) -> float:
     return first + n * step
 
 
+def connected(groups: Iterable[Iterable[int]]) -> dict[int, int]:
+    """The areas that ``groups`` of tiles make, two tiles being in one when a group holds both, and so on through
+    the others: each tile to the lowest tile of its area."""
+    above: dict[int, int] = {}
+
+    def area(tile: int) -> int:
+        while above.setdefault(tile, tile) != tile:
+            above[tile] = tile = above[above[tile]]
+        return tile
+    for group in groups:
+        found = {area(tile) for tile in group}
+        for other in found:
+            above[other] = min(found)
+    return {tile: area(tile) for tile in list(above)}
+
+
 def recorded_clock(scopes: Iterable[Mapping[str, Any]]) -> float | None:
-    """Where a run's replay clock stood when it last made a job, from its jobs' ``scopes``.
+    """Where a run's replay clock stood when it last made a job, from its jobs' ``scopes``; an area's, from those
+    of the jobs on its tiles.
 
     A job planned behind the time now carries the ``clock`` [MJD] it was planned at. A reference or a
     difference made under the rule without one was planned at the time now, which the clock does not leave:
-    :data:`PRESENT`. ``None`` when the run has made no such job.
+    :data:`PRESENT`. ``None`` when there is no such job.
     """
     clocks = []
     for scope in scopes:

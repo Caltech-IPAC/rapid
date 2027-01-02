@@ -340,15 +340,28 @@ DOUBLING = 'reference.generations.rule="doubling"'
 def test_a_replay_step_is_a_number_of_days_and_needs_the_rule_doubling():
     assert resolve(SHIPPED)[0]["reference"]["generations"] == {"rule": "once", "replay_step_days": 0.0,
                                                                   "history_needs_another_pass": False,
-                                                                  "injected_at_second_pass": False}
+                                                                  "injected_at_second_pass": False, "replay_areas": False}
     body, _ = resolve(SHIPPED, None, [COVERAGE, DOUBLING, "reference.generations.replay_step_days=1.0"])
     assert body["reference"]["generations"] == {"rule": "doubling", "replay_step_days": 1.0, "history_needs_another_pass": False,
-                                               "injected_at_second_pass": False}
+                                               "injected_at_second_pass": False, "replay_areas": False}
     with pytest.raises(LayerError, match="replay_step_days needs rule"):
         resolve(SHIPPED, None, ["reference.generations.replay_step_days=1.0"])
     for bad in ("-1.0", '"1"', "true", "inf", "nan"):
         with pytest.raises(LayerError, match="not a number of days"):
             resolve(SHIPPED, None, [COVERAGE, DOUBLING, f"reference.generations.replay_step_days={bad}"])
+
+
+def test_a_clock_for_each_area_is_off_and_needs_a_replay():
+    areas, step = "reference.generations.replay_areas", "reference.generations.replay_step_days"
+    body, _ = resolve(SHIPPED, None, [COVERAGE, DOUBLING, f"{step}=1.0", f"{areas}=true"])
+    assert body["reference"]["generations"]["replay_areas"] is True
+    for sets in ([COVERAGE, DOUBLING], [COVERAGE, DOUBLING, f"{step}=0.0"]):
+        with pytest.raises(LayerError, match="replay_areas needs a replay_step_days above 0"):
+            resolve(SHIPPED, None, [*sets, f"{areas}=true"])
+    with pytest.raises(LayerError, match="replay_areas needs rule"):
+        resolve(SHIPPED, None, [f"{areas}=true"])
+    with pytest.raises(LayerError, match="replay_areas 1 is not true or false"):
+        resolve(SHIPPED, None, [COVERAGE, DOUBLING, f"{step}=1.0", f"{areas}=1"])
 
 
 def test_the_late_injected_side_is_off_and_needs_the_rule_doubling():
