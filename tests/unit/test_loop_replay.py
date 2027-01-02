@@ -6,7 +6,11 @@ to the end of the next step that holds a row once nothing is planned there, no j
 no file is still to be taken in, passing a step with no row in the same pass; a failed job does not hold it;
 before the intakes are all in the first step is not fixed; it never passes the time now, where it stays and
 the plan is that of the run without the setting; a run continued starts from the clock its jobs carry; the
-counts say where it stands and how many rows lie after it; a pass that follows a delivered side keeps none.
+counts say where it stands and how many rows lie after it. A label's injected side keeps a clock of its own on
+its delivered side's steps: it makes what that side made, each job at the clock that side made it at and in that
+order, history step by step included; its clock never passes the delivered side's; nothing of a step is planned
+while a job of an earlier step of its own is in work; a pass that follows a delivered side that replays nothing
+keeps none.
 """
 
 from __future__ import annotations
@@ -212,12 +216,71 @@ def test_only_the_selected_rows_are_on_the_clock():
     assert field.plan()[1]["replay"] == {"clock": 2.0, "present": False, "rows_after": 1}
 
 
-def test_a_pass_that_follows_a_delivered_side_keeps_no_clock():
+def test_a_pass_that_follows_a_delivered_side_that_replays_nothing_keeps_no_clock():
     days = (0.0, 1.0)
     delivered, field = Field(days=days), Replay(days)
     delivered.drain()
     subs, counts = field.plan(given=loop.hand_over(delivered.snap))
     assert "replay" not in counts and built(subs) == [1] and "clock" not in subs[0]["scope"]
+
+
+def worked(field: Field) -> list[tuple]:
+    """The run's jobs in the order they were made, each with the clock it carries."""
+    return [(j["scope"].get("clock"), j["stage"], j["scope"].get("purpose"), j["scope"].get("generation"),
+             j["scope"].get("expid", 0) // 100) for j in field.snap.jobs]
+
+
+def follow(injected: Field, delivered: Field) -> list[dict]:
+    """One pass of the injected side, handed its delivered side as it stands."""
+    return injected.plan(given=loop.hand_over(delivered.snap))[0]
+
+
+def catch_up(injected: Field, delivered: Field) -> None:
+    for _ in range(40):
+        subs = follow(injected, delivered)
+        if not subs:
+            return
+        for sub in subs:
+            injected.publish(sub)
+    raise AssertionError("the injected side never came to rest")
+
+
+DAYS = (0.0, 1.0, 2.0)
+
+
+def test_an_injected_side_makes_what_its_delivered_side_made_at_the_same_clocks_and_in_the_same_order():
+    delivered, injected = Replay(DAYS), Replay(DAYS)
+    delivered.clocks()
+    catch_up(injected, delivered)
+    assert worked(injected) == worked(delivered)
+    assert {clock for clock, stage, purpose, *_ in worked(injected) if purpose == HISTORY} == {1.0, 2.0}   # step by step
+
+
+def test_an_injected_sides_clock_never_passes_its_delivered_sides():
+    delivered, injected = Replay(DAYS), Replay(DAYS)
+    assert follow(injected, delivered) == []                           # the delivered side has no clock yet
+    while delivered.step()[0]:
+        catch_up(injected, delivered)
+        there = g.recorded_clock(j["scope"] for j in delivered.snap.jobs)
+        assert g.recorded_clock(j["scope"] for j in injected.snap.jobs) <= there
+        assert {j["scope"]["expid"] for j in injected.snap.jobs if "expid" in j["scope"]} <= {
+            k[0] for k, row in injected.snap.l2.items() if row["mjdobs"] < there}
+    assert worked(injected) == worked(delivered)
+
+
+def test_an_injected_side_plans_nothing_of_a_step_while_its_own_history_of_the_step_before_is_in_work():
+    delivered, injected = Replay(DAYS), Replay(DAYS)
+    delivered.clocks()                                                  # the delivered side is through: all is handed
+    while not differences(subs := follow(injected, delivered), HISTORY) or subs[0]["scope"]["clock"] < 2.0:
+        for sub in subs:
+            injected.publish(sub)
+    running = [injected.publish(sub, state="running") for sub in subs]
+    assert follow(injected, delivered) == []                            # pass 3's search waits, though its reference is there
+    for job in injected.snap.jobs:
+        if job["id"] in running:
+            job["state"] = "failed"                                     # a failed job holds its own work and not the clock
+    (search,) = follow(injected, delivered)
+    assert (search["scope"]["purpose"], search["scope"]["expid"], search["scope"]["clock"]) == (SEARCH, 300, 3.0)
 
 
 def test_the_dry_run_gives_the_clock_and_the_rows_after_it(monkeypatch):

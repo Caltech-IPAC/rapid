@@ -6,8 +6,9 @@ without the other, on the run's one grid of steps; within an area nothing of a s
 step's work is to plan or in work; a run of one area plans the same jobs as under one clock, pass by pass; the
 clocks are read back from the jobs; a job put off holds its own area alone, and one on no tile, or a file still to be
 taken in, holds them all; the counts' three figures are of the clocks still behind the time now; a whole pass says
-each tile's clock; a generation is handed to an injected side by its own area's clock; a file that joins two areas
-late puts them at the later of their clocks.
+each tile's clock; a generation is handed to an injected side by its own area's clock, and that side's clock on
+an area never passes the delivered side's there; a file that joins two areas late puts them at the later of their
+clocks.
 """
 
 from __future__ import annotations
@@ -243,6 +244,20 @@ def test_a_tiles_generation_is_handed_over_once_its_own_areas_clock_is_past_its_
     finish(sky, next(j for j in sky.snap.jobs if j["state"] == "running"))
     sky.drain()
     assert set(loop.hand_over(sky.snap).generations) == {(FIELD, 8), (far, 8)}
+
+
+def test_an_injected_side_follows_each_area_to_its_delivered_sides_clock_there_and_no_further():
+    delivered, injected = Sky(*TWO), Sky(*TWO)
+    near, other = near_and_far(delivered)
+    delivered.step()
+    while subs := delivered.plan()[0]:
+        for sub in subs:
+            delivered.publish(sub, state="published" if delivered.area(sub) == near else "running")
+    assert delivered.clocks() == {near: 5.0, other: 2.0}
+    while subs := injected.plan(given=loop.hand_over(delivered.snap))[0]:
+        for sub in subs:
+            injected.publish(sub)
+    assert injected.clocks() == {near: 5.0, other: 2.0}
 
 
 def test_before_the_first_intakes_are_in_no_area_has_a_clock():

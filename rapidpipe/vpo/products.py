@@ -147,14 +147,16 @@ pass asks it what each image is searched against (``loop.image_searches``) and r
 The label's injected side follows its delivered side (``loop.hand_over``):
 
 - each generation the delivered side built is built there too, lowest first, one at a time, from the same
-  frames, once they are all taken in, however far ahead the delivered side is;
+  frames, once they are all taken in, however far ahead the delivered side is; where the label replays, at the
+  clock the delivered side built it at and not before;
 - each image is searched against the generation of the n its delivered twin is searched against, waits while
   the twin does, and is ``not searched`` when the twin is not, for the same reason;
 - a generation that cannot be built there is passed over, its images ``not searched`` with the reason: one with a
   frame whose intake failed and will not be tried again, or refused for its coverage. So is an image whose twin
   failed its intake, or waits on a reference that failed. A reference that failed on the injected side itself
   fails its images, as on the delivered side;
-- history is by the same rule, from its own generations, and not while the delivered side may build another.
+- history is by the same rule, from its own generations, and not while the delivered side may build another
+  where this side's clock stands.
 
 With ``[reference.generations] injected_at_second_pass`` a tile's injected side begins at its second pass. Each
 pass of the planner over the whole of the delivered lane says which images have an injected side by then, at the
@@ -167,8 +169,10 @@ copy made. A delivered image that failed its intake is on no tile, so it is one 
 
 With ``[reference.generations] replay_step_days`` the delivered run is a replay (``rapidpipe.foundation.loop``, "The
 replay"): an image taken at or after its clock is ``waiting`` with :data:`AFTER_CLOCK`, on either side and whatever it
-will be searched against, until the clock has passed it. The injected side keeps no clock and is read by the delivered
-side's. Each lane's figures then have ``replay``: the ``clock`` [MJD], null while the first intakes are not all in;
+will be searched against, until the clock has passed it. The injected side keeps a clock of its own, never past the
+delivered side's, so that its work is in the delivered side's order (``loop``, "The replay"); its lane is read by the
+delivered side's all the same. Each lane's figures then have ``replay``: the ``clock`` [MJD], null while the first
+intakes are not all in;
 ``present``, whether it has reached the time now; and ``after``, how many of the lane's images wait for it.
 
 With ``replay_areas`` too the run keeps a clock for each sky area, and an image is read by its own area's: whether it

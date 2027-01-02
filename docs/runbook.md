@@ -301,8 +301,11 @@ vpo candidate LABEL --store STORE --injected 2 --image production \
   - `clock`: where the replay stands, an MJD, always the end of a step
     (`date -u -d '1858-11-17 UTC + 61002 days'` for its date). It is null
     until the first intakes are all in, and then every image taken in counts
-    as after it. The injected side keeps no clock: it shows the delivered
-    side's.
+    as after it. The injected side shows the delivered side's. Its own
+    clock, which makes its work keep the delivered side's order and never
+    passes the delivered side's, is in its jobs' scopes and not on the line:
+    an image between the two clocks is `working` or `waiting` on its
+    reference.
   - `present`: true once the clock has reached the time now, and the replay
     is over.
   - `after`: how many of the side's images were taken at or after the clock.
