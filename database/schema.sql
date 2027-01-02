@@ -989,7 +989,7 @@ CREATE TABLE fetches (
 
 -- The injected-copies duty's record (rapidpipe.vpo.injected_copies): one row per
 -- arrival and version of the synthetic catalogue, from the first pass that
--- worked on it. state is waiting (its source catalogue is not to be had),
+-- worked on it. state is waiting (the archive holds no source catalogue of it),
 -- drawn (its sources are drawn and no render is submitted), rendering
 -- (batch_job_id names the render), failed (reason) or made: copy_url and
 -- truth_url name the copy and its truth, and the row never changes again.

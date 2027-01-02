@@ -218,17 +218,21 @@ def test_arrivals_are_taken_in_order_of_first_sight_and_a_bound_is_of_renders_so
     assert list(keeper.renders())[-1] == stem(2) and said["waiting"] == 0
 
 
-def test_an_archive_that_does_not_answer_is_asked_once_a_pass_and_holds_no_frame_that_needs_nothing_of_it(keeper):
+def test_an_archive_that_does_not_answer_fails_its_frames_for_an_hour_and_holds_none_that_needs_nothing_of_it(keeper):
     keeper.label()
     keeper.admit(1)
     keeper.one_pass()
     keeper.supply.silent, keeper.supply.asked = True, []
     keeper.admit(2, 3, 4)
     said = keeper.one_pass()
-    assert len(keeper.supply.asked) == 1 and set(keeper.renders()) == {stem(1), stem(4)}
-    assert (said["waiting"], said["failing"], said["backlog"]) == (2, {}, 4)
+    assert keeper.supply.asked == [stem(2)] * 2 + [stem(3)] * 2 and set(keeper.renders()) == {stem(1), stem(4)}
+    assert (said["waiting"], said["failing"]["count"], said["requests_failed"]["count"], said["backlog"]) == (0, 2, 4, 4)
+    row = keeper.rows()[2]
+    assert (row["state"], row["reason"], row["outline"]) == ("failed", "no source catalogue: timed out", None)   # it closed no sky
     keeper.supply.silent = False
-    assert keeper.one_pass()["submitted"] == 1                               # the one it did not ask for
+    assert keeper.one_pass()["submitted"] == 0
+    said = keeper.one_pass(HOUR)
+    assert (said["submitted"], said["failing"]) == (2, {}) and "requests_failed" not in said
 
 
 def test_a_second_pass_with_nothing_changed_submits_and_draws_nothing_a_render_in_flight_or_made(keeper):

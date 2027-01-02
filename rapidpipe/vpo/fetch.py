@@ -495,6 +495,16 @@ class _NoFollow(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _life(url: str) -> str:
+    """How old the signed link ``url`` is now, of the lifetime it was given: both as the link itself says."""
+    said = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
+    try:
+        made, lifetime = datetime.datetime.strptime(said["X-Amz-Date"], "%Y%m%dT%H%M%SZ"), int(said["X-Amz-Expires"])
+    except (KeyError, ValueError):
+        return "its link names no lifetime"
+    return f"its link {(_utcnow() - made).total_seconds():.0f} s old of {lifetime} s"
+
+
 def download(name: str, path: Path, product: str = "_cal.asdf") -> dict:
     """The file set ``name``'s file ``product``, the L2 file by default, from the archive's door to ``path``:
     the source object's identity and whether the bytes' MD5 equals its ``content-md5``. A refusal or
@@ -521,7 +531,7 @@ def download(name: str, path: Path, product: str = "_cal.asdf") -> dict:
                 size += len(chunk)
     except urllib.error.HTTPError as exc:
         if exc.code in REFUSED:
-            raise Refused(f"the archive's bucket answered {exc.code} for {name}") from None
+            raise Refused(f"the archive's bucket answered {exc.code} for {name}, {_life(url)}") from None
         raise
     where = urllib.parse.urlsplit(url)
     source_md5 = headers.get("x-amz-meta-content-md5", "").upper()

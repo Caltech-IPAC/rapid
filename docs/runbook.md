@@ -356,10 +356,18 @@ dataset made by hand from injected copies must be given the same mark:
   and 10 alerts an image. `vpo current` prints the same for the new label and
   the old one. It is a reading, not a gate. A pair is `unpaired`, and in no
   rate, when its delivered image failed.
-- **What it is doing.** `vpo status`: `rendering`, `waiting` (the frame's
-  source catalogue is not at the archive; asked for again an hour later) and
-  what is failing. Each arrival's state and reason are its row of
+- **What it is doing.** `vpo status`: `rendering`, `waiting` (the archive
+  holds no source catalogue of the frame, or was not asked for it in this
+  pass) and what is failing. Each arrival's state and reason are its row of
   `injected_copies`.
+- **The archive refuses or does not answer.** The frame's source catalogue
+  is asked for once more at once; refused again, the frame is counted under
+  `failing` and asked for an hour later. The pass goes on to other frames,
+  and stops asking after three such frames in a row. `requests_failed`
+  counts every request that failed in the pass, those answered at the second
+  ask included. A refusal by the archive's bucket says how old its signed
+  link was and the lifetime it was given: an age near the lifetime means the
+  archive handed out a link about to end.
 - **A failed render** is submitted again an hour later by itself. Its row's
   `batch_job_id` names the Batch job, whose log says what `rapidpipe inject`
   refused.
