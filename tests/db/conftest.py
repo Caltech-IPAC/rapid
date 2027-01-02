@@ -17,6 +17,10 @@ tables, and a shell's ``PG*`` can name a real database.
 Failing, not skipping, there as where ``PGHOST`` is unset. A skip is
 never a pass: a suite that silently skips every database test reports
 green while proving nothing.
+
+``a_database_for_each_worker`` is for a run on several workers (pytest-xdist's
+``-n``, as database-tests.yml runs it): each worker's tests run in a copy of
+the database that is the worker's own, since they empty tables.
 """
 
 from __future__ import annotations
@@ -33,6 +37,36 @@ def only_a_local_database():
     reason = refusal(os.environ)
     if reason:
         pytest.fail(reason, pytrace=False)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def a_database_for_each_worker(only_a_local_database):
+    """Under pytest-xdist, this worker's own copy of the database, made from the one ``PGDATABASE`` names.
+
+    The worker's ``PGDATABASE`` is the copy's name from here on, so the tests, the code under test and
+    the processes they start all reach the copy and no worker connects to the original, which a copy
+    cannot be made of while anyone is connected to it. A copy left by an earlier run is replaced. Without
+    workers (no ``-n``) there is one process and it uses the database as it is.
+    """
+    worker = os.environ.get("PYTEST_XDIST_WORKER")
+    if not worker:
+        return
+    import psycopg2
+
+    original = os.environ["PGDATABASE"]
+    if original.endswith(f"_{worker}"):      # tests/cli's conftest names this fixture too, so a worker
+        return                               # with tests of both comes here twice: the copy is made
+    own = f"{original}_{worker}"
+    admin = psycopg2.connect(host=os.environ["PGHOST"], port=os.environ.get("PGPORT", "5432"), dbname="postgres",
+                             user=os.environ["PGUSER"], password=os.environ.get("PGPASSWORD", ""))
+    admin.autocommit = True
+    try:
+        with admin.cursor() as cur:
+            cur.execute(f'DROP DATABASE IF EXISTS "{own}"')
+            cur.execute(f'CREATE DATABASE "{own}" TEMPLATE "{original}"')
+    finally:
+        admin.close()
+    os.environ["PGDATABASE"] = own
 
 
 def _connect():

@@ -28,11 +28,13 @@ jobs:
         env:
           POSTGRES_PASSWORD: throwaway-ci-password
           POSTGRES_DB: postgres
-          # No password exchange: the tests open some 12,000 connections, and SCRAM was
-          # most of each one's 3 ms (measured 2027-01-02). This database holds nothing.
-          POSTGRES_HOST_AUTH_METHOD: trust
-        ports:
-          - 5432:5432
+        # The tests reach the server by its socket, which this shares with the runner: no port
+        # forward, and no password exchange, since the image trusts its socket. The tests open
+        # some 12,000 connections and send 190,000 statements; over the forwarded port with a
+        # password each connection took 3 ms, and two workers ran the suite in 128 s where the
+        # socket gives 111 s (measured 2027-01-02). This database holds nothing.
+        volumes:
+          - /tmp/pgsock:/var/run/postgresql
         options: >-
           --health-cmd "pg_isready -U postgres"
           --health-interval 5s
@@ -40,7 +42,7 @@ jobs:
           --health-retries 20
 
     env:
-      PGHOST: 127.0.0.1
+      PGHOST: /tmp/pgsock
       PGPORT: "5432"
       PGUSER: postgres
       # Throwaway password, this job's service container only, never a
@@ -66,6 +68,9 @@ jobs:
           for setting in fsync synchronous_commit full_page_writes; do
             docker exec "$cid" psql -U postgres -X -q -v ON_ERROR_STOP=1 -c "ALTER SYSTEM SET $setting = off"
           done
+          # Two workers run the tests: each has the server's default of 100 connections, as the one
+          # process had (four processes under the default met "too many clients", 2027-01-02).
+          docker exec "$cid" psql -U postgres -X -q -v ON_ERROR_STOP=1 -c "ALTER SYSTEM SET max_connections = 200"
           docker restart "$cid"
           for _ in $(seq 60); do
             docker exec "$cid" pg_isready -U postgres -q && break
@@ -73,7 +78,7 @@ jobs:
           done
           docker exec "$cid" pg_isready -U postgres
           docker exec "$cid" postgres --version
-          docker exec "$cid" psql -U postgres -X -At -c "SELECT name, setting FROM pg_settings WHERE name IN ('fsync', 'synchronous_commit', 'full_page_writes')"
+          docker exec "$cid" psql -U postgres -X -At -c "SELECT name, setting FROM pg_settings WHERE name IN ('fsync', 'synchronous_commit', 'full_page_writes', 'max_connections')"
 
       - name: install postgresql client and pgbouncer
         # pgbouncer: tests/db/test_publish_pool.py runs its own, a pool of three, in front of
@@ -98,5 +103,10 @@ jobs:
       - name: run tests/db and tests/cli against this database
         env:
           PGDATABASE: rapid
+        # Two workers, each in its own copy of the database (tests/db/conftest.py,
+        # a_database_for_each_worker); a file's tests stay on one worker. Two, not the runner's
+        # four cores: the server and each worker's client share them, and over the forwarded port
+        # the suite took 169 s on one process, 128 s on two and 157 s on four, each test running
+        # 1.5 times slower on two and 3.3 times on four (2027-01-02).
         run: |
-          python -m pytest tests/db tests/cli -q -rs --durations=25
+          python -m pytest tests/db tests/cli -q -rs --durations=25 -n 2 --dist loadfile
