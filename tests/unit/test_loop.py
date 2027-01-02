@@ -989,6 +989,22 @@ def test_a_stages_backlog_goes_to_spot_and_its_last_wave_to_the_prompt_queue():
     assert not any("queue" in s for s in subs)
 
 
+def test_the_jobs_a_pass_puts_off_count_in_the_backlog_so_a_full_lane_is_refilled_on_spot():
+    stems = [stem(p, 1, 1) for p in range(1, 6)]
+    given = snap(settings={**SETTINGS, "batch": {"spot": SPOT}})
+    for how in ({"max_submissions": 1}, {"max_intake": 1}):
+        subs, _ = loop.plan(given, stems, SEL, ids=resolved(*stems), **how)
+        assert [s.get("queue") for s in subs] == ["spot-q"], how
+        subs, _ = loop.plan(given, stems[:2], SEL, ids=resolved(*stems), **how)
+        assert [s.get("queue") for s in subs] == [None], how
+
+
+def test_a_refusal_for_coverage_on_spot_is_an_answer_and_is_not_rerun():
+    conn = Rows([(84, "reference", "failed", "b-84", "CommandExit: measured coverage 0.3764 < 0.4")])
+    checked = loop.reconcile(conn, 12, Batch({"b-84": ("FAILED", "x", "rapid-reference-84", ON_SPOT)}), SPOT)
+    assert checked["rerun"] == []
+
+
 def test_a_spot_job_that_ended_unpublished_for_any_reason_is_rerun_and_a_reclaim_counted():
     conn = Rows([(84, "difference", "failed", "b-84", "reference PSF: 4 stars, fewer than 10"),
                  (85, "intake", "running", "b-85", None)])
@@ -1015,13 +1031,15 @@ def test_a_spot_straggler_past_the_factor_is_terminated_and_rerun_and_one_inside
     assert loop.reconcile(Rows([(87, "intake", "running", "b-87", None)]), 12, Batch({}), SPOT, None)["hedged"] == []
 
 
-def test_a_pass_reports_its_submissions_by_queue(monkeypatch):
+@pytest.mark.parametrize("whose", ["the run's", "the caller's"])
+def test_a_pass_reports_its_submissions_by_queue(monkeypatch, whose):
     one = {"queue": "spot-q", "backlog": 1}
-    monkeypatch.setattr(loop, "snapshot", lambda conn, run: snap(settings={**SETTINGS, "batch": {"spot": one}}))
+    runs = {**SETTINGS, "batch": {"spot": one}} if whose == "the run's" else SETTINGS
+    monkeypatch.setattr(loop, "snapshot", lambda conn, run: snap(settings=runs))
     monkeypatch.setattr(loop, "exposure_ids", lambda conn, dataset, names: resolved(*(stem(p, 1, 1) for p in (1, 2, 3))))
     ids = iter(range(500, 600))
     summary = loop.run_pass(lambda: contextlib.nullcontext(None), 12, SEL, [stem(p, 1, 1) for p in (1, 2, 3)],
-                            lambda item: next(ids))
+                            lambda item: next(ids), spot=None if whose == "the run's" else one)
     assert summary["queues"] == {"spot-q": [500, 501], "prompt": [502]}
 
 

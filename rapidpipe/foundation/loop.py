@@ -117,17 +117,18 @@ its Batch slot until Batch's attempt limit ends it. The ceiling is that
 publish step, not this number, and a run on sky that does not overlap
 raises it by ``--set`` at ``run create``. No other stage is capped.
 
-Spot is for a probe, never production, and only when the run's
-``[batch.spot]`` names a ``queue`` (:func:`assign_queues`, :func:`reconcile`):
+Spot takes bulk work, and only when the run's ``[batch.spot]`` names a ``queue``,
+or the products duty's does (:func:`assign_queues`, :func:`reconcile`):
 
-- queue by backlog: a stage's submission goes to the Spot queue while the
-  pass has more than ``backlog`` of that stage's jobs still to submit, else
-  to the prompt queue, so each stage's last wave is on-demand;
+- queue by backlog: a stage's submission goes to the Spot queue while
+  more than ``backlog`` of that stage's jobs are still to submit, those the
+  pass puts off for want of room included, else to the prompt queue, so each
+  stage's last wave is on-demand, and so is a small one;
 - one attempt on Spot: a Spot submission carries a one-attempt retry
   strategy, and a Spot Batch job that ends with its row unpublished, for
   any reason (a reclaim, exit 75, ``Task failed to start``, the code's own
-  failure), is the job's one rerun, on the prompt queue under the job
-  definition's own retries;
+  failure) but a refusal for coverage, which is an answer, is the job's one
+  rerun, on the prompt queue under the job definition's own retries;
 - hedge: a Spot job not started, or not finished, ``hedge_factor`` times
   the stage's median ``container_seconds`` (``job_metrics``, the run's
   survey) after it was submitted or started is terminated and rerun on the
@@ -301,7 +302,7 @@ import functools
 import re
 import threading
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Collection, Iterable, Iterator, Mapping
 
@@ -998,7 +999,8 @@ def reconcile(conn, run: int, client: Any, spot: dict | None = None,
     submission's record (``rapidpipe.foundation.attempts``).
 
     With ``spot`` (the run's ``[batch.spot]``), a first submission on its
-    queue that ended unpublished is owed the rerun whatever the reason, and
+    queue that ended unpublished is owed the rerun whatever the reason, save a
+    refusal for coverage (:data:`COVERAGE_REFUSAL`), which it would meet again, and
     with ``medians`` (:func:`median_seconds`) a Spot job past ``hedge_factor``
     times its stage's median since its submission (not started) or its start
     is terminated and owed it too, listed under ``hedged``; ``reclaims``
@@ -1058,20 +1060,23 @@ def reconcile(conn, run: int, client: Any, spot: dict | None = None,
                     ended.append({"job": job, "stage": stage, "reason": reason})
                     state, refusal = "failed", reason
             conn.commit()
-        if state == "failed" and first and (on_spot or (refusal or "").startswith("Batch ")):
+        answered = COVERAGE_REFUSAL.match(refusal or "") is not None
+        if state == "failed" and first and (on_spot and not answered or (refusal or "").startswith("Batch ")):
             rerun.append({"job": job, "stage": stage, "reason": refusal})
     return {"described": len(batch), "ended": ended, "retrying": retrying, "rerun": rerun,
             "hedged": hedged, "reclaims": reclaims, "seconds": round(time.monotonic() - started, 2)}
 
 
-def assign_queues(submissions: list[dict], spot: dict | None) -> None:
+def assign_queues(submissions: list[dict], spot: dict | None, put_off: Mapping[str, int] | None = None) -> None:
     """Name the Spot queue on each submission (``"queue"``) while more than the run's ``backlog`` of its
-    stage's submissions remain to be made in this pass, itself included; the rest name none (the
-    prompt queue). Nothing without a ``[batch.spot]`` queue."""
+    stage's submissions remain to be made, itself and those the pass has ``put_off`` (by stage, for want of
+    room) included; the rest name none (the prompt queue). Without the ones put off, a lane far behind whose
+    room is full would be refilled a few jobs a pass, none of them on Spot. Nothing without a
+    ``[batch.spot]`` queue."""
     if not spot:
         return
     backlog = int(spot.get("backlog", 0))
-    left = defaultdict(int)
+    left = defaultdict(int, put_off or {})
     for item in submissions:
         left[item["stage"]] += 1
     for item in submissions:
@@ -1954,10 +1959,12 @@ def _plan_at(snap: Snapshot, stems: Iterable[str], selection: Selection,
     if doubling:
         out.sort(key=lambda item: DOUBLING_ORDER.index(item["scope"].get("purpose", item["stage"])))
     deferred = len(out) - max_submissions if max_submissions is not None and len(out) > max_submissions else 0
+    put_off = Counter(s["stage"] for s in out[len(out) - deferred:])
+    put_off.update(difference=deferred_differences, intake=max(0, len(ready_stems) - max_intake))
     if deferred:
         out = out[:max_submissions]
     spot = snap.settings.get("batch", {}).get("spot") or {}
-    assign_queues(out, spot if spot.get("queue") else None)
+    assign_queues(out, spot if spot.get("queue") else None, put_off)
     counts = {"listed": len(stems), "admitted": len(admitted), "new": len(new), "deferred": deferred,
               "deferred_differences": deferred_differences,
               "submitted": {s: sum(1 for o in out if o["stage"] == s) for s in STAGES},
@@ -2092,7 +2099,7 @@ def run_pass(conn_factory: Callable[[], Any], run: int, selection: Selection, st
     """One pass: reconcile with ``batch`` (a Batch client) when given, rerun once through ``rerun``
     (``(job, stage)``, on the prompt queue) each job whose container died for a reason not the
     code's, or whose Spot submission ended unpublished or was hedged (``spot``, the run's
-    ``[batch.spot]``), snapshot, resolve the exposure ids of the admitted stems' names that no
+    ``[batch.spot]`` or, for a run without one, its caller's, by which the pass then plans), snapshot, resolve the exposure ids of the admitted stems' names that no
     published intake holds (:func:`exposure_ids`, committed before anything is submitted), plan
     at most ``[batch] max_submissions_per_pass`` submissions, submit each without waiting
     (``submit(item)`` returns the job id); return the summary, with the run's
@@ -2124,6 +2131,8 @@ def run_pass(conn_factory: Callable[[], Any], run: int, selection: Selection, st
         else:
             checked = None
         snap = snapshot(conn, run)
+        if spot:
+            snap = dataclasses.replace(snap, settings={**snap.settings, "batch": {**snap.settings.get("batch", {}), "spot": spot}})
         ids = exposure_ids(conn, snap.dataset, _new_names(snap, stems, selection))
     rerunning = set()
     if checked and rerun is not None:

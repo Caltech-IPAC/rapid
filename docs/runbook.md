@@ -339,6 +339,45 @@ vpo candidate LABEL --store STORE --injected 2 --image production \
   does not cover (the row `change not known`), so it is not comparable with
   a label's at `once` unless those are left out.
 
+## The products duty's passes, and Spot
+
+- **The period.** The duty `products` comes round every 60 seconds, the
+  timer's own step (`rapidpipe/vpo/__init__.py`). A pass with nothing to
+  submit takes about 12 seconds; one that submits thousands of jobs takes
+  minutes. Passes never overlap: after a long one the next starts within a
+  minute of its end. The duty needs attention 15 minutes after the start of
+  its last pass that worked.
+- **A command on a label is refused while a pass runs.** Ask again, or while a
+  large label keeps the passes back to back, `vpo pause products --why
+  "..."`, let the pass end, run the command, `vpo resume products`.
+- **Spot for bulk work.** In every lane, a stage's jobs go to the Spot queue
+  while more than `backlog` of them are still to submit, those put off for
+  want of room included, and the rest on demand. So a lane far behind runs on
+  Spot but for each stage's last jobs, and one that has caught up runs on
+  demand. The queue and the backlog are `[batch.spot]` of
+  `rapidpipe/settings/vpo-products.toml`; a label whose own run has that
+  table (`vpo candidate --set batch.spot.queue=... --set
+  batch.spot.backlog=...`) goes by its own. The shipped table is read by the
+  duties' image, so a change is in force once that image is promoted, for
+  every label at once.
+- **A reclaimed job** is submitted once more, on demand, by the next pass. So
+  is one that failed on Spot for any other cause, but a refusal for coverage.
+  If it fails again, its image has failed, and a person reads the cause.
+- **How a reclaim reads in `vpo status`, `products`**, in each lane's figures
+  (the label's own, and those under `candidate` and `injected`):
+  - `spot`: `submitted`, the jobs this pass sent to Spot first; `reclaims`,
+    the Spot jobs it found reclaimed; and under `run` the run's totals,
+    `submissions` by queue, `reclaims` and `lost_job_hours` (the hours of every
+    submission that did not publish, whatever its queue). A lane that gave
+    the planner nothing to do in the pass has no `spot`.
+  - `retried`: the job, with the cause `Batch FAILED: Host EC2 (instance
+    ...) terminated.` and `tries` 0.
+  - `refused`: a job whose second submission Batch did not take.
+- **Nothing starts on Spot.** A Spot job waits in the queue for as long as no
+  capacity comes: nothing moves it to the other queue unless the run's
+  `[batch.spot]` has a `hedge_factor`. `outstanding` then stands still while
+  `submitted` is 0.
+
 ## Injected copies
 
 A label may name a version of the synthetic catalogue: `vpo candidate

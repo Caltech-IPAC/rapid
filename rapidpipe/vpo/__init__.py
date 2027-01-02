@@ -119,7 +119,7 @@ DUTIES = {d.name: d for d in (
          "other-kept's injected/<version>/; a render that failed is submitted again an hour later", 300, injected_copies.work,
          "the arrivals owed a copy and not yet recorded with one, those rendering, failing or waiting for a source "
          "catalogue included; the oldest's age from its admission", attention=POLLED),
-    # arrivals every 300 s, as products: a kept copy waits 40 minutes on average for an hourly pass
+    # arrivals every 300 s: a kept copy waits 40 minutes on average for an hourly pass
     # (measured 2026-12-22), and a pass takes 4 s. It may run while a fetch pass does: the
     # fetch record is written a row a version, so a pass reads the copies kept so far and the next the rest.
     Duty("arrivals", "plan", "the record of every delivered L2 version the catalogue lists, one row each in the "
@@ -128,18 +128,21 @@ DUTIES = {d.name: d for d in (
          "the catalogue's L2 deliveries not yet in the record plus the recorded rows whose mark is to be set again "
          "(their kept copy appeared or their rule changed): what a dry pass would write, zero after a pass that "
          "worked; the oldest's age from its first sight"),
-    # products every 300 s: an image takes about four passes (admission and intake, then difference,
-    # then packet, then finished), so the interval is most of its wait; a pass takes 0.6 to
-    # 56 s, 1.2 s with nothing to do (measured 2026-12-21), so it never overlaps itself.
+    # products at every question (TICK): an image takes about four passes (admission and intake, then difference,
+    # then packet, then finished) and under a replay each step of observing time as many, so the interval is most of
+    # the wait. A pass with nothing to submit takes 11.7 s on production's label (80 passes to 2027-01-02). One that
+    # submits thousands takes minutes (up to 488 s beside v3): it is not overlapped, a duty being one unit on its host
+    # and a pass holding the record's lock, and the next starts at the question after it ends. Attention as at 300 s:
+    # three intervals of 60 s would be passed by one long pass.
     Duty("products", "plan", "every arrival marked process taken to finished products at the current version of the "
          "processing: admitted from the arrivals record, at most a bound a pass, submitted by the pipeline's own "
          "planner under a ceiling on outstanding jobs, then the arrivals a person approved for the candidate version, a job failed for a passing cause submitted once more, each "
-         "image's state and times in the admissions table", 300,
+         "image's state and times in the admissions table", 60,
          products.work,
          "the arrivals eligible at the current version (marked process, or approved for it) still to be worked: "
          "not yet admitted, admitted, waiting on a reference, working, or failed and owed another try; the oldest's "
-         "age from its first sight. Failed images nothing will retry are counted apart, as not_retried"),
-    # injected-score every 300 s, as products, whose record of an image's end it works off.
+         "age from its first sight. Failed images nothing will retry are counted apart, as not_retried", attention=900),
+    # injected-score every 300 s: no work waits for a score, which follows an image's end in the products duty's record.
     Duty("injected-score", "watch", "the score of each pair of images of a label that has an injected side, one arrival as "
          "delivered and from its injected copy: what became of every synthetic source the image covers, and the delivered "
          "image's alerts, in the pipeline database's pair_scores and opportunity_scores tables; a pair is scored once both "
