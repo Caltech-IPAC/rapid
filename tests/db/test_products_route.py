@@ -33,9 +33,9 @@ class Pipeline(stuck.Pipeline):
     world = None
     finished = frozenset()                # (label, file set): images whose packet set is said to be made
 
-    def states(self, version, stems, held):
+    def states(self, version, stems, held, **how):
         """The real states, but for ``finished``: the fixture plays no reference, difference or packet container."""
-        found = super().states(version, stems, held)
+        found = super().states(version, stems, held, **how)
         return {s: ("finished", None, stuck.SEEN, None) if (version["label"], s) in self.finished else v for s, v in found.items()}
 
     def setup(self, version, filters, dry):

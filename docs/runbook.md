@@ -294,6 +294,25 @@ vpo candidate LABEL --store STORE --injected 2 --image production \
 - **The injected side** builds the delivered side's generations from the
   same frames, and searches each image against the one its delivered twin
   is searched against.
+- **A replay's clock.** At a label made with
+  `--set reference.generations.replay_step_days=1.0`, which works its images
+  in the order they were taken, `vpo status` gives `replay` on the products
+  line, for the delivered side and under `injected`:
+  - `clock`: where the replay stands, an MJD, always the end of a step
+    (`date -u -d '1858-11-17 UTC + 61002 days'` for its date). It is null
+    until the first intakes are all in, and then every image taken in counts
+    as after it. The injected side keeps no clock: it shows the delivered
+    side's.
+  - `present`: true once the clock has reached the time now, and the replay
+    is over.
+  - `after`: how many of the side's images were taken at or after the clock.
+    Each is `waiting`, with the reason `taken after the replay's clock`, and
+    is under `clock` in `waiting_on`, not under `reference`. An image not
+    taken in yet has no time and is not among them.
+
+  While `after` falls from one reading to the next the replay is going on.
+  While it stands still, what holds the clock is before it: `working`, an
+  intake still to come, or `history` in work.
 - **The injected side from the second pass only.** Add
   `--set reference.generations.injected_at_second_pass=true`. A synthetic
   source is scored only on a searched image, and a tile seen once has none,
