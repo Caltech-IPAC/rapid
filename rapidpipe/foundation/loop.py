@@ -227,7 +227,8 @@ One pass, in order:
   exactly their frames, one with a frame whose intake failed for good or
   refused for its coverage passed over; and what each of its images is searched
   against, which the same image here follows. No history is planned on a tile
-  while the delivered side may still build a generation of it.
+  while the delivered side may still build a generation of it, as it stands at
+  this side's clock where the two replay.
 - ``difference``: a job per official L2 row whose field has an official
   reference and whose key has no official difference and no difference job
   of this run pending or failed. It associates its sources with the
@@ -278,8 +279,17 @@ One pass, in order:
   the jobs: each one planned behind the time now carries it in its scope, and a
   pass starts from the latest the run's jobs carry
   (:func:`rapidpipe.foundation.generations.recorded_clock`). The pass's
-  ``replay`` says where it stands. A label's injected side, which follows its
-  delivered side, keeps no clock.
+  ``replay`` says where it stands.
+- A label's injected side, which follows its delivered side, keeps a clock of
+  its own by the same rule, on the delivered side's steps, so that it makes its
+  searches, packets, references and history in the delivered side's order: a
+  packet set reads the earlier images' differences as they stand, and would
+  otherwise read another than its twin did. Its clock moves only as far as the
+  delivered side's stands on the same sky, and it builds each generation at the
+  clock the delivered side built it at. A copy taken in after its step was
+  worked is planned where the clock stands, in no order, as a file taken in
+  late is on the delivered side. Following a delivered side that replays
+  nothing, it keeps none.
 - With ``[reference.generations] replay_areas`` the replay keeps a clock for
   each sky area (:func:`sky_areas`): tiles, of every filter together, of which
   no job on one reads anything of another area. The rule above is then each
@@ -1417,7 +1427,8 @@ def hand_over(snap: Snapshot) -> generations.Handed:
     """What the delivered side of a label under ``[reference.generations] rule = "doubling"`` hands its injected
     side, from the delivered run's snapshot: see :class:`rapidpipe.foundation.generations.Handed`. With
     ``injected_at_second_pass`` a tile is seen again by the rows before the replay clock the run's jobs carry, its own
-    sky area's where the run keeps several."""
+    sky area's where the run keeps several. Of a run that replays its data, whether a tile may still build a
+    generation is judged at that clock too, and each generation says the clock it was built at."""
     rows = _rows_with_passes(snap)
     pass_of = row_passes(rows)
     tiles = tiles_in_passes(snap, rows, pass_of)
@@ -1426,12 +1437,17 @@ def hand_over(snap: Snapshot) -> generations.Handed:
                   if j["stage"] == "reference" and _holding(j) and not coverage_refused(j)]
     failed = {need for need, j in references if j["state"] not in PENDING}
     taking_in = any(j["stage"] in ("psf", "intake") and j["state"] in PENDING for j in jobs)
+    replays = generations.replay_step(snap.settings) > 0
+    clocks = tile_clocks(rows, *replay_clocks(snap, rows), snap.at) if replays else {}
+
+    def stands(tile: int) -> float:
+        return snap.at if (clock := clocks.get(tile)) is None or clock == generations.PRESENT else clock
     building = {need for need, tile in tiles.items() if taking_in or generations.due_generation(
-        tile.passes, tile.generations, snap.at, tile.choose) is not None}
+        tile.passes, tile.generations, stands(need[0]), tile.choose) is not None}
+    built_at = {j["id"]: j["scope"].get("clock") for j in jobs if j["stage"] == "reference"}
 
     handed = snap.generations
     if generations.injected_at_second_pass(snap.settings):
-        clocks = tile_clocks(rows, *replay_clocks(snap, rows), snap.at) if generations.replay_step(snap.settings) else {}
         again = _seen_again({k: row for k, row in rows.items() if (clock := clocks.get(row["field"])) is None
                              or row["mjdobs"] < clock}, pass_of, tiles)
         handed = {need: made for need, made in handed.items() if need in again}
@@ -1446,9 +1462,10 @@ def hand_over(snap: Snapshot) -> generations.Handed:
             search = generations.Search(generations.NOT_SEARCHED, search.n, reason=generations.TWINS_REFERENCE_FAILED)
         searches[_named(rows[k]["stem"], k[2])] = search
     return generations.Handed(
-        {need: {g.n: generations.HandedGeneration(g.passes, frames(g, need[1])) for g in made if not g.refused}
-         for need, made in handed.items()},
-        searches, frozenset(building | {need for need, _ in references}))
+        {need: {g.n: generations.HandedGeneration(g.passes, frames(g, need[1]), built_at.get(g.job))
+                for g in made if not g.refused} for need, made in handed.items()},
+        searches, frozenset(building | {need for need, _ in references}),
+        clocks if replays else None, min((row["mjdobs"] for row in rows.values()), default=0.0))
 
 
 def psf_input(snap: Snapshot, fid: int, sca: int, kind: str = "science",
@@ -1618,17 +1635,26 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
 
     With ``replay_areas`` a pass that has no file still to take in also says ``clocks``, :func:`tile_clocks` of its
     rows, for the products duty of a label. The clocks of any other pass are those the run's jobs carry.
+
+    A pass handed a delivered side that replays (``given``, :func:`hand_over`) keeps its own clocks the same way,
+    on that side's steps, and moves none past where that side's stands on the area's tiles.
     """
     how = max_intake, max_submissions, ids, given
     step = generations.replay_step(snap.settings)
-    if not step or isinstance(given, generations.Handed):
+    twin = given if isinstance(given, generations.Handed) else None
+    if not step or twin is not None and twin.clocks is None:
         return _plan_at(snap, stems, selection, *how)[:2]
     stems, rows = list(stems), _selected(snap, selection)
     area_of, clocks = replay_clocks(snap, rows)
     times: dict[Any, list[float]] = defaultdict(list)
+    reached: dict[Any, float] = {}                # on an injected side, where the delivered side's clock stands on each area
     for row in rows.values():
-        times[area_of(row["field"])].append(row["mjdobs"])
-    first = min((min(t) for t in times.values()), default=0.0)
+        area = area_of(row["field"])
+        times[area].append(row["mjdobs"])
+        if twin is not None:
+            there = twin.clocks.get(row["field"], generations.PRESENT)
+            reached[area] = min(reached.get(area, generations.PRESENT), -generations.PRESENT if there is None else there)
+    first = twin.first if twin is not None else min((min(t) for t in times.values()), default=0.0)
     while True:
         behind = {area: clock for area, clock in clocks.items() if clock is None or clock < snap.at}
         seen = {k: row for k, row in rows.items() if (area := area_of(row["field"])) not in behind
@@ -1636,11 +1662,16 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
         out, counts, taking_in, at_work = _plan_at(dataclasses.replace(snap, l2=seen), stems, selection, *how,
                                                    replay=Replay(area_of, behind, snap.l2))
         idle = [area for area in behind if area not in at_work]
-        if taking_in or None in at_work or not idle:
+        if taking_in or None in at_work:
             break
+        moved = False
         for area in idle:
             later = min((t for t in times[area] if clocks[area] is None or t >= clocks[area]), default=None)
-            clocks[area] = generations.PRESENT if later is None else generations.step_end(first, step, later)
+            to = generations.PRESENT if later is None else generations.step_end(first, step, later)
+            if twin is None or to <= reached.get(area, -generations.PRESENT):     # never past the delivered side's clock
+                clocks[area], moved = to, True
+        if not moved:
+            break
     for item in out:
         if item["stage"] in ("reference", "difference", "packet"):
             clock = behind.get(area_of(_tile_of(item, snap.l2)))
@@ -1887,9 +1918,18 @@ def _plan_at(snap: Snapshot, stems: Iterable[str], selection: Selection,
     built_as: dict[tuple[int, int], dict] = {}
     searched_by: Callable[[tuple], generations.Search] | None = None
     with_side: list[str] | None = None
+    def stands(tile: int) -> float:
+        """Where the pass's clock stands on a tile: the time now, but in an area of a ``replay`` behind it."""
+        if replay is None or (area := replay.area_of(tile)) not in replay.behind:
+            return generations.PRESENT
+        return -generations.PRESENT if (clock := replay.behind[area]) is None else clock
+
     if following is not None:
         searched_by, passed_over, due = _by_twin(snap, following), _passed_over(snap, following), {}
         for need, made in following.generations.items():
+            # A replaying side builds a generation at the clock its delivered side built it at, and not before.
+            made = {n: of for n, of in made.items()
+                    if (generations.PRESENT if of.clock is None else of.clock) <= stands(need[0])}
             n = generations.due_handed(made, snap.generations.get(need, []), functools.partial(passed_over, need))
             if n is not None:
                 due[need], built_as[need] = made[n].frames, generations.generation_scope(n, made[n].passes)
@@ -2024,8 +2064,11 @@ def _plan_at(snap: Snapshot, stems: Iterable[str], selection: Selection,
         on_tile[after[k]["field"], k[2]][k] = search
     for need, images in sorted(on_tile.items()):
         newest = generations.official_generation(snap.generations.get(need, []))
-        building = (not ready or need in held_refs or need in frames
-                    or following is not None and need in following.building)
+        building = not ready or need in held_refs or need in frames
+        if following is not None and need in following.building:
+            # What the delivered side builds at a later clock than this side stands at is no concern of this step's.
+            there = (following.clocks or {}).get(need[0])
+            building = building or there is None or not stands(need[0]) < there
         frames_of = {(e, s, need[1]) for e, s in newest.frames} if newest and passes else set()
         built_from = {passes[f] for f in frames_of if f in passes}
         for k in generations.history_owed(images, snap.packets, snap.against, newest and newest.job, building,

@@ -130,10 +130,12 @@ class Difference:
 @dataclasses.dataclass(frozen=True)
 class HandedGeneration:
     """A generation the delivered side built: its allowed ``passes`` and its ``frames``, each the exposure's
-    name and the detector, since the two sides number their exposures apart."""
+    name and the detector, since the two sides number their exposures apart; and the replay ``clock`` [MJD] its job
+    carried, ``None`` for one planned at the time now."""
 
     passes: frozenset[PassId]
     frames: frozenset[tuple[str, int]]
+    clock: float | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -150,12 +152,19 @@ class Handed:
         for one still to be taken in; not searched for one that never will be, and for one waiting on a
         reference that failed.
     building : frozenset
-        The tiles the delivered side may still build a generation of.
+        The tiles the delivered side may still build a generation of, where its clock stands on each.
+    clocks : mapping or None
+        Where the delivered side's replay clock stands on each tile: an MJD, :data:`PRESENT` once it has reached the
+        time now, ``None`` before its first step. ``None`` for a delivered side that replays nothing.
+    first : float
+        The time [MJD] the delivered side's steps are counted from, its earliest row's.
     """
 
     generations: Mapping[tuple[int, int], Mapping[int, HandedGeneration]]
     searches: Mapping[tuple[str, int, int], Search]
     building: frozenset[tuple[int, int]]
+    clocks: Mapping[int, float | None] | None = None
+    first: float = 0.0
 
 
 def rule_of(settings: Mapping[str, Any]) -> str:
