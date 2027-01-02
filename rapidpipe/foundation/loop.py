@@ -1345,9 +1345,34 @@ def _held_differences(snap: Snapshot) -> set[tuple[int, int, int]]:
             and _holding(j) and not coverage_refused(j, "difference")}
 
 
+def _seen_again(rows: Mapping[tuple, dict], pass_of: Mapping[tuple, generations.PassId],
+                tiles: Mapping[tuple[int, int], Tile], before: float) -> set[tuple[int, int]]:
+    """The ``tiles`` that have had their second pass (:func:`generations.seen_again`) by the rows taken before the
+    clock ``before`` [MJD] and no others."""
+    own: dict[tuple[int, int], set[generations.PassId]] = defaultdict(set)
+    for k, row in rows.items():
+        if row["mjdobs"] < before:
+            own[row["field"], k[2]].add(pass_of[k])
+    return {need for need, ids in own.items() if generations.seen_again(ids, generations.passes_on_tile(
+        ((k, rows[k]["mjdobs"]) for p in tiles[need].passes for k in p.keys if rows[k]["mjdobs"] < before), pass_of))}
+
+
+def _with_injected_side(snap: Snapshot, rows: Mapping[tuple, dict], pass_of: Mapping[tuple, generations.PassId],
+                        tiles: Mapping[tuple[int, int], Tile]) -> list[str]:
+    """The stems that have an injected side under ``[reference.generations] injected_at_second_pass``, of the delivered
+    run's ``rows`` before its clock: every image on a tile seen again by then, and every frame of a generation such a
+    tile hands over (:func:`hand_over`), a neighbouring tile's among them."""
+    again = _seen_again(rows, pass_of, tiles, generations.PRESENT)
+    images = {k for k, row in rows.items() if (row["field"], k[2]) in again}
+    frames = {(expid, sca, need[1]) for need in again for g in snap.generations.get(need, []) if not g.refused
+              for expid, sca in g.frames}
+    return sorted(rows[k]["stem"] for k in images | frames if k in rows)
+
+
 def hand_over(snap: Snapshot) -> generations.Handed:
     """What the delivered side of a label under ``[reference.generations] rule = "doubling"`` hands its injected
-    side, from the delivered run's snapshot: see :class:`rapidpipe.foundation.generations.Handed`."""
+    side, from the delivered run's snapshot: see :class:`rapidpipe.foundation.generations.Handed`. With
+    ``injected_at_second_pass`` a tile is seen again by the rows before the replay clock the run's jobs carry."""
     rows = _rows_with_passes(snap)
     pass_of = row_passes(rows)
     tiles = tiles_in_passes(snap, rows, pass_of)
@@ -1358,6 +1383,12 @@ def hand_over(snap: Snapshot) -> generations.Handed:
     taking_in = any(j["stage"] in ("psf", "intake") and j["state"] in PENDING for j in jobs)
     building = {need for need, tile in tiles.items() if taking_in or generations.due_generation(
         tile.passes, tile.generations, snap.at, tile.choose) is not None}
+
+    handed = snap.generations
+    if generations.injected_at_second_pass(snap.settings):
+        clock = generations.recorded_clock(j["scope"] for j in snap.jobs) if generations.replay_step(snap.settings) else None
+        again = _seen_again(rows, pass_of, tiles, generations.PRESENT if clock is None else clock)
+        handed = {need: made for need, made in handed.items() if need in again}
 
     def frames(of: generations.Generation, fid: int) -> frozenset[tuple[str, int]]:
         named = ((_named((snap.l2.get((expid, sca, fid)) or {}).get("stem"), fid), sca) for expid, sca in of.frames)
@@ -1370,7 +1401,7 @@ def hand_over(snap: Snapshot) -> generations.Handed:
         searches[_named(rows[k]["stem"], k[2])] = search
     return generations.Handed(
         {need: {g.n: generations.HandedGeneration(g.passes, frames(g, need[1])) for g in made if not g.refused}
-         for need, made in snap.generations.items()},
+         for need, made in handed.items()},
         searches, frozenset(building | {need for need, _ in references}))
 
 
@@ -1604,7 +1635,9 @@ def _plan_at(snap: Snapshot, stems: Iterable[str], selection: Selection,
     planned by that rule (the module's text), at the snapshot's clock ``snap.at``; the cut keeps
     :data:`DOUBLING_ORDER`; the counts' ``images`` is :func:`generations.tally` of the selected
     images and ``history_owed`` how many are still to have a history difference, those in work or
-    failed included and those refused for their coverage not, on the tiles that have caught up. What such a
+    failed included and those refused for their coverage not, on the tiles that have caught up. With
+    ``injected_at_second_pass`` the counts' ``injected_side`` is the selected images that have an injected side by
+    then, by stem (:func:`_with_injected_side`), for the products duty of a label. What such a
     pass is ``given``, a label's injected
     side's, is its delivered side (:func:`hand_over`), which it then follows; frames alone are a
     ``ValueError`` there, and a delivered side under any other rule. A replay's pass ``behind`` the time now
@@ -1734,6 +1767,7 @@ def _plan_at(snap: Snapshot, stems: Iterable[str], selection: Selection,
     # (field, fid) -> what a generation's job adds to its scope.
     built_as: dict[tuple[int, int], dict] = {}
     searched_by: Callable[[tuple], generations.Search] | None = None
+    with_side: list[str] | None = None
     if following is not None:
         searched_by, passed_over, due = _by_twin(snap, following), _passed_over(snap, following), {}
         for need, made in following.generations.items():
@@ -1749,6 +1783,8 @@ def _plan_at(snap: Snapshot, stems: Iterable[str], selection: Selection,
         pass_of = row_passes(selected)
         tiles = tiles_in_passes(snap, selected, pass_of)
         searched_by = _by_own_passes(snap, pass_of, tiles)
+        if generations.injected_at_second_pass(snap.settings):
+            with_side = _with_injected_side(snap, selected, pass_of, tiles)
         no_psf = {(_fid(of["filter"], snap.fids), of["sca"]) for j in run_jobs["psf"] if j["state"] == "failed"
                   if (of := stem_ids(j["scope"]["file"]))}
         # A frame still to be taken in may be of a tile's first passes; one whose PSF failed never will be.
@@ -1924,6 +1960,8 @@ def _plan_at(snap: Snapshot, stems: Iterable[str], selection: Selection,
               "held": held}
     if doubling:
         counts.update(images=generations.tally(searches.values()), history_owed=owed_history)
+    if with_side is not None:
+        counts["injected_side"] = with_side
     unassigned = sorted({admitted[o["scope"]["file"]]["name"] for o in out
                          if o["stage"] == "intake" and o["scope"]["expid"] is None})
     if unassigned:

@@ -12,6 +12,8 @@ The label, its copies and its lanes are :mod:`tests.db.test_products_injected_la
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from rapidpipe.foundation import generations as g
@@ -26,9 +28,11 @@ TOOL = "ToolFailed: a test"
 class Sides(Lanes):
     """A label at ``doubling`` with an injected side, its images named by their pass."""
 
+    generations = {"rule": "doubling"}
+
     def __init__(self, route, *passes: int):  # noqa: F811
         super().__init__(route)
-        self.sql("UPDATE runs SET settings = jsonb_set(settings, '{reference,generations}', '{\"rule\": \"doubling\"}')")
+        self.sql("UPDATE runs SET settings = jsonb_set(settings, '{reference,generations}', %s)", (json.dumps(self.generations),))
         for p in passes:
             self.sql("INSERT INTO arrivals (file_set, delivered, catalogue_rows, filter, program, first_seen, baseline, kept_url, mark,"
                      " rule, rule_date, marked_at) VALUES (%s, '2026-12-14', 1, 'F184', 1, %s, false, %s, 'process', 'process',"

@@ -22,6 +22,9 @@ injected image that was not searched has no opportunity kept and its truth is no
 A pair's score is of its searches, whenever it is made: a history difference, which takes a search's bindings and changes
 neither side's end, changes nothing of it (:mod:`rapidpipe.vpo.run_rows`).
 
+An arrival with no injected side (``[reference.generations] injected_at_second_pass``; :mod:`rapidpipe.vpo.products`,
+"Under the rule doubling") is no pair and is waited for by none: the report counts it so, and not as in work.
+
 A pair has one score. Its row holds both sides' ``changed_at`` as the admissions row had them when it was read; where
 either differs now, a side was tried again since, and the pair is scored again and its rows replaced, in one
 transaction. A retired label's pairs are scored too: its last ones end as it is closed.
@@ -250,8 +253,8 @@ def work(store: Store, dry: bool) -> dict:
 # --- what a label's scores say -----------------------------------------------------------------------
 
 def report(conn: Any, label: str) -> dict | None:
-    """The score of ``label``: its ``pairs`` by what became of them (``not_searched``, on either side, when there are any)
-    and, over the paired ones, :func:`rapidpipe.science.injection.score.report`'s figures under ``score``
+    """The score of ``label``: its ``pairs`` by what became of them (``not_searched``, on either side, and ``no injected
+    side``, each when there are any) and, over the paired ones, :func:`rapidpipe.science.injection.score.report`'s figures under ``score``
     (none without a paired one). None for a label with no injected side; ``ValueError`` for no label."""
     import pandas as pd
 
@@ -263,17 +266,21 @@ def report(conn: Any, label: str) -> dict | None:
     if found[0]["injected_run"] is None:
         return None
     pairs = record.rows(f"SELECT a.file_set, coalesce({UP_TO_DATE}, false) AS scored, s.unpaired, s.twin_alerts,"
-                        " a.state = ANY (%s) AND coalesce(a.injected_state = ANY (%s), false) AS ended"
-                        " FROM admissions a LEFT JOIN pair_scores s ON s.label = a.label AND s.file_set = a.file_set"
+                        " a.state = ANY (%s) AND coalesce(a.injected_state = ANY (%s), false) AS ended,"
+                        f" {products.has_side('a', 'r')} AS has_side"
+                        " FROM admissions a JOIN processing_versions v ON v.label = a.label JOIN runs r ON r.id = v.run"
+                        " LEFT JOIN pair_scores s ON s.label = a.label AND s.file_set = a.file_set"
                         " WHERE a.label = %s", (list(ENDED), list(ENDED), label))
     scored = [p for p in pairs if p["scored"]]
     paired = [p for p in scored if p["unpaired"] is None]
     unpaired = [p["unpaired"] for p in scored if p["unpaired"] not in (None, NEITHER)]
     neither = len(scored) - len(paired) - len(unpaired)
+    sideless = sum(not p["has_side"] for p in pairs)
     out = {"label": label, **found[0], "pairs": {
         "admitted": len(pairs), "paired": len(paired), **({"not_searched": neither} if neither else {}),
+        **({products.NO_SIDE: sideless} if sideless else {}),
         "unpaired": {why: unpaired.count(why) for why in sorted(set(unpaired))},
-        "unscored": {"ended": sum(p["ended"] and not p["scored"] for p in pairs), "in work": sum(not p["ended"] for p in pairs)}},
+        "unscored": {"ended": sum(p["ended"] and not p["scored"] for p in pairs), "in work": sum(p["has_side"] and not p["ended"] for p in pairs)}},
         "score": None}
     if paired:
         rows = pd.DataFrame(record.rows(f"SELECT {', '.join(COLUMNS)} FROM opportunity_scores WHERE label = %s AND file_set = ANY (%s)",
@@ -294,6 +301,7 @@ def text(said: dict) -> str:
              f" {said['injected']}",
              f"pairs: {pairs['admitted']} admitted, {pairs['paired']} paired and scored,"
              + (f" {pairs['not_searched']} {NEITHER}," if "not_searched" in pairs else "")
+             + (f" {pairs[products.NO_SIDE]} with {products.NO_SIDE}," if products.NO_SIDE in pairs else "")
              + f" {sum(pairs['unpaired'].values())} unpaired"
              + "".join(f" ({n}: {why})" for why, n in pairs["unpaired"].items())
              + f", {sum(pairs['unscored'].values())} unscored ({pairs['unscored']['ended']} ended, {pairs['unscored']['in work']} in work)"]

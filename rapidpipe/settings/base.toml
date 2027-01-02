@@ -583,6 +583,13 @@ replay_step_days = 0.0
 # An image on a tile seen once then has no difference until a second pass is
 # built in. Needs "doubling".
 history_needs_another_pass = false
+# true: of a version label with an injected side (rapidpipe.vpo.products), a
+# tile's injected side begins at its second pass. An image is copied, and
+# worked there, once its tile has an image with an earlier pass, or once it is
+# a frame of a reference built for such a tile; on sky seen once none is. false:
+# every image admitted is. Needs "doubling"; a run of no label only lists such
+# images in its pass's counts.
+injected_at_second_pass = false
 
 [reference.instrument]
 # The SOC simulations' values, as [difference.instrument].

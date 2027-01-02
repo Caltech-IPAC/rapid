@@ -294,6 +294,27 @@ vpo candidate LABEL --store STORE --injected 2 --image production \
 - **The injected side** builds the delivered side's generations from the
   same frames, and searches each image against the one its delivered twin
   is searched against.
+- **The injected side from the second pass only.** Add
+  `--set reference.generations.injected_at_second_pass=true`. A synthetic
+  source is scored only on a searched image, and a tile seen once has none,
+  so nothing is copied there. Once the products pass finds a second pass on a
+  tile (at a replaying label, once its clock reaches it), every image of the
+  tile so far is owed an injected copy, and so is every frame of its
+  references, a neighbouring tile's included; later images of the tile follow
+  as they are taken in. Off, every admitted image is owed one.
+- **`no injected side`** counts the admitted images that have none, in three
+  places, each only when there are any. They are in no backlog and no
+  injected work or score waits for them. The count falls as second passes
+  come.
+  - `vpo status`, `products`: among the `states` under `injected`. There
+    `not admitted` is then only the images whose copy is owed and not made.
+  - `vpo status`, `injected-copies`: the same over every open label of a
+    catalogue version, an image counting only when none of them owes it a
+    copy; so beside a label without the setting it can be lower or absent.
+  - `vpo score LABEL`: in the `pairs` line, apart from `in work`.
+
+  An image whose delivered intake failed is on no tile and is counted here
+  too: its failure shows on the delivered side.
 - **Reading `vpo score`.** A pair not searched on either side is in no
   rate. The total does count sources on the part of an image its reference
   does not cover (the row `change not known`), so it is not comparable with
@@ -304,7 +325,8 @@ vpo candidate LABEL --store STORE --injected 2 --image production \
 A label may name a version of the synthetic catalogue: `vpo candidate
 LABEL --store STORE --injected 2 --why "..."`. A candidate made without the
 option takes the current label's, and `--injected none` takes none. For
-every arrival admitted at such a label the duty `injected-copies` keeps the
+every arrival admitted at such a label (from a tile's second pass only, at
+a label made so, above) the duty `injected-copies` keeps the
 delivered file with that version's sources rendered in, and its truth, under
 `injected/<version>/` of the `other-kept` store
 (`rapidpipe/vpo/injected_copies.py`). They are supply: retiring the label

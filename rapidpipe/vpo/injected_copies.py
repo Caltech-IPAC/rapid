@@ -6,7 +6,9 @@ What it keeps
 A label names a catalogue version, or none (``processing_versions.injected``, ``rapidpipe vpo candidate
 --injected``). For each arrival admitted at a label that is not retired and names one, and that has a kept copy,
 the duty keeps the copy ``rapidpipe inject`` makes: the delivered file with the synthetic sources rendered in,
-and its truth. A copy belongs to the arrival and the version, not to the label: two labels of one version share it.
+and its truth. At a label whose run says ``[reference.generations] injected_at_second_pass`` that is the arrivals the
+``products`` duty found to have an injected side (:mod:`rapidpipe.vpo.products`, "Under the rule doubling"), and no
+other. A copy belongs to the arrival and the version, not to the label: two labels of one version share it.
 
 The copies' root is ``s3://<the bucket of the store other-kept>/injected/<version>/``, outside every label's
 prefix (no label may be named ``injected``), and holds, each written once:
@@ -51,7 +53,8 @@ One pass
 With no such label a pass reads the labels, does nothing and says so. The record is the table ``injected_copies``.
 
 ``did``: ``made`` (copies recorded by this pass), ``drawn`` (frames) and ``sources`` (their sources),
-``submitted``, ``rendering`` and ``waiting`` (after it), ``failing``, ``backlog`` and ``oldest_hours``.
+``submitted``, ``rendering`` and ``waiting`` (after it), ``failing``, ``backlog`` and ``oldest_hours``, and, when there
+are any, ``no injected side``: the admitted arrivals that no label of their version owes a copy, in none of the others.
 
 The backlog is the arrivals owed a copy and not recorded ``made``: failing, waiting and rendering ones are in it.
 Its age is the oldest's from its admission, the first at any label of the version.
@@ -119,12 +122,20 @@ class Record:
             "SELECT v.injected AS version, a.file_set, a.delivered, coalesce(c.kept_url, a.kept_url) AS kept_url,"
             " min(m.admitted_at) AS admitted_at, c.state, c.reason, c.changed_at, c.fields, c.sources, c.batch_job_id,"
             " coalesce(c.renders, 0) AS renders"
-            " FROM processing_versions v JOIN admissions m ON m.label = v.label"
+            " FROM processing_versions v JOIN runs r ON r.id = v.run JOIN admissions m ON m.label = v.label"
             " JOIN arrivals a ON a.file_set = m.file_set AND a.delivered = m.delivered"
             " LEFT JOIN injected_copies c ON c.version = v.injected AND c.file_set = a.file_set AND c.delivered = a.delivered"
             " WHERE v.retired_at IS NULL AND v.injected IS NOT NULL AND a.kept_url IS NOT NULL AND c.state IS DISTINCT FROM 'made'"
+            f" AND {products.has_side('m', 'r')}"
             " GROUP BY v.injected, a.file_set, a.delivered, c.version, c.file_set, c.delivered"
             " ORDER BY a.first_seen, a.delivered, a.file_set, v.injected")
+
+    def sideless(self) -> int:
+        """How many admitted arrivals no label of their version owes a copy (:data:`rapidpipe.vpo.products.NO_SIDE`)."""
+        return self._rows("SELECT count(*) AS n FROM (SELECT FROM processing_versions v JOIN runs r ON r.id = v.run"
+                          " JOIN admissions m ON m.label = v.label WHERE v.retired_at IS NULL AND v.injected IS NOT NULL"
+                          " GROUP BY v.injected, m.file_set, m.delivered"
+                          f" HAVING NOT bool_or({products.has_side('m', 'r')})) none")[0]["n"]
 
     def uncounted(self) -> list[dict]:
         """The frames with an outline whose sources file is not known to be written."""
@@ -271,11 +282,13 @@ def _resting(row: dict, now: datetime.datetime) -> bool:
     return row["state"] in ("waiting", "failed") and (now - row["changed_at"]).total_seconds() < RETRY_AFTER
 
 
-def figure(rows: list[dict], now: datetime.datetime, unasked: int = 0) -> dict:
-    """What a line says of the arrivals ``rows`` owed a copy; ``unasked`` more wait for the archive to answer."""
+def figure(rows: list[dict], now: datetime.datetime, sideless: int, unasked: int = 0) -> dict:
+    """What a line says of the arrivals ``rows`` owed a copy, and of the ``sideless`` ones, owed none; ``unasked`` more
+    wait for the archive to answer."""
     states = [r["state"] for r in rows]
     return {"rendering": states.count("rendering"), "waiting": states.count("waiting") + unasked,
-            "failing": failing.summary(r["reason"] for r in rows if r["state"] == "failed"), "backlog": len(rows),
+            "failing": failing.summary(r["reason"] for r in rows if r["state"] == "failed"),
+            **({products.NO_SIDE: sideless} if sideless else {}), "backlog": len(rows),
             "oldest_hours": round(max((now - r["admitted_at"]).total_seconds() for r in rows) / 3600, 1) if rows else None}
 
 
@@ -288,7 +301,7 @@ def run(record: Any, supply: Any, dry: bool, now: datetime.datetime | None = Non
     if dry:
         rows = record.owed()
         ready = sum(r["state"] != "rendering" and not _resting(r, now) for r in rows)
-        return {"would_submit": min(ready, renders), **figure(rows, now)}
+        return {"would_submit": min(ready, renders), **figure(rows, now, record.sideless())}
     did = {"made": 0, "drawn": 0, "sources": 0, "submitted": 0}
     for row in record.uncounted():
         if body := Store(supply.root(row["version"])).get(_key(SOURCES, row, ".parquet")):
@@ -331,7 +344,7 @@ def run(record: Any, supply: Any, dry: bool, now: datetime.datetime | None = Non
             break
         record.write(row, state="rendering", batch_job_id=batch_id, renders=row["renders"] + 1)
         did["submitted"] += 1
-    return {**did, **figure(record.owed(), now, unasked)}
+    return {**did, **figure(record.owed(), now, record.sideless(), unasked)}
 
 
 def _settle(record: Any, supply: Any, rows: list[dict]) -> int:
@@ -359,7 +372,8 @@ def work(store: Store, dry: bool) -> dict:
     def connection() -> Any:
         return connect(application_name=WHO)
     with contextlib.nullcontext(True) if dry else products.only_pass(connection, WHO) as mine, connection() as conn:
+        record = Record(conn)
         if not mine:
             return {"nothing_done": "another pass is running",
-                    **figure(Record(conn).owed(), datetime.datetime.now(datetime.timezone.utc))}
-        return run(Record(conn), Supply(), dry)
+                    **figure(record.owed(), datetime.datetime.now(datetime.timezone.utc), record.sideless())}
+        return run(record, Supply(), dry)

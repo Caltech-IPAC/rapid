@@ -144,6 +144,9 @@ class _Copies:
     def owed(self):
         return [self.row]
 
+    def sideless(self):
+        return 0
+
     def uncounted(self):
         return []
 

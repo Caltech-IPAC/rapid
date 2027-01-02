@@ -339,14 +339,26 @@ DOUBLING = 'reference.generations.rule="doubling"'
 
 def test_a_replay_step_is_a_number_of_days_and_needs_the_rule_doubling():
     assert resolve(SHIPPED)[0]["reference"]["generations"] == {"rule": "once", "replay_step_days": 0.0,
-                                                                  "history_needs_another_pass": False}
+                                                                  "history_needs_another_pass": False,
+                                                                  "injected_at_second_pass": False}
     body, _ = resolve(SHIPPED, None, [COVERAGE, DOUBLING, "reference.generations.replay_step_days=1.0"])
-    assert body["reference"]["generations"] == {"rule": "doubling", "replay_step_days": 1.0, "history_needs_another_pass": False}
+    assert body["reference"]["generations"] == {"rule": "doubling", "replay_step_days": 1.0, "history_needs_another_pass": False,
+                                               "injected_at_second_pass": False}
     with pytest.raises(LayerError, match="replay_step_days needs rule"):
         resolve(SHIPPED, None, ["reference.generations.replay_step_days=1.0"])
     for bad in ("-1.0", '"1"', "true", "inf", "nan"):
         with pytest.raises(LayerError, match="not a number of days"):
             resolve(SHIPPED, None, [COVERAGE, DOUBLING, f"reference.generations.replay_step_days={bad}"])
+
+
+def test_the_late_injected_side_is_off_and_needs_the_rule_doubling():
+    late = "reference.generations.injected_at_second_pass"
+    body, _ = resolve(SHIPPED, None, [COVERAGE, DOUBLING, f"{late}=true"])
+    assert body["reference"]["generations"]["injected_at_second_pass"] is True
+    with pytest.raises(LayerError, match="injected_at_second_pass needs rule"):
+        resolve(SHIPPED, None, [f"{late}=true"])
+    with pytest.raises(LayerError, match="not true or false"):
+        resolve(SHIPPED, None, [COVERAGE, DOUBLING, f"{late}=1"])
 
 
 def test_the_history_rule_and_the_coverage_floor_are_off_and_need_the_rule_doubling():
