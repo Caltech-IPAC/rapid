@@ -1073,6 +1073,7 @@ def _loop(args: argparse.Namespace) -> int:
                 summary = loop.run_pass(connect_loop, args.run, selection, stems, submit,
                                         args.max_intake, batch, rerun, spot=spot, stage=args.stage,
                                         draining=asked.is_set, at_once=at_once)
+        summary.pop("clocks", None)     # a figure for every tile, for the products duty
         summary["seconds"] = round(time.monotonic() - started, 1)
         summary["at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         print(json.dumps(summary, sort_keys=True), flush=True)

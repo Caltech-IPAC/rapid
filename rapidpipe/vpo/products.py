@@ -171,6 +171,11 @@ will be searched against, until the clock has passed it. The injected side keeps
 side's. Each lane's figures then have ``replay``: the ``clock`` [MJD], null while the first intakes are not all in;
 ``present``, whether it has reached the time now; and ``after``, how many of the lane's images wait for it.
 
+With ``replay_areas`` too the run keeps a clock for each sky area, and an image is read by its own area's: whether it
+waits, and on the injected side whether it is owed a copy and what is handed over. ``clock`` is then the earliest
+still behind the time now, ``present`` is true once every one has reached it, and ``after`` counts the images that
+wait for their own area's. No one image's state is read from these three.
+
 A label at ``once``, or whose run was stored without the key, has none of this, and its figures are as they
 were.
 
@@ -899,10 +904,12 @@ def run(record: Any, planner: Any, settings: dict, dry: bool, now: datetime.date
             did["candidate"].update(_lane(record, planner, candidate, settings["candidate"], dry, now, refused, batch=True))
             behind.append((candidate, did["candidate"], settings["candidate"], True))
     for label, done, bounds, batch in behind:
+        clocks = {"clocks": done.pop("clocks")} if "clocks" in done else {}     # for the injected side, and no figure of the line
         side = injected_side(label)
         if side is not None:
             done["injected"] = _behind(record, planner, side, bounds, dry, now, refused, batch,
-                                       done["room"] - sum(done["submitted"].values()) - len(done["retried"]), done.get("replay"))
+                                       done["room"] - sum(done["submitted"].values()) - len(done["retried"]),
+                                       {**done["replay"], **clocks} if "replay" in done else None)
     return did
 
 
@@ -998,7 +1005,12 @@ def _lane(record: Any, planner: Any, version: dict, bounds: dict, dry: bool, now
     did["room"] = room
     if "spot" in counts:
         did["spot"] = counts["spot"]
-    replay = (replay or counts.get("replay") or planner.replay(version)) if replaying(version) else None
+    if replaying(version) and replay is None:
+        replay = counts.get("replay")
+        if "clocks" in counts and asked == ready:
+            replay = {**replay, "clocks": counts["clocks"]}
+        elif replay is None or generations.replay_areas(version["settings"]):    # a pass given a part of the lane knows a part of the sky
+            replay = planner.replay(version)
 
     def look() -> dict[str, tuple]:
         found = planner.states(version, stems, counts.get("held", []), **({"replay": replay} if replay else {}))
@@ -1025,6 +1037,8 @@ def _lane(record: Any, planner: Any, version: dict, bounds: dict, dry: bool, now
     if replay:
         did["replay"] = {"clock": replay["clock"], "present": replay["present"],
                          "after": sum(v[1] == AFTER_CLOCK for v in found.values())}
+        if not injected and "clocks" in replay:
+            did["clocks"] = replay["clocks"]
     if past is not None:
         whole = asked == ready and "images" in counts        # else the planner was given a part of the lane, or nothing
         did.update({"images": counts["images"]} if whole else {})
@@ -1976,19 +1990,24 @@ class Pipeline:
 
     def replay(self, version: dict) -> dict:
         """Where the replay of the label's delivered run stood when it last made a job, as the planner's counts say it
-        (``loop.plan``), for what runs no planner's pass."""
+        (``loop.plan``), for what runs no planner's pass; with ``replay_areas``, the ``clocks`` too."""
+        from rapidpipe.foundation import loop
         snap = self._snapshot({"run": version.get("delivered_run", version["run"])})
-        clock = generations.recorded_clock(j["scope"] for j in snap.jobs)
-        present = clock is not None and clock >= snap.at
-        return {"clock": snap.at if present else clock, "present": present}
+        area_of, clocks = loop.replay_clocks(snap, snap.l2)
+        by_tile = {"clocks": loop.tile_clocks(snap.l2, area_of, clocks, snap.at)} if generations.replay_areas(snap.settings) else {}
+        return {**loop.replay_stands(clocks, snap.at), **by_tile}
 
     def states(self, version: dict, stems: list[str], held: list[dict], replay: dict | None = None) -> dict:
-        """:func:`states` of the run's ``stems``, at the clock of ``replay`` where the label replays its data."""
+        """:func:`states` of the run's ``stems``, at the clock of ``replay`` where the label replays its data: its own
+        tile's of the ``clocks``, where the run keeps several. An image on a tile they do not know was taken in since."""
         snap = self._snapshot(version)
         if replay is None and replaying(version):
             replay = self.replay(version)
-        later = frozenset(v["stem"] for v in snap.l2.values() if replay and not replay["present"] and v.get("stem")
-                          and (replay["clock"] is None or v["mjdobs"] >= replay["clock"]))
+
+        def waits(row: dict) -> bool:
+            clock = replay["clocks"].get(row["field"]) if "clocks" in replay else replay["clock"]
+            return clock is None or row["mjdobs"] >= clock
+        later = frozenset(v["stem"] for v in snap.l2.values() if replay and not replay["present"] and v.get("stem") and waits(v))
         with self.connect() as conn, conn.cursor() as cur:
             cur.execute("SELECT id, ended FROM jobs WHERE run = %s AND stage = 'packet'", (version["run"],))
             ended = dict(cur.fetchall())

@@ -1392,15 +1392,13 @@ def _held_differences(snap: Snapshot) -> set[tuple[int, int, int]]:
 
 
 def _seen_again(rows: Mapping[tuple, dict], pass_of: Mapping[tuple, generations.PassId],
-                tiles: Mapping[tuple[int, int], Tile], before: float) -> set[tuple[int, int]]:
-    """The ``tiles`` that have had their second pass (:func:`generations.seen_again`) by the rows taken before the
-    clock ``before`` [MJD] and no others."""
+                tiles: Mapping[tuple[int, int], Tile]) -> set[tuple[int, int]]:
+    """The ``tiles`` that have had their second pass (:func:`generations.seen_again`) by ``rows`` and no others."""
     own: dict[tuple[int, int], set[generations.PassId]] = defaultdict(set)
     for k, row in rows.items():
-        if row["mjdobs"] < before:
-            own[row["field"], k[2]].add(pass_of[k])
+        own[row["field"], k[2]].add(pass_of[k])
     return {need for need, ids in own.items() if generations.seen_again(ids, generations.passes_on_tile(
-        ((k, rows[k]["mjdobs"]) for p in tiles[need].passes for k in p.keys if rows[k]["mjdobs"] < before), pass_of))}
+        ((k, rows[k]["mjdobs"]) for p in tiles[need].passes for k in p.keys if k in rows), pass_of))}
 
 
 def _with_injected_side(snap: Snapshot, rows: Mapping[tuple, dict], pass_of: Mapping[tuple, generations.PassId],
@@ -1408,7 +1406,7 @@ def _with_injected_side(snap: Snapshot, rows: Mapping[tuple, dict], pass_of: Map
     """The stems that have an injected side under ``[reference.generations] injected_at_second_pass``, of the delivered
     run's ``rows`` before its clock: every image on a tile seen again by then, and every frame of a generation such a
     tile hands over (:func:`hand_over`), a neighbouring tile's among them."""
-    again = _seen_again(rows, pass_of, tiles, generations.PRESENT)
+    again = _seen_again(rows, pass_of, tiles)
     images = {k for k, row in rows.items() if (row["field"], k[2]) in again}
     frames = {(expid, sca, need[1]) for need in again for g in snap.generations.get(need, []) if not g.refused
               for expid, sca in g.frames}
@@ -1418,7 +1416,8 @@ def _with_injected_side(snap: Snapshot, rows: Mapping[tuple, dict], pass_of: Map
 def hand_over(snap: Snapshot) -> generations.Handed:
     """What the delivered side of a label under ``[reference.generations] rule = "doubling"`` hands its injected
     side, from the delivered run's snapshot: see :class:`rapidpipe.foundation.generations.Handed`. With
-    ``injected_at_second_pass`` a tile is seen again by the rows before the replay clock the run's jobs carry."""
+    ``injected_at_second_pass`` a tile is seen again by the rows before the replay clock the run's jobs carry, its own
+    sky area's where the run keeps several."""
     rows = _rows_with_passes(snap)
     pass_of = row_passes(rows)
     tiles = tiles_in_passes(snap, rows, pass_of)
@@ -1432,8 +1431,9 @@ def hand_over(snap: Snapshot) -> generations.Handed:
 
     handed = snap.generations
     if generations.injected_at_second_pass(snap.settings):
-        clock = generations.recorded_clock(j["scope"] for j in snap.jobs) if generations.replay_step(snap.settings) else None
-        again = _seen_again(rows, pass_of, tiles, generations.PRESENT if clock is None else clock)
+        clocks = tile_clocks(rows, *replay_clocks(snap, rows), snap.at) if generations.replay_step(snap.settings) else {}
+        again = _seen_again({k: row for k, row in rows.items() if (clock := clocks.get(row["field"])) is None
+                             or row["mjdobs"] < clock}, pass_of, tiles)
         handed = {need: made for need, made in handed.items() if need in again}
 
     def frames(of: generations.Generation, fid: int) -> frozenset[tuple[str, int]]:
@@ -1615,6 +1615,9 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
     step; ``present``, whether every clock has reached the time now; and ``rows_after``, how many selected official
     L2 rows lie at or after the clock of their own area. Each reference, difference and packet it plans behind the
     present carries its area's ``clock`` in its scope.
+
+    With ``replay_areas`` a pass that has no file still to take in also says ``clocks``, :func:`tile_clocks` of its
+    rows, for the products duty of a label. The clocks of any other pass are those the run's jobs carry.
     """
     how = max_intake, max_submissions, ids, given
     step = generations.replay_step(snap.settings)
@@ -1643,10 +1646,24 @@ def plan(snap: Snapshot, stems: Iterable[str], selection: Selection,
             clock = behind.get(area_of(_tile_of(item, snap.l2)))
             if clock is not None:
                 item["scope"]["clock"] = clock
-    started = [clock for clock in behind.values() if clock is not None]
-    counts["replay"] = {"clock": min(started) if started else None if behind else snap.at, "present": not behind,
-                        "rows_after": len(rows) - len(seen)}
+    counts["replay"] = {**replay_stands(clocks, snap.at), "rows_after": len(rows) - len(seen)}
+    if generations.replay_areas(snap.settings) and not taking_in:
+        counts["clocks"] = tile_clocks(rows, area_of, clocks, snap.at)
     return out, counts
+
+
+def replay_stands(clocks: Mapping[int, float | None], at: float) -> dict:
+    """``clock`` and ``present`` of a pass's ``replay`` (:func:`plan`), from each area's clock and the time now ``at``."""
+    behind = [clock for clock in clocks.values() if clock is None or clock < at]
+    return {"clock": min((c for c in behind if c is not None), default=None) if behind else at, "present": not behind}
+
+
+def tile_clocks(rows: Mapping[tuple, dict], area_of: Callable[[int | None], int | None],
+                clocks: Mapping[int, float | None], at: float) -> dict[int, float | None]:
+    """Where the clock of each tile one of ``rows`` is centred on stands, its area's (:func:`replay_clocks`): an MJD,
+    :data:`generations.PRESENT` once it has reached the time now ``at``, ``None`` before its first step."""
+    stands = {area: clock if clock is None or clock < at else generations.PRESENT for area, clock in clocks.items()}
+    return {tile: stands[area_of(tile)] for tile in {row["field"] for row in rows.values()}}
 
 
 #: The one area of a run that keeps one clock.

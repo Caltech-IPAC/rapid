@@ -5,8 +5,9 @@ by a reference's mosaic that reaches the other, or by lying side by side, all fi
 without the other, on the run's one grid of steps; within an area nothing of a step is planned while an earlier
 step's work is to plan or in work; a run of one area plans the same jobs as under one clock, pass by pass; the
 clocks are read back from the jobs; a job put off holds its own area alone, and one on no tile, or a file still to be
-taken in, holds them all; the counts' three figures are of the clocks still behind the time now; a file that joins
-two areas late puts them at the later of their clocks.
+taken in, holds them all; the counts' three figures are of the clocks still behind the time now; a whole pass says
+each tile's clock; a generation is handed to an injected side by its own area's clock; a file that joins two areas
+late puts them at the later of their clocks.
 """
 
 from __future__ import annotations
@@ -140,6 +141,7 @@ def test_a_run_of_one_area_plans_the_same_jobs_as_under_one_clock_pass_by_pass(l
     how = {k: v for k, v in limits.items() if k == "max_submissions"}
     for passes in range(100):
         (subs, counts), (wanted, without) = each.plan(**how), one.plan(**how)
+        counts.pop("clocks")                                      # which the run that keeps one does not say
         assert (subs, counts) == (wanted, without)
         if not subs:
             break
@@ -212,6 +214,35 @@ def test_the_figures_are_the_earliest_clock_still_behind_and_the_rows_after_thei
     sky.snap.jobs[0]["state"] = "failed"
     sky.drain()
     assert sky.plan()[1]["replay"] == {"clock": 100.0, "present": True, "rows_after": 0}
+
+
+def test_a_pass_with_nothing_to_take_in_says_where_each_tiles_clock_stands():
+    sky = Sky(*TWO)
+    far = sky.snap.l2[102, 8, 8]["field"]
+    assert sky.plan()[1]["clocks"] == {FIELD: 1.0, far: 2.0}
+    for sub in sky.plan()[0]:
+        sky.publish(sub, state="running" if sub["scope"]["field"] == FIELD else "published")
+    while sky.step()[0]:
+        pass
+    assert sky.plan()[1]["clocks"] == {FIELD: 1.0, far: g.PRESENT}
+    late = stem(7)
+    counts = loop.plan(sky.snap, [*sorted(sky.snap.published_stems), late], SEL, ids={loop.stem_ids(late)["name"]: 700})[1]
+    assert "clocks" not in counts and "clocks" not in Sky(*TWO, areas=False).plan()[1]
+
+
+def test_a_tiles_generation_is_handed_over_once_its_own_areas_clock_is_past_its_second_pass():
+    sky = Sky(*TWO)
+    sky.snap.settings["reference"]["generations"]["injected_at_second_pass"] = True
+    far, (near, other) = sky.snap.l2[102, 8, 8]["field"], near_and_far(sky)
+    sky.step()                                                    # both areas' first references
+    while subs := sky.plan()[0]:
+        for sub in subs:
+            sky.publish(sub, state="published" if sky.area(sub) == near else "running")
+    assert sky.clocks() == {near: 5.0, other: 2.0}                # FAR's is before its second pass, and CENTRE's past that
+    assert set(sky.snap.generations) == {(FIELD, 8), (far, 8)} and set(loop.hand_over(sky.snap).generations) == {(FIELD, 8)}
+    finish(sky, next(j for j in sky.snap.jobs if j["state"] == "running"))
+    sky.drain()
+    assert set(loop.hand_over(sky.snap).generations) == {(FIELD, 8), (far, 8)}
 
 
 def test_before_the_first_intakes_are_in_no_area_has_a_clock():
